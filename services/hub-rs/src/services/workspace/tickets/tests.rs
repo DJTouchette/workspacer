@@ -14,13 +14,16 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-struct Seen {
-    path: String,
-    query: String,
-    auth: String,
+pub(super) struct Seen {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub auth: String,
+    /// The JSON sent, or null.
+    pub body: Value,
 }
 
-type Reply = Arc<dyn Fn(&Seen) -> (u16, Value) + Send + Sync>;
+pub(super) type Reply = Arc<dyn Fn(&Seen) -> (u16, Value) + Send + Sync>;
 
 fn settings(site: &str, projects: &[&str]) -> Settings {
     Settings {
@@ -31,7 +34,7 @@ fn settings(site: &str, projects: &[&str]) -> Settings {
 }
 
 /// A REST Jira that records every request and answers with `reply`.
-async fn rest(
+pub(super) async fn rest(
     api: Api,
     projects: &[&str],
     reply: Reply,
@@ -41,11 +44,15 @@ async fn rest(
     let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
         let (log, reply) = (log.clone(), reply.clone());
         async move {
+            let (parts, body) = request.into_parts();
+            let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
             let request = Seen {
-                path: request.uri().path().to_owned(),
-                query: request.uri().query().unwrap_or_default().to_owned(),
-                auth: request
-                    .headers()
+                method: parts.method.to_string(),
+                body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                path: parts.uri.path().to_owned(),
+                query: parts.uri.query().unwrap_or_default().to_owned(),
+                auth: parts
+                    .headers
                     .get("authorization")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or_default()
@@ -83,14 +90,30 @@ async fn rest(
     )
 }
 
-fn decoded(query: &str, key: &str) -> String {
+/// An agent's session token: operator scope, but not the owner.
+fn someone() -> crate::Caller {
+    crate::Caller {
+        call_id: 1,
+        activity_seq: 0,
+        federated: false,
+        connection_id: 1,
+        authenticated_host: false,
+        trusted: true,
+        scope: "operator".into(),
+        plugin_id: String::new(),
+        token_id: "session".into(),
+        relay_scope: None,
+    }
+}
+
+pub(super) fn decoded(query: &str, key: &str) -> String {
     url::form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
         .unwrap_or_default()
 }
 
-fn issue(key: &str, title: &str, category: &str) -> Value {
+pub(super) fn issue(key: &str, title: &str, category: &str) -> Value {
     json!({"key": key, "self": "ignored", "fields": {
         "summary": title,
         "status": {"name": "Doing", "statusCategory": {"key": category}},
@@ -352,6 +375,19 @@ async fn acli_lists_views_and_cannot_download() {
     assert_eq!(ticket.attachments[0].name, "a.png");
     assert!(!ticket.attachments[0].downloadable);
     assert!(service.attachment("5").await.is_err());
+    // acli only reads: a change says what is needed instead.
+    let error = service.transitions("PROJ-1").await.unwrap_err().to_string();
+    assert!(error.contains("needs an API token"), "{error}");
+    let write = super::write::Write::Comment {
+        key: "PROJ-1".into(),
+        body: "hi".into(),
+    };
+    match service.prepare(&write).await {
+        Err(super::write::Outcome::Rejected { message }) => {
+            assert!(message.contains("needs an API token"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(
         service
             .search("NOPE-1", 5)
@@ -379,13 +415,21 @@ async fn providers_report_who_is_signed_in() {
         }),
     )
     .await;
-    let value = service.providers().await;
+    let value = service.providers(&someone()).await;
     assert_eq!(value[0]["signedIn"], true);
     assert_eq!(value[0]["user"], "Ada Lovelace");
     assert_eq!(value[0]["transport"], "token");
     assert_eq!(value[0]["attachments"], true);
     assert_eq!(value[0]["site"], site);
     assert_eq!(value[0]["projects"], json!(["PROJ"]));
+    // Only the owner is offered the controls that change tickets.
+    assert_eq!(value[0]["canWrite"], false);
+    assert!(value[0]["writeProblem"].is_string());
+    let owner = crate::Caller {
+        authenticated_host: true,
+        ..someone()
+    };
+    assert_eq!(service.providers(&owner).await[0]["canWrite"], true);
 }
 
 #[tokio::test]

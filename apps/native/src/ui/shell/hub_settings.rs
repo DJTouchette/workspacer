@@ -45,6 +45,17 @@ fn provider_label(provider: &Provider) -> &'static str {
     }
 }
 
+/// A switch and what it does, one of several in a group.
+fn switch_row(switch: Switch, label: &'static str, id: &'static str) -> Div {
+    div()
+        .debug_selector(move || id.into())
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(switch)
+        .child(div().text_size(px(scale::META)).child(label))
+}
+
 impl Workspace {
     pub(in crate::ui) fn hub_value(&self) -> Option<&HubSettings> {
         self.extras.hub_settings.as_deref()
@@ -628,20 +639,11 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn render_startup_checks(&self, cx: &mut Context<Self>) -> Div {
-        let row = |switch: Switch, label: &'static str, id: &'static str| {
-            div()
-                .debug_selector(move || id.into())
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(switch)
-                .child(div().text_size(px(scale::META)).child(label))
-        };
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(row(
+            .child(switch_row(
                 self.hub_switch(
                     "settings-poll-usage",
                     |s| s.poll_usage_on_boot,
@@ -652,7 +654,7 @@ impl Workspace {
                 "Read account usage at startup (takes effect at the next start)",
                 "poll-usage-switch",
             ))
-            .child(row(
+            .child(switch_row(
                 self.hub_switch(
                     "settings-provider-check",
                     |s| s.check_provider_on_startup,
@@ -667,6 +669,38 @@ impl Workspace {
                 &["/usage/pollOnBoot", "/agents/checkProviderOnStartup"],
                 None,
             ))
+    }
+
+    /// What the hub does with the pull requests sessions work on
+    /// (`pullRequests`).
+    pub(in crate::ui) fn render_pull_request_settings(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(switch_row(
+                self.hub_switch(
+                    "settings-pr-auto-link",
+                    |s| s.pull_request_auto_link,
+                    "/pullRequests/autoLink",
+                    "Link sessions to their branch's pull request",
+                    cx,
+                ),
+                "Link a session to the open pull request of its branch",
+                "pr-auto-link-switch",
+            ))
+            .child(switch_row(
+                self.hub_switch(
+                    "settings-pr-notify-agent",
+                    |s| s.pull_request_notify_agent,
+                    "/pullRequests/notifyAgent",
+                    "Tell the agent about pull request updates",
+                    cx,
+                ),
+                "Tell the agent about new comments, reviews, failed checks and merges",
+                "pr-notify-agent-switch",
+            ))
+            .children(self.hub_note(&["/pullRequests"], None))
     }
 
     /// Copy the hub's saved `tickets.jira` settings into the Settings inputs

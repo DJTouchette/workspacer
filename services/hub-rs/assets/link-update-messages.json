@@ -1,8 +1,18 @@
 {
   "headers": {
-    "pull-request": "[pull request] New review comments on "
+    "pull-request": {
+      "comments": "[pull request] New review comments on ",
+      "updates": "[pull request] Updates on "
+    }
   },
   "tails": {
-    "pull-request": "Read the full threads with the pull_request tool. Address each comment, reply_pull_request with what you changed, and resolve_pull_request_thread once it is fully handled."
+    "pull-request": {
+      "comments": "Read the full threads with the pull_request tool. Address each comment, reply_pull_request with what you changed, and resolve_pull_request_thread once it is fully handled.",
+      "changes-requested": "Changes were requested: address what the review asks, push it, and answer its threads with reply_pull_request.",
+      "reviewed": "Read the review and act on what it asks for.",
+      "ci-failed": "CI failed: open the failing checks, find out why, and fix what this branch broke. If the failure has another cause, say so instead of working around it.",
+      "information": "This is for your information: do not start new work because of it.",
+      "rest": "The rest is for your information: do not start new work because of it."
+    }
   }
 }

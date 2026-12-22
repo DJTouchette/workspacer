@@ -470,7 +470,10 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
     } else if old.mid_turn() && new.at_prompt() {
         Some("Work completed")
     } else {
-        None
+        crate::workspace::pull_requests::attention_transition(
+            old.pull_request.as_ref()?,
+            new.pull_request.as_ref()?,
+        )
     }
 }
 

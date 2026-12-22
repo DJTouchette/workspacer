@@ -703,8 +703,8 @@ impl Workspace {
             S::Workspace,
             "notifications",
             "Notifications",
-            "Completion, approval and question alerts while this window is inactive.",
-            "alerts notify desktop approval question done",
+            "Completion, approval, question and pull request alerts while this window is inactive.",
+            "alerts notify desktop approval question done pull request ci merged",
             Layout::Row,
             Switch::new("settings-notifications")
                 .checked(self.settings.notifications)
@@ -731,6 +731,15 @@ impl Workspace {
             "jira tickets issues tracker atlassian site email token file jql projects hash #",
             Layout::Block,
             self.render_jira_settings(cx),
+        ));
+        entries.push(Entry::new(
+            S::Workspace,
+            "pull-requests",
+            "Pull requests",
+            "How the hub follows the GitHub and Azure DevOps pull requests sessions work on. Saved in the hub's shared settings; only the hub's owner can change it.",
+            "pull request pr github azure devops link branch notify agent review comments ci checks merge",
+            Layout::Block,
+            self.render_pull_request_settings(cx),
         ));
         entries.push(Entry::new(
             S::Workspace,

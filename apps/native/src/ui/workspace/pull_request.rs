@@ -1,6 +1,6 @@
 //! The Pull request page: the selected session's linked GitHub or Azure
-//! DevOps pull request, its review threads (reply, resolve, hand to the
-//! agent), and linking, changing or unlinking it. Everything runs on the
+//! DevOps pull request, its CI and reviews, its review threads (reply,
+//! resolve, hand to the agent), and linking, changing or unlinking it. Everything runs on the
 //! hub, as the user signed in to `gh` / `az` there.
 use super::*;
 use crate::ui::shell::features;
@@ -8,11 +8,13 @@ use gpui::Subscription;
 use gpui_component::input::{Input, InputEvent};
 use wks_native::{
     requests::WorkspaceRequest,
-    workspace::pull_requests::{self, Link, Thread, Threads},
+    workspace::pull_requests::{
+        self, CheckState, Decision, Details, Link, Need, Review, Target, Thread, Threads, Verdict,
+    },
     workspace::requests::PrAction,
 };
 
-pub(in crate::ui) const DESCRIPTION: &str = "Review comments from the pull request this session works on. Replies and resolutions are posted as you.";
+pub(in crate::ui) const DESCRIPTION: &str = "Reviews, checks and comments of the pull request this session works on. Replies and resolutions are posted as you.";
 
 pub(in crate::ui) struct PrUi {
     pub url: Entity<InputState>,
@@ -80,8 +82,148 @@ pub(in crate::ui) fn state_color(link: &Link, p: Palette) -> u32 {
     }
 }
 
+/// The colour something the pull request needs reads in.
+pub(in crate::ui) fn need_color(need: Need, p: Palette) -> u32 {
+    match need {
+        Need::FailingChecks => p.error,
+        Need::ChangesRequested | Need::Conflicts => p.warning,
+    }
+}
+
+/// CI, the reviews and mergeability in a line each, with its colour; only
+/// what the hub could read.
+pub(in crate::ui) fn standing(link: &Link, p: Palette) -> Vec<(&'static str, String, u32)> {
+    let mut rows = vec![];
+    if let Some(checks) = &link.checks {
+        let color = match checks.state {
+            CheckState::Failing => p.error,
+            CheckState::Passing => p.success,
+            CheckState::None | CheckState::Pending | CheckState::Stopped => p.muted,
+        };
+        rows.push(("Checks", checks.summary(), color));
+    }
+    if let Some(decision) = link.decision {
+        let (text, color) = match decision {
+            Decision::Approved => ("Approved", p.success),
+            Decision::ChangesRequested => ("Changes requested", p.warning),
+            Decision::ReviewRequired => ("Waiting for a review", p.muted),
+        };
+        rows.push(("Reviews", text.into(), color));
+    }
+    // Once it has ended, nobody merges it any more.
+    if let Some(conflicts) = link.conflicts.filter(|_| !link.ended()) {
+        let target = match link.target_branch.as_str() {
+            "" => "the target branch",
+            branch => branch,
+        };
+        rows.push(if conflicts {
+            ("Merge", format!("Conflicts with {target}"), p.warning)
+        } else {
+            ("Merge", format!("No conflicts with {target}"), p.muted)
+        });
+    }
+    rows
+}
+
+/// The title chip: what it needs most, or else its open comments, a pending
+/// or passing state; with the colour to read it in.
+pub(in crate::ui) fn chip_text(link: &Link, p: Palette) -> (String, u32) {
+    let short = link.short();
+    let unresolved = link.unresolved.filter(|n| *n > 0 && !link.ended());
+    if let Some(need) = link.needs().first() {
+        let text = match unresolved {
+            Some(n) => format!("{short} · {} · {n}", need.label()),
+            None => format!("{short} · {}", need.label()),
+        };
+        return (text, need_color(*need, p));
+    }
+    let text = match unresolved {
+        Some(n) => format!("{short} · {n}"),
+        None if !link.ended() && link.decision == Some(Decision::Approved) => {
+            format!("{short} · Approved")
+        }
+        None => format!("{short} · {}", link.state_label()),
+    };
+    (text, state_color(link, p))
+}
+
+/// The chip's tooltip: everything known about it, a line each.
+pub(in crate::ui) fn chip_tip(link: &Link, p: Palette) -> String {
+    let mut lines = vec![format!(
+        "{} {}{}",
+        link.provider_label(),
+        link.short(),
+        if link.title.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", link.title)
+        }
+    )];
+    lines.push(link.state_label().into());
+    lines.extend(
+        standing(link, p)
+            .into_iter()
+            .map(|(label, text, _)| format!("{label}: {text}")),
+    );
+    if let Some(n) = link.unresolved.filter(|n| *n > 0) {
+        lines.push(format!(
+            "{n} unresolved comment{}",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
+    lines.join("\n")
+}
+
 impl Workspace {
-    /// Load what the page shows: the threads when linked, else a suggestion
+    /// Read a linked pull request again: its state and its discussion.
+    fn read_pull_request(&mut self, link: &Link, cx: &mut Context<Self>) {
+        self.request(WorkspaceRequest::PrDetails(link.into()), cx);
+        self.request(WorkspaceRequest::PrThreads(link.into()), cx);
+    }
+
+    /// Keep the open page on what the selected session is linked to: read a
+    /// newly linked pull request, and the reviews and failed checks again
+    /// when the hub's watch says those changed.
+    pub(in crate::ui) fn sync_pull_request(&mut self, next: &View, cx: &mut Context<Self>) {
+        if self.screen != Screen::PullRequest {
+            return;
+        }
+        let link_in = |view: &View| {
+            let id = view.sessions.selected.as_ref()?;
+            let session = view.sessions.roster.iter().find(|s| &s.id == id)?;
+            session.pull_request.clone()
+        };
+        if self.view.sessions.selected != next.sessions.selected {
+            return;
+        }
+        let Some(link) = link_in(next) else { return };
+        let before = link_in(&self.view);
+        if before.as_ref().is_none_or(|b| b.url != link.url) {
+            self.read_pull_request(&link, cx);
+        } else if before.is_some_and(|b| !b.same_standing(&link))
+            && let details = &next.workspace.pr_details
+            && !details.loading
+            && !details
+                .value
+                .as_deref()
+                .is_some_and(|d| d.link.url == link.url && d.link.same_standing(&link))
+        {
+            self.request(WorkspaceRequest::PrDetails((&link).into()), cx);
+        }
+    }
+
+    /// `pr.get`'s answer for `link`, and why it could not be read again.
+    fn pr_details(&self, link: &Link) -> (Option<Arc<Details>>, Option<String>) {
+        let slot = &self.view.workspace.pr_details;
+        match &slot.request {
+            Some(WorkspaceRequest::PrDetails(pr)) if pr.url == link.url => {
+                (slot.value.clone(), slot.error.clone())
+            }
+            _ => (None, None),
+        }
+    }
+
+    /// Load what the page shows: the pull request when linked, else a suggestion
     /// for the session's branch.
     pub(in crate::ui) fn open_pull_request(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.selected_session().cloned() else {
@@ -90,12 +232,7 @@ impl Workspace {
         self.pr.replying = None;
         self.pr.relinking = false;
         match &session.pull_request {
-            Some(link) => self.request(
-                WorkspaceRequest::PrThreads {
-                    url: link.url.clone(),
-                },
-                cx,
-            ),
+            Some(link) => self.read_pull_request(link, cx),
             None => self.suggest_pull_request(session.cwd.as_str(), cx),
         }
     }
@@ -115,10 +252,10 @@ impl Workspace {
     /// reply or resolution, whichever came last.
     fn pr_threads(&self, url: &str) -> (Option<Threads>, bool, Option<String>) {
         let read = Some(&self.view.workspace.pr_threads).filter(
-            |s| matches!(&s.request, Some(WorkspaceRequest::PrThreads { url: u }) if u == url),
+            |s| matches!(&s.request, Some(WorkspaceRequest::PrThreads(pr)) if pr.url == url),
         );
         let wrote = Some(&self.view.workspace.pr_action).filter(
-            |s| matches!(&s.request, Some(WorkspaceRequest::PrAction(a)) if a.url() == url),
+            |s| matches!(&s.request, Some(WorkspaceRequest::PrAction(a)) if a.target().url == url),
         );
         let newest = match (read, wrote) {
             (Some(r), Some(w)) if w.number > r.number && !w.loading && w.error.is_none() => Some(w),
@@ -141,7 +278,9 @@ impl Workspace {
         self.view.loading(key)
     }
 
-    fn link_pull_request(&mut self, url: String, cx: &mut Context<Self>) {
+    /// The snapshot carries the link, with its provider; the page reads the
+    /// rest then ([`Self::sync_pull_request`]).
+    fn link_pull_request(&mut self, pr: Target, cx: &mut Context<Self>) {
         let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
@@ -149,12 +288,10 @@ impl Workspace {
         self.request(
             WorkspaceRequest::PrLink {
                 session: session.to_string(),
-                url: Some(url.clone()),
+                pr: Some(pr),
             },
             cx,
         );
-        // The snapshot carries the link; the threads can load now.
-        self.request(WorkspaceRequest::PrThreads { url }, cx);
     }
 
     /// Link the URL typed in the linker, from its button or Enter.
@@ -166,7 +303,11 @@ impl Workspace {
         self.pr
             .url
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.link_pull_request(url, cx);
+        let pr = Target {
+            url,
+            ..Default::default()
+        };
+        self.link_pull_request(pr, cx);
     }
 
     fn pr_action(&mut self, action: PrAction, cx: &mut Context<Self>) {
@@ -202,7 +343,23 @@ impl Workspace {
         let link = session.pull_request.clone();
         let mut page = div().flex().flex_col().gap_4();
         if let Some(link) = &link {
-            page = page.child(self.render_pr_header(link, cx));
+            let (details, error) = self.pr_details(link);
+            page = page.child(self.render_pr_header(link, details.as_deref(), cx));
+            if let Some(error) = error {
+                page = page.child(
+                    chrome::notice_line(
+                        format!("Couldn’t read its reviews and checks: {error}"),
+                        chrome::Tone::Error,
+                        p,
+                    )
+                    .debug_selector(|| "pr-details-error".into()),
+                );
+            }
+            if let Some(details) = details {
+                page = page
+                    .children(self.render_pr_description(link, &details, window, cx))
+                    .children(self.render_pr_reviews(link, &details, window, cx));
+            }
         }
         if link.is_none() || self.pr.relinking {
             page = page.child(self.render_pr_linker(&session, link.is_some(), cx));
@@ -213,11 +370,226 @@ impl Workspace {
         page
     }
 
-    fn render_pr_header(&self, link: &Link, cx: &mut Context<Self>) -> Div {
+    /// One of the header's label-and-value lines.
+    fn pr_fact(label: &'static str, value: impl IntoElement, p: Palette) -> Div {
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
+            .min_w_0()
+            .text_size(px(chrome::scale::META))
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_shrink_0()
+                    .text_color(rgb(p.muted))
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+    }
+
+    /// The failed checks by name, each opening its run. They are the
+    /// details' own: a row says only how many, and of which commit.
+    fn render_failing_checks(&self, link: &Link, details: &Details) -> Option<Div> {
+        let p = self.palette();
+        let shown = details.link.checks.as_ref()?;
+        let row = link.checks.as_ref()?;
+        if shown.failing.is_empty() || row.commit != shown.commit || row.failed == 0 {
+            return None;
+        }
+        let mut list = div()
+            .debug_selector(|| "pr-failing-checks".into())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_0p5();
+        for (index, check) in shown.failing.iter().enumerate() {
+            let line = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .max_w_full()
+                .child(
+                    Icon::new(IconName::CircleX)
+                        .size(px(scale::META))
+                        .text_color(rgb(p.error)),
+                )
+                .child(div().min_w_0().truncate().child(check.name.clone()));
+            list = list.child(match check.url.clone() {
+                Some(url) => chrome::interactive_control(
+                    div().id(SharedString::from(format!("pr-check-{index}"))),
+                    p,
+                    true,
+                )
+                .debug_selector(move || format!("pr-check-{index}"))
+                .max_w_full()
+                .rounded(px(p.control_radius))
+                .child(line)
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .into_any_element(),
+                None => line.into_any_element(),
+            });
+        }
+        let hidden = shown.failed.saturating_sub(shown.failing.len() as u64);
+        Some(list.when(hidden > 0, |d| {
+            d.child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child(format!("and {hidden} more")),
+            )
+        }))
+    }
+
+    /// The description, open when it is short.
+    fn render_pr_description(
+        &self,
+        link: &Link,
+        details: &Details,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if details.body.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let key = format!("pr-description-{}", link.url);
+        let short = details.body.len() <= 600 && details.body.lines().count() <= 12;
+        let open = self.chat.open.get(&key).copied().unwrap_or(short);
+        let toggle = key.clone();
+        Some(
+            chrome::card(p)
+                .debug_selector(|| "pr-description".into())
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div().flex().child(
+                        self.quiet_button(
+                            "pr-description-toggle",
+                            "Description",
+                            if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                            true,
+                        )
+                        .debug_selector(|| "pr-description-toggle".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_open(toggle.clone(), short, cx)
+                        })),
+                    ),
+                )
+                .when(open, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "pr-description-body".into())
+                            .px_1()
+                            .child(self.render_markdown(&key, &details.body, window, cx)),
+                    )
+                }),
+        )
+    }
+
+    /// Submitted reviews, newest last like the discussion below them.
+    fn render_pr_reviews(
+        &self,
+        link: &Link,
+        details: &Details,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if details.reviews.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let mut card = chrome::card(p)
+            .debug_selector(|| "pr-reviews".into())
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if details.reviews_truncated {
+            card = card.child(chrome::notice_line(
+                "Older reviews are on the provider.",
+                chrome::Tone::Info,
+                p,
+            ));
+        }
+        for (index, review) in details.reviews.iter().enumerate() {
+            card = card.child(self.render_pr_review(link, index, review, window, cx));
+        }
+        Some(card)
+    }
+
+    fn render_pr_review(
+        &self,
+        link: &Link,
+        index: usize,
+        review: &Review,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let color = match review.verdict {
+            Verdict::Approved => p.success,
+            Verdict::ChangesRequested => p.warning,
+            Verdict::Commented | Verdict::Dismissed => p.muted,
+        };
+        let author = if review.author.is_empty() {
+            "Someone".to_owned()
+        } else {
+            review.author.clone()
+        };
+        div()
+            .debug_selector(move || format!("pr-review-{index}"))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(index > 0, |d| {
+                d.pt_2().border_t_1().border_color(rgb(p.border))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(chrome::scale::META))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(author),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(color))
+                            .child(review.verdict.label()),
+                    ),
+            )
+            .when(!review.body.is_empty(), |d| {
+                d.child(self.render_markdown(
+                    &format!("pr-review-{}-{}", link.url, review.id),
+                    &review.body,
+                    window,
+                    cx,
+                ))
+            })
+    }
+
+    fn render_pr_header(
+        &self,
+        link: &Link,
+        details: Option<&Details>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette();
         let connected = self.view.shell.connected;
         let open = link.url.clone();
-        let refresh = link.url.clone();
+        let refresh = link.clone();
         let source = match link.source {
             pull_requests::Source::User => "Linked by you",
             pull_requests::Source::Branch => "Linked from the session's branch",
@@ -228,6 +600,29 @@ impl Workspace {
         } else {
             link.title.clone()
         };
+        let failing = details.and_then(|d| self.render_failing_checks(link, d));
+        let standing = standing(link, p);
+        let facts = (!standing.is_empty()).then(|| {
+            let mut facts = div()
+                .debug_selector(|| "pr-standing".into())
+                .flex()
+                .flex_col()
+                .gap_1();
+            let mut failing = failing;
+            for (label, text, color) in standing {
+                facts = facts.child(Self::pr_fact(
+                    label,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_color(rgb(color)).child(text))
+                        .when(label == "Checks", |d| d.children(failing.take())),
+                    p,
+                ));
+            }
+            facts
+        });
         chrome::card(p)
             .debug_selector(|| "pr-header".into())
             .p_4()
@@ -279,12 +674,22 @@ impl Workspace {
                 div()
                     .text_size(px(chrome::scale::META))
                     .text_color(rgb(p.muted))
-                    .child(if link.source_branch.is_empty() {
-                        source.to_owned()
-                    } else {
-                        format!("{} · {source}", link.source_branch)
-                    }),
+                    .child(
+                        [
+                            link.author.clone(),
+                            match (link.source_branch.as_str(), link.target_branch.as_str()) {
+                                (from, "") => from.to_owned(),
+                                (from, into) => format!("{from} → {into}"),
+                            },
+                            source.to_owned(),
+                        ]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    ),
             )
+            .children(facts)
             .child(
                 div()
                     .flex()
@@ -302,14 +707,10 @@ impl Workspace {
                     )
                     .child(
                         self.quiet_button("pr-refresh", "Refresh", IconName::Redo, connected)
+                            .debug_selector(|| "pr-refresh".into())
                             .when(connected, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request(
-                                        WorkspaceRequest::PrThreads {
-                                            url: refresh.clone(),
-                                        },
-                                        cx,
-                                    )
+                                    this.read_pull_request(&refresh, cx)
                                 }))
                             }),
                     )
@@ -341,7 +742,7 @@ impl Workspace {
                                     this.request(
                                         WorkspaceRequest::PrLink {
                                             session: session.to_string(),
-                                            url: None,
+                                            pr: None,
                                         },
                                         cx,
                                     );
@@ -432,14 +833,14 @@ impl Workspace {
                             "Link a pull request"
                         },
                         Some(
-                            "The agent can then read its review comments, reply, resolve threads, and hear about new comments while it works.",
+                            "The agent can then read its review comments, reply, resolve threads, and hear about new comments, reviews and failed checks while it works.",
                         ),
                         p,
                     ))),
             );
         let suggested = suggestion.is_some();
         if let Some(found) = suggestion {
-            let url = found.url.clone();
+            let pr = Target::from(&found);
             card = card.child(
                 div()
                     .debug_selector(|| "pr-suggestion".into())
@@ -494,7 +895,7 @@ impl Workspace {
                             .debug_selector(|| "pr-link-suggested".into())
                             .when(connected, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.link_pull_request(url.clone(), cx)
+                                    this.link_pull_request(pr.clone(), cx)
                                 }))
                             }),
                     ),
@@ -629,7 +1030,7 @@ impl Workspace {
             column = column.child(self.render_pr_thread(link, &thread, connected, window, cx));
         }
         let comment = self.pr.comment.clone();
-        let url = link.url.clone();
+        let pr = Target::from(link);
         column.child(
             chrome::card(p)
                 .p_3()
@@ -654,7 +1055,7 @@ impl Workspace {
                                 comment.update(cx, |input, cx| input.set_value("", window, cx));
                                 this.pr_action(
                                     PrAction::Comment {
-                                        url: url.clone(),
+                                        pr: pr.clone(),
                                         body,
                                     },
                                     cx,
@@ -805,7 +1206,7 @@ impl Workspace {
                 })),
             );
         if thread.resolvable {
-            let url = link.url.clone();
+            let pr = Target::from(link);
             let resolve_id = id.clone();
             let resolved = thread.resolved;
             actions = actions.child(div().flex_1()).child(
@@ -827,7 +1228,7 @@ impl Workspace {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.pr_action(
                             PrAction::Resolve {
-                                url: url.clone(),
+                                pr: pr.clone(),
                                 thread: resolve_id.clone(),
                                 resolved: !resolved,
                             },
@@ -840,7 +1241,7 @@ impl Workspace {
         card = card.child(actions);
         if replying {
             let reply = self.pr.reply.clone();
-            let url = link.url.clone();
+            let pr = Target::from(link);
             let thread_id = id.clone();
             card = card.child(
                 div()
@@ -869,7 +1270,7 @@ impl Workspace {
                                     this.pr.replying = None;
                                     this.pr_action(
                                         PrAction::Reply {
-                                            url: url.clone(),
+                                            pr: pr.clone(),
                                             thread: thread_id.clone(),
                                             body,
                                         },

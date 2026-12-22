@@ -9,7 +9,7 @@
 //! The document also keeps the ids of comments this hub posted, so its own
 //! replies are not news to an agent after a restart.
 use super::{
-    model::{PullRequest, Threads},
+    model::{PullRequest, State, Threads},
     remote::{self, Kind, PrRef},
 };
 use anyhow::Result;
@@ -66,6 +66,40 @@ pub(crate) struct Link {
     /// `PrRef::comment_key`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub seen: BTreeSet<String>,
+    /// The rest of what the agent has already been told.
+    #[serde(default, skip_serializing_if = "Told::is_empty")]
+    pub told: Told,
+}
+
+/// What an agent knows of its pull request besides the comments. A part is
+/// `None` until it has been read once (new links, and links from hubs
+/// through 0.171.0): what that first read finds is where news starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Told {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+    /// Submitted reviews, by id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci: Option<ToldCi>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ToldCi {
+    /// The last commit whose failed run is old news.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// The agent heard of a failure and not yet of a passing run.
+    pub broken: bool,
+}
+
+impl Told {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Link {
@@ -74,10 +108,11 @@ impl Link {
             url: Some(url),
             source,
             linked_at: chrono::Utc::now().timestamp_millis(),
-            pull_request,
+            pull_request: pull_request.map(|pr| pr.brief()),
             unresolved: None,
             checked_at: None,
             seen: BTreeSet::new(),
+            told: Told::default(),
         }
     }
 
@@ -90,6 +125,7 @@ impl Link {
             unresolved: None,
             checked_at: None,
             seen: BTreeSet::new(),
+            told: Told::default(),
         }
     }
 
@@ -123,9 +159,18 @@ impl Link {
             value["title"] = json!(pr.title);
             value["state"] = json!(pr.state);
             value["sourceBranch"] = json!(pr.source_branch);
-        } else if let Some(parsed) = remote::parse_pull_request(url, Some(Kind::Github))
-            .or_else(|| remote::parse_pull_request(url, None))
-        {
+            value["targetBranch"] = json!(pr.target_branch);
+            value["author"] = json!(pr.author);
+            if let Some(decision) = pr.review_decision {
+                value["reviewDecision"] = json!(decision);
+            }
+            if let Some(checks) = &pr.checks {
+                value["checks"] = json!(checks);
+            }
+            if let Some(mergeable) = pr.mergeable {
+                value["mergeable"] = json!(mergeable);
+            }
+        } else if let Some(parsed) = linked(url) {
             value["provider"] = json!(parsed.repo.kind);
             value["repo"] = json!(parsed.repo.display());
             value["number"] = json!(parsed.number);
@@ -135,6 +180,13 @@ impl Link {
         }
         Some(value)
     }
+}
+
+/// The pull request a stored link names. Its URL was accepted when it was
+/// linked, with the provider known, so a host nobody recognises is a GitHub
+/// Enterprise server's.
+pub(crate) fn linked(url: &str) -> Option<PrRef> {
+    remote::parse_pull_request(url, Some(Kind::Github))
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -211,6 +263,26 @@ impl Links {
         })
     }
 
+    /// Keep newer details for every session linked to `pr`; the sessions
+    /// whose row that changes. What their agents were told stays as it is.
+    pub(crate) fn refresh(&self, pr: &PrRef, details: &PullRequest) -> Result<Vec<String>> {
+        let url = pr.url();
+        let brief = Some(details.brief());
+        let mut changed = Vec::new();
+        let written = self.update(true, |state| {
+            for (session, link) in &mut state.sessions {
+                let same = |linked: &str| {
+                    linked.eq_ignore_ascii_case(&url) || linked.eq_ignore_ascii_case(&details.url)
+                };
+                if link.url.as_deref().is_some_and(same) && link.pull_request != brief {
+                    link.pull_request.clone_from(&brief);
+                    changed.push(session.clone());
+                }
+            }
+        });
+        written.map(|()| changed)
+    }
+
     pub(crate) fn posted(&self, key: &str) -> bool {
         self.state().posted.iter().any(|posted| posted == key)
     }
@@ -284,6 +356,20 @@ mod tests {
         let b = reopened.enrich(json!({"sessionId": "b"}));
         assert!(b.get("pullRequest").is_none());
         assert_eq!(reopened.get("b").unwrap().source, Source::User);
+    }
+
+    #[test]
+    fn an_enterprise_link_keeps_its_provider() {
+        let url = "https://git.example.com/team/app/pull/5";
+        assert_eq!(remote::parse_pull_request(url, None), None);
+        assert_eq!(linked(url).unwrap().repo.host, "git.example.com");
+        let links = Links::memory();
+        links
+            .set("a", Link::new(url.into(), Source::User, None))
+            .unwrap();
+        let row = links.enrich(json!({"sessionId": "a"}));
+        assert_eq!(row["pullRequest"]["provider"], "github");
+        assert_eq!(row["pullRequest"]["repo"], "team/app");
     }
 
     #[test]

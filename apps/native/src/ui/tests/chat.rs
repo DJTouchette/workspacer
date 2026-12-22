@@ -1565,6 +1565,24 @@ fn link_updates_render_as_workspacer_cards_not_user_bubbles(cx: &mut TestAppCont
     assert!(opened.size.height > closed.size.height * 2.);
 }
 
+/// What happened on the pull request: its title, and its text without an
+/// author; kinds of a newer hub draw too.
+#[gpui::test]
+fn link_update_events_render_with_their_text(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    let text = "[pull request] Updates on acme/app #12 https://github.com/acme/app/pull/12 (4 new):\n\n- CI failed on 4f2a9c1d: 1 of 5 checks (event ci-failed)\n  > lint https://ci.test/1\n\n- Approved by rev (event approved)\n\n- Moved (event status-changed)\n\n- src/a.rs:3 (thread T1)\n  rev:\n  > Rename it\n\nLook into it.";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(fleet_wake_view(text, false)), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("link-update-card").is_some());
+    assert!(visual.debug_bounds("link-update-entry-3").is_some());
+    assert!(visual.debug_bounds("link-update-comment-0-0").is_some());
+    assert!(visual.debug_bounds("link-update-comment-1-0").is_none());
+}
+
 #[gpui::test]
 fn malformed_link_updates_keep_the_ordinary_bubble(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);

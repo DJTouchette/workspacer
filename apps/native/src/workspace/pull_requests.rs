@@ -11,6 +11,151 @@ pub enum Source {
     Agent,
 }
 
+/// What the pull request's reviewers have decided together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+/// CI on the last commit, as the hub sums it up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckState {
+    /// The commit has no checks.
+    #[default]
+    None,
+    Pending,
+    Passing,
+    /// At least one failed, even while others run.
+    Failing,
+    /// Nothing failed, but not everything passed (cancelled, waiting).
+    Stopped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Check {
+    pub name: String,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Checks {
+    pub commit: String,
+    pub state: CheckState,
+    pub total: u64,
+    pub pending: u64,
+    pub failed: u64,
+    /// The failed ones; only `pr.get` lists them, a session row counts them.
+    pub failing: Vec<Check>,
+    /// The hub could not read every check.
+    pub truncated: bool,
+}
+
+/// Most failed checks kept from one reply.
+const MAX_FAILING: usize = 50;
+
+impl Checks {
+    fn parse(value: &Value) -> Option<Self> {
+        Some(Self {
+            state: match value["state"].as_str()? {
+                "pending" => CheckState::Pending,
+                "passing" => CheckState::Passing,
+                "failing" => CheckState::Failing,
+                "stopped" => CheckState::Stopped,
+                "none" => CheckState::None,
+                _ => return None,
+            },
+            commit: text(value, "commit", 64),
+            total: value["total"].as_u64().unwrap_or_default(),
+            pending: value["pending"].as_u64().unwrap_or_default(),
+            failed: value["failed"].as_u64().unwrap_or_default(),
+            failing: value["failing"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_FAILING)
+                .map(|check| Check {
+                    name: text(check, "name", 300),
+                    url: web_url(check, "url"),
+                })
+                .collect(),
+            truncated: value["truncated"] == true,
+        })
+    }
+
+    /// "2 of 5 checks failed", "3 of 5 checks running", "5 checks passed".
+    pub fn summary(&self) -> String {
+        let checks = |n: u64| format!("{n} check{}", if n == 1 { "" } else { "s" });
+        match self.state {
+            CheckState::None => "No checks".into(),
+            CheckState::Failing => {
+                let running = match self.pending {
+                    0 => String::new(),
+                    n => format!(", {n} still running"),
+                };
+                format!("{} of {} failed{running}", self.failed, checks(self.total))
+            }
+            CheckState::Pending if self.truncated => "Some checks could not be read".into(),
+            CheckState::Pending => format!("{} of {} running", self.pending, checks(self.total)),
+            CheckState::Passing => format!("{} passed", checks(self.total)),
+            CheckState::Stopped => "Not every check finished".into(),
+        }
+    }
+
+    /// Every check that was going to run has ended, and one failed.
+    fn failed_for_good(&self) -> bool {
+        self.state == CheckState::Failing && self.pending == 0 && !self.truncated
+    }
+}
+
+/// What a pull request most needs someone for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    FailingChecks,
+    ChangesRequested,
+    Conflicts,
+}
+
+impl Need {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FailingChecks => "CI failed",
+            Self::ChangesRequested => "Changes requested",
+            Self::Conflicts => "Conflicts",
+        }
+    }
+}
+
+/// How a request names a pull request. The provider matters for a host the
+/// hub does not know by name, such as a GitHub Enterprise server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub url: String,
+    /// Empty when only the address is known.
+    pub provider: String,
+}
+
+impl Target {
+    /// The request's params, with `more` in them.
+    pub fn params(&self, mut more: Value) -> Value {
+        more["url"] = self.url.trim().into();
+        if !self.provider.is_empty() {
+            more["provider"] = self.provider.as_str().into();
+        }
+        more
+    }
+}
+
+impl From<&Link> for Target {
+    fn from(link: &Link) -> Self {
+        Self {
+            url: link.url.clone(),
+            provider: link.provider.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Link {
     pub url: String,
@@ -24,6 +169,14 @@ pub struct Link {
     /// `open`, `draft`, `merged` or `closed`; empty when not yet read.
     pub state: String,
     pub source_branch: String,
+    /// This and the fields below are empty or `None` until the hub has read
+    /// them, and where it could not (an older hub, missing permission).
+    pub target_branch: String,
+    pub author: String,
+    pub decision: Option<Decision>,
+    pub checks: Option<Checks>,
+    /// Whether it conflicts with its target branch.
+    pub conflicts: Option<bool>,
     pub source: Source,
     /// Unresolved review threads, when the hub has counted them.
     pub unresolved: Option<u32>,
@@ -31,6 +184,12 @@ pub struct Link {
 
 fn text(value: &Value, key: &str, limit: usize) -> String {
     crate::conversation::presentation::head(value[key].as_str().unwrap_or("").trim(), limit)
+}
+
+/// An address a click may open.
+fn web_url(value: &Value, key: &str) -> Option<String> {
+    let url = text(value, key, 2048);
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
 }
 
 impl Link {
@@ -47,6 +206,20 @@ impl Link {
             title: text(value, "title", 500),
             state: text(value, "state", 16),
             source_branch: text(value, "sourceBranch", 300),
+            target_branch: text(value, "targetBranch", 300),
+            author: text(value, "author", 200),
+            decision: match value["reviewDecision"].as_str() {
+                Some("approved") => Some(Decision::Approved),
+                Some("changes-requested") => Some(Decision::ChangesRequested),
+                Some("review-required") => Some(Decision::ReviewRequired),
+                _ => None,
+            },
+            checks: Checks::parse(&value["checks"]),
+            conflicts: match value["mergeable"].as_str() {
+                Some("conflicts") => Some(true),
+                Some("clean") => Some(false),
+                _ => None,
+            },
             source: match value["source"].as_str() {
                 Some("branch") => Source::Branch,
                 Some("agent") => Source::Agent,
@@ -79,6 +252,72 @@ impl Link {
             "open" => "Open",
             _ => "Linked",
         }
+    }
+
+    /// Merged or closed: nothing about it needs anyone any more.
+    pub fn ended(&self) -> bool {
+        matches!(self.state.as_str(), "merged" | "closed")
+    }
+
+    /// What it needs, most pressing first.
+    pub fn needs(&self) -> Vec<Need> {
+        if self.ended() {
+            return vec![];
+        }
+        let failing = self
+            .checks
+            .as_ref()
+            .is_some_and(|c| c.state == CheckState::Failing);
+        let changes = self.decision == Some(Decision::ChangesRequested);
+        [
+            (failing, Need::FailingChecks),
+            (changes, Need::ChangesRequested),
+            (self.conflicts == Some(true), Need::Conflicts),
+        ]
+        .into_iter()
+        .filter_map(|(is, need)| is.then_some(need))
+        .collect()
+    }
+
+    /// The hub has read more than the address and the title: without it, a
+    /// field appearing is no change.
+    fn read_in_full(&self) -> bool {
+        self.checks.is_some() || self.decision.is_some() || self.conflicts.is_some()
+    }
+
+    /// Whether the two rows tell the same about reviews, CI and state.
+    pub fn same_standing(&self, other: &Self) -> bool {
+        let checks = |link: &Self| {
+            link.checks
+                .as_ref()
+                .map(|c| (c.commit.clone(), c.state, c.total, c.pending, c.failed))
+        };
+        (&self.state, self.decision, self.conflicts)
+            == (&other.state, other.decision, other.conflicts)
+            && checks(self) == checks(other)
+    }
+}
+
+/// What a desktop alert says when a session's pull request went from `old`
+/// to `new`; never about one just linked or read for the first time.
+pub fn attention_transition(old: &Link, new: &Link) -> Option<&'static str> {
+    if old.url != new.url || old.state.is_empty() {
+        return None;
+    }
+    if new.state == "merged" {
+        return (old.state != "merged").then_some("Pull request merged");
+    }
+    if new.ended() || !old.read_in_full() {
+        return None;
+    }
+    let failed = |link: &Link| link.checks.as_ref().is_some_and(Checks::failed_for_good);
+    let commit = |link: &Link| link.checks.as_ref().map(|c| c.commit.clone());
+    if failed(new) && !(failed(old) && commit(old) == commit(new)) {
+        Some("Pull request checks failed")
+    } else if new.decision == Some(Decision::ChangesRequested) && new.decision != old.decision {
+        Some("Changes requested on the pull request")
+    } else {
+        None
     }
 }
 
@@ -154,6 +393,77 @@ impl Thread {
 pub struct Threads {
     pub threads: Vec<Thread>,
     pub truncated: bool,
+}
+
+/// How one reviewer's review ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+}
+
+impl Verdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Approved => "Approved",
+            Self::ChangesRequested => "Changes requested",
+            Self::Commented => "Commented",
+            Self::Dismissed => "Dismissed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub id: String,
+    pub author: String,
+    pub verdict: Verdict,
+    pub body: String,
+}
+
+/// `pr.get`: what a session row leaves out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Details {
+    pub link: Link,
+    pub body: String,
+    /// Submitted reviews, oldest first.
+    pub reviews: Vec<Review>,
+    pub reviews_truncated: bool,
+}
+
+const MAX_REVIEWS: usize = 100;
+
+impl Details {
+    pub fn parse(value: &Value) -> Option<Self> {
+        let reviews = value["reviews"].as_array().map(Vec::as_slice);
+        let reviews = reviews.unwrap_or_default();
+        Some(Self {
+            link: Link::parse(value)?,
+            body: text(value, "body", 64 * 1024),
+            reviews: reviews[reviews.len().saturating_sub(MAX_REVIEWS)..]
+                .iter()
+                .filter_map(|review| {
+                    Some(Review {
+                        id: text(review, "id", 200),
+                        author: text(review, "author", 200),
+                        verdict: match review["verdict"].as_str()? {
+                            "approved" => Verdict::Approved,
+                            "changes-requested" => Verdict::ChangesRequested,
+                            "commented" => Verdict::Commented,
+                            "dismissed" => Verdict::Dismissed,
+                            _ => return None,
+                        },
+                        body: text(review, "body", 64 * 1024),
+                    })
+                })
+                // What a reply on a thread leaves behind says nothing here.
+                .filter(|r| r.verdict != Verdict::Commented || !r.body.is_empty())
+                .collect(),
+            reviews_truncated: value["reviewsTruncated"] == true || reviews.len() > MAX_REVIEWS,
+        })
+    }
 }
 
 /// Most threads and comments kept from one `pr.threads` reply.
@@ -314,6 +624,106 @@ mod tests {
             ("Draft", Source::Agent, Some(2))
         );
         assert!(Link::parse(&json!({"url":""})).is_none());
+    }
+
+    fn standing(more: Value) -> Link {
+        let mut value = json!({"url":"https://github.com/o/r/pull/3","provider":"github",
+            "number":3,"state":"open","mergeable":"clean"});
+        for (key, field) in more.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        Link::parse(&value).unwrap()
+    }
+
+    fn checks(commit: &str, state: &str, pending: u64, failed: u64) -> Value {
+        json!({"commit":commit,"state":state,"total":5,"pending":pending,"failed":failed})
+    }
+
+    #[test]
+    fn details_read_reviews_checks_and_the_body() {
+        let details = Details::parse(&json!({"url":"https://github.com/o/r/pull/3",
+            "provider":"github","number":3,"state":"open","body":"Why","author":"dj",
+            "targetBranch":"main","reviewDecision":"changes-requested","mergeable":"conflicts",
+            "checks":{"commit":"abc","state":"failing","total":3,"pending":1,"failed":2,
+                "failing":[{"name":"build","url":"https://ci.test/1"},
+                    {"name":"odd","url":"file:///etc/passwd"}]},
+            "reviews":[{"id":"1","author":"rev","verdict":"changes-requested","body":"Split it"},
+                {"id":"2","author":"rev","verdict":"commented"},
+                {"id":"3","author":"rev","verdict":"a new kind","body":"x"}]}))
+        .unwrap();
+        assert_eq!((details.body.as_str(), details.reviews.len()), ("Why", 1));
+        let link = &details.link;
+        assert_eq!(
+            link.needs(),
+            [Need::FailingChecks, Need::ChangesRequested, Need::Conflicts]
+        );
+        let checks = link.checks.as_ref().unwrap();
+        assert_eq!(checks.summary(), "2 of 3 checks failed, 1 still running");
+        assert_eq!(checks.failing[0].url.as_deref(), Some("https://ci.test/1"));
+        assert_eq!(checks.failing[1].url, None, "only web addresses open");
+        // An older hub says none of it.
+        let old = Details::parse(&json!({"url":"https://github.com/o/r/pull/3"})).unwrap();
+        assert!(old.link.needs().is_empty() && old.link.checks.is_none());
+        assert!(Details::parse(&json!(null)).is_none());
+    }
+
+    #[test]
+    fn a_target_names_its_provider_when_it_knows_it() {
+        let target = Target::from(&standing(json!({})));
+        assert_eq!(
+            target.params(json!({"body":"x"})),
+            json!({"url":"https://github.com/o/r/pull/3","provider":"github","body":"x"})
+        );
+        let typed = Target {
+            url: " https://git.example.com/o/r/pull/3 ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            typed.params(json!({})),
+            json!({"url":"https://git.example.com/o/r/pull/3"})
+        );
+    }
+
+    #[test]
+    fn alerts_are_for_changes_only() {
+        let says = |old: Value, new: Value| attention_transition(&standing(old), &standing(new));
+        let open = || json!({});
+        assert_eq!(says(open(), open()), None);
+        assert_eq!(
+            says(open(), json!({"state":"merged"})),
+            Some("Pull request merged")
+        );
+        assert_eq!(
+            says(json!({"state":"merged"}), json!({"state":"merged"})),
+            None
+        );
+        assert_eq!(
+            says(json!({"state":""}), json!({"state":"merged"})),
+            None,
+            "read for the first time"
+        );
+        let failed = |commit| json!({"checks":checks(commit,"failing",0,1)});
+        let failing = || json!({"checks":checks("a","failing",2,1)});
+        assert_eq!(says(open(), failing()), None, "others still run");
+        assert_eq!(
+            says(failing(), failed("a")),
+            Some("Pull request checks failed")
+        );
+        assert_eq!(says(failed("a"), failed("a")), None);
+        assert_eq!(
+            says(failed("a"), failed("b")),
+            Some("Pull request checks failed")
+        );
+        let changes = || json!({"reviewDecision":"changes-requested"});
+        assert_eq!(
+            says(open(), changes()),
+            Some("Changes requested on the pull request")
+        );
+        assert_eq!(says(changes(), changes()), None);
+        // An older hub's row has no reviews: learning of one is no change.
+        assert_eq!(says(json!({"mergeable":null}), changes()), None);
+        let other = json!({"url":"https://github.com/o/r/pull/4","state":"merged"});
+        assert_eq!(says(open(), other), None, "another pull request");
     }
 
     #[test]

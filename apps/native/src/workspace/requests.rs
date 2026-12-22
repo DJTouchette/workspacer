@@ -9,6 +9,7 @@ use crate::wire::backend::Backend;
 use crate::wire::dto::decode::Ack;
 use crate::wire::dto::workspace::{FileWrite, StoredIcon, lists, saved_group_id, status_summary};
 use crate::wire::images::{document_picture, full_image, project_icon};
+use crate::workspace::pull_requests::Target;
 use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
 
 /// The owner's project-link writes (`projectLinks.set` /
@@ -90,16 +91,16 @@ impl GitAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrAction {
     Reply {
-        url: String,
+        pr: Target,
         thread: String,
         body: String,
     },
     Comment {
-        url: String,
+        pr: Target,
         body: String,
     },
     Resolve {
-        url: String,
+        pr: Target,
         thread: String,
         resolved: bool,
     },
@@ -150,9 +151,9 @@ impl PrCreate {
 }
 
 impl PrAction {
-    pub fn url(&self) -> &str {
+    pub fn target(&self) -> &Target {
         match self {
-            Self::Reply { url, .. } | Self::Comment { url, .. } | Self::Resolve { url, .. } => url,
+            Self::Reply { pr, .. } | Self::Comment { pr, .. } | Self::Resolve { pr, .. } => pr,
         }
     }
 }
@@ -209,19 +210,20 @@ pub enum Request {
     /// superseded.
     LinkAction(LinkAction),
     /// A linked pull request's discussion (`pr.threads`).
-    PrThreads {
-        url: String,
-    },
+    PrThreads(Target),
+    /// Its state, reviews, CI and description (`pr.get`). The hub also
+    /// refreshes the row of every session linked to it.
+    PrDetails(Target),
     /// The open pull request for the branch checked out in `cwd`
     /// (`pr.forBranch`): what the Pull request page offers to link.
     PrForBranch {
         cwd: String,
     },
     /// Link a session to a pull request (`sessions.linkPullRequest`), or unlink it
-    /// (`sessions.unlinkPullRequest`, `url: None`). The session's snapshot carries the result.
+    /// (`sessions.unlinkPullRequest`, `pr: None`). The session's snapshot carries the result.
     PrLink {
         session: String,
-        url: Option<String>,
+        pr: Option<Target>,
     },
     /// Attach a ticket, pull request or link to a session
     /// (`sessions.attachReference`). The session's snapshot carries the
@@ -275,6 +277,26 @@ pub enum Request {
     Ticket {
         key: String,
     },
+    /// The moves a ticket's workflow offers now (`tickets.transitions`).
+    TicketMoves {
+        key: String,
+    },
+    /// Projects a ticket can be created in (`tickets.projects`).
+    TicketProjects {
+        query: String,
+    },
+    /// The types of ticket a project takes (`tickets.issueTypes`).
+    TicketTypes {
+        project: String,
+    },
+    /// What creating one takes (`tickets.createFields`).
+    TicketForm {
+        project: String,
+        issue_type: String,
+    },
+    /// Change a ticket or make one, as the user. Never superseded, never
+    /// sent again by itself.
+    TicketWrite(Box<crate::workspace::ticket_writes::Write>),
     /// An attachment, prepared to show: a viewer-sized image or text
     /// (`tickets.attachment`).
     TicketAttachment {
@@ -370,7 +392,8 @@ impl Policy for Request {
             | Self::RemoveProjectGroup { .. }
             | Self::ProjectLinks
             | Self::LinkAction(_)
-            | Self::PrThreads { .. }
+            | Self::PrThreads(_)
+            | Self::PrDetails(_)
             | Self::PrForBranch { .. }
             | Self::PrAction(_)
             | Self::PrDraft { .. }
@@ -382,6 +405,11 @@ impl Policy for Request {
             | Self::TicketProviders
             | Self::TicketsMine
             | Self::Ticket { .. }
+            | Self::TicketMoves { .. }
+            | Self::TicketProjects { .. }
+            | Self::TicketTypes { .. }
+            | Self::TicketForm { .. }
+            | Self::TicketWrite(_)
             | Self::TicketAttachment { .. }
             | Self::SaveTicketAttachment { .. }
             | Self::Changes { .. }
@@ -407,7 +435,8 @@ impl Policy for Request {
             Self::RemoveProjectGroup { .. } => "project-group-remove",
             Self::ProjectLinks => "project-links",
             Self::LinkAction(_) => "link-action",
-            Self::PrThreads { .. } => "pr-threads",
+            Self::PrThreads(_) => "pr-threads",
+            Self::PrDetails(_) => "pr-details",
             Self::PrForBranch { .. } => "pr-branch",
             Self::PrLink { .. } => "pr-link",
             Self::AttachReference { .. } => "reference-attach",
@@ -423,6 +452,12 @@ impl Policy for Request {
             Self::TicketProviders => "ticket-providers",
             Self::TicketsMine => "tickets-mine",
             Self::Ticket { .. } => "ticket",
+            Self::TicketMoves { .. } => "ticket-moves",
+            Self::TicketProjects { .. } => "ticket-projects",
+            Self::TicketTypes { .. } => "ticket-types",
+            Self::TicketForm { .. } => "ticket-form",
+            Self::TicketWrite(write) if write.launch => "ticket-launch-write",
+            Self::TicketWrite(_) => "ticket-write",
             Self::TicketAttachment { .. } => "ticket-attachment",
             Self::SaveTicketAttachment { .. } => "ticket-attachment-save",
             Self::Changes { .. } => "changes",
@@ -453,17 +488,19 @@ impl Policy for Request {
                 | Self::Git(_)
                 | Self::SaveFile { .. }
                 | Self::SaveTicketAttachment { .. }
+                | Self::TicketWrite(_)
         )
     }
 
     fn method(&self) -> Option<&'static str> {
         match self {
-            Self::PrThreads { .. } => Some(methods::PR_THREADS),
+            Self::PrThreads(_) => Some(methods::PR_THREADS),
+            Self::PrDetails(_) => Some(methods::PR_GET),
             Self::PrForBranch { .. } | Self::ReviewPrBranch { .. } => Some(methods::PR_FOR_BRANCH),
             Self::PrDraft { .. } => Some(methods::PR_DRAFT),
             Self::PrCreate(_) => Some(methods::PR_CREATE),
-            Self::PrLink { url: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
-            Self::PrLink { url: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
+            Self::PrLink { pr: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
+            Self::PrLink { pr: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
             Self::AttachReference { .. } => Some(methods::SESSIONS_ATTACH_REFERENCE),
             Self::DetachReference { .. } => Some(methods::SESSIONS_DETACH_REFERENCE),
             Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
@@ -476,6 +513,11 @@ impl Policy for Request {
             Self::TicketProviders => Some(methods::TICKETS_PROVIDERS),
             Self::TicketsMine => Some(methods::TICKETS_MINE),
             Self::Ticket { .. } => Some(methods::TICKETS_GET),
+            Self::TicketMoves { .. } => Some(methods::TICKETS_TRANSITIONS),
+            Self::TicketProjects { .. } => Some(methods::TICKETS_PROJECTS),
+            Self::TicketTypes { .. } => Some(methods::TICKETS_ISSUE_TYPES),
+            Self::TicketForm { .. } => Some(methods::TICKETS_CREATE_FIELDS),
+            Self::TicketWrite(write) => Some(write.method()),
             Self::TicketAttachment { .. } | Self::SaveTicketAttachment { .. } => {
                 Some(methods::TICKETS_ATTACHMENT)
             }
@@ -505,8 +547,9 @@ impl Policy for Request {
             (Self::InspectProject { path }, Self::InspectProject { path: was }) => {
                 path == was && !before_failed
             }
-            // A refresh of the same pull request keeps its threads on screen.
-            (Self::PrThreads { url }, Self::PrThreads { url: was }) => url == was,
+            // A refresh of the same pull request keeps it on screen.
+            (Self::PrThreads(pr), Self::PrThreads(was))
+            | (Self::PrDetails(pr), Self::PrDetails(was)) => pr.url == was.url,
             // Review re-reads these when the branch moves; the last answer
             // stays up for the same folder until the new one lands.
             (Self::PrDraft { cwd }, Self::PrDraft { cwd: was })
@@ -613,7 +656,12 @@ impl Request {
                 );
                 Ok(links)
             }
-            Self::PrThreads { url } => backend.call(methods::PR_THREADS, json!({"url":url})).await,
+            Self::PrThreads(pr) => {
+                backend
+                    .call(methods::PR_THREADS, pr.params(json!({})))
+                    .await
+            }
+            Self::PrDetails(pr) => backend.call(methods::PR_GET, pr.params(json!({}))).await,
             Self::PrForBranch { cwd } | Self::ReviewPrBranch { cwd } => {
                 backend
                     .call(methods::PR_FOR_BRANCH, json!({"cwd":cwd}))
@@ -621,12 +669,12 @@ impl Request {
             }
             Self::PrDraft { cwd } => backend.call(methods::PR_DRAFT, json!({"cwd":cwd})).await,
             Self::PrCreate(create) => backend.create_pull_request(create.params()).await,
-            Self::PrLink { session, url } => match url {
-                Some(url) => {
+            Self::PrLink { session, pr } => match pr {
+                Some(pr) => {
                     let value = backend
                         .call(
                             methods::SESSIONS_LINK_PULL_REQUEST,
-                            json!({"sessionId":session,"url":url.trim()}),
+                            pr.params(json!({"sessionId":session})),
                         )
                         .await?;
                     Ack::parse(&value).check("The hub did not link the pull request")?;
@@ -660,25 +708,21 @@ impl Request {
             }
             Self::PrAction(action) => {
                 let (method, params) = match action {
-                    PrAction::Reply { url, thread, body } => (
-                        methods::PR_REPLY,
-                        json!({"url":url,"threadId":thread,"body":body}),
-                    ),
-                    PrAction::Comment { url, body } => {
-                        (methods::PR_COMMENT, json!({"url":url,"body":body}))
+                    PrAction::Reply { thread, body, .. } => {
+                        (methods::PR_REPLY, json!({"threadId":thread,"body":body}))
                     }
+                    PrAction::Comment { body, .. } => (methods::PR_COMMENT, json!({"body":body})),
                     PrAction::Resolve {
-                        url,
-                        thread,
-                        resolved,
+                        thread, resolved, ..
                     } => (
                         methods::PR_RESOLVE,
-                        json!({"url":url,"threadId":thread,"resolved":resolved}),
+                        json!({"threadId":thread,"resolved":resolved}),
                     ),
                 };
-                backend.call(method, params).await?;
+                let pr = action.target();
+                backend.call(method, pr.params(params)).await?;
                 backend
-                    .call(methods::PR_THREADS, json!({"url":action.url()}))
+                    .call(methods::PR_THREADS, pr.params(json!({})))
                     .await
             }
             Self::PrDetect { cwd } => backend.call(methods::PR_DETECT, json!({"cwd":cwd})).await,
@@ -703,6 +747,33 @@ impl Request {
                     .await
             }
             Self::Ticket { key } => backend.call(methods::TICKETS_GET, json!({"key":key})).await,
+            Self::TicketMoves { key } => {
+                backend
+                    .call(methods::TICKETS_TRANSITIONS, json!({"key":key}))
+                    .await
+            }
+            Self::TicketProjects { query } => {
+                backend
+                    .call(methods::TICKETS_PROJECTS, json!({"query":query}))
+                    .await
+            }
+            Self::TicketTypes { project } => {
+                backend
+                    .call(methods::TICKETS_ISSUE_TYPES, json!({"project":project}))
+                    .await
+            }
+            Self::TicketForm {
+                project,
+                issue_type,
+            } => {
+                backend
+                    .call(
+                        methods::TICKETS_CREATE_FIELDS,
+                        json!({"project":project,"issueType":issue_type}),
+                    )
+                    .await
+            }
+            Self::TicketWrite(write) => backend.call(write.method(), write.params()).await,
             Self::TicketAttachment { id } => {
                 let reply = backend
                     .call(methods::TICKETS_ATTACHMENT, json!({"id":id}))

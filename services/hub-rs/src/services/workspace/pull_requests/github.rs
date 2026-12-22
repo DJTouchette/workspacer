@@ -1,11 +1,18 @@
 //! GitHub through its GraphQL API: one query shape for pull requests, review
 //! threads (which carry resolution, unlike REST review comments) and the
 //! general conversation.
+//!
+//! Reviews, checks and mergeability are extras: a token without permission
+//! for one, or an Enterprise server that does not know a field, costs that
+//! part and nothing else.
 use super::{
     GitProvider, NewPullRequest, PrQuery,
     credentials::Credentials,
     http,
-    model::{Comment, PullRequest, State, Thread, Threads},
+    model::{
+        Check, Checks, Comment, Decision, Mergeable, Outcome, PullRequest, Reading, Review, State,
+        Thread, Threads, Verdict, decide,
+    },
     remote::{Kind, PrRef, Repo},
 };
 use anyhow::{Result, anyhow, bail};
@@ -18,6 +25,29 @@ pub(crate) const CONVERSATION: &str = "conversation";
 const PR_FIELDS: &str =
     "id number title url state isDraft headRefName baseRefName author { login }";
 const COMMENT_FIELDS: &str = "id author { login } body createdAt url";
+/// The parts of a pull request that may be missing, by their first field.
+const EXTRAS: [&str; 5] = ["body", "reviewDecision", "mergeable", "reviews", "commits"];
+const CHECK_FIELDS: &str = "pageInfo{hasNextPage endCursor} nodes{__typename \
+     ... on CheckRun{name status conclusion detailsUrl startedAt \
+     checkSuite{workflowRun{event workflow{name}}}} \
+     ... on StatusContext{context state targetUrl}}";
+/// Pages of 100 checks read before giving up on seeing them all.
+const CHECK_PAGES: usize = 10;
+
+fn extra_fields() -> String {
+    format!(
+        "body reviewDecision mergeable \
+         reviews(last:100){{pageInfo{{hasPreviousPage}} nodes{{id state body submittedAt url author{{login}}}}}} \
+         commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100){{{CHECK_FIELDS}}}}}}}}}}}"
+    )
+}
+
+/// The newest of each: what is new to an agent is at the end.
+fn thread_fields() -> String {
+    format!(
+        "reviewThreads(last:100){{pageInfo{{hasPreviousPage}} nodes{{id isResolved isOutdated path line originalLine comments(last:100){{pageInfo{{hasPreviousPage}} nodes{{{COMMENT_FIELDS}}}}}}}}} comments(last:100){{pageInfo{{hasPreviousPage}} nodes{{{COMMENT_FIELDS}}}}}"
+    )
+}
 
 pub(crate) struct GitHub {
     client: reqwest::Client,
@@ -43,20 +73,135 @@ impl GitHub {
         }
     }
 
-    async fn query(&self, host: &str, query: &str, variables: Value) -> Result<Value> {
+    /// The whole answer: a GraphQL answer can carry data and errors both.
+    async fn ask(&self, host: &str, query: &str, variables: Value) -> Result<Value> {
         let endpoint = self.endpoint(host);
         let body = json!({"query": query, "variables": variables});
-        let reply = http::json(&self.credentials, Kind::Github, host, || {
+        http::json(&self.credentials, Kind::Github, host, || {
             self.client.post(&endpoint).json(&body)
         })
-        .await?;
-        if let Some(error) = reply["errors"].as_array().and_then(|e| e.first()) {
-            bail!(
-                "GitHub: {}",
-                error["message"].as_str().unwrap_or("request failed")
-            );
+        .await
+    }
+
+    async fn query(&self, host: &str, query: &str, variables: Value) -> Result<Value> {
+        let mut reply = self.ask(host, query, variables).await?;
+        if let Some(error) = errors(&reply).first() {
+            bail!("{}", message(error));
         }
-        Ok(reply["data"].clone())
+        Ok(reply["data"].take())
+    }
+
+    /// `pr` with `fields` and what can be read of the extras. The names of
+    /// the extras the server refused come with it.
+    async fn node(&self, pr: &PrRef, fields: &str) -> Result<(Value, Vec<String>)> {
+        let query = |fields: &str| {
+            format!(
+                "query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{pullRequest(number:$number){{{fields}}}}}}}"
+            )
+        };
+        let variables = json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number});
+        let missing = || {
+            anyhow!(
+                "GitHub has no pull request #{} in {}",
+                pr.number,
+                pr.repo.display()
+            )
+        };
+        let full = query(&format!("{fields} {}", extra_fields()));
+        let mut reply = self.ask(&pr.repo.host, &full, variables.clone()).await?;
+        let node = reply["data"]["repository"]["pullRequest"].take();
+        let errors = errors(&reply);
+        let refused: Option<Vec<String>> = errors
+            .iter()
+            .map(|error| {
+                let part = error["path"][2].as_str()?;
+                EXTRAS.contains(&part).then(|| part.to_owned())
+            })
+            .collect();
+        match refused {
+            Some(refused) if !node.is_null() => return Ok((node, refused)),
+            Some(refused) if refused.is_empty() => return Err(missing()),
+            _ => {}
+        }
+        if let Some(error) = errors
+            .iter()
+            .find(|e| matches!(e["type"].as_str(), Some("NOT_FOUND" | "RATE_LIMITED")))
+        {
+            bail!("{}", message(error));
+        }
+        // The server refused the question itself: ask only what every
+        // server knows.
+        let mut data = self.query(&pr.repo.host, &query(fields), variables).await?;
+        let node = data["repository"]["pullRequest"].take();
+        if node.is_null() {
+            return Err(missing());
+        }
+        Ok((node, EXTRAS.map(str::to_owned).to_vec()))
+    }
+
+    /// The details in `node`, with the rest of a long list of checks.
+    async fn details(&self, pr: &PrRef, node: &Value, refused: &[String]) -> PullRequest {
+        let mut details = pull_request(&pr.repo, node);
+        let given = |part: &str| !refused.iter().any(|r| r == part);
+        if given("body") {
+            details.body = node["body"].as_str().map(str::to_owned);
+        }
+        details.mergeable = match node["mergeable"].as_str() {
+            Some("MERGEABLE") => Some(Mergeable::Clean),
+            Some("CONFLICTING") => Some(Mergeable::Conflicts),
+            _ => None,
+        };
+        if given("reviews")
+            && let Some(nodes) = node["reviews"]["nodes"].as_array()
+        {
+            details.reviews = Some(nodes.iter().filter_map(review).collect());
+            details.reviews_truncated = node["reviews"]["pageInfo"]["hasPreviousPage"] == true;
+        }
+        details.review_decision = match node["reviewDecision"].as_str() {
+            Some("APPROVED") => Some(Decision::Approved),
+            Some("CHANGES_REQUESTED") => Some(Decision::ChangesRequested),
+            Some("REVIEW_REQUIRED") => Some(Decision::ReviewRequired),
+            _ => details.reviews.as_deref().and_then(decide),
+        };
+        if given("commits") {
+            details.checks = self
+                .checks(pr, &node["commits"]["nodes"][0]["commit"])
+                .await;
+        }
+        details
+    }
+
+    async fn checks(&self, pr: &PrRef, commit: &Value) -> Option<Checks> {
+        let oid = commit["oid"].as_str()?.to_owned();
+        let mut contexts = commit["statusCheckRollup"]["contexts"].clone();
+        let mut nodes: Vec<Value> = Vec::new();
+        for page in 1.. {
+            if let Some(more) = contexts["nodes"].as_array_mut() {
+                nodes.append(more);
+            }
+            if contexts["pageInfo"]["hasNextPage"] != true {
+                return Some(Checks::new(oid, latest(&nodes), false));
+            }
+            if page == CHECK_PAGES {
+                break;
+            }
+            let after = contexts["pageInfo"]["endCursor"].clone();
+            let next = self
+                .query(
+                    &pr.repo.host,
+                    &format!("query($owner:String!,$name:String!,$number:Int!,$after:String){{repository(owner:$owner,name:$name){{pullRequest(number:$number){{commits(last:1){{nodes{{commit{{oid statusCheckRollup{{contexts(first:100,after:$after){{{CHECK_FIELDS}}}}}}}}}}}}}}}}}"),
+                    json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number, "after": after}),
+                )
+                .await;
+            let Ok(mut next) = next else { break };
+            let commit = &mut next["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"];
+            // Pushed to meanwhile: the rest would be another commit's.
+            if commit["oid"] != *oid {
+                break;
+            }
+            contexts = commit["statusCheckRollup"]["contexts"].take();
+        }
+        Some(Checks::new(oid, latest(&nodes), true))
     }
 
     fn repo_vars(repo: &Repo) -> Value {
@@ -80,22 +225,18 @@ impl GitHub {
 
 impl GitProvider for GitHub {
     async fn pull_request(&self, pr: &PrRef) -> Result<PullRequest> {
-        let data = self
-            .query(
-                &pr.repo.host,
-                &format!("query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{pullRequest(number:$number){{{PR_FIELDS}}}}}}}"),
-                json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number}),
-            )
+        let (node, refused) = self.node(pr, PR_FIELDS).await?;
+        Ok(self.details(pr, &node, &refused).await)
+    }
+
+    async fn read(&self, pr: &PrRef) -> Result<Reading> {
+        let (node, refused) = self
+            .node(pr, &format!("{PR_FIELDS} {}", thread_fields()))
             .await?;
-        let node = &data["repository"]["pullRequest"];
-        if node.is_null() {
-            bail!(
-                "GitHub has no pull request #{} in {}",
-                pr.number,
-                pr.repo.display()
-            );
-        }
-        Ok(pull_request(&pr.repo, node))
+        Ok(Reading {
+            details: Some(self.details(pr, &node, &refused).await),
+            threads: threads(&node),
+        })
     }
 
     async fn for_branch(&self, repo: &Repo, branch: &str) -> Result<Option<PullRequest>> {
@@ -123,7 +264,7 @@ impl GitProvider for GitHub {
         let data = self
             .query(
                 &pr.repo.host,
-                &format!("query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{pullRequest(number:$number){{reviewThreads(first:100){{pageInfo{{hasNextPage}} nodes{{id isResolved isOutdated path line originalLine comments(first:100){{nodes{{{COMMENT_FIELDS}}}}}}}}} comments(first:100){{pageInfo{{hasNextPage}} nodes{{{COMMENT_FIELDS}}}}}}}}}}}"),
+                &format!("query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{pullRequest(number:$number){{{}}}}}}}", thread_fields()),
                 json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number}),
             )
             .await?;
@@ -199,7 +340,7 @@ impl GitProvider for GitHub {
                 })
                 .await
         {
-            found.insert(0, exact);
+            found.insert(0, exact.brief());
         }
         found.truncate(limit);
         Ok(found)
@@ -285,6 +426,17 @@ impl GitProvider for GitHub {
     }
 }
 
+fn errors(reply: &Value) -> &[Value] {
+    reply["errors"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn message(error: &Value) -> String {
+    format!(
+        "GitHub: {}",
+        error["message"].as_str().unwrap_or("request failed")
+    )
+}
+
 /// Whether a pull request's head branch lives in `repo` itself rather than
 /// in a fork.
 fn same_repository(repo: &Repo, node: &Value) -> bool {
@@ -325,7 +477,83 @@ fn pull_request(repo: &Repo, node: &Value) -> PullRequest {
         source_branch: text(node, "headRefName"),
         target_branch: text(node, "baseRefName"),
         author: login(node),
+        body: None,
+        review_decision: None,
+        reviews: None,
+        reviews_truncated: false,
+        checks: None,
+        mergeable: None,
     }
+}
+
+/// A submitted review; None for the viewer's own unsent one.
+fn review(node: &Value) -> Option<Review> {
+    let verdict = match node["state"].as_str()? {
+        "APPROVED" => Verdict::Approved,
+        "CHANGES_REQUESTED" => Verdict::ChangesRequested,
+        "COMMENTED" => Verdict::Commented,
+        "DISMISSED" => Verdict::Dismissed,
+        _ => return None,
+    };
+    Some(Review {
+        id: node["id"].as_str()?.to_owned(),
+        author: login(node),
+        verdict,
+        body: text(node, "body"),
+        submitted_at: node["submittedAt"].as_str().map(str::to_owned),
+        url: node["url"].as_str().map(str::to_owned),
+    })
+}
+
+/// Each check's last run: a workflow that ran again for the same commit and
+/// event leaves its earlier runs in the list.
+fn latest(nodes: &[Value]) -> Vec<(Check, Outcome)> {
+    let mut found: Vec<(&Value, Check, Outcome)> = Vec::new();
+    for node in nodes {
+        let (check, outcome) = check(node);
+        let run = &node["checkSuite"]["workflowRun"];
+        let again = found.iter().position(|(other, earlier, _)| {
+            !run.is_null()
+                && other["checkSuite"]["workflowRun"]["event"] == run["event"]
+                && earlier.name == check.name
+        });
+        match again {
+            Some(at) if node["startedAt"].as_str() < found[at].0["startedAt"].as_str() => {}
+            Some(at) => found[at] = (node, check, outcome),
+            None => found.push((node, check, outcome)),
+        }
+    }
+    found.into_iter().map(|(_, c, o)| (c, o)).collect()
+}
+
+fn check(node: &Value) -> (Check, Outcome) {
+    if node["__typename"] == "StatusContext" {
+        let outcome = match node["state"].as_str() {
+            Some("SUCCESS") => Outcome::Passed,
+            Some("FAILURE" | "ERROR") => Outcome::Failed,
+            _ => Outcome::Pending,
+        };
+        let check = Check {
+            name: text(node, "context"),
+            url: node["targetUrl"].as_str().map(str::to_owned),
+        };
+        return (check, outcome);
+    }
+    let outcome = match (node["status"].as_str(), node["conclusion"].as_str()) {
+        (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")) => Outcome::Passed,
+        (Some("COMPLETED"), Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE")) => Outcome::Failed,
+        (Some("COMPLETED" | "WAITING"), _) => Outcome::Stopped,
+        _ => Outcome::Pending,
+    };
+    let name = text(node, "name");
+    let check = Check {
+        name: match node["checkSuite"]["workflowRun"]["workflow"]["name"].as_str() {
+            Some(workflow) => format!("{workflow} / {name}"),
+            None => name,
+        },
+        url: node["detailsUrl"].as_str().map(str::to_owned),
+    };
+    (check, outcome)
 }
 
 fn comment(node: &Value) -> Comment {
@@ -343,6 +571,11 @@ fn comments(connection: &Value) -> Vec<Comment> {
         .as_array()
         .map(|nodes| nodes.iter().map(comment).collect())
         .unwrap_or_default()
+}
+
+/// Older items exist than the ones asked for.
+fn more(connection: &Value) -> bool {
+    connection["pageInfo"]["hasPreviousPage"] == true
 }
 
 fn threads(node: &Value) -> Threads {
@@ -384,7 +617,10 @@ fn threads(node: &Value) -> Threads {
     }
     Threads {
         threads,
-        truncated: review["pageInfo"]["hasNextPage"] == true
-            || conversation["pageInfo"]["hasNextPage"] == true,
+        truncated: more(review)
+            || more(conversation)
+            || review["nodes"]
+                .as_array()
+                .is_some_and(|threads| threads.iter().any(|t| more(&t["comments"]))),
     }
 }

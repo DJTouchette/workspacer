@@ -17,7 +17,18 @@ pub(crate) async fn json(
     credentials: &Credentials,
     kind: Kind,
     host: &str,
-    request: impl Fn() -> reqwest::RequestBuilder,
+    request: impl Fn() -> reqwest::RequestBuilder + Send + Sync,
+) -> Result<Value> {
+    // Some 10 KB of state in debug builds, and several requests nest inside
+    // the watch's own future: on the heap rather than a worker's stack.
+    Box::pin(send(credentials, kind, host, &request)).await
+}
+
+async fn send(
+    credentials: &Credentials,
+    kind: Kind,
+    host: &str,
+    request: &(dyn Fn() -> reqwest::RequestBuilder + Send + Sync),
 ) -> Result<Value> {
     for attempt in 0..2 {
         let auth = credentials.get(kind, host).await?;

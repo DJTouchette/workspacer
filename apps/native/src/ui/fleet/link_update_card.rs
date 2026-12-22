@@ -1,5 +1,5 @@
 //! What the hub told this session about something it is linked to (a pull
-//! request's new comments), as a card in the fleet wakes' shape. It arrives
+//! request's new comments, reviews, CI and end), as a card in the fleet wakes' shape. It arrives
 //! as a plain user turn, so without this it reads as if the user had typed it.
 use super::fleet_card::{EventHeader, event_shell};
 use super::*;
@@ -27,6 +27,30 @@ fn face(source: LinkSource) -> Face {
     }
 }
 
+/// An event's colour. A kind from a newer hub reads as plain text.
+fn event_color(kind: &str, p: Palette) -> u32 {
+    match kind {
+        "ci-failed" => p.error,
+        "changes-requested" | "closed" => p.warning,
+        "approved" | "ci-recovered" => p.success,
+        "merged" => p.accent,
+        _ => p.text,
+    }
+}
+
+/// "3 new comments", or "updates" when something else happened too.
+fn count(update: &LinkUpdate) -> String {
+    let what = if update.entries.iter().any(|e| e.event.is_some()) {
+        "update"
+    } else {
+        "new comment"
+    };
+    match update.count {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
+}
+
 /// The start of a long comment, or `None` when all of it is short enough.
 fn clamp(body: &str) -> Option<String> {
     let head: Vec<&str> = body.lines().take(CLAMP_LINES).collect();
@@ -49,10 +73,7 @@ impl Workspace {
         let face = face(update.source);
         let original_text = copy.clone();
         let url = update.url.clone();
-        let count = match update.count {
-            1 => "1 new comment".to_owned(),
-            n => format!("{n} new comments"),
-        };
+        let count = count(&update);
         let mut card = event_shell("link-update-card", tone, p).child(
             self.event_header(
                 EventHeader {
@@ -88,22 +109,27 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
+                .child(match &entry.event {
+                    Some(kind) => div()
+                        .text_size(px(scale::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(event_color(kind, p)))
+                        .child(entry.place.clone()),
+                    None => div()
                         .text_size(px(scale::CAPTION))
                         .font_family(super::mono_font())
                         .text_color(rgb(p.muted))
                         .child(entry.place.clone()),
-                );
+                });
             for (at, comment) in entry.comments.iter().enumerate() {
                 let short = clamp(&comment.body);
                 let open_key = format!("{key}-comment-{index}-{at}");
                 let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
                 let long = short.is_some();
-                let author = if comment.author.is_empty() {
-                    "Comment"
-                } else {
-                    &comment.author
+                let author = match (comment.author.as_str(), &entry.event) {
+                    ("", Some(_)) => None,
+                    ("", None) => Some("Comment".to_owned()),
+                    (author, _) => Some(author.to_owned()),
                 };
                 let body = match short {
                     _ if comment.body.trim().is_empty() => "No text".to_owned(),
@@ -111,13 +137,13 @@ impl Workspace {
                     _ => comment.body.clone(),
                 };
                 row = row
-                    .child(
+                    .children(author.map(|author| {
                         div()
                             .text_size(px(scale::META))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
-                            .child(author.to_owned()),
-                    )
+                            .child(author)
+                    }))
                     // Someone else's words: quoted, and never as Markdown.
                     .child(
                         div()
@@ -132,7 +158,11 @@ impl Workspace {
                     .when(long, |d| {
                         d.child(div().flex().child(self.fleet_disclosure(
                             open_key,
-                            "Full comment",
+                            if entry.event.is_some() {
+                                "Full text"
+                            } else {
+                                "Full comment"
+                            },
                             open,
                             cx,
                         )))
