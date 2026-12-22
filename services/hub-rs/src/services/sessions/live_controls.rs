@@ -3,7 +3,7 @@ mod confirmation;
 mod handoff;
 pub(crate) mod summary;
 use crate::runtime::params::lenient;
-use crate::services::launch::agent_lifecycle::Lifecycle;
+use crate::services::launch::agent_lifecycle::{Lifecycle, Phase};
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -12,7 +12,7 @@ pub(crate) use confirmation::ConfirmedControls;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use workspacer_kernel::{SessionId, methods};
+use workspacer_kernel::{MODEL_NEXT_START as NEXT_START, SessionId, methods};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -103,6 +103,19 @@ impl SetModel {
         self.effort.as_deref().unwrap_or("").trim()
     }
 }
+/// The sessions `id` continues through `continuesFrom`, oldest first. A loop
+/// or an id that cannot name a session ends the walk.
+fn earlier_sessions(id: &str, continues: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut chain = vec![id.to_owned()];
+    while let Some(previous) = continues(&chain[chain.len() - 1])
+        .filter(|previous| segment(previous).is_ok() && !chain.contains(previous))
+    {
+        chain.push(previous);
+    }
+    chain.remove(0);
+    chain.reverse();
+    chain
+}
 fn failed(error: impl std::fmt::Display) -> Value {
     json!({"ok":false,"error":error.to_string()})
 }
@@ -178,6 +191,59 @@ impl Controls {
         self.hub
             .publish(Event::new("sessions.snapshot", "brain", snapshot))?;
         Ok(())
+    }
+    /// The launch generation of a session whose process has ended and which
+    /// this hub launched: a model or effort picked now is kept for its next
+    /// start. `None` for a live session, and for one with no launch here.
+    fn stopped_launch(&self, id: &str) -> Option<String> {
+        let record = self.lifecycle.as_ref()?.record(id)?;
+        let ended = match self.rows.read().unwrap().get(id) {
+            Some(row) => SessionRow::new(row).ended(),
+            None => matches!(record.phase, Phase::Stopped),
+        };
+        ended.then_some(record.generation)
+    }
+    /// Keep `patch` as what the stopped session `id` starts with next, and
+    /// show it on its row now.
+    async fn note_next_start(
+        &self,
+        id: &str,
+        generation: &str,
+        patch: Value,
+        mut receipt: Value,
+    ) -> Result<Value> {
+        let kept = match &self.lifecycle {
+            Some(lifecycle) => lifecycle.note_next_start(id, generation, &patch).await,
+            None => Ok(false),
+        };
+        match kept {
+            Ok(true) => {}
+            Ok(false) => {
+                return Ok(failed(
+                    "the session is starting again; try once it is running",
+                ));
+            }
+            Err(error) => return Ok(failed(error)),
+        }
+        receipt["disposition"] = NEXT_START.into();
+        let snapshot = {
+            let mut rows = self.rows.write().unwrap();
+            // Resumed meanwhile: its own row says what it runs.
+            rows.get_mut(id)
+                .filter(|row| SessionRow::new(row).ended())
+                .map(|row| {
+                    confirmation::apply(row, &patch);
+                    row.clone()
+                })
+        };
+        let published = match snapshot {
+            Some(row) => self
+                .hub
+                .publish(Event::new("sessions.snapshot", "brain", row))
+                .map(|_| ()),
+            None => Ok(()),
+        };
+        Ok(acknowledged(receipt, published))
     }
     async fn provider(&self, id: &str) -> String {
         self.provider_transport(id).await.0
@@ -513,6 +579,16 @@ impl Controls {
             return Ok(failed("requires a session and an effort level"));
         }
         let (generation, stamp) = self.live(id)?;
+        if let Some(generation) = self.stopped_launch(id) {
+            return self
+                .note_next_start(
+                    id,
+                    &generation,
+                    json!({"settings":{"effort":effort}}),
+                    json!({"ok":true,"effort":effort}),
+                )
+                .await;
+        }
         let (provider, transport) = self.provider_transport(id).await;
         let response = self
             .engine
@@ -555,6 +631,23 @@ impl Controls {
             Ok(payload) => payload,
             Err(error) => return Ok(failed(error)),
         };
+        if let Some(generation) = self.stopped_launch(id) {
+            let (receipt, patch) = model_receipt(&json!({}), &payload, params.effort());
+            return self
+                .note_next_start(id, &generation, patch.unwrap_or_default(), receipt)
+                .await;
+        }
+        if self
+            .rows
+            .read()
+            .unwrap()
+            .get(id)
+            .is_some_and(|row| SessionRow::new(row).ended())
+        {
+            return Ok(failed(
+                "this session has ended and this hub did not start it; resume it, then change its model",
+            ));
+        }
         match self
             .request(
                 "POST",
@@ -575,13 +668,26 @@ impl Controls {
             }
         }
     }
+    /// What the daemon digests: the session and, when the conversation came
+    /// to it from other providers, the sessions it continues.
+    fn handoff_payload(&self, id: &str, no_persist: bool) -> Value {
+        let earlier = earlier_sessions(id, |id| {
+            let record = self.lifecycle.as_ref()?.record(id)?;
+            record.metadata["continuesFrom"].as_str().map(str::to_owned)
+        });
+        json!({"no_persist":no_persist,"earlier":earlier})
+    }
     /// `launch.handoffBrief`: the daemon's own digest of the session.
     async fn handoff_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
         Ok(
             match self
-                .request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
+                .request(
+                    "POST",
+                    format!("/sessions/{id}/handoff"),
+                    Some(self.handoff_payload(id, false)),
+                )
                 .await
             {
                 Ok(reply) => {
@@ -621,8 +727,12 @@ impl Controls {
                     .map(|value| value["ok"] != false)
             },
             || async move {
-                self.request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
-                    .await
+                self.request(
+                    "POST",
+                    format!("/sessions/{id}/handoff"),
+                    Some(self.handoff_payload(id, false)),
+                )
+                .await
             },
         )
         .await
@@ -634,7 +744,7 @@ impl Controls {
             .request(
                 "POST",
                 format!("/sessions/{id}/handoff"),
-                Some(json!({"no_persist":true})),
+                Some(self.handoff_payload(id, true)),
             )
             .await
         {
@@ -677,8 +787,12 @@ impl Controls {
                 }
             },
             || async move {
-                self.request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
-                    .await
+                self.request(
+                    "POST",
+                    format!("/sessions/{id}/handoff"),
+                    Some(self.handoff_payload(id, false)),
+                )
+                .await
             },
         )
         .await
@@ -1284,6 +1398,29 @@ mod tests {
             assert_eq!(recent(&malformed, |_, _| String::new()), json!([]), "{key}");
         }
         assert_eq!(recent(&json!({}), |_, _| String::new()), json!([]));
+    }
+    #[test]
+    fn earlier_sessions_walk_the_whole_switch_chain_oldest_first() {
+        let links = |pairs: &'static [(&str, &str)]| {
+            move |id: &str| {
+                pairs
+                    .iter()
+                    .find(|(from, _)| *from == id)
+                    .map(|(_, to)| to.to_string())
+            }
+        };
+        assert_eq!(
+            earlier_sessions("c", links(&[("c", "b"), ("b", "a")])),
+            ["a", "b"]
+        );
+        assert!(earlier_sessions("a", links(&[])).is_empty());
+        // A loop, an empty link and a path-shaped id each end the walk.
+        assert_eq!(
+            earlier_sessions("b", links(&[("b", "a"), ("a", "b")])),
+            ["a"]
+        );
+        assert!(earlier_sessions("a", links(&[("a", "")])).is_empty());
+        assert!(earlier_sessions("a", links(&[("a", "../x")])).is_empty());
     }
     #[tokio::test]
     async fn manual_hook_rows_keep_confirmed_controls_until_the_observed_life_ends() -> Result<()> {

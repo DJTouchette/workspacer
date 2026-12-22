@@ -544,6 +544,13 @@ impl ConversationStore {
         self.logs.get(session_id).map(|l| (l.seq, l.items.clone()))
     }
 
+    /// Whether the bounded log already let go of this session's oldest items.
+    pub fn history_truncated(&self, session_id: &str) -> bool {
+        self.logs
+            .get(session_id)
+            .is_some_and(|l| l.history_truncated)
+    }
+
     /// Like [`snapshot`], plus the sequence of the first retained item — the
     /// number a caller needs to place the window, and which cannot be derived
     /// from the item count. See [`TailLog::first_seq`].

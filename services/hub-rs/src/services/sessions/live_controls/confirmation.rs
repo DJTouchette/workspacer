@@ -39,7 +39,7 @@ fn identity(row: &Value) -> Option<(String, Value)> {
         ]),
     ))
 }
-fn apply(row: &mut Value, patch: &Value) {
+pub(super) fn apply(row: &mut Value, patch: &Value) {
     if let Some(settings) = patch["settings"].as_object() {
         for key in ["model", "effort", "permissionMode"] {
             if let Some(value) = settings.get(key).filter(|v| v.is_string()) {

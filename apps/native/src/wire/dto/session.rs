@@ -368,6 +368,11 @@ impl ActionReply {
     pub fn queued(&self) -> bool {
         self.queued || self.disposition.as_deref() == Some("queued")
     }
+
+    /// The session is not running: the change waits for its next start.
+    pub fn next_start(&self) -> bool {
+        self.disposition.as_deref() == Some(workspacer_kernel::MODEL_NEXT_START)
+    }
 }
 
 /// Whose log a `sessions.taskOutput` read returned (`task_id`, and the

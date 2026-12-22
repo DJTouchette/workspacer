@@ -435,6 +435,14 @@ impl Retained {
         matches!(self, Self::Replayed(log) if log.omits_older())
     }
 
+    /// Some of the conversation's beginning is known to be missing here.
+    pub(super) fn truncated(&self, id: &str) -> bool {
+        match self {
+            Self::Live(conv) => conv.history_truncated(id),
+            Self::Replayed(log) => log.omits_older(),
+        }
+    }
+
     pub(super) fn summary_source(&self, id: &str) -> crate::session::summary_source::SummarySource {
         match self {
             Self::Live(conv) => conv.summary_source(id),

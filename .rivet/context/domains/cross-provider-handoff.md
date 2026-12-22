@@ -17,7 +17,7 @@ related_paths:
   - "apps/tui/src/app/input/pickers.rs"
   - "apps/tui/src/keys.rs"
 owner: Damien Touchette
-last_reviewed: 2026-10-07
+last_reviewed: 2026-12-22
 ---
 
 # Cross-provider handoff
@@ -61,8 +61,33 @@ wording, and is soft: the first included block may exceed it.
 
 Files live under the host home directory's `.workspacer/handoffs`, named with
 second-resolution timestamp and the first eight session-ID characters.
-`persist_brief` uses a plain write, so repeated same-name writes can replace one
+Writes truncate (mode 0600), so repeated same-name writes can replace one
 another; do not treat these filenames as immutable request identities.
+
+A persisted brief names `<same stem>-transcript.md` beside it
+(`build_transcript`): every retained message uncut, one line per tool call, no
+tool output or reasoning. It is bounded only by what the daemon retains (5,000
+live items; 2,000 items / 8 MiB for a Claude transcript replayed from disk). `no_persist` briefs
+name none, so the summary and agent tiers' files do not either, except through
+their mechanical fallback.
+
+`earlier: [ids]` (oldest first) puts the sessions this one continues in front of
+it. The hub fills it for all three tiers by walking `continuesFrom` in launch
+metadata (`earlier_sessions` in `live_controls.rs`); without it a second switch
+(Claude → Codex → Claude) handed on only the middle session. A later part's
+takeover message (`workspacer_kernel::TAKEOVER_LEAD`) is dropped unless the part
+before it could not be read. Direct REST callers (a TUI without a hub) send no
+`earlier`. `tests/local_spawn.rs` covers the hub-to-daemon path.
+
+## A provider switch ends its source
+
+Native's model-menu switch (`Request.switch`) runs one agent per conversation.
+A source at its prompt is ended after the successor starts, so a failed launch
+costs nothing. One in any other live mode (mid-turn, waiting on a card,
+background work) is ended first: brief, SIGTERM, wait for the hub to report it
+stopped, brief again, then spawn
+(`Backend::handoff_brief_ending_source`). The first brief proves one can be
+written before anything is stopped, and stands in if the second fails.
 
 ## Agent-authored brief
 
