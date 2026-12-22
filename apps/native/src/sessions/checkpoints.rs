@@ -77,17 +77,6 @@ impl CheckpointTurn {
             complete: value["complete"].as_bool().unwrap_or(false),
         })
     }
-
-    /// "Changes in this turn · 3 files +12 −4".
-    pub fn badge(&self) -> String {
-        format!(
-            "Changes in this turn · {} file{} +{} −{}",
-            self.files,
-            if self.files == 1 { "" } else { "s" },
-            self.insertions,
-            self.deletions
-        )
-    }
 }
 
 /// `sessions.checkpoints`: one session's recorded turns.
@@ -440,11 +429,7 @@ mod tests {
         let three = list.turn(3).unwrap();
         assert!(three.head_moved);
         assert_eq!(three.anchor_at, Some(190));
-        assert_eq!(three.badge(), "Changes in this turn · 2 files +5 −1");
-        assert_eq!(
-            list.turn(1).unwrap().badge(),
-            "Changes in this turn · 1 file +1 −0"
-        );
+        assert_eq!((three.files, three.insertions, three.deletions), (2, 5, 1));
         assert!(CheckpointList::parse(&json!({"turns": []})).is_none());
         assert_eq!(list.stalled_notice(), None);
         let stalled = CheckpointList::parse(&json!({

@@ -1,7 +1,7 @@
 //! Turn checkpoints in the chat: under each finished turn that changed files,
-//! the badge "Changes in this turn · N files +a −d". It opens an inline panel
-//! with the turn's files and diff (from the engine's git snapshots, for every
-//! provider) and, where the provider has no rewind of its own, "Restore files
+//! a card (`changes_card`) headed "N files changed +a −d". It opens to the
+//! turn's files, each with its own diff (from the engine's git snapshots, for
+//! every provider) and, where the provider has no rewind of its own, "Restore files
 //! to before this turn": a preview first, a warning when later edits would
 //! be lost too, a confirm (refused by the engine if the files changed since
 //! the preview), and Undo. Undo previews too: it goes straight through when
@@ -9,7 +9,7 @@
 //! and asks. Undo is withdrawn once the agent's next turn starts. Claude
 //! stream keeps "Rewind files to here" and Codex "Undo from here" instead.
 use super::*;
-use crate::ui::workspace::review;
+use crate::ui::{sessions::changes_card, workspace::review};
 use std::collections::BTreeMap;
 use wks_native::kernel::methods;
 use wks_native::{
@@ -21,10 +21,12 @@ use wks_native::{
     sessions::session_controls::{GoBack, refusal},
 };
 
-/// Diff lines shown inline; the Changes screen has the rest.
-pub(in crate::ui) const MAX_INLINE_ROWS: usize = 400;
-/// Files listed above the diff.
-const MAX_LISTED_FILES: usize = 50;
+/// Diff lines shown inline under one file.
+pub(in crate::ui) const MAX_INLINE_ROWS: usize = 200;
+/// Files listed in a card.
+pub(in crate::ui) const MAX_LISTED_FILES: usize = 50;
+/// A turn this small (files, changed lines) opens with its diffs showing.
+const SMALL_TURN: (usize, u64) = (3, 40);
 /// The second read after a turn ends: the engine records the end once the
 /// session has been quiet for a moment.
 pub(in crate::ui) const REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
@@ -57,6 +59,31 @@ fn stale_preview(error: &str) -> bool {
     error.contains("since the preview")
 }
 
+/// A turn's parsed patch, and which of its rows belong to each of the
+/// turn's files (in the files' order).
+struct TurnPatch {
+    diff: diff::Diff,
+    files: Vec<Vec<usize>>,
+}
+
+impl TurnPatch {
+    fn new(turn: &wks_native::sessions::checkpoints::TurnDiff) -> Self {
+        let diff = diff::parse(&turn.patch);
+        let paths = turn
+            .files
+            .iter()
+            .map(|f| (f.old_path.as_deref().unwrap_or(&f.path), f.path.as_str()));
+        let files = diff::rows_by_file(&diff, paths);
+        Self { diff, files }
+    }
+}
+
+/// A turn small enough that its files start with their diffs showing.
+fn opens_diffs(turn: &wks_native::sessions::checkpoints::TurnDiff) -> bool {
+    let lines: u64 = turn.files.iter().map(|f| f.insertions + f.deletions).sum();
+    turn.files.len() == 1 || (turn.files.len() <= SMALL_TURN.0 && lines <= SMALL_TURN.1)
+}
+
 /// What the chat keeps between frames for turn checkpoints.
 #[derive(Default)]
 pub(in crate::ui) struct TurnChangesUi {
@@ -70,11 +97,14 @@ pub(in crate::ui) struct TurnChangesUi {
     /// The panel's last restore call (preview, apply or Undo).
     pub asked: Option<SessionsRequest>,
     /// The open turn's parsed diff, by `turn_diff` answer number.
-    parsed: Option<(u64, Arc<diff::Diff>)>,
+    parsed: Option<(u64, Arc<TurnPatch>)>,
     /// The delayed second read after a turn ends.
     reread: Option<Task<()>>,
     /// The agent started a turn since the last restore: its Undo is gone.
     pub undo_withdrawn: bool,
+    /// The last row's card was opened from the end of the chat: where the
+    /// list stood, so its files can be brought into view once they are read.
+    reveal: Option<ListOffset>,
 }
 
 impl Workspace {
@@ -206,7 +236,7 @@ impl Workspace {
         {
             self.turn_changes.parsed = Some((
                 next.sessions.turn_diff.number,
-                Arc::new(diff::parse(&state.patch)),
+                Arc::new(TurnPatch::new(state)),
             ));
         }
         self.undo_when_nothing_changed(next, cx);
@@ -292,10 +322,59 @@ impl Workspace {
     fn remeasure_for(&mut self, next: &View, cx: &mut Context<Self>) {
         let old = self.view.conversation.transcript.rows.len();
         let count = next.conversation.transcript.rows.len();
-        let anchor = self.scroll_anchor();
+        // A card that arrives while the list sits at its end keeps it there:
+        // an anchor would leave the new card behind the composer. An open
+        // card's answers grow below what is being read instead.
+        let top = self.list.logical_scroll_top();
+        let at_end = top.item_ix >= old;
+        let reveal = self.reveals_open_turn(top, next);
+        let anchor = if reveal || (at_end && self.turn_changes.open.is_none()) {
+            ListOffset {
+                item_ix: count,
+                offset_in_item: px(0.),
+            }
+        } else {
+            self.scroll_anchor()
+        };
         self.list.splice(0..old, count);
         self.list.scroll_to(anchor);
         cx.notify();
+    }
+
+    /// The open card's files have just been read, the reader has not moved
+    /// since opening it at the end of the chat, and all of it fits above the
+    /// composer: show it, rather than leave it behind the composer. A taller
+    /// card stays put, so its first files are not scrolled past.
+    fn reveals_open_turn(&mut self, top: ListOffset, next: &View) -> bool {
+        let Some(from) = self.turn_changes.reveal else {
+            return false;
+        };
+        let slot = &next.sessions.turn_diff;
+        if slot.status().is_none_or(|s| s.loading) {
+            return false;
+        }
+        self.turn_changes.reveal = None;
+        let (Some(turn), Some((_, patch))) = (slot.ready(), &self.turn_changes.parsed) else {
+            return false;
+        };
+        let files = turn.files.len().min(MAX_LISTED_FILES);
+        let lines: usize = if opens_diffs(turn) {
+            patch
+                .files
+                .iter()
+                .map(|f| f.len().min(MAX_INLINE_ROWS))
+                .sum()
+        } else {
+            0
+        };
+        // Head, restore button and notes; then the file rows and diff lines.
+        let height = 160. + files as f32 * 32. + lines as f32 * review::ROW_HEIGHT;
+        let room = self.list.viewport_bounds().size.height
+            - self.header_bounds.size.height
+            - self.dock_height();
+        from.item_ix == top.item_ix
+            && from.offset_in_item == top.offset_in_item
+            && px(height) <= room
     }
 
     fn remeasure_turn_changes(&mut self, cx: &mut Context<Self>) {
@@ -311,9 +390,19 @@ impl Workspace {
             return;
         };
         let open = Some((session.clone(), turn));
+        self.turn_changes.reveal = None;
         if self.turn_changes.open == open {
             self.turn_changes.open = None;
         } else {
+            let rows = self.view.conversation.transcript.rows.len();
+            let last = self
+                .turn_changes
+                .placed
+                .last_key_value()
+                .is_some_and(|(ix, turns)| {
+                    ix + 1 == rows && turns.last().is_some_and(|t| t.turn == turn)
+                });
+            self.turn_changes.reveal = (last && self.follow).then(|| self.scroll_anchor());
             self.turn_changes.open = open;
             self.request(SessionsRequest::TurnDiff { session, turn }, cx);
         }
@@ -354,7 +443,7 @@ impl Workspace {
         })
     }
 
-    /// The badges (and the open panel) under transcript row `ix`.
+    /// The cards of the turns recorded under transcript row `ix`.
     pub(in crate::ui) fn render_turn_changes(
         &self,
         ix: usize,
@@ -366,6 +455,7 @@ impl Workspace {
         let turns = self.turn_changes.placed.get(&ix)?;
         let p = self.palette();
         let session = self.view.sessions.selected.as_ref()?.to_string();
+        let last = ix + 1 == self.view.conversation.transcript.rows.len();
         let mut out = div()
             .debug_selector(|| "turn-changes".into())
             .mt_2()
@@ -375,43 +465,27 @@ impl Workspace {
         for turn in turns {
             let open = self.turn_changes.open.as_ref() == Some(&(session.clone(), turn.turn));
             let number = turn.turn;
-            let enabled = self.view.shell.connected;
-            let badge = chrome::interactive_control(
-                div().id(SharedString::from(format!("turn-changes-badge-{number}"))),
-                p,
-                enabled,
-            )
-            .debug_selector(move || format!("turn-changes-badge-{number}"))
-            .px_2()
-            .py_1()
-            .rounded(px(p.control_radius))
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_size(px(scale::META))
-            .text_color(rgb(if enabled { p.muted } else { p.disabled }))
-            .bg(chrome::tonal(p, alpha::SUBTLE))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(chrome::tonal(p, alpha::HOVER)).text_color(rgb(p.text)))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_turn_changes(number, cx)),
-                    )
-            })
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(px(icon_size::SM)),
-            )
-            .child(turn.badge());
-            // Its own row, so the badge keeps its width.
-            out = out.child(div().flex().child(badge));
-            if open {
-                out = out.child(self.render_turn_panel(&session, turn, cx));
-            }
+            let head = changes_card::Head {
+                id: format!("turn-changes-badge-{number}"),
+                files: turn.files,
+                added: turn.insertions,
+                removed: turn.deletions,
+                note: None,
+                open,
+                enabled: self.view.shell.connected,
+                review: open || last,
+            };
+            out = out.child(
+                changes_card::card(p)
+                    .child(self.render_changes_head(
+                        head,
+                        move |this, cx| this.toggle_turn_changes(number, cx),
+                        cx,
+                    ))
+                    .when(open, |d| {
+                        d.child(self.render_turn_panel(&session, turn, cx))
+                    }),
+            );
         }
         Some(out)
     }
@@ -423,19 +497,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let line = |text: String, tone: chrome::Tone| chrome::notice_line(text, tone, p);
-        let mut panel = div()
-            .debug_selector(|| "turn-changes-panel".into())
-            .w_full()
-            .p_3()
-            .rounded(px(p.control_radius))
-            .bg(rgb(p.surface))
-            .border_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .text_size(px(scale::META));
+        let line = |text: String, tone: chrome::Tone| {
+            div()
+                .px_3()
+                .py_2()
+                .child(chrome::notice_line(text, tone, p))
+        };
+        let mut panel = changes_card::body(p).debug_selector(|| "turn-changes-panel".into());
         if turn.head_moved {
             panel = panel.child(
                 line(
@@ -460,115 +528,120 @@ impl Workspace {
                 chrome::Tone::Error,
             )),
             (true, _) => match slot.ready() {
-                Some(diff) => panel.child(self.render_turn_diff(diff, p)),
+                Some(diff) => panel.child(self.render_turn_files(session, diff, cx)),
                 None => panel,
             },
             _ => panel.child(line("Reading the diff…".into(), chrome::Tone::Loading)),
         };
         if self.restore_offered() {
-            panel = panel.child(self.render_turn_restore(session, turn, cx));
+            panel = panel.child(
+                self.render_turn_restore(session, turn, cx)
+                    .p_3()
+                    .border_t_1()
+                    .border_color(rgb(p.border)),
+            );
         }
         panel
     }
 
-    fn render_turn_diff(
+    /// The open turn's files, each a row that opens its own diff.
+    fn render_turn_files(
         &self,
+        session: &str,
         turn: &wks_native::sessions::checkpoints::TurnDiff,
-        p: Palette,
+        cx: &mut Context<Self>,
     ) -> Div {
-        let more = turn.files.len().saturating_sub(MAX_LISTED_FILES);
-        let files = div()
-            .debug_selector(|| "turn-changes-files".into())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(turn.files.iter().take(MAX_LISTED_FILES).map(|file| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .font_family(mono_font())
-                    .text_size(px(scale::CAPTION))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_shrink_0()
-                            .text_color(rgb(p.muted))
-                            .child(file.letter()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(p.text))
-                            .child(match &file.old_path {
-                                Some(old) => format!("{old} → {}", file.path),
-                                None => file.path.clone(),
-                            }),
-                    )
-                    .child(div().text_color(rgb(p.success)).child(if file.binary {
-                        "binary".to_owned()
-                    } else {
-                        format!("+{}", file.insertions)
-                    }))
-                    .when(!file.binary, |d| {
-                        d.child(
-                            div()
-                                .text_color(rgb(p.error))
-                                .child(format!("−{}", file.deletions)),
-                        )
-                    })
-            }))
-            .when(more > 0, |d| {
-                d.child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .child(format!("and {more} more")),
-                )
-            });
-        let parsed = self
+        let p = self.palette();
+        let patch = self
             .turn_changes
             .parsed
             .as_ref()
             .filter(|(n, _)| *n == self.view.sessions.turn_diff.number)
-            .map(|(_, d)| d.clone());
-        let rows = parsed.as_ref().map_or(0, |d| d.rows.len());
-        let shown = rows.min(MAX_INLINE_ROWS);
+            .map(|(_, patch)| patch.clone());
+        let small = opens_diffs(turn);
+        let mut list = div()
+            .debug_selector(|| "turn-changes-files".into())
+            .flex()
+            .flex_col();
+        for (ix, file) in turn.files.iter().take(MAX_LISTED_FILES).enumerate() {
+            let key = format!("turn-file:{session}:{}:{}", turn.turn, file.path);
+            let open = self.chat.open.get(&key).copied().unwrap_or(small);
+            let row = changes_card::file_row(
+                changes_card::FileLine {
+                    path: &file.path,
+                    old_path: file.old_path.as_deref(),
+                    letter: Some(file.letter()),
+                    added: file.insertions,
+                    removed: file.deletions,
+                    binary: file.binary,
+                    open: Some(open),
+                },
+                p,
+            );
+            list = list.child(
+                chrome::interactive_control(
+                    row.id(SharedString::from(format!("turn-changes-file-{ix}"))),
+                    p,
+                    true,
+                )
+                .debug_selector(move || format!("turn-changes-file-{ix}"))
+                .hover(|s| s.bg(rgb(p.selected)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.toggle_open(key.clone(), small, cx)),
+                ),
+            );
+            if open {
+                let rows = patch
+                    .as_ref()
+                    .and_then(|patch| patch.files.get(ix).map(|rows| (&patch.diff, rows)));
+                list = list.child(self.render_file_diff(ix, rows, p));
+            }
+        }
+        list.children(changes_card::more_files(turn.files.len(), p))
+    }
+
+    /// One file's part of the turn's patch, under its row.
+    fn render_file_diff(
+        &self,
+        file: usize,
+        rows: Option<(&diff::Diff, &Vec<usize>)>,
+        p: Palette,
+    ) -> Div {
+        let note = |text: String| {
+            div()
+                .px_3()
+                .py_2()
+                .child(chrome::notice_line(text, chrome::Tone::Info, p))
+        };
+        let Some((diff, rows)) = rows.filter(|(_, rows)| !rows.is_empty()) else {
+            return note("This file's diff is not in the recorded patch.".into());
+        };
+        let shown = rows.len().min(MAX_INLINE_ROWS);
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(files)
-            .when_some(parsed.filter(|d| !d.rows.is_empty()), |d, parsed| {
-                d.child(
-                    div()
-                        .id("turn-changes-diff")
-                        .debug_selector(|| "turn-changes-diff".into())
-                        .w_full()
-                        .overflow_x_scroll()
-                        .rounded(px(p.control_radius))
-                        .bg(rgb(p.code_block))
-                        .font_family(mono_font())
-                        .text_size(px(scale::META))
-                        .child(
-                            div().flex().flex_col().children(
-                                parsed.rows[..shown]
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(ix, row)| review::diff_row(row, &[], ix, p)),
-                            ),
+            .child(
+                div()
+                    .id(("turn-changes-diff", file))
+                    .debug_selector(|| "turn-changes-diff".into())
+                    .w_full()
+                    .overflow_x_scroll()
+                    .bg(rgb(p.code_block))
+                    .font_family(mono_font())
+                    .text_size(px(scale::META))
+                    .child(
+                        div().flex().flex_col().children(
+                            rows[..shown]
+                                .iter()
+                                .map(|ix| review::diff_row(&diff.rows[*ix], &[], *ix, p)),
                         ),
-                )
-            })
-            .when(rows > shown || turn.truncated, |d| {
-                d.child(chrome::notice_line(
-                    format!(
-                        "Showing the first {shown} diff lines. The Changes screen shows the work tree as it is now."
                     ),
-                    chrome::Tone::Info,
-                    p,
-                ))
+            )
+            .when(rows.len() > shown, |d| {
+                d.child(note(format!(
+                    "Showing the first {shown} of {} diff lines.",
+                    rows.len()
+                )))
             })
     }
 
@@ -605,9 +678,7 @@ impl Workspace {
             });
         let section = div()
             .debug_selector(|| "turn-restore-section".into())
-            .pt_2()
-            .border_t_1()
-            .border_color(rgb(p.border))
+            .text_size(px(scale::META))
             .flex()
             .flex_col()
             .gap_2();

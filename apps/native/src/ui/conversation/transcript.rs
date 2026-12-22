@@ -1,6 +1,6 @@
 //! One renderer for live and retained messages; native actions stay in trusted UI.
 use super::*;
-use crate::ui::sessions::async_questions;
+use crate::ui::sessions::{async_questions, changes_card};
 use crate::ui::workspace::file_viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -339,82 +339,24 @@ impl Workspace {
             let files = frozen.map_or(&*estimate, |f| &f.files);
             if !files.is_empty() {
                 let estimated = frozen.is_none_or(|f| f.estimated);
-                let p = self.palette();
-                body = body.child(
-                    div()
-                        .mt_2()
-                        .py_3()
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(px(scale::META))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(format!(
-                                            "{} file{} changed",
-                                            files.len(),
-                                            if files.len() == 1 { "" } else { "s" }
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(scale::META))
-                                        .text_color(rgb(p.success))
-                                        .child(format!(
-                                            "+{}",
-                                            files.iter().map(|f| f.added).sum::<usize>()
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(scale::META))
-                                        .text_color(rgb(p.error))
-                                        .child(format!(
-                                            "−{}",
-                                            files.iter().map(|f| f.removed).sum::<usize>()
-                                        )),
-                                )
-                                .child(
-                                    self.quiet_button(
-                                        "turn-changes",
-                                        "Changes",
-                                        IconName::ArrowRight,
-                                        self.view.shell.connected,
-                                    )
-                                    .when(
-                                        self.view.shell.connected,
-                                        |d| {
-                                            d.on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_feature(Screen::Changes, window, cx)
-                                            }))
-                                        },
-                                    ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(scale::OVERLINE))
-                                .text_color(rgb(p.muted))
-                                .child(if estimated {
-                                    "Estimated from tools"
-                                } else {
-                                    "Captured at turn end"
-                                }),
-                        )
-                        .children(files.iter().map(|f| {
-                            div()
-                                .text_size(px(scale::META))
-                                .text_color(rgb(p.muted))
-                                .child(format!("{}  +{} −{}", f.path, f.added, f.removed))
-                        })),
-                );
+                let open_key = format!("turn-estimate:{key}");
+                let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
+                let last = ix + 1 == rows.len();
+                let head = changes_card::Head {
+                    id: format!("turn-estimate-{ix}"),
+                    files: files.len() as u64,
+                    added: files.iter().map(|f| f.added as u64).sum(),
+                    removed: files.iter().map(|f| f.removed as u64).sum(),
+                    note: Some(if estimated {
+                        "Estimated from tools"
+                    } else {
+                        "Captured at turn end"
+                    }),
+                    open,
+                    enabled: true,
+                    review: open || last,
+                };
+                body = body.child(self.render_estimated_changes(head, open_key, files, cx));
             }
         }
         let tail_probe = (ix + 1 == rows.len()).then(|| {

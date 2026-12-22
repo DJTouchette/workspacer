@@ -1,5 +1,6 @@
-//! Turn checkpoints in the chat: the badge under each recorded turn, its
-//! files and diff, and "Restore files to before this turn" (preview, the
+//! Turn checkpoints in the chat: the card under each recorded turn, its
+//! files and their diffs (and the same card for a turn known only from its
+//! tool calls), and "Restore files to before this turn" (preview, the
 //! later-edits warning, a confirm bound to the preview, Undo through a
 //! preview, Undo withdrawn once the agent works again) for providers without
 //! a rewind of their own; when the list is read; the stalled notice.
@@ -258,6 +259,136 @@ fn a_recorded_turn_opens_its_diff_and_restores_with_preview_confirm_and_undo(
         &undo,
         Some(TREE2)
     ));
+}
+
+#[gpui::test]
+fn a_card_arriving_at_the_end_of_the_chat_is_not_left_behind_the_composer(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(420.)));
+    let mut view = chat("opencode", "stream", "input");
+    let long = "A line of the answer.\n\n".repeat(40);
+    let items: Vec<Item> = serde_json::from_value(json!([
+        {"kind":"user_message","text":"Write it","timestamp":T1},
+        {"kind":"assistant_text","text":long,"timestamp":T1_END},
+        {"kind":"user_message","text":"Again","timestamp":T2},
+        {"kind":"assistant_text","text":long,"timestamp":T2_END}
+    ]))
+    .unwrap();
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: items.len() as u64,
+        first_seq: 1,
+        items,
+    });
+    show(&workspace, &mut visual, view);
+    answer(&workspace, &mut visual, list_request(), 1, list());
+    let card = visual.debug_bounds("turn-changes-badge-2").unwrap();
+    let reading_bottom = workspace.read_with(&visual, |this, _| {
+        this.list.viewport_bounds().bottom() - this.dock_height()
+    });
+    assert!(
+        card.bottom() <= reading_bottom,
+        "{card:?} ends below {reading_bottom:?}"
+    );
+
+    // Opened there, a card that fits is brought into view as well.
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    visual.run_until_parked();
+    tap(&mut visual, "turn-changes-badge-2");
+    answer(
+        &workspace,
+        &mut visual,
+        SessionsRequest::TurnDiff {
+            session: "a".into(),
+            turn: 2,
+        },
+        2,
+        json!({"sessionId":"a","turn":2,"truncated":false,"headMoved":false,
+            "files":[{"path":"a.txt","status":"modified","insertions":1,"deletions":0,"binary":false}],
+            "patch":"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n one\n+two\n"}),
+    );
+    let panel = visual.debug_bounds("turn-changes-panel").unwrap();
+    let reading_bottom = workspace.read_with(&visual, |this, _| {
+        this.list.viewport_bounds().bottom() - this.dock_height()
+    });
+    assert!(
+        panel.bottom() <= reading_bottom,
+        "{panel:?} ends below {reading_bottom:?}"
+    );
+}
+
+#[gpui::test]
+fn a_large_turn_lists_its_files_and_opens_each_diff_from_its_row(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, chat("opencode", "stream", "input"));
+    answer(&workspace, &mut visual, list_request(), 1, list());
+    tap(&mut visual, "turn-changes-badge-1");
+    let file = |path: &str, insertions: u64| json!({"path":path,"status":"modified","insertions":insertions,"deletions":0,"binary":false});
+    answer(
+        &workspace,
+        &mut visual,
+        SessionsRequest::TurnDiff {
+            session: "a".into(),
+            turn: 1,
+        },
+        2,
+        json!({"sessionId":"a","turn":1,"truncated":true,"headMoved":false,
+            "files":[file("src/a.txt", 1), file("src/b.txt", 60)],
+            "patch":"diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -0,0 +1 @@\n+one\n"}),
+    );
+    assert!(visual.debug_bounds("turn-changes-file-0").is_some());
+    assert!(visual.debug_bounds("turn-changes-file-1").is_some());
+    assert!(
+        visual.debug_bounds("turn-changes-diff").is_none(),
+        "a large turn opens as a list"
+    );
+    // The second file was cut from the patch: its row opens a note instead.
+    tap(&mut visual, "turn-changes-file-1");
+    assert!(visual.debug_bounds("turn-changes-diff").is_none());
+    tap(&mut visual, "turn-changes-file-0");
+    assert!(visual.debug_bounds("turn-changes-diff").is_some());
+    let open = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            this.chat.open.get("turn-file:a:1:src/a.txt").copied()
+        })
+    };
+    assert_eq!(open(&visual), Some(true));
+    tap(&mut visual, "turn-changes-file-0");
+    assert_eq!(open(&visual), Some(false));
+}
+
+#[gpui::test]
+fn a_turn_known_only_from_its_tools_has_the_same_card(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    let mut view = state("a");
+    let items: Vec<Item> = serde_json::from_value(json!([
+        {"kind":"user_message","text":"Write it"},
+        {"kind":"tool_use","id":"e1","name":"Edit","input":
+            {"file_path":"src/a.txt","old_string":"one","new_string":"two\nthree"}},
+        {"kind":"tool_result","tool_use_id":"e1","content":"ok"},
+        {"kind":"assistant_text","text":"Done."}
+    ]))
+    .unwrap();
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: items.len() as u64,
+        first_seq: 1,
+        items,
+    });
+    let last = view.conversation.transcript.rows.len() - 1;
+    let head: &'static str = Box::leak(format!("turn-estimate-{last}").into_boxed_str());
+    show(&workspace, &mut visual, view);
+    assert!(visual.debug_bounds(head).is_some());
+    assert!(visual.debug_bounds("turn-estimate-files").is_none());
+    sessions_requests(&mut commands);
+    tap(&mut visual, head);
+    assert!(visual.debug_bounds("turn-estimate-files").is_some());
+    assert!(
+        !sessions_requests(&mut commands)
+            .iter()
+            .any(|r| matches!(r, SessionsRequest::TurnDiff { .. })),
+        "there is no recorded diff to read"
+    );
 }
 
 #[gpui::test]

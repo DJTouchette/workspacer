@@ -7,6 +7,7 @@ pub(super) mod archive;
 pub(super) mod async_questions;
 pub(super) mod attachments;
 pub(super) mod background_tasks;
+pub(super) mod changes_card;
 pub(super) mod children;
 pub(super) mod cleanup;
 pub(super) mod default_shell;
