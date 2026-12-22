@@ -1,5 +1,32 @@
 # Native client validation — 2026-09-27
 
+## Linux launch and idle cost (2026-12-22)
+
+Three changes to the vendored GPUI (`vendor/gpui/WORKSPACER-PATCHES.md`):
+fonts scanned beside the GPU start, render pipelines built once per Wayland
+window instead of twice, and no frame loop while a Wayland window has nothing
+to draw. Measured under headless sway with lavapipe (a software GPU), 4 cores,
+1,952 installed font faces, release builds without LTO; medians.
+
+| Launch to first frame | before | after |
+| --- | --- | --- |
+| `--rust-local-dir`, warm (10 runs each) | 266 ms | 218 ms |
+| `--demo`, warm (12) | 192 ms | 170 ms |
+| `--demo`, page cache dropped (5) | 614 ms | 534 ms |
+
+| Idle window, no sessions, 60 Hz (2 runs each, mean) | before | after |
+| --- | --- | --- |
+| UI thread | 8.6 ms/s, 68 wakeups/s | 1.9 ms/s, 8 wakeups/s |
+| Compositor | 7.7 ms/s, 124 wakeups/s | 1.1 ms/s, 2 wakeups/s |
+
+A key pressed after the loop had stopped drew a frame 12 times of 12, in
+16-22 ms (before: 14-33 ms). The window also redrew after being hidden on
+another workspace and after a resize. One launch, the first after the test
+machine was restored from a snapshot, drew nothing for 16 s until a resize;
+about 90 more (cold, loaded, fresh compositor) all drew, so a slow first read
+of the binary is the likely cause but is not proven. Not measured: a real GPU,
+Hyprland, or refresh rates above 60 Hz.
+
 ## Stable model names (2026-11-29)
 
 Every model label goes through `model::model_display_name`, so one model reads

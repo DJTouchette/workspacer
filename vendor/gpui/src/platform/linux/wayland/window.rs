@@ -43,6 +43,7 @@ use crate::{WindowKind, scene::Scene};
 #[derive(Default)]
 pub(crate) struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    wants_frame: Option<Box<dyn Fn() -> bool>>,
     input: Option<Box<dyn FnMut(crate::PlatformInput) -> crate::DispatchEventResult>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     hover_status_change: Option<Box<dyn FnMut(bool)>>,
@@ -111,6 +112,10 @@ pub struct WaylandWindowState {
     hovered: bool,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
+    /// No frame callback is pending: the last one found nothing to draw.
+    parked: bool,
+    /// Surface state (an acked configure, a region) waits for a commit.
+    uncommitted: bool,
     in_progress_window_controls: Option<WindowControls>,
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
@@ -181,6 +186,8 @@ impl WaylandWindowState {
             window_bounds: options.bounds,
             in_progress_configure: None,
             resize_throttle: false,
+            parked: false,
+            uncommitted: false,
             client,
             appearance,
             handle,
@@ -353,10 +360,44 @@ impl WaylandWindowStatePtr {
         Rc::ptr_eq(&self.state, &other.state)
     }
 
+    /// Workspacer patch: the compositor is ready for another frame. Upstream
+    /// asked for the next one every time, so an idle window woke the app and
+    /// the compositor on every display refresh. Now the loop stops when there
+    /// is nothing to draw and [`Self::resume_frames`] starts it again.
+    pub fn frame_done(&self) {
+        if self.wants_frame() {
+            self.frame();
+        } else {
+            let mut state = self.state.borrow_mut();
+            state.resize_throttle = false;
+            state.parked = true;
+        }
+    }
+
+    /// Called after every pass of the event loop, the only place a window
+    /// can have become dirty.
+    pub fn resume_frames(&self) {
+        if self.state.borrow().parked && self.wants_frame() {
+            self.frame();
+        }
+    }
+
+    fn wants_frame(&self) -> bool {
+        self.state.borrow().uncommitted
+            || self
+                .callbacks
+                .borrow()
+                .wants_frame
+                .as_ref()
+                .is_none_or(|wants| wants())
+    }
+
     pub fn frame(&self) {
         let mut state = self.state.borrow_mut();
         state.surface.frame(&state.globals.qh, state.surface.id());
         state.resize_throttle = false;
+        state.parked = false;
+        state.uncommitted = false;
         drop(state);
 
         let mut cb = self.callbacks.borrow_mut();
@@ -414,6 +455,7 @@ impl WaylandWindowStatePtr {
             }
             let mut state = self.state.borrow_mut();
             state.xdg_surface.ack_configure(serial);
+            state.uncommitted = true;
 
             let window_geometry = inset_by_tiling(
                 state.bounds.map_origin(|_| px(0.0)),
@@ -1022,6 +1064,10 @@ impl PlatformWindow for WaylandWindow {
         state.renderer.draw(scene);
     }
 
+    fn on_wants_frame(&self, callback: Box<dyn Fn() -> bool>) {
+        self.0.callbacks.borrow_mut().wants_frame = Some(callback);
+    }
+
     fn completed_frame(&self) {
         let state = self.borrow();
         state.surface.commit();
@@ -1147,6 +1193,7 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
     }
 
     region.destroy();
+    state.uncommitted = true;
 }
 
 impl WindowDecorations {

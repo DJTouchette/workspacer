@@ -315,6 +315,46 @@ impl BladePipelines {
     }
 }
 
+/// Workspacer patch: the pipelines, built by the first frame drawn and again
+/// only when a frame's surface needs other ones. Upstream built them with the
+/// window and rebuilt them on every transparency change. A Wayland window
+/// opens transparent and turns opaque before it first draws, so each one
+/// compiled every pipeline twice while the user waited for it.
+#[derive(Default)]
+struct LazyPipelines(Option<(gpu::SurfaceInfo, BladePipelines)>);
+
+impl LazyPipelines {
+    /// The surface only changes after a wait for the GPU, so no frame in
+    /// flight still uses the pipelines this replaces.
+    fn ensure(&mut self, gpu: &gpu::Context, surface: gpu::SurfaceInfo, path_sample_count: u32) {
+        if self.0.as_ref().is_some_and(|(built, _)| *built == surface) {
+            return;
+        }
+        self.destroy(gpu);
+        self.0 = Some((
+            surface,
+            BladePipelines::new(gpu, surface, path_sample_count),
+        ));
+    }
+
+    fn destroy(&mut self, gpu: &gpu::Context) {
+        if let Some((_, mut pipelines)) = self.0.take() {
+            pipelines.destroy(gpu);
+        }
+    }
+}
+
+impl std::ops::Deref for LazyPipelines {
+    type Target = BladePipelines;
+    fn deref(&self) -> &BladePipelines {
+        &self
+            .0
+            .as_ref()
+            .expect("`draw` builds the pipelines first")
+            .1
+    }
+}
+
 pub struct BladeSurfaceConfig {
     pub size: gpu::Extent,
     pub transparent: bool,
@@ -330,7 +370,7 @@ pub struct BladeRenderer {
     surface_config: gpu::SurfaceConfig,
     command_encoder: gpu::CommandEncoder,
     last_sync_point: Option<gpu::SyncPoint>,
-    pipelines: BladePipelines,
+    pipelines: LazyPipelines,
     instance_belt: BufferBelt,
     atlas: Arc<BladeAtlas>,
     atlas_sampler: gpu::Sampler,
@@ -367,11 +407,6 @@ impl BladeRenderer {
             buffer_count: 2,
         });
         let rendering_parameters = RenderingParameters::from_env(context);
-        let pipelines = BladePipelines::new(
-            &context.gpu,
-            surface.info(),
-            rendering_parameters.path_sample_count,
-        );
         let instance_belt = BufferBelt::new(BufferBeltDescriptor {
             memory: gpu::Memory::Shared,
             min_chunk_size: 0x1000,
@@ -416,7 +451,7 @@ impl BladeRenderer {
             surface_config,
             command_encoder,
             last_sync_point: None,
-            pipelines,
+            pipelines: LazyPipelines::default(),
             instance_belt,
             atlas,
             atlas_sampler,
@@ -517,12 +552,6 @@ impl BladeRenderer {
             self.surface_config.transparent = transparent;
             self.gpu
                 .reconfigure_surface(&mut self.surface, self.surface_config);
-            self.pipelines.destroy(&self.gpu);
-            self.pipelines = BladePipelines::new(
-                &self.gpu,
-                self.surface.info(),
-                self.rendering_parameters.path_sample_count,
-            );
         }
     }
 
@@ -641,6 +670,11 @@ impl BladeRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        self.pipelines.ensure(
+            &self.gpu,
+            self.surface.info(),
+            self.rendering_parameters.path_sample_count,
+        );
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
