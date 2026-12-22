@@ -94,7 +94,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tokio::time::Instant;
 
 use self::git::{
-    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Untracked, REF_ROOT,
+    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Snapshot, Untracked, REF_ROOT,
 };
 use super::conversation::ConversationStore;
 use super::state::SessionMode;
@@ -337,6 +337,14 @@ impl Slot {
             state.skipped.pop_front();
         }
     }
+    /// The next turn number: past `highest` (every turn in the refs) and
+    /// every number handed out this life (a turn that changed nothing leaves
+    /// no ref).
+    fn next_turn(&self, highest: u64) -> u64 {
+        let mut state = self.state.lock().unwrap();
+        state.last_turn = state.last_turn.max(highest) + 1;
+        state.last_turn
+    }
     fn captured(&self) {
         self.state.lock().unwrap().in_a_row = 0;
     }
@@ -472,8 +480,8 @@ impl Checkpoints {
         let result = async {
             let repo = Repo::discover(Path::new(&cwd), deadline).await?;
             let budget = budget(&settings, deadline);
-            let snapshot = repo
-                .snapshot_tree(
+            let (snapshot, highest) = tokio::try_join!(
+                repo.snapshot_tree(
                     &budget,
                     timing.lock_tries,
                     timing.lock_every,
@@ -481,10 +489,11 @@ impl Checkpoints {
                         record: true,
                         forget: None,
                     },
-                )
-                .await?;
-            let head = repo.head(deadline).await?;
-            let turn = self.allocate_turn(&repo, id, slot, deadline).await?;
+                ),
+                highest_turn(&repo, id, deadline),
+            )?;
+            let head = snapshot.head;
+            let turn = slot.next_turn(highest);
             let meta = Meta {
                 session: id.to_owned(),
                 turn,
@@ -553,7 +562,7 @@ impl Checkpoints {
             return;
         }
         let result = async {
-            let tree = repo
+            let Snapshot { tree, head, .. } = repo
                 .snapshot_tree(
                     &budget(&settings, deadline),
                     timing.lock_tries,
@@ -566,14 +575,12 @@ impl Checkpoints {
                         }),
                     },
                 )
-                .await?
-                .tree;
+                .await?;
             if tree == active.start_tree {
                 return Ok(None);
             }
             let (files, insertions, deletions) =
                 repo.stats(&active.start_tree, &tree, deadline).await?;
-            let head = repo.head(deadline).await?;
             let meta = Meta {
                 session: id.to_owned(),
                 turn: active.turn,
@@ -619,31 +626,6 @@ impl Checkpoints {
                 drop_start(repo).await;
             }
         }
-    }
-
-    /// The next turn number: past every turn in the refs and every number
-    /// handed out this life (a turn that changed nothing leaves no ref).
-    async fn allocate_turn(
-        &self,
-        repo: &Repo,
-        id: &str,
-        slot: &Slot,
-        deadline: Instant,
-    ) -> Result<u64, Skip> {
-        let highest = repo
-            .refs(&session_prefix(id), deadline)
-            .await?
-            .iter()
-            .filter_map(|record| parse_ref(id, &record.name))
-            .filter_map(|kind| match kind {
-                RefKind::Turn(turn, _) => Some(turn),
-                RefKind::Restore(_) => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let mut state = slot.state.lock().unwrap();
-        state.last_turn = state.last_turn.max(highest) + 1;
-        Ok(state.last_turn)
     }
 
     /// `GET /sessions/:id/checkpoints`.
@@ -736,7 +718,9 @@ impl Checkpoints {
         let cwd = session_cwd(store, db, id)?;
         let deadline = Instant::now() + READ_BUDGET;
         let repo = Repo::discover(&cwd, deadline).await?;
-        let records = repo.refs(&session_prefix(id), deadline).await?;
+        // Only this turn's refs.
+        let prefix = format!("{}/{turn}", session_prefix(id));
+        let records = repo.refs(&prefix, deadline).await?;
         let (turns, _) = group(id, &records);
         let pair = turns
             .get(&turn)
@@ -746,10 +730,10 @@ impl Checkpoints {
                 "turn {turn} has not finished recording"
             )));
         };
-        let files = repo.changes(&start.tree, &end.tree, true, deadline).await?;
-        let (patch, truncated) = repo
-            .patch(&start.tree, &end.tree, MAX_PATCH_BYTES, deadline)
-            .await?;
+        let (files, (patch, truncated)) = tokio::try_join!(
+            repo.changes(&start.tree, &end.tree, true, deadline),
+            repo.patch(&start.tree, &end.tree, MAX_PATCH_BYTES, deadline),
+        )?;
         let mut out = turn_json(turn, pair);
         out["sessionId"] = json!(id);
         out["files"] = json!(files);
@@ -869,7 +853,7 @@ impl Checkpoints {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let head = repo.head(deadline).await?;
+        let head = snapshot.head.clone();
         let mut out = plan.to_json();
         out["sessionId"] = json!(id);
         out["turn"] = json!(from_turn);
@@ -987,10 +971,9 @@ impl Checkpoints {
         };
         let deleted = if all {
             let names: Vec<String> = repo
-                .refs(&session_prefix(id), deadline)
+                .ref_names(&session_prefix(id), deadline)
                 .await?
                 .into_iter()
-                .map(|record| record.name)
                 .filter(|name| parse_ref(id, name).is_some())
                 .collect();
             repo.delete_refs(&names, deadline).await?;
@@ -1104,6 +1087,16 @@ fn parse_ref(id: &str, name: &str) -> Option<RefKind> {
     }
 }
 
+/// The highest turn number the session's refs name, 0 for none.
+async fn highest_turn(repo: &Repo, id: &str, deadline: Instant) -> Result<u64, Skip> {
+    let names = repo.ref_names(&session_prefix(id), deadline).await?;
+    let turns = names.iter().filter_map(|name| match parse_ref(id, name)? {
+        RefKind::Turn(turn, _) => Some(turn),
+        RefKind::Restore(_) => None,
+    });
+    Ok(turns.max().unwrap_or(0))
+}
+
 #[derive(Default, Clone)]
 struct TurnPair {
     start: Option<RefRecord>,
@@ -1164,29 +1157,32 @@ async fn prune_repo(
     active: Option<u64>,
     deadline: Instant,
 ) -> Result<usize, Skip> {
-    let records = repo.refs(&session_prefix(id), deadline).await?;
-    let (turns, restores) = group(id, &records);
+    let mut turns: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut restores: BTreeMap<i64, String> = BTreeMap::new();
+    for name in repo.ref_names(&session_prefix(id), deadline).await? {
+        match parse_ref(id, &name) {
+            Some(RefKind::Turn(turn, _)) => turns.entry(turn).or_default().push(name),
+            Some(RefKind::Restore(at)) => {
+                restores.insert(at, name);
+            }
+            None => {}
+        }
+    }
     let mut doomed = Vec::new();
     let mut kept = 0usize;
-    for (turn, pair) in turns.iter().rev() {
-        if Some(*turn) == active {
+    for (turn, names) in turns.into_iter().rev() {
+        if Some(turn) == active {
             continue;
         }
-        let complete = pair.start.is_some() && pair.end.is_some();
+        // Its start and its end.
+        let complete = names.len() == 2;
         if complete && kept < keep_turns.max(1) {
             kept += 1;
             continue;
         }
-        doomed.extend(pair.start.iter().map(|r| r.name.clone()));
-        doomed.extend(pair.end.iter().map(|r| r.name.clone()));
+        doomed.extend(names);
     }
-    doomed.extend(
-        restores
-            .values()
-            .rev()
-            .skip(MAX_RESTORE_SNAPSHOTS)
-            .map(|r| r.name.clone()),
-    );
+    doomed.extend(restores.into_values().rev().skip(MAX_RESTORE_SNAPSHOTS));
     repo.delete_refs(&doomed, deadline).await?;
     Ok(doomed.len())
 }
