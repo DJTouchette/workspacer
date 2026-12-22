@@ -1,8 +1,8 @@
 name: Native Windows quick build
 
 # Throwaway installer for hands-on testing of a branch on a real machine.
-# Build and package only: no test suites, no install smoke test, no release,
-# tag or feed is touched. Use rust-native-preview.yml for the validated build.
+# Build, open every Settings page once, and package: no test suites, no install
+# smoke test, no release, tag or feed is touched. Use rust-native-preview.yml for the validated build.
 # Push to a native-quick/** branch (or dispatch on any ref) to get an artifact.
 on:
   workflow_dispatch:
@@ -51,6 +51,17 @@ jobs:
           Pop-Location
           if ($shimExit -ne 0) { throw 'Agent shim build failed' }
           Copy-Item crates/workspacer-shim/target/release/wks-shim.exe apps/native/target/release/
+      # The UI tests use GPUI's test platform; this opens a real DirectX window.
+      - name: Open every Settings page in the real app
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./apps/native/scripts/windows-settings-smoke.ps1 -Exe apps/native/target/release/wks-native.exe -Out windows-settings-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-windows-settings-smoke
+          path: windows-settings-smoke
+          if-no-files-found: ignore
       # GitHub's Windows image ships NSIS; the pinned Chocolatey install only
       # covers an image without it. No node_modules are involved.
       - name: Ensure NSIS
