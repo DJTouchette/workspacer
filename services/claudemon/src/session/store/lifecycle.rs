@@ -19,6 +19,9 @@ impl SessionStore {
     /// under a shim are left alone: their drivers are dropped with the runtime
     /// and a later engine reattaches to them.
     pub(crate) async fn shutdown_children(&self) {
+        // Pre-warms are killed outright, detaching or not: none was adopted,
+        // and a later engine would only kill them (see `warm`).
+        self.warm.discard(None, None);
         let detaching = crate::agent_shim::detaching();
         let managed: Vec<String> = self
             .channels
@@ -69,6 +72,24 @@ impl SessionStore {
         cwd: &str,
         provider: impl Into<Provider>,
     ) -> SessionState {
+        self.register_managed_as(session_id, cwd, provider, None, None)
+    }
+
+    /// [`Self::register_managed`], with the transport and the Claude config
+    /// root the launch runs with stamped on the row before its `Spawn`
+    /// update. The history recorder writes a row at that update; a session
+    /// that is never used (started with no message) may get no other record
+    /// before the app closes, and its row, all a restarted engine has of it,
+    /// must say how it ran and where its CLI writes, or the engine can no
+    /// longer vouch that it never wrote a transcript (`never_written`).
+    pub fn register_managed_as(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        provider: impl Into<Provider>,
+        transport: Option<Transport>,
+        config_root: Option<&str>,
+    ) -> SessionState {
         let provider = provider.into();
         let fresh_epoch = self.fresh_context_telemetry_epoch();
         let state = {
@@ -80,7 +101,19 @@ impl SessionStore {
                 });
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
+            entry.never_written = false;
+            entry.looked_at = None;
+            // With the row's first word of this life, not after it: a client
+            // must not read the last life's refusal as this one's.
+            entry.provider_status.resume_refused = false;
             entry.provider = provider;
+            if let Some(transport) = transport {
+                entry.transport = transport;
+                entry.transport_assumed = false;
+            }
+            if let Some(root) = config_root {
+                entry.config_root = Some(crate::session::account_usage::normalize_root(root));
+            }
             entry.execution_engine = self.engines.metadata(session_id);
             entry.context_telemetry_epoch = fresh_epoch;
             entry.status_line = None;
@@ -129,7 +162,7 @@ impl SessionStore {
         session_id: &str,
         f: impl FnOnce(&mut crate::session::provider_status::ProviderStatus) -> bool,
     ) -> bool {
-        let state = {
+        {
             let Some(mut entry) = self.states.get_mut(session_id) else {
                 return false;
             };
@@ -145,18 +178,25 @@ impl SessionStore {
                 entry.provider_status.sync_capabilities(caps);
             }
             entry.updated_at = OffsetDateTime::now_utc();
-            entry.clone()
-        };
+        }
         // A message's queued/started/completed and a hook's start/response
-        // land milliseconds apart: the row is current at once (any read sees
-        // it), but the full-row publish is coalesced per session.
+        // land milliseconds apart.
+        self.publish_soon(session_id);
+        true
+    }
+
+    /// Publish the row within [`STATUS_PUBLISH_DEBOUNCE`], coalesced per
+    /// session. The row itself is current at once (any read sees it).
+    pub(super) fn publish_soon(&self, session_id: &str) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            let _ = self.update_tx.send(SessionUpdate {
-                session_id: session_id.to_string(),
-                event: "Managed".to_string(),
-                state,
-            });
-            return true;
+            if let Some(state) = self.native_get(session_id) {
+                let _ = self.update_tx.send(SessionUpdate {
+                    session_id: session_id.to_string(),
+                    event: "Managed".to_string(),
+                    state,
+                });
+            }
+            return;
         };
         if self.status_publishes.insert(session_id.to_string()) {
             let store = self.clone();
@@ -173,7 +213,6 @@ impl SessionStore {
                 }
             });
         }
-        true
     }
 
     /// Fold one Claude stream frame into the session's subagent rows (see
@@ -777,6 +816,27 @@ impl SessionStore {
     /// activity clock), are never stopped here.
     pub fn stop_idle_sessions(&self, max_idle: std::time::Duration) -> Vec<String> {
         self.stop_quiet_sessions(max_idle, false)
+    }
+
+    /// End a session its idle shutdown stopped: nothing runs any more, but
+    /// until now its next message would resume it. Published, so every client
+    /// reads it Ended. Whether there was such a session in memory.
+    pub fn end_idle_stopped(&self, session_id: &str) -> bool {
+        let state = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return false;
+            };
+            if entry.stop_reason.take().is_none() {
+                return false;
+            }
+            entry.clone()
+        };
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: session_id.to_owned(),
+            event: "Managed".to_string(),
+            state,
+        });
+        true
     }
 
     /// A session parked on the user: a permission prompt or a question, with

@@ -20,6 +20,10 @@ pub(in crate::ui) struct TerminalUi {
     pub tall: bool,
     /// The agent whose terminal the panel shows.
     pub agent: Option<wks_native::kernel::SessionId>,
+    /// A terminal asked for on a launch shown ahead of its receipt: started
+    /// once the receipt names the session (and the folder it runs in), under
+    /// that id. Named by the id shown until then.
+    pub deferred: Option<wks_native::kernel::SessionId>,
     views: HashMap<String, Entity<TerminalView>>,
     /// agent → shell id for this hub, mirrored to disk.
     remembered: BTreeMap<String, String>,
@@ -606,6 +610,11 @@ impl Workspace {
 
     /// Ask the hub for the agent's shell (an existing one is re-attached).
     fn start_terminal(&mut self, agent: &str, cwd: &str, cx: &mut Context<Self>) {
+        // No shell for a session the hub may not know yet, under an id it
+        // may replace: it starts when the launch's receipt arrives.
+        if self.defer_terminal(agent) {
+            return;
+        }
         self.set_terminal_palette(cx);
         let controller = self.controller.clone();
         let view = self
@@ -652,10 +661,30 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether `agent` is a launch shown ahead of its receipt; its terminal
+    /// is then remembered as wanted and not asked for.
+    fn defer_terminal(&mut self, agent: &str) -> bool {
+        let launching = self
+            .view
+            .launch
+            .shown
+            .as_ref()
+            .filter(|shown| shown.as_str() == agent)
+            .cloned();
+        if let Some(shown) = launching {
+            self.terminal.deferred = Some(shown);
+            return true;
+        }
+        false
+    }
+
     fn restart_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.terminal.agent.clone() else {
             return;
         };
+        if self.defer_terminal(agent.as_str()) {
+            return;
+        }
         let cwd = self
             .view
             .sessions
@@ -793,6 +822,29 @@ impl Workspace {
                 if focused && let Some(view) = self.terminal.views.get(session.id.as_str()) {
                     view.read(cx).focus(window);
                 }
+            }
+        }
+        // A terminal asked for while its session was only shown as starting:
+        // once the launch has its receipt it opens, in the folder the agent
+        // runs in, as soon as that session is the one selected (at once,
+        // unless the next launch was opened meanwhile). A refused launch has
+        // no session to open one for; one sent again with no id keeps it
+        // until that receipt. It is let go when the panel is closed or the
+        // session is no longer listed.
+        let held = self.launch_held.as_ref().map(|(id, _)| id);
+        if let Some(wanted) = self.terminal.deferred.clone()
+            && self.view.launch.shown.as_ref() != Some(&wanted)
+            && held != Some(&wanted)
+        {
+            let listed = self.view.sessions.roster.iter().any(|s| s.id == wanted);
+            if !self.terminal.open || !listed {
+                self.terminal.deferred = None;
+            } else if let Some(session) = self.selected_session().cloned()
+                && session.id == wanted
+            {
+                self.terminal.deferred = None;
+                self.terminal.agent = Some(session.id.clone());
+                self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
             }
         }
         // Only the panel's terminal and a popped-out one stream. Any other

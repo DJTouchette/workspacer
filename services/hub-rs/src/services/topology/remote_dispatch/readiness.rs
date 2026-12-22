@@ -39,6 +39,21 @@ impl Native {
         .await
         .map_err(|_| anyhow!("execution host session inventory timed out"))?
     }
+    /// The directories the engine's pre-warmed CLIs run in. They have no
+    /// row, and hold no fence once listed: a worktree one runs in is in use.
+    async fn prewarmed_dirs(&self) -> Result<Vec<String>> {
+        let held = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.engine.request(EngineCommand::Request {
+                method: "GET".into(),
+                path: "/sessions/prewarm/held".into(),
+                payload: None,
+            }),
+        )
+        .await
+        .map_err(|_| anyhow!("execution host pre-warm inventory timed out"))??;
+        crate::services::workspace::worktrees::artifact_cleanup::prewarm_dirs(&held)
+    }
 }
 pub fn login_from_output(provider: &str, bytes: &[u8], success: bool) -> Option<bool> {
     if provider == "claude" {
@@ -319,6 +334,11 @@ impl Execution for Native {
                     bail!("dispatch worktree still in use")
                 }
             }
+            for path in self.prewarmed_dirs().await? {
+                if paths::canonicalize(Path::new(&path))?.starts_with(cwd) {
+                    bail!("dispatch worktree still in use by a pre-warmed session")
+                }
+            }
             if !git_text(
                 cwd,
                 &[
@@ -374,6 +394,111 @@ impl Execution for Native {
 mod readiness_tests {
     use super::*;
     use serde_json::json;
+    /// A dispatch worktree a pre-warmed CLI runs in is never removed, and the
+    /// pre-warm does not hold the worktree's maintenance fence meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dispatch_cleanup_never_removes_a_worktree_a_prewarm_runs_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let _engine_guard = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(temp.path()).unwrap();
+        let repo = dir.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let config_dir = dir.join("config");
+        std::fs::create_dir(&config_dir).unwrap();
+        let mut options = crate::Options::default();
+        options.config_dir = Some(config_dir.clone());
+        options.home_dir = Some(dir.join("home"));
+        let backend = crate::backend::Backend::start(
+            claudemon::daemon::ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.join("state.db"),
+            },
+            claudemon::daemon::embedded::Options {
+                usage_poll_on_boot: Some(false),
+            },
+            options,
+        )
+        .await
+        .unwrap();
+        let engine = backend.engine_client();
+        let spawn: Spawn = Arc::new(|_, _, _| Box::pin(async { unreachable!("no spawn here") }));
+        let native = Native::new(
+            Arc::new(Config::open(config_dir.join("config.yaml"))),
+            engine.clone(),
+            spawn,
+        );
+        let (repo_s, cwd) = (repo.to_str().unwrap(), dir.join("wt"));
+        let cwd_s = cwd.to_str().unwrap();
+        native.allocate(repo_s, cwd_s, "wks/wt").await.unwrap();
+        let bin = dir.join("quiet-claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.300 (Claude Code)'; exit 0;; esac\nexec cat >/dev/null\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let prewarmed = engine
+            .request(EngineCommand::Request {
+                method: "POST".into(),
+                path: "/sessions/prewarm".into(),
+                payload: Some(json!({
+                    "provider": "claude", "cwd": cwd_s, "bin": bin, "resume": "paused-1",
+                    "warm": "tok", "env": {"CLAUDE_CONFIG_DIR": dir.join("claude")},
+                })),
+            })
+            .await
+            .unwrap();
+        assert_eq!(prewarmed, json!({"prewarmed": true}));
+        let own = git_text(cwd_s, &["rev-parse", "--absolute-git-dir"])
+            .await
+            .unwrap();
+        drop(
+            WorktreeMaintenance::acquire_git_dir(Path::new(&own))
+                .expect("a held pre-warm leaves the maintenance fence free"),
+        );
+        let refused = native.cleanup(repo_s, cwd_s, "wks/wt").await.unwrap_err();
+        assert!(refused.to_string().contains("pre-warmed"), "{refused:#}");
+        assert!(cwd.exists());
+        let discarded = engine
+            .request(EngineCommand::Request {
+                method: "POST".into(),
+                path: "/sessions/prewarm/discard".into(),
+                payload: Some(json!({})),
+            })
+            .await
+            .unwrap();
+        assert_eq!(discarded, json!({"discarded": true}));
+        native.cleanup(repo_s, cwd_s, "wks/wt").await.unwrap();
+        assert!(!cwd.exists());
+        backend.shutdown().await.unwrap();
+    }
     #[cfg(unix)]
     #[tokio::test]
     async fn actual_login_probe_uses_provider_arguments_and_bounded_output() {

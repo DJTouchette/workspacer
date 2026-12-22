@@ -96,8 +96,16 @@ impl Host for Sessions {
     }
 
     async fn tell(&self, session: &str, text: &str) -> MessageOutcome {
-        self.send_message(session, Some(text), Delivery::default(), None, None, &[])
-            .await
+        self.send_message(
+            session,
+            Some(text),
+            Delivery::default(),
+            None,
+            None,
+            &[],
+            false,
+        )
+        .await
     }
 }
 

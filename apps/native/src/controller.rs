@@ -32,7 +32,6 @@ use crate::requests::{
 };
 use crate::{
     conversation::transcript::Delta,
-    conversation::transcript::Transcript,
     launch::{Catalog, CatalogKey},
     sessions::session::Session,
     wire::backend::Backend,
@@ -112,6 +111,18 @@ pub const CONVERSATION_PAGE: usize = 200;
 pub const IMAGES_AS_MARKERS: &str =
     "Images were sent as file paths; the agent reads them from disk.";
 
+/// Sessions just made, kept until a roster read lists them.
+pub(crate) const MAX_CREATED_ROWS: usize = 16;
+
+/// Said when something is asked of a launch shown ahead of its receipt.
+pub(crate) const STILL_STARTING: &str =
+    "This session is still starting; nothing was sent. Try again once it is up.";
+
+/// What a read about a launch shown ahead of its receipt settles as, until
+/// the receipt makes the session real and the read is made.
+pub(crate) const STILL_STARTING_READ: &str =
+    "This session is still starting; this shows once it is up.";
+
 pub enum Command {
     /// Consume a rendered UI intent; this does not acknowledge a remote tool.
     ConsumeUiRequest(u64),
@@ -137,6 +148,9 @@ pub enum Command {
     /// or return to its parent with `None`.
     ViewChild(Option<ChildTarget>),
     Create(NewSession),
+    /// Keep this paused session's CLI started ahead of its next message, or
+    /// none; see [`crate::launch::prewarm`].
+    Prewarm(Option<NewSession>),
     /// Continue a session with the other provider; see [`crate::launch::handoff`].
     Handoff(crate::launch::handoff::Request),
     LoadModels {
@@ -233,6 +247,8 @@ pub(crate) enum Completion {
     Prefetched(u64, CatalogKey, Result<Vec<crate::launch::ModelChoice>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::launch::handoff::Request, Result<Value>),
+    /// (call number, session, whether it was a discard, the reply).
+    Prewarm(u64, SessionId, bool, Result<Value>),
     Fleet(u64, Result<Value>),
     /// The connected hub's links (`federation.peers`).
     Peers(u64, Result<Value>),
@@ -243,6 +259,8 @@ pub(crate) enum Completion {
     Child(u64, u64, Result<Value>),
     Conversation(u64, u64, Result<Value>),
     Action(u64, SessionId, Action, Result<Value>),
+    /// (epoch, resume, its session's conversation after it ended).
+    ResumeRead(u64, u64, Result<Value>),
     /// (epoch, agent, shell generation, step)
     Terminal(u64, String, u64, ShellStep),
 }
@@ -255,11 +273,23 @@ pub(crate) struct ControllerLoop {
     pub(crate) epoch: u64,
     pub(crate) selection: u64,
     pub(crate) fleet_pending: bool,
+    /// Roster reads begun on this connection or any before it, and the
+    /// number of the one whose reply was last applied.
+    pub(crate) fleet_reads: u64,
+    pub(crate) fleet_landed: u64,
+    /// The reply last applied listed every session (it was not cut at the
+    /// most rows held): only such a reply says a session left.
+    pub(crate) fleet_whole: bool,
+    /// Read the roster again once the read in flight lands: something
+    /// changed after that read was asked for.
+    pub(crate) fleet_again: bool,
     /// Snapshot events that arrived while a fleet read was in flight, laid
     /// over its reply so it cannot roll them back.
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
-    pub(crate) peer_seeds: BTreeSet<String>,
+    pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Resumes whose message is not yet known read or not, oldest first.
+    pub(crate) resumes: Vec<crate::sessions::resumes::Resume>,
     pub(crate) conversation_pending: bool,
     /// The read in flight is a linked machine's poll from this cursor: only
     /// what changed after it, folded onto the transcript held.
@@ -278,12 +308,44 @@ pub(crate) struct ControllerLoop {
     pub(crate) buffered: Vec<Delta>,
     pub(crate) buffered_bytes: usize,
     pub(crate) resync_after_read: bool,
+    /// The shown session, while it was last seen running (see
+    /// [`ControllerLoop::read_on_stop`]).
+    pub(crate) shown_live: Option<SessionId>,
+    /// Where a `ready` that overtook the read in flight said the hub's log
+    /// stood. That read is enough when it names the same; anything else
+    /// reads again.
+    pub(crate) ready_position: Option<crate::conversation::conversation_controller::LogMark>,
+    /// What the read the transcript shown came from named, and for which
+    /// selection (see [`crate::conversation::conversation_controller::ReadMark`]).
+    /// `None` when that read named nothing (an older engine), or the
+    /// transcript shown is no read of this selection's.
+    pub(crate) read_mark: Option<crate::conversation::conversation_controller::ReadMark>,
+    /// Transcript reads ask the engine for the end of each long result
+    /// (`clip`), until one on this connection answers without saying what
+    /// it cut: that hub or engine predates `clip`, and is read whole.
+    pub(crate) clip_results: bool,
+    /// Whether the conversation read, and the older-page read, in flight
+    /// asked for clipped results.
+    pub(crate) conversation_clipped: bool,
+    pub(crate) older_clipped: bool,
     /// A reset arrived during the read: its snapshot may be the old
     /// generation, so live deltas wait for the re-read.
     pub(crate) reset_pending: bool,
     pub(crate) push_ready: bool,
     pub(crate) dirty: bool,
     pub(crate) fleet_dirty: bool,
+    /// What just changed is what the user is waiting on (a conversation
+    /// picked, its first rows, a launch's receipt): publish it now instead
+    /// of at the next frame tick.
+    pub(crate) urgent: bool,
+    /// The first read since the user picked a conversation (or a child's
+    /// transcript) has not landed yet. When it does, it is published at
+    /// once too: a switch shown from held rows is still waiting on it, and
+    /// the frame tick restarted by that switch's publish would hold it back
+    /// a whole interval.
+    pub(crate) switch_read: bool,
+    /// How often coalesced changes are published ([`FRAME_INTERVAL`]).
+    pub(crate) frame_interval: Duration,
     pub(crate) action_number: u64,
     /// The session whose failed send wrote `shell.notice`, if one did: a
     /// later send to it that goes through clears that warning, while a
@@ -307,8 +369,54 @@ pub(crate) struct ControllerLoop {
     /// last named at.
     pub(crate) alias_generation: u64,
     pub(crate) request_aborts: BTreeMap<&'static str, AbortHandle>,
-    /// The session a launch or fork just made, until a fleet read lists it.
-    pub(crate) created_row: Option<SessionPatch>,
+    /// The sessions launches and forks just made, each until a fleet read
+    /// lists it (oldest first, at most [`MAX_CREATED_ROWS`]): a fork made
+    /// while a launch is out, and that launch's receipt, each keep theirs.
+    pub(crate) created_rows: Vec<SessionPatch>,
+    /// What a composer resume showed ahead of the hub's answer, to take
+    /// back if the launch is refused.
+    pub(crate) resume_shown: Option<crate::launch::launch_controller::ResumeShown>,
+    /// Launches (by number) whose session the hub has since reported at
+    /// work: a turn under way, a card, or background work. Until then a
+    /// launch's session at its prompt is still starting, not idle (see
+    /// [`Self::session_list`]).
+    pub(crate) launch_turned: BTreeSet<u64>,
+    /// Launch messages the transcript has echoed before their session was
+    /// seen at its first turn: the bubble is gone, but the session it
+    /// started still reads Starting until that turn (see
+    /// [`Self::awaiting_first_turn`]).
+    /// The echo is the hub's copy of the message, written as the turn is
+    /// handed to the agent; the reading of it at work can reach this loop
+    /// after it (events and replies arrive on separate queues).
+    pub(crate) echoed_launches: Vec<crate::sessions::state::PendingMessage>,
+    /// What each launch's session (by launch number) had spent when first
+    /// seen up after the hub took it: usage that has grown since is a turn
+    /// run, even when no reading of it at work ever arrived (a lagging
+    /// stream, then a roster read after the turn was done).
+    pub(crate) launch_baseline: BTreeMap<u64, crate::sessions::session::TurnMark>,
+    /// What each launch (by number) had to go on when the hub took it: the
+    /// hub's finished-turn mark for its session then, and the wall time.
+    /// A turn that ended since moves that mark, and the transcript shows
+    /// the agent's reply stamped after it, even when usage says nothing
+    /// (see [`crate::sessions::session_controller::LaunchTaken`]).
+    pub(crate) launch_taken: BTreeMap<u64, crate::sessions::session_controller::LaunchTaken>,
+    /// Sessions the hub reported at work while a launch was shown ahead of
+    /// its receipt: the hub may name the launch's session itself, and its
+    /// first turn can be reported before the receipt says which it is.
+    pub(crate) seen_at_work: BTreeSet<SessionId>,
+    /// The sessions the roster last published shows as still starting for
+    /// that reason: a change republishes the roster.
+    pub(crate) awaiting_shown: BTreeSet<SessionId>,
+    /// The new session shown ahead of its launch's receipt, if any.
+    pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
+    /// Reads about that session, by slot, settled as still starting: made
+    /// once its receipt confirms it.
+    /// (`true`: its slot says so; `false`: the slot held a write on its
+    /// way, and was left to it.)
+    pub(crate) starting_reads: BTreeMap<&'static str, (ContextRequest, Option<u64>)>,
+    /// Reads about a launch now confirmed, waiting for the write on its
+    /// way in their slot (by its number) to settle.
+    pub(crate) after_write: BTreeMap<&'static str, (ContextRequest, u64)>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -320,8 +428,13 @@ pub(crate) struct ControllerLoop {
     /// read the same one changes nothing and republishes nothing.
     pub(crate) child_seen: Option<(u64, usize)>,
     pub(crate) last_child: Instant,
-    pub(crate) held_parent: Option<(SessionId, Held)>,
+    /// Settled transcripts of sessions shown earlier in this connection
+    /// (least recently shown first): picking one again shows it at once.
+    pub(crate) held_sessions: VecDeque<(SessionId, Held)>,
     pub(crate) held_children: VecDeque<(ChildTarget, Held)>,
+    /// The connection epoch the transcript on screen was read in: one left
+    /// over from an earlier connection is never held as this one's.
+    pub(crate) transcript_epoch: u64,
     pub(crate) shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
     pub(crate) retired_shells: BTreeSet<String>,
@@ -330,6 +443,7 @@ pub(crate) struct ControllerLoop {
     /// been logged, so the native log shows how long the window waited.
     pub(crate) connected_at: Instant,
     pub(crate) first_replies: BTreeSet<&'static str>,
+    pub(crate) prewarm: crate::launch::prewarm::Prewarm,
 }
 
 impl ControllerLoop {
@@ -349,8 +463,13 @@ impl ControllerLoop {
             epoch: 0,
             selection: 0,
             fleet_pending: false,
+            fleet_reads: 0,
+            fleet_landed: 0,
+            fleet_whole: true,
+            fleet_again: false,
             fleet_overlay: BTreeMap::new(),
-            peer_seeds: BTreeSet::new(),
+            peer_seeds: BTreeMap::new(),
+            resumes: Vec::new(),
             conversation_pending: false,
             conversation_since: None,
             remote_was_busy: false,
@@ -361,10 +480,19 @@ impl ControllerLoop {
             buffered: Vec::new(),
             buffered_bytes: 0,
             resync_after_read: false,
+            shown_live: None,
+            ready_position: None,
+            read_mark: None,
+            clip_results: true,
+            conversation_clipped: false,
+            older_clipped: false,
             reset_pending: false,
             push_ready: false,
             dirty: false,
             fleet_dirty: false,
+            urgent: false,
+            switch_read: false,
+            frame_interval: FRAME_INTERVAL,
             action_number: 0,
             send_notice: None,
             groups_watch: false,
@@ -375,7 +503,17 @@ impl ControllerLoop {
             prefetching: Default::default(),
             alias_generation: crate::launch::model_catalog::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
-            created_row: None,
+            created_rows: Vec::new(),
+            resume_shown: None,
+            launch_turned: BTreeSet::new(),
+            echoed_launches: Vec::new(),
+            launch_baseline: BTreeMap::new(),
+            launch_taken: BTreeMap::new(),
+            seen_at_work: BTreeSet::new(),
+            awaiting_shown: BTreeSet::new(),
+            launch_shown: None,
+            starting_reads: BTreeMap::new(),
+            after_write: BTreeMap::new(),
             last_fleet: Instant::now(),
             last_conversation: Instant::now(),
             usage_pending: false,
@@ -385,13 +523,15 @@ impl ControllerLoop {
             child_pending: false,
             child_seen: None,
             last_child: Instant::now(),
-            held_parent: None,
+            held_sessions: VecDeque::new(),
             held_children: VecDeque::new(),
+            transcript_epoch: 0,
             shells: BTreeMap::new(),
             retired_shells: BTreeSet::new(),
             shell_generation: 0,
             connected_at: Instant::now(),
             first_replies: BTreeSet::new(),
+            prewarm: Default::default(),
         }
     }
 
@@ -420,7 +560,7 @@ impl ControllerLoop {
         // or the window only drains a terminal when something else
         // republishes the view.
         self.view.sessions.terminal_feed = updates.borrow().sessions.terminal_feed.clone();
-        let mut frame = tokio::time::interval(FRAME_INTERVAL);
+        let mut frame = tokio::time::interval(self.frame_interval);
         frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut maintenance = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -461,6 +601,14 @@ impl ControllerLoop {
                     self.maintain()
                 }
             }
+            // The frame tick coalesces streaming output; it only delays the
+            // one view a user's own action is waiting for. The tick restarts
+            // so the next coalesced publish is a full interval away.
+            if self.take_urgent() {
+                let _timer = crate::shell::perf::PUBLISH.time();
+                self.publish(&updates);
+                frame.reset();
+            }
         }
         // Dropping in-flight calls and the bus closes pending calls and releases subscriptions.
     }
@@ -494,7 +642,8 @@ impl ControllerLoop {
                 }
             }
             Command::Act { session, action } => self.act(session, action),
-            Command::Create(request) => self.create(request),
+            Command::Create(request) => self.create(request).await,
+            Command::Prewarm(request) => self.want_prewarm(request),
             Command::Handoff(request) => self.handoff(request),
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
             Command::PrefetchModels(keys) => self.prefetch_models(keys),
@@ -558,8 +707,13 @@ impl ControllerLoop {
                 }
             }
             Command::Refresh => {
-                self.view.conversation.loading =
-                    self.view.shell.connected && self.view.sessions.selected.is_some();
+                self.view.conversation.loading = self.view.shell.connected
+                    && self
+                        .view
+                        .sessions
+                        .selected
+                        .as_ref()
+                        .is_some_and(|id| !self.launching(id));
                 self.fetch_fleet();
                 if self.view.sessions.child.is_some() {
                     self.fetch_child();
@@ -597,14 +751,30 @@ impl ControllerLoop {
         }));
     }
 
+    /// Whether a change the user is waiting on is ready to publish now;
+    /// clears the request either way.
+    pub(crate) fn take_urgent(&mut self) -> bool {
+        std::mem::take(&mut self.urgent) && (self.dirty || self.fleet_dirty)
+    }
+
     /// Sends the latest view, replacing it even when no window is open.
     pub(crate) fn publish(&mut self, updates: &tokio::sync::watch::Sender<Arc<View>>) {
+        self.settle_shown_resumes();
+        // Bubbles first: an echo that retires a launch's bubble ends its
+        // session's starting overlay in this same roster.
+        self.reconcile_messages();
+        self.rename_aliases();
+        self.note_first_turns();
+        let awaiting = self.awaiting_sessions();
+        if awaiting != self.awaiting_shown {
+            self.awaiting_shown = awaiting;
+            self.fleet_dirty = true;
+        }
         if self.fleet_dirty {
             self.view.sessions.roster = self.session_list();
             self.fleet_dirty = false;
         }
-        self.reconcile_messages();
-        self.rename_aliases();
+        self.read_on_stop();
         updates.send_replace(Arc::new(self.view.clone()));
         self.dirty = false;
     }
@@ -612,6 +782,11 @@ impl ControllerLoop {
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
     /// conversation polling where there is no push feed.
     pub(crate) fn maintain(&mut self) {
+        // A launch's Starting overlay ends by time too: republish when it
+        // has, without waiting on another snapshot.
+        if self.awaiting_sessions() != self.awaiting_shown {
+            self.dirty = true;
+        }
         if !self.view.shell.connected {
             return;
         }
@@ -681,7 +856,40 @@ impl ControllerLoop {
     }
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
-        let request = request.into();
+        let mut request = request.into();
+        // Not offered by this hub, or no hub to ask: nothing is made, and
+        // nothing is settled either (a launch's "still starting" included).
+        if request.method().is_some_and(|m| !self.view.may_call(m))
+            || !self.view.shell.connected && request.method().is_some()
+        {
+            return;
+        }
+        // Nothing can be asked about a launch shown ahead of its receipt:
+        // the hub may not know the session yet. A write that names other
+        // sessions too goes ahead for those. A change the user asked for
+        // settles as refused, the way any refused change does. A read
+        // settles as "still starting", so the panel that asked says so
+        // instead of staying empty, and is made once the receipt confirms
+        // the session (`replay_starting_reads`). The mark that the user
+        // looked is simply not made.
+        if let Some(shown) = &self.launch_shown
+            && request.sessions().contains(&shown.session.as_str())
+        {
+            let seen = matches!(
+                request,
+                ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
+            );
+            let asked = request.never_superseded() || request.queued();
+            match request.clone().without_session(shown.session.as_str()) {
+                Some(rest) => request = rest,
+                None => {
+                    if !seen {
+                        self.settle_starting(request, asked);
+                    }
+                    return;
+                }
+            }
+        }
         if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
             &request
             && (self.view.sessions.selected.as_ref() != Some(session)
@@ -691,11 +899,6 @@ impl ControllerLoop {
                         .iter()
                         .any(|child| child.is(agent.as_str()))
                 }))
-        {
-            return;
-        }
-        if request.method().is_some_and(|m| !self.view.may_call(m))
-            || !self.view.shell.connected && request.method().is_some()
         {
             return;
         }
@@ -762,6 +965,9 @@ impl ControllerLoop {
         if let Some(slot) = self.view.slot_mut(key) {
             slot.begin(number, request.clone(), keep);
         }
+        // The slot is asked something else: a read waiting behind its write
+        // is not made over it.
+        self.after_write.remove(key);
         if let ContextRequest::Sessions(SessionsRequest::Lookout) = &request {
             self.view.sessions.lookout_read_sent();
         }
@@ -782,7 +988,16 @@ impl ControllerLoop {
         // instead of blanking a reply mid-stream.
         let keep =
             id.is_some() && self.view.sessions.selected == id && self.view.sessions.child.is_none();
+        if !keep {
+            // Leaving a settled conversation: keep it for a quick way back.
+            self.hold_transcript();
+        }
         self.selection += 1;
+        if !keep {
+            // Another transcript: the read below says which log it is.
+            self.read_mark = None;
+        }
+        self.ready_position = None;
         self.view.sessions.selected = id;
         self.view.sessions.child = None;
         self.child_pending = false;
@@ -802,21 +1017,48 @@ impl ControllerLoop {
                 abort.abort();
             }
         }
+        // A conversation shown earlier in this connection comes back at once,
+        // with the pages the user had loaded; the read below still runs and
+        // folds into it with the same identity-stable keys as a reseed.
+        let mut held = false;
         if !keep {
-            self.view.conversation.transcript = Transcript::default();
-            self.conversation_limit = CONVERSATION_PAGE;
+            let back = self.take_held(None);
+            held = back.is_some();
+            if let Some(back) = &back {
+                self.transcript_epoch = back.epoch;
+            }
+            self.conversation_limit = back.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
+            self.view.conversation.transcript = back.map(|h| h.transcript).unwrap_or_default();
         }
-        self.view.conversation.loading = self.view.sessions.selected.is_some()
+        // A launch shown ahead of its receipt has nothing to read: it shows
+        // its first message as a bubble, never a loader, however it is
+        // picked again (a switch back, the re-select of a reconnect).
+        self.view.conversation.loading = self
+            .view
+            .sessions
+            .selected
+            .as_ref()
+            .is_some_and(|id| !self.launching(id))
+            && !held
             && self.view.conversation.transcript.rows.is_empty();
         self.view.conversation.loading_older = false;
         self.conversation_pending = false;
         self.remote_was_busy = false;
-        self.remote_resync = false;
+        // A linked machine's held rows are reconciled by the whole window,
+        // not polled from a cursor that may be long out of date.
+        self.remote_resync = held;
         self.push_ready = false;
         self.buffered.clear();
         self.subscribe().await;
         self.fetch_conversation();
         self.dirty = true;
+        // The user picked this: show the switch (and any rows held) now,
+        // and the read it waits on the moment it lands (when one went: none
+        // does for no selection, while disconnected, or for a launch ahead
+        // of its receipt). Re-reading the conversation shown is no switch,
+        // though a switch still waiting goes on waiting, on this read.
+        self.urgent = true;
+        self.switch_read = (self.switch_read || !keep) && self.conversation_pending;
     }
 
     /// What a settled request asks of the loop beyond its context's slice.
@@ -832,6 +1074,8 @@ impl ControllerLoop {
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
                     self.sessions.remove(id.as_str());
+                    self.held_sessions
+                        .retain(|(held, _)| held.as_str() != id.as_str());
                     self.fleet_dirty = true;
                 }
             }
@@ -858,7 +1102,7 @@ impl ControllerLoop {
                 }
                 // Like a spawn: a fleet read served before the hub lists
                 // the fork must not drop it.
-                self.created_row = Some(row);
+                self.keep_created_row(row);
                 self.view.shell.notice = format!("Forked from {}", source.title());
                 self.select(Some(id)).await;
                 self.fetch_fleet();
@@ -882,6 +1126,8 @@ impl ControllerLoop {
         }
         self.view.launch.catalog.loading = false;
         self.view.launch.catalog.error = Some("Hub disconnected. Reconnect to load models.".into());
+        // The writes they waited on were lost with the connection.
+        self.after_write.clear();
         self.terminals_disconnected();
         self.view.conversation.loading = false;
         self.view.sessions.loading = false;
@@ -920,19 +1166,25 @@ impl ControllerLoop {
                 crate::launch::model_catalog::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
+                // Whatever is connected now speaks for itself.
+                self.clip_results = true;
                 self.view.sessions.resync_sets();
                 self.view.shell.connected = true;
                 self.view.shell.methods = self.backend.methods().map(Arc::new);
                 self.view.shell.power_paused = false;
                 self.view.shell.notice.clear();
                 self.fleet_pending = false;
+                self.fleet_again = false;
                 self.conversation_pending = false;
                 self.usage_pending = false;
                 self.installed_pending = false;
                 self.peer_seeds.clear();
+                self.resume_reads_lost();
                 self.view.topology.peers = Default::default();
                 self.fetch_fleet();
                 self.fetch_usage(false);
+                // Settle what this client left warm, or still wants.
+                self.drive_prewarm();
                 self.fetch_installed();
                 self.fetch_model_seed();
                 // Re-read the shared archive on every connect: changes made by
@@ -1036,6 +1288,12 @@ impl ControllerLoop {
                     // republishes (upsert marks the fleet).
                     self.upsert(&data);
                     self.overlay_snapshot(&data);
+                    if data.get("mode").is_some()
+                        && let Some(id) = crate::wire::dto::session_id(&data)
+                    {
+                        self.launch_session_described(id);
+                        self.resumed_session_described(&id.into());
+                    }
                     return;
                 }
                 if topic == events::PTY_EXIT || topic == events::PTY_DESYNC {
@@ -1130,6 +1388,15 @@ impl ControllerLoop {
                 if let Some(slot) = self.view.slot_mut(key) {
                     slot.finish(number, request, &value, error);
                 }
+                // A read about a launch confirmed meanwhile waited for this.
+                if self
+                    .after_write
+                    .get(key)
+                    .is_some_and(|(_, write)| *write == number)
+                    && let Some((read, _)) = self.after_write.remove(key)
+                {
+                    self.request(read);
+                }
                 if let Some(follow_up) = follow_up {
                     self.follow_up(follow_up).await;
                 }
@@ -1155,9 +1422,16 @@ impl ControllerLoop {
                 }
             }
             Completion::Spawn(number, request, handoff, result) => {
-                if !self.spawned(number, request, handoff, result).await {
+                let spawned = self.spawned(number, request, handoff, result).await;
+                // A pre-warm waits for no launch to be on its way.
+                self.drive_prewarm();
+                if !spawned {
                     return;
                 }
+            }
+            Completion::Prewarm(number, session, cancel, result) => {
+                self.prewarmed(number, session, cancel, result);
+                return;
             }
             Completion::Child(epoch, selection, result)
                 if epoch == self.epoch && selection == self.selection =>
@@ -1224,6 +1498,11 @@ impl ControllerLoop {
                     return;
                 }
             }
+            Completion::ResumeRead(epoch, number, reply) if epoch == self.epoch => {
+                if !self.resume_read(number, reply) {
+                    return;
+                }
+            }
             Completion::Action(number, session, action, result) => {
                 if !self.action_settled(number, session, action, result) {
                     return;
@@ -1263,8 +1542,10 @@ impl ControllerLoop {
             topics.insert("projectLinks.*".into());
         }
         // A linked machine's conversation is polled: its key is no topic here.
+        // Nor is a launch shown ahead of its receipt: no session yet.
         if let Some(id) = &self.view.sessions.selected
             && crate::topology::federation::host_of(id.as_str()).is_none()
+            && !self.launching(id)
         {
             topics.insert(format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX));
         }

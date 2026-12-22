@@ -297,6 +297,22 @@ impl SessionOpen {
         self.live_now.lock().unwrap().contains(id)
     }
 
+    /// Paused since before this run: on the sidebar, not marked ended, and
+    /// never seen live by this hub. One seen live that has stopped since was
+    /// ended, though its mark may be a moment away (or was stopped for
+    /// idleness, which its row says: [`idle_stopped`]).
+    pub(crate) fn closed_with_app(&self, id: &str) -> bool {
+        let document = self.document.lock().unwrap();
+        document["open"].get(id).is_some()
+            && document["ended"].get(id).is_none()
+            && !self.seen.lock().unwrap().contains(id)
+    }
+
+    /// Whether `id` is on the sidebar marked ended.
+    pub(crate) fn marked_ended(&self, id: &str) -> bool {
+        self.document.lock().unwrap()["ended"].get(id).is_some()
+    }
+
     /// Read `sessions.cleanupThreshold` from this hub's config from now on.
     pub fn set_config(&self, config: Arc<crate::services::shell::config::Config>) {
         *self.config.lock().unwrap() = Some(config);
@@ -980,6 +996,29 @@ mod tests {
         assert!(second.ids().contains("a"));
         assert!(ended(&second).is_empty());
         assert_eq!(second.kept()["sessions"][0]["sessionId"], "a");
+    }
+
+    /// Only what an earlier run left open and unmarked was closed with the
+    /// app. One this run saw live has stopped for another reason, whose
+    /// mark may still be on its way.
+    #[test]
+    fn a_session_seen_live_since_was_not_closed_with_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-open.json");
+        let first = SessionOpen::open(Some(path.clone()), None, None, None);
+        for id in ["a", "b"] {
+            first.observe(&live(id), &none());
+            assert!(!first.closed_with_app(id));
+        }
+        first.observe(&stopped("b"), &none());
+        let second = SessionOpen::open(Some(path), None, None, None);
+        second.observe(&stopped("a"), &none());
+        assert!(second.closed_with_app("a"));
+        assert!(!second.marked_ended("a"));
+        assert!(!second.closed_with_app("b") && second.marked_ended("b"));
+        assert!(!second.closed_with_app("unknown"));
+        second.observe(&live("a"), &none());
+        assert!(!second.closed_with_app("a"));
     }
 
     /// An idle shutdown is not an end: the session reads Paused and its next

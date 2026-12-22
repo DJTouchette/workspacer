@@ -34,7 +34,8 @@ fn is_status_command(command: &Command) -> bool {
                 || (path.starts_with("/sessions/")
                     && (path.ends_with("/mcp-status") || path.ends_with("/mcp-reconnect")))))
 }
-const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest one [`EmbeddedClient::request`] takes to answer.
+pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct ReadyInfo {
@@ -200,6 +201,44 @@ impl EmbeddedClient {
             .unwrap()
             .as_ref()
             .map(|store| store.subscribe())
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
+    /// Where `session`'s live conversation log stands: the sequence of its
+    /// last item, 0 with no live log. A subscriber that asks after
+    /// [`Self::subscribe_conversations`] is sent every item past it.
+    pub fn conversation_seq(&self, session: &str) -> Result<u64> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.seq(session))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
+    /// [`Self::conversation_seq`] with the epoch that sequence counts in
+    /// (see `ConversationWindow::epoch`); `None` with no live log.
+    pub fn conversation_position(&self, session: &str) -> Result<Option<(u64, u64)>> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.position(session))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
+    /// The name of what a conversation read of `session` would serve now with
+    /// no live log, `None` while it has one or when the engine cannot say
+    /// (see `ConversationStore::idle_epoch`).
+    pub fn conversation_idle_epoch(&self, session: &str) -> Result<Option<u64>> {
+        let sessions = self
+            .store
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.idle_epoch(&sessions, session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
     /// Leave agents running under shims when this engine next shuts down in

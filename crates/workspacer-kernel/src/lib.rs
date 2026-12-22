@@ -20,7 +20,9 @@
 //!   so a method string is written once;
 //! - **protocol** ([`HUB_PROTOCOL`]): the hub protocol a release speaks, and
 //!   the words an app shows when its hub speaks another
-//!   ([`app_protocol_mismatch`]).
+//!   ([`app_protocol_mismatch`]);
+//! - **hub blocks** ([`hub_blocks`]): the blocks the Hub puts before the
+//!   user's words in a message to the Lookout, which every client hides.
 //!
 //! The glossary that names these concepts lives in
 //! `.rivet/context/paradigms/ubiquitous-language.md`; the plan behind the
@@ -38,6 +40,7 @@ mod wire_enum;
 #[macro_use]
 mod string_newtype;
 
+pub mod hub_blocks;
 mod ids;
 mod project;
 mod protocol;
@@ -49,7 +52,7 @@ pub mod vocabulary;
 
 pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
 pub use project::ProjectPath;
-pub use protocol::{app_protocol_mismatch, HUB_PROTOCOL};
+pub use protocol::{app_protocol_mismatch, refusal, Refusal, HUB_PROTOCOL};
 pub use provider::Provider;
 pub use session::{SessionMode, SessionStatus};
 pub use transport::Transport;

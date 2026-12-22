@@ -120,7 +120,8 @@ impl BusClient {
                 reply,
             })
             .map_err(|_| anyhow!("bus client closed"))?;
-        rx.await.map_err(|_| anyhow!("bus call dropped"))?
+        rx.await
+            .map_err(|_| anyhow::Error::new(OutcomeUnknown("bus call dropped")))?
     }
 
     /// Subscribe to topics (exact, `ns.*`, or `*`). Remembered across reconnects.
@@ -130,6 +131,25 @@ impl BusClient {
             .map_err(|_| anyhow!("bus client closed"))
     }
 }
+
+/// A call whose request frame was written but whose answer never came (the
+/// connection dropped, or the call was dropped): the hub may have acted on it.
+/// Not a refusal. Any other error is one the hub gave, or came before the
+/// request went out.
+#[derive(Debug)]
+pub struct OutcomeUnknown(pub &'static str);
+
+impl std::fmt::Display for OutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: the request went out, and its answer never came",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for OutcomeUnknown {}
 
 /// The bus handshake. The token goes in an `Authorization: Bearer` header,
 /// never the URL: a query string ends up in proxy and access logs, and the
@@ -220,9 +240,12 @@ async fn run(
                             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                                 if v.get("op").and_then(Value::as_str) == Some("hello") {
                                     let mismatch = hello_protocol_mismatch(&v);
-                                    if let Some(reason) = &mismatch {
+                                    // Calls written before the greeting was
+                                    // read went out: what came of them is
+                                    // unknown. Later ones are refused unsent.
+                                    if mismatch.is_some() {
                                         for (_, tx) in pending.drain() {
-                                            let _ = tx.send(Err(anyhow!("{reason}")));
+                                            let _ = tx.send(Err(OutcomeUnknown("bus hub speaks another protocol").into()));
                                         }
                                     }
                                     *incompatible.lock().unwrap_or_else(|e| e.into_inner()) = mismatch;
@@ -239,7 +262,7 @@ async fn run(
         // Disconnected — fail any in-flight calls so callers don't hang, then
         // loop back to reconnect.
         for (_, tx) in pending.drain() {
-            let _ = tx.send(Err(anyhow!("bus disconnected")));
+            let _ = tx.send(Err(OutcomeUnknown("bus disconnected").into()));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -463,6 +486,23 @@ impl Driver {
         profile: &crate::profiles::Profile,
         resume_session_id: Option<String>,
     ) -> Result<SessionId> {
+        self.spawn_as(cwd, profile, resume_session_id, None).await
+    }
+
+    /// [`Self::spawn`], with the id the caller already shows the new agent
+    /// under. Direct spawns pin it (they minted one here anyway). Over the bus
+    /// it is proposed as `sessionId` on a fresh launch only: a hub that refuses
+    /// the proposal is asked again without one, and a hub that ignores it
+    /// answers with its own id, so the caller must go by the id returned.
+    pub async fn spawn_as(
+        &self,
+        cwd: String,
+        profile: &crate::profiles::Profile,
+        resume_session_id: Option<String>,
+        proposed: Option<String>,
+    ) -> Result<SessionId> {
+        // A resume names the session it reopens; nothing is proposed for it.
+        let proposed = proposed.filter(|_| resume_session_id.is_none());
         let stream = self.transport == crate::config::Transport::Stream;
         let profile_model = crate::profiles::profile_model(profile);
         match &self.bus {
@@ -486,12 +526,13 @@ impl Driver {
                         }
                     }
                 }
-                let res = b.call(methods::LAUNCH_SPAWN, params).await?;
+                let res = call_proposing(b, params, proposed.as_deref()).await?;
                 launched_id(res)
             }
             None if stream => {
                 let session_id = resume_session_id
                     .clone()
+                    .or(proposed)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 self.claudemon
                     .spawn_claude_stream(
@@ -507,8 +548,9 @@ impl Driver {
             }
             None => {
                 let resume = resume_session_id.is_some();
-                let session_id =
-                    resume_session_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let session_id = resume_session_id
+                    .or(proposed)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 let argv = crate::profiles::build_argv(profile, None, false, &session_id, resume);
                 let env = crate::profiles::build_env(profile);
                 self.claudemon
@@ -640,9 +682,41 @@ impl Driver {
         effort: Option<&str>,
         yolo: bool,
     ) -> Result<SessionId> {
+        self.spawn_managed_as(provider, cwd, model, effort, yolo, None, None)
+            .await
+            .map(|launch| launch.session_id)
+    }
+
+    /// [`Self::spawn_managed`], optionally under an id the caller already
+    /// shows (see [`Self::spawn_as`]) and with the agent's first message.
+    ///
+    /// Over the bus the message rides the launch itself, so the hub queues it
+    /// with the spawn instead of the caller making a second call once the
+    /// first returns. It is sent separately only when the hub's receipt has
+    /// no `messageQueued` at all (a hub that predates the key), and on the
+    /// direct path, whose spawn takes none. A receipt that names the key with
+    /// anything but `true` means the hub already tried and could not confirm
+    /// delivery: sending again could deliver it twice, so the reason comes
+    /// back in [`ManagedLaunch::message_error`] instead. A message that cannot
+    /// be delivered does not fail the spawn.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_managed_as(
+        &self,
+        provider: &str,
+        cwd: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        yolo: bool,
+        proposed: Option<&str>,
+        message: Option<&str>,
+    ) -> Result<ManagedLaunch> {
+        let message = message.filter(|text| !text.trim().is_empty());
         match &self.bus {
             Some(b) => {
                 let mut params = json!({ "provider": provider, "cwd": cwd });
+                if let Some(text) = message {
+                    params["message"] = json!(text);
+                }
                 if let Some(m) = model {
                     crate::claudemon::add_model_wire_fields(&mut params, provider, m);
                     if let Some(fields) = params.as_object_mut() {
@@ -657,15 +731,119 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let res = check_ok(b.call(methods::LAUNCH_SPAWN, params).await?)?;
-                launched_id(res)
+                let res = check_ok(call_proposing(b, params, proposed).await?)?;
+                let receipt = first_message_receipt(&res);
+                let session_id = launched_id(res)?;
+                let message_error = match (message, receipt) {
+                    (None, _) | (Some(_), FirstMessage::Queued) => None,
+                    (Some(_), FirstMessage::Unconfirmed(reason)) => Some(reason),
+                    // Only a hub that never said either way is sent it here.
+                    (Some(text), FirstMessage::NotReported) => self
+                        .message(session_id.as_str(), text)
+                        .await
+                        .err()
+                        .map(|e| e.to_string()),
+                };
+                Ok(ManagedLaunch {
+                    session_id,
+                    message_error,
+                })
             }
             None => {
-                self.claudemon
-                    .spawn_managed(provider, cwd, model, effort, yolo, "")
-                    .await
+                let session_id = self
+                    .claudemon
+                    .spawn_managed(provider, cwd, model, effort, yolo, proposed.unwrap_or(""))
+                    .await?;
+                let mut message_error = None;
+                if let Some(text) = message {
+                    // Managed adapters boot asynchronously; the message
+                    // pipeline queues until the agent is ready.
+                    message_error = self
+                        .claudemon
+                        .message(session_id.as_str(), text)
+                        .await
+                        .err()
+                        .map(|e| e.to_string());
+                }
+                Ok(ManagedLaunch {
+                    session_id,
+                    message_error,
+                })
             }
         }
+    }
+}
+
+/// A managed launch the hub accepted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManagedLaunch {
+    pub session_id: SessionId,
+    /// Set when a first message was asked for and is not known to have been
+    /// delivered: the hub's reason, or the error of the send made here. The
+    /// caller must not send it again on its own; it hands the text back to
+    /// the user instead.
+    pub message_error: Option<String>,
+}
+
+/// What a `launch.spawn` receipt says about the first message.
+#[derive(Debug, PartialEq)]
+enum FirstMessage {
+    /// `messageQueued: true`.
+    Queued,
+    /// `messageQueued` present with any other value: the hub tried, and
+    /// delivery is unconfirmed. Carries its `messageError` (or a stand-in).
+    Unconfirmed(String),
+    /// No `messageQueued` key at all: a hub that predates it.
+    NotReported,
+}
+
+fn first_message_receipt(receipt: &Value) -> FirstMessage {
+    match receipt.get("messageQueued") {
+        None => FirstMessage::NotReported,
+        Some(Value::Bool(true)) => FirstMessage::Queued,
+        Some(_) => FirstMessage::Unconfirmed(
+            receipt
+                .get("messageError")
+                .and_then(Value::as_str)
+                .filter(|e| !e.is_empty())
+                .unwrap_or("the hub could not confirm the first message was delivered")
+                .to_string(),
+        ),
+    }
+}
+
+/// How long a launch may go unanswered before the caller gives up on it and
+/// takes its Starting row back: the bound the native client puts on
+/// `launch.spawn`. [`BusClient::call`] itself has no deadline.
+pub const LAUNCH_DEADLINE: Duration = Duration::from_secs(360);
+
+/// `launch.spawn`, proposing `sessionId` when the caller has one. A refusal
+/// that is about the proposal (the hub names the key, or says the id is in
+/// use) is retried once without it, so the hub mints the id; any other error
+/// stands. A hub that predates the key ignores it and answers with its own id.
+async fn call_proposing(
+    bus: &BusClient,
+    mut params: Value,
+    proposed: Option<&str>,
+) -> Result<Value> {
+    let Some(id) = proposed else {
+        return bus.call(methods::LAUNCH_SPAWN, params).await;
+    };
+    let plain = params.clone();
+    params["sessionId"] = json!(id);
+    let refused = |text: &str| text.contains("sessionId") || text.contains("already in use");
+    match bus.call(methods::LAUNCH_SPAWN, params).await {
+        Err(err) if refused(&err.to_string()) => bus.call(methods::LAUNCH_SPAWN, plain).await,
+        Ok(reply)
+            if reply.get("ok").and_then(Value::as_bool) == Some(false)
+                && reply
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(refused) =>
+        {
+            bus.call(methods::LAUNCH_SPAWN, plain).await
+        }
+        other => other,
     }
 }
 
@@ -1107,6 +1285,268 @@ mod tests {
         assert_eq!(method, "launch.spawn");
         assert_eq!(params["transport"], json!("stream"));
         assert_eq!(params["cwd"], json!("/w"));
+    }
+
+    /// A fake hub that answers each call with the next reply in `replies`
+    /// (the last one repeats), as a result frame or, for a string, an error.
+    fn scripted_hub(
+        listener: TcpListener,
+        replies: Vec<Value>,
+    ) -> mpsc::UnboundedReceiver<(String, Value)> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            let mut at = 0;
+            while let Some(Ok(Message::Text(txt))) = read.next().await {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if v.get("op").and_then(|o| o.as_str()) != Some("call") {
+                    continue;
+                }
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                let answer = replies[at.min(replies.len() - 1)].clone();
+                at += 1;
+                let reply = match answer.as_str() {
+                    Some(error) => json!({ "op": "error", "id": id, "error": error }),
+                    None => json!({ "op": "result", "id": id, "result": answer }),
+                };
+                let _ = write.send(Message::Text(reply.to_string())).await;
+                let method = v["method"].as_str().unwrap_or("").to_string();
+                let _ = tx.send((method, v.get("params").cloned().unwrap_or(Value::Null)));
+            }
+        });
+        rx
+    }
+
+    #[tokio::test]
+    async fn a_fresh_bus_spawn_proposes_its_id_and_a_resume_does_not() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(listener, vec![json!({ "sessionId": "mine" })]);
+        let driver = bus_driver(addr);
+        let profile = crate::profiles::Profile::default_profile();
+
+        let sid = driver
+            .spawn_as("/w".into(), &profile, None, Some("mine".into()))
+            .await
+            .expect("spawn ok");
+        assert_eq!(sid, "mine");
+        let (_, params) = next_call(&mut rx).await;
+        assert_eq!(params["sessionId"], json!("mine"));
+
+        driver
+            .spawn_as(
+                "/w".into(),
+                &profile,
+                Some("old".into()),
+                Some("mine".into()),
+            )
+            .await
+            .expect("resume ok");
+        let (_, params) = next_call(&mut rx).await;
+        assert_eq!(params["resumeSessionId"], json!("old"));
+        assert!(
+            params.get("sessionId").is_none(),
+            "a resume proposes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_proposal_is_asked_again_without_one() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(
+            listener,
+            vec![
+                json!("sessionId is not accepted for this launch"),
+                json!({ "sessionId": "hub-minted" }),
+            ],
+        );
+        let profile = crate::profiles::Profile::default_profile();
+        let sid = bus_driver(addr)
+            .spawn_as("/w".into(), &profile, None, Some("mine".into()))
+            .await
+            .expect("the retry succeeds");
+        assert_eq!(sid, "hub-minted", "the caller goes by the id returned");
+        let (_, first) = next_call(&mut rx).await;
+        let (_, second) = next_call(&mut rx).await;
+        assert_eq!(first["sessionId"], json!("mine"));
+        assert!(second.get("sessionId").is_none());
+        assert_eq!(second["cwd"], json!("/w"));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_refusal_is_not_retried() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(
+            listener,
+            vec![json!("cwd does not exist"), json!({ "sessionId": "x" })],
+        );
+        let profile = crate::profiles::Profile::default_profile();
+        let err = bus_driver(addr)
+            .spawn_as("/w".into(), &profile, None, Some("mine".into()))
+            .await
+            .expect_err("the refusal stands");
+        assert!(err.to_string().contains("cwd does not exist"));
+        next_call(&mut rx).await;
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await,
+                Ok(Some(_))
+            ),
+            "no second launch"
+        );
+        assert!(
+            !err.is::<OutcomeUnknown>(),
+            "the hub said no: a refusal, not an unknown outcome"
+        );
+    }
+
+    /// A launch whose request went out and whose connection then dropped
+    /// may have gone through: its outcome is unknown, not refused.
+    #[tokio::test]
+    async fn a_launch_cut_off_by_a_disconnect_has_an_unknown_outcome() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (_write, mut read) = ws.split();
+            // Read the launch request, then drop the connection unanswered.
+            while let Some(Ok(msg)) = read.next().await {
+                if matches!(msg, Message::Text(ref txt) if txt.contains("\"call\"")) {
+                    return;
+                }
+            }
+        });
+        let err = bus_driver(addr)
+            .spawn_managed_as("codex", "/w", None, None, false, Some("mine"), Some("hi"))
+            .await
+            .expect_err("no answer came");
+        assert!(err.is::<OutcomeUnknown>(), "{err}");
+    }
+
+    /// A call written before the hub's greeting showed it speaks another
+    /// protocol went out: its outcome is unknown, not a refusal.
+    #[tokio::test]
+    async fn a_call_written_before_a_mismatched_greeting_has_an_unknown_outcome() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            // Greet only once the call is in, then stay up, unanswering.
+            while let Some(Ok(msg)) = read.next().await {
+                if matches!(msg, Message::Text(ref txt) if txt.contains("\"call\"")) {
+                    let hello = json!({ "op": "hello", "hubProtocol": 1 });
+                    let _ = write.send(Message::Text(hello.to_string())).await;
+                }
+            }
+        });
+        let (client, _events) = BusClient::connect(format!("ws://{addr}/bus"), None);
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.call("launch.spawn", json!({})),
+        )
+        .await
+        .expect("answered by the drain")
+        .expect_err("the hub speaks another protocol");
+        assert!(err.is::<OutcomeUnknown>(), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_managed_spawns_first_message_rides_the_launch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(
+            listener,
+            vec![json!({ "sessionId": "m-1", "messageQueued": true })],
+        );
+        let launch = bus_driver(addr)
+            .spawn_managed_as("codex", "/w", None, None, false, Some("m-1"), Some("go"))
+            .await
+            .expect("spawn ok");
+        assert_eq!(launch.session_id, "m-1");
+        assert_eq!(launch.message_error, None);
+        let (method, params) = next_call(&mut rx).await;
+        assert_eq!(method, "launch.spawn");
+        assert_eq!(params["message"], json!("go"));
+        assert_eq!(params["sessionId"], json!("m-1"));
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await,
+                Ok(Some(_))
+            ),
+            "a queued message is not sent a second time"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_message_the_hub_could_not_confirm_is_not_sent_again() {
+        // `messageQueued: false` is the hub saying it already tried: sending
+        // again could deliver the prompt twice, so the reason comes back.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(
+            listener,
+            vec![json!({
+                "sessionId": "m-3",
+                "messageQueued": false,
+                "messageError": "Initial message acknowledgement unavailable; do not retry automatically: gone",
+            })],
+        );
+        let launch = bus_driver(addr)
+            .spawn_managed_as("codex", "/w", None, None, false, None, Some("go"))
+            .await
+            .expect("the spawn itself succeeded");
+        assert_eq!(launch.session_id, "m-3");
+        assert!(launch
+            .message_error
+            .as_deref()
+            .is_some_and(|e| e.contains("do not retry automatically")));
+        next_call(&mut rx).await;
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await,
+                Ok(Some(_))
+            ),
+            "an unconfirmed first message is not sent a second time"
+        );
+    }
+
+    #[test]
+    fn a_receipt_names_the_first_message_only_by_the_key() {
+        assert_eq!(
+            first_message_receipt(&json!({ "sessionId": "s" })),
+            FirstMessage::NotReported
+        );
+        assert_eq!(
+            first_message_receipt(&json!({ "messageQueued": true })),
+            FirstMessage::Queued
+        );
+        // Present but not true, even without a reason, is not a missing key.
+        assert!(matches!(
+            first_message_receipt(&json!({ "messageQueued": null })),
+            FirstMessage::Unconfirmed(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_first_message_the_hub_did_not_queue_is_sent_after_the_launch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(listener, vec![json!({ "sessionId": "m-2" })]);
+        bus_driver(addr)
+            .spawn_managed_as("codex", "/w", None, None, false, None, Some("go"))
+            .await
+            .expect("spawn ok");
+        next_call(&mut rx).await;
+        let (method, params) = next_call(&mut rx).await;
+        assert_eq!(method, "sessions.sendMessage");
+        assert_eq!(params, json!({ "sessionId": "m-2", "text": "go" }));
     }
 
     #[tokio::test]

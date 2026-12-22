@@ -459,17 +459,9 @@ pub(super) async fn run(
     if dev.is_some() {
         options.plugin_examples_dir = None;
     }
+    // The backend cleans this file and every configured Claude profile's.
     if !serve.hub_only && !serve.no_claudemon_init {
-        match tokio::time::timeout(
-            Duration::from_secs(15),
-            claudemon::daemon::init::strip_legacy_global(),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => writeln!(err, "legacy hook cleanup failed: {error:#}; continuing")?,
-            Err(_) => writeln!(err, "legacy hook cleanup timed out; continuing")?,
-        }
+        options.claude_hook_settings = Some(plan.home.join(".claude/settings.json"));
     }
     let engine_options = claudemon::daemon::embedded::Options {
         usage_poll_on_boot: plan.usage_poll_on_boot,
@@ -722,8 +714,10 @@ async fn watch_plugin(
             _=interval.tick()=>{
                 if !changes.observe(super::dev_watch::stamp(source)?){continue}
                 if build&& let Err(error)=build_dev(source,runtime.clone()).await{writeln!(err,"plugin build failed; keeping current sidecar: {error:#}")?;continue}
-                if let Err(error)=reload(base,token,source).await{writeln!(err,"plugin reload failed: {error:#}")?;}else{writeln!(err,"reloaded {}",source.display())?;}
+                let reloaded=reload(base,token,source).await;
+                // Before the report: an edit made after it is a new change.
                 changes.reset(super::dev_watch::stamp(source)?);
+                if let Err(error)=reloaded{writeln!(err,"plugin reload failed: {error:#}")?;}else{writeln!(err,"reloaded {}",source.display())?;}
             }
         }
     }

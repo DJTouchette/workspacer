@@ -257,6 +257,20 @@ pub fn normalize_root(root: &str) -> String {
     }
 }
 
+/// What the history stores for the root key `key`: the default account's `""`
+/// spelled out. Which folder that is depends on the engine's environment, and
+/// a later engine may have another (`CLAUDE_CONFIG_DIR` set for one and not
+/// the other); [`normalize_root`] on the way back in turns it into that
+/// engine's own key for it. A row already stored as `""` stays so.
+pub fn root_to_store(key: &str) -> String {
+    let key = key.trim();
+    if key.is_empty() {
+        default_config_root()
+    } else {
+        key.to_string()
+    }
+}
+
 /// The config root a SPAWN env selects: its `CLAUDE_CONFIG_DIR` if it set one,
 /// otherwise the daemon's own default. Normalized, so `""` means "the default
 /// account" whichever way the env spelled it.
@@ -311,7 +325,7 @@ impl RootAttribution {
 
 /// The `projects` directory a normalized root key points at. `""` is the
 /// daemon's default root.
-fn root_projects_dir(key: &str) -> std::path::PathBuf {
+pub(crate) fn root_projects_dir(key: &str) -> std::path::PathBuf {
     let root = if key.is_empty() {
         default_config_root()
     } else {

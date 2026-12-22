@@ -291,6 +291,18 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
             post(crate::daemon::spawn::handle_managed),
         )
         .route(
+            "/sessions/prewarm",
+            post(crate::daemon::spawn::handle_prewarm),
+        )
+        .route(
+            "/sessions/prewarm/held",
+            get(crate::daemon::spawn::handle_prewarm_list),
+        )
+        .route(
+            "/sessions/prewarm/discard",
+            post(crate::daemon::spawn::handle_prewarm_discard),
+        )
+        .route(
             "/providers/:provider/models",
             get(crate::daemon::spawn::handle_provider_models),
         )
@@ -394,6 +406,8 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .with_state(state)
 }
 
+#[cfg(test)]
+mod prewarm_tests;
 #[cfg(test)]
 mod test_support;
 
@@ -692,6 +706,66 @@ mod tests {
             }
             state.store.terminate_managed(&id);
         }
+    }
+
+    /// The caller's uuid for a spawn's first message is on the frame its CLI
+    /// reads, and is named in the reply only by a driver that stamps it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_first_message_carries_the_callers_uuid() {
+        const NAME: &str = "0a1b2c3d-0000-4000-8000-00000000000f";
+        let dir = crate::testtmp::dir().join(format!("first-uuid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, heard) = (dir.join("cli.sh"), dir.join("heard.jsonl"));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\nwhile IFS= read -r line; do\n  case \"$line\" in *'\"type\":\"user\"'*) printf '%s\\n' \"$line\" >> '{}';; esac\ndone\n",
+                heard.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = test_state();
+        let spawn = async |provider: &str, uuid: &str, message: &str| {
+            let (status, body) = request(
+                state.clone(),
+                post_json(
+                    "/sessions/spawn-managed",
+                    json!({
+                        "provider": provider, "cwd": dir, "bin": script,
+                        "session_id": format!("named-{provider}"),
+                        "first_message": message, "first_message_uuid": uuid,
+                    }),
+                ),
+            )
+            .await;
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or_default(),
+            )
+        };
+        assert_eq!(spawn("claude", "7", "hi").await.0, StatusCode::BAD_REQUEST);
+        let (status, reply) = spawn("claude", NAME, "hi").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply["message_uuid"], NAME, "{reply}");
+        let mut frame = String::new();
+        for _ in 0..200 {
+            frame = std::fs::read_to_string(&heard).unwrap_or_default();
+            if frame.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let frame: Value = serde_json::from_str(frame.trim()).expect("one frame");
+        assert_eq!(frame["uuid"], NAME, "{frame}");
+        state.store.terminate_managed("named-claude");
+        let (status, reply) = spawn("codex", NAME, "hi").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(reply.get("message_uuid").is_none(), "{reply}");
+        state.store.terminate_managed("named-codex");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- spawn validation ---------------------------------------------------

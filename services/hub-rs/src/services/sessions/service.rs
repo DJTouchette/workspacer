@@ -57,11 +57,9 @@ struct Sessions {
     /// one of these is published once even if it is off the sidebar, so no
     /// client that read it as live keeps a ghost row.
     announced: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    /// Single-flight for resuming idle-stopped sessions on a message (see
-    /// `send::resume_idle`): two messages racing to one paused session must
-    /// produce one resume, never two lives fighting over its id.
-    /// Held across the resume; maps ids resumed this way to when.
-    idle_resumes: tokio::sync::Mutex<BTreeMap<String, std::time::Instant>>,
+    /// The resumes of stopped sessions messages started (see
+    /// `send::resume_stopped`).
+    idle_resumes: send::Resumes,
     /// Pull request links (see `pull_requests`).
     pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
     /// Tickets, pull requests and links attached to sessions (see `references`).
@@ -606,9 +604,15 @@ impl Sessions {
         let mut deferred = DeferredHistory::new(self.history.clone());
         let mut sidebar_fill = tokio::time::interval(std::time::Duration::from_secs(5));
         sidebar_fill.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Beside the updates, not before them: a slow engine holds back
+        // neither the live rows nor the list (`Evicted::wait_filled`).
+        let first_fill = self.first_fill();
+        tokio::pin!(first_fill);
+        let mut filling = true;
         loop {
             tokio::select! {
-                _ = sidebar_fill.tick(), if self.roster.open.is_some() => self.fill_evicted().await,
+                () = &mut first_fill, if filling => filling = false,
+                _ = sidebar_fill.tick(), if !filling && self.roster.open.is_some() => self.fill_evicted().await,
                 _ = lifecycle_retry.tick(), if self.lifecycle.is_some() || self.history.is_some() => {
                     if let Some(lifecycle) = &self.lifecycle
                         && let Err(error) = lifecycle.reconcile().await {
@@ -654,6 +658,15 @@ impl Sessions {
             }
         }
     }
+    /// The whole sidebar read once at startup, over as many passes as it
+    /// takes, for the roster reads waiting on it.
+    async fn first_fill(&self) {
+        let ids = self.roster.open.as_ref().map_or(0, |open| open.ids().len());
+        for _ in 0..ids.div_ceil(sidebar_fill::MAX_READS_PER_PASS) {
+            self.fill_evicted().await;
+        }
+        self.evicted.set_filled();
+    }
     /// Read sidebar ids missing from the projection from claudemon's
     /// permanent history, so they stay listed after in-memory eviction.
     async fn fill_evicted(&self) {
@@ -679,11 +692,62 @@ impl Sessions {
         // Triage and the Lookout learn them as they learn the projection's
         // rows at startup: a stopped sidebar session is one this hub has,
         // and plainly does not wait on the user.
-        if !read.is_empty() {
-            let open = open.clone();
-            let shells = self.roster.shells();
-            let _ = tokio::task::spawn_blocking(move || open.learn_rows(&read, &shells)).await;
+        if read.is_empty() {
+            return;
         }
+        let found: std::collections::BTreeSet<String> = read
+            .iter()
+            .filter_map(|row| SessionRow::new(row).id_wire().map(str::to_owned))
+            .collect();
+        let open = open.clone();
+        let shells = self.roster.shells();
+        let _ = tokio::task::spawn_blocking(move || open.learn_rows(&read, &shells)).await;
+        // Learned first, so no observer takes one for news.
+        if self.evicted.answered() {
+            self.announce_found(&found).await;
+        }
+    }
+    /// Tell clients that already read the roster about sidebar rows found
+    /// since, which nothing else would before their next full read.
+    ///
+    /// A session resumed or closed since the read is not news: each is
+    /// checked under the mutation lock as it is published, so its stopped
+    /// row never follows what the resume or the close said. The lock is only
+    /// tried, never waited for or held across an await: the first fill is
+    /// polled beside the update handler, which takes the same lock, and
+    /// would stop being polled with its place in the queue.
+    async fn announce_found(&self, found: &std::collections::BTreeSet<String>) {
+        for id in found {
+            loop {
+                let slot = match self.hub.publish_slot().await {
+                    Ok(slot) => slot,
+                    Err(error) => {
+                        eprintln!("sidebar session could not be announced: {error}");
+                        return;
+                    }
+                };
+                if let Ok(_mutation) = self.mutations.try_lock() {
+                    if let Some(row) = self.retained_row(id) {
+                        slot.publish(Event::new("sessions.snapshot", "brain", row));
+                    }
+                    break;
+                }
+                drop(slot);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    }
+    /// One session's enriched row from the engine's history, as the roster
+    /// lists it now: `None` for one the projection holds, a closed one, or
+    /// one off the sidebar.
+    fn retained_row(&self, id: &str) -> Option<Value> {
+        if self.rows.read().unwrap().contains_key(id)
+            || !self.dismissals.allows(id, &self.generation(id))
+        {
+            return None;
+        }
+        let row = self.evicted.row(id)?;
+        self.listed(&row).then(|| self.enrich(row))
     }
     /// Sidebar rows the projection does not hold (read from the engine's
     /// history), as `sessions.snapshots` lists them before the roster
@@ -808,6 +872,20 @@ impl Sessions {
                     _ => "failed",
                 };
             }
+        }
+        // One paused by the idle shutdown runs nothing, but its next message
+        // would bring it back: closed, it stays so.
+        if !was_live
+            && self.waiting_stopped(id, false).await.is_some()
+            && let Err(error) = self
+                .request(
+                    "POST",
+                    format!("/sessions/{id}/signal"),
+                    Some(json!({"signal":"SIGTERM"})),
+                )
+                .await
+        {
+            eprintln!("closed session {id} could not be ended; a message may resume it: {error:#}");
         }
         if let Some(tokens) = &self.tokens {
             let tokens = tokens.clone();
@@ -1355,6 +1433,188 @@ mod projection_tests {
         Ok(())
     }
 
+    /// Every session was stopped with no prompt or tool counted (as all are
+    /// without Claude's hooks): the engine's default list, so the seed, holds
+    /// none of them, and the sidebar comes from the fill alone.
+    #[tokio::test]
+    async fn a_roster_read_waits_for_the_first_fill_and_a_late_one_is_announced() -> Result<()> {
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        use std::time::Duration;
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("state.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        let ready = engine.ready().await?;
+        let http = reqwest::Client::new();
+        for id in ["one", "two"] {
+            for event in ["SessionStart", "SessionEnd"] {
+                http.post(format!("http://{}/hook", ready.hook_addr))
+                    // Names a transcript that is never written: unused.
+                    .json(
+                        &json!({"hook_event_name":event,"session_id":id,"cwd":dir.path(),
+                        "transcript_path":dir.path().join(format!("{id}.jsonl"))}),
+                    )
+                    .send()
+                    .await?
+                    .error_for_status()?;
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine.client().request(Command::Sessions).await? != json!([]) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        let hub = crate::Hub::start(Options::default())?;
+        hub.ready().await?;
+        let viewer = crate::client::Client::connect(&hub.handle()).await?;
+        let mut events = viewer.events();
+        viewer.topics(["sessions.snapshot".into()].into()).await?;
+        let make = |evicted: sidebar_fill::Evicted, sidebar: &[&str]| -> Result<Arc<Sessions>> {
+            let open =
+                crate::services::sessions::session_open::SessionOpen::open(None, None, None, None);
+            for id in sidebar {
+                open.set(json!({"sessionId":id,"open":true}))?;
+            }
+            Ok(Arc::new(Sessions {
+                pull_requests: None,
+                references: None,
+                dismissals: Default::default(),
+                confirmed: Default::default(),
+                tokens: None,
+                config_dir: None,
+                mutations: tokio::sync::Mutex::new(()),
+                engine: engine.client(),
+                rows: Default::default(),
+                remote_proxies: Default::default(),
+                roster: crate::services::sessions::roster::Sources {
+                    open: Some(Arc::new(open)),
+                    ..Default::default()
+                },
+                hub: hub.handle(),
+                lifecycle: None,
+                fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
+                history: None,
+                lineage: None,
+                wakes: None,
+                workflow_artifacts: None,
+                enrichers: Default::default(),
+                titles: None,
+                queue: Default::default(),
+                announced: Default::default(),
+                idle_resumes: Default::default(),
+                evicted: Arc::new(evicted),
+            }))
+        };
+        let ids = |rows: &Value| -> std::collections::BTreeSet<String> {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["sessionId"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let both: std::collections::BTreeSet<String> = ["one".into(), "two".into()].into();
+        let list = |service: &Arc<Sessions>| {
+            tokio::spawn(service.clone().list(handlers::ListParams::default()))
+        };
+
+        // Asked after the seed and before the fill: no empty list goes out.
+        let service = make(
+            sidebar_fill::Evicted::waiting(Duration::from_secs(60)),
+            &["one", "two"],
+        )?;
+        service.seed(false).await?;
+        assert!(
+            service.rows.read().unwrap().is_empty(),
+            "seeded without them"
+        );
+        let read = list(&service);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!read.is_finished(), "answered before the sidebar was read");
+        service.first_fill().await;
+        assert_eq!(ids(&read.await??), both);
+        assert!(events.try_recv().is_err(), "nobody missed anything");
+
+        // An engine too slow for the wait: the list goes out as it is, and
+        // what it lacked is announced when it is found.
+        let service = make(
+            sidebar_fill::Evicted::waiting(Duration::from_millis(50)),
+            &["one", "two"],
+        )?;
+        service.seed(false).await?;
+        let read = tokio::time::timeout(Duration::from_secs(5), list(&service)).await???;
+        assert_eq!(read, json!([]));
+        service.first_fill().await;
+        let mut announced = std::collections::BTreeSet::new();
+        while announced.len() < 2 {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await??;
+            let row = event.data.unwrap();
+            assert_eq!(row["mode"], "stopped");
+            announced.insert(row["sessionId"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(announced, both);
+        // Announced once: a later pass finds nothing new.
+        service.fill_evicted().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), events.recv())
+                .await
+                .is_err()
+        );
+
+        // Resumed, or closed, between the read and its announcement: their
+        // stopped rows would follow what the resume and the close said.
+        let service = make(sidebar_fill::Evicted::default(), &["one", "two"])?;
+        service.evicted.set_answered();
+        let changing = service.mutations.lock().await;
+        let fill = tokio::spawn({
+            let service = service.clone();
+            async move { service.fill_evicted().await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while service.retained_rows().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        service
+            .rows
+            .write()
+            .unwrap()
+            .insert("one".into(), json!({"sessionId":"one","mode":"input"}));
+        service
+            .dismissals
+            .dismiss("two", String::new(), json!({"sessionId":"two"}));
+        drop(changing);
+        tokio::time::timeout(Duration::from_secs(5), fill).await??;
+        let late = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+        assert!(late.is_err(), "{late:?}");
+
+        // Nothing on the sidebar: the empty list does not wait it out.
+        let service = make(sidebar_fill::Evicted::waiting(Duration::from_secs(60)), &[])?;
+        service.first_fill().await;
+        let read = tokio::time::timeout(Duration::from_secs(2), list(&service)).await???;
+        assert_eq!(read, json!([]));
+
+        viewer.close();
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     /// docs/session-roster.md: a layout that omits a session no longer
     /// swallows its stopped transition (the session is on the sidebar, marked
     /// ended before the stop is published), and a starting stream session is
@@ -1523,6 +1783,115 @@ mod projection_tests {
             .find(|row| row["sessionId"] == "evicted-old")
             .unwrap();
         assert_eq!(evicted["mode"], "stopped");
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// A stopped session listed only from the engine's history is still told
+    /// to every client under its new name; one off the sidebar is named
+    /// without a word.
+    #[tokio::test]
+    async fn renaming_a_session_out_of_the_projection_publishes_its_new_name() -> Result<()> {
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("state.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        engine.ready().await?;
+        let client = engine.client();
+        let hub = crate::Hub::start(Options::default())?;
+        hub.ready().await?;
+        let viewer = crate::client::Client::connect(&hub.handle()).await?;
+        let mut events = viewer.events();
+        viewer.topics(["sessions.snapshot".into()].into()).await?;
+        let record = json!({
+            "generation":"life", "provider":"claude", "cwd":dir.path(),
+            "metadata":{"label":"Old name"}, "phase":"stopped",
+            "revocationPending":false, "receipt":null
+        });
+        let journal = dir.path().join("launches.json");
+        std::fs::write(
+            &journal,
+            serde_json::to_vec(&json!({"evicted":record,"unlisted":record}))?,
+        )?;
+        let lifecycle = crate::services::launch::agent_lifecycle::Lifecycle::open(
+            journal,
+            Arc::new(client.clone()),
+            Arc::new(NoPreparation),
+        )?;
+        let open = Arc::new(crate::services::sessions::session_open::SessionOpen::open(
+            None, None, None, None,
+        ));
+        open.set(json!({"sessionId":"evicted","open":true}))?;
+        let service = Arc::new(Sessions {
+            pull_requests: None,
+            references: None,
+            dismissals: Default::default(),
+            confirmed: Default::default(),
+            tokens: None,
+            config_dir: None,
+            mutations: tokio::sync::Mutex::new(()),
+            engine: client,
+            rows: Default::default(),
+            remote_proxies: Default::default(),
+            roster: crate::services::sessions::roster::Sources {
+                open: Some(open.clone()),
+                ..Default::default()
+            },
+            hub: hub.handle(),
+            lifecycle: Some(lifecycle.clone()),
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
+            history: None,
+            lineage: None,
+            wakes: None,
+            workflow_artifacts: None,
+            enrichers: {
+                let mut enrichers = snapshots::SnapshotEnrichers::default();
+                enrichers.register(lifecycle);
+                enrichers
+            },
+            titles: None,
+            queue: Default::default(),
+            announced: Default::default(),
+            idle_resumes: Default::default(),
+            evicted: Default::default(),
+        });
+        service
+            .evicted
+            .fill(
+                open.version(),
+                &open.ids(),
+                &Default::default(),
+                |id| async move { Ok(json!({"session_id":id,"mode":"stopped","history":true})) },
+            )
+            .await;
+        for id in ["unlisted", "evicted"] {
+            let params = serde_json::from_value(json!({"sessionId":id,"name":"New name"}))?;
+            let reply = service.clone().rename(params).await?;
+            assert_eq!(reply, json!({"ok":true,"label":"New name"}));
+        }
+        let told = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            .await??
+            .data
+            .unwrap();
+        assert_eq!(told["sessionId"], "evicted");
+        assert_eq!(told["label"], "New name");
+        assert_eq!(told["mode"], "stopped");
+        assert_eq!(service.listed_rows()[0]["label"], "New name");
+        viewer.close();
         hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())

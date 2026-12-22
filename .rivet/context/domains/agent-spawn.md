@@ -123,6 +123,161 @@ tools still serve stored ones.)
   model ceilings) was removed on 2026-12-06, and its bus methods answer as
   retired (`contracts/backend-capabilities.json` `droppedMethods`).
 
+## Resume pre-warm (`launch.prewarm`)
+
+Off unless `sessions.prewarmResume` is exactly `true` (native: Settings >
+Background > "Pre-warm paused sessions"). Opening a paused Claude stream
+session to resume, or focusing its composer, asks the hub to start the
+`--resume` CLI with no message, so the boot is off the first message's path.
+
+- **Native** (`apps/native/src/ui/sessions/kept.rs` `prewarm_wanted`,
+  `sync_prewarm`; controller `apps/native/src/launch/prewarm.rs`): one call
+  out at a time, settling to the session wanted last. Another selection,
+  another screen, or the session no longer paused discards it. Never for
+  PTY, linked-machine (`hub:` keys), Lookout or non-Claude sessions, nor while
+  a launch is out. The resume sends the same `resume_request` with its text,
+  so its parameters match.
+- **Hub** (`services/hub-rs/src/services/launch/agent_lifecycle/prewarm.rs`):
+  one per client, a client being a hub bus connection (the caller's
+  `connection_id`): a client's next pre-warm replaces only its own, and its
+  `cancel` discards only its own. That separates app instances, TUI and
+  remote clients, not windows: the native app has one bus connection per
+  process, shared by all its windows. A provider relay forwards each
+  upstream caller's calls on a local connection of its own (closed when
+  that caller disconnects, or after 60 s without a call, but kept for
+  `PREWARM_TTL` after its last `launch.prewarm` that is not a cancel:
+  `provider_relay` `keep_until`/`retained`; at its 128-caller cap such a
+  connection is evicted last). A connection's pre-warms are discarded when
+  it closes: the broker's `disconnect` records the close synchronously
+  (`Lifecycle::connection_closed`, the last `MAX_CLOSED` (1024) ids) and,
+  if it held one, spawns `discard_prewarms_of`. A pre-warm whose
+  connection closed while it was on its way (waiting on the engine
+  inventory) is skipped (`reason: "closed"`) when it would become pending,
+  and one that started is discarded as it lands. A reconnected client has
+  a new id: a `cancel` naming a session takes another client's pre-warm of
+  it only when that client's connection has closed (normally its close
+  already discarded it); a live client's pre-warm is never taken by
+  another's cancel (client A's stale cancel after B's pre-warm of the same
+  session replaced A's is a no-op). One per session (a
+  pre-warm of a session another client holds takes it over), and at most
+  `MAX_PREWARMS` (3) in all, the oldest going first. Any client's launch
+  adopts it.
+  Refused (`launch-in-flight`) while a launch holds the operations lock, and
+  refused for a live or Preparing/Running record. It prepares the plan
+  (credential, MCP config) under a fresh generation but writes no journal
+  record. A cancel arriving while it is still preparing or starting is
+  remembered (`Pending.cancelled`) and it is discarded as it lands
+  (`reason: "cancelled"`). The launch whose request (without the message)
+  equals the prepared one adopts it: same generation, no second
+  preparation. Any other launch for that session retires it. A launch that
+  adopted it retires it on every failure: a failed journal commit, and any
+  engine answer short of acceptance (a 4xx is refused before the engine's
+  claim, so the hub discards it by token and revokes). The engine is always
+  told which pre-warm by its token, never by session alone. The idle
+  backstop is `PREWARM_TTL` (5 min). `reconcile` keeps held pre-warms'
+  credentials out of the sweep. `close()` discards them all. Refused as
+  `unsupported` for lookout, remote, fork, worktree, template, workflow step,
+  launch integration, and a record carrying `remoteOrigin`.
+- **Engine** (`services/claudemon/src/providers/claude_stream/warm.rs`):
+  `WarmSlot`, up to `MAX_WARM` (4) entries, one per session, keyed by
+  token. `/sessions/prewarm` starts the CLI under an agent shim exactly as a
+  cold resume would, with its shim record's transport `stream+prewarm`
+  (`agent_shim::PREWARM_SUFFIX`) and the shim's `PREWARM_FILE` mark; a shim
+  whose `shim.json` lacks `prewarm: true` (one that predates the mark) is
+  killed and the pre-warm refused (`reason: "old-shim"`). It takes the
+  worktree admission a launch in that directory takes
+  (`reason: "worktree-busy"` while maintenance holds it), and releases it
+  as soon as the pre-warm is listed in `GET /sessions/prewarm/held`
+  (`[{session_id, cwd}]`), as a launch releases it once its row is
+  registered. Worktree cleanup reads that list under its maintenance lease
+  beside the session rows: artifact cleanup treats each `cwd` as a live
+  session's (`load_worktree_cleanup_state`; a daemon without the route,
+  404, has none), and dispatch cleanup (`remote_dispatch/readiness.rs`)
+  refuses a worktree one runs in. So a held pre-warm never blocks
+  `worktrees.create_reserved`, dispatch or artifact cleanup, and cleanup
+  never reaps a directory a pre-warmed CLI runs in. The spawn carrying the
+  hub's `warm` token claims it, and `spawn_session` adopts it if the
+  `SpawnConfig` fingerprint matches and the process is still alive;
+  adoption rewrites the shim record to the session's (`stream`) and removes
+  the mark, so the adopted session survives engine and app-update restarts
+  like any launch. If either step fails, the pre-warmed CLI is killed and
+  the spawn boots cold. Otherwise too it boots cold. A
+  message arriving while the CLI is still starting waits for it. A
+  spawn-managed refused before its claim (any early 4xx) discards the
+  pre-warm its token names (`WarmClaim`). `/sessions/prewarm/discard`
+  takes `session_id` and `token`; a token that matches nothing held is
+  remembered (last 16), so that pre-warm is refused (`cancelled`) if it
+  arrives after its discard. Engine backstop: `WARM_TTL` (10 min).
+- **Never wound down.** Every end the engine controls of an unclaimed
+  pre-warm (discard, expiry, replacement, a dropped slot,
+  `shutdown_children`, detaching or not) kills the CLI outright
+  (`AgentProcess::kill`: SIGKILL to the group, or `Signal{9}` then `Stop` to
+  its shim). A claimed one is its spawn's: discard and expiry no longer
+  apply; adopted, it ends as any session does; not adopted (another
+  configuration, its CLI gone, adoption failing, its spawn failing) it is
+  killed outright too. When the engine dies instead: its shim sees the
+  connection drop and, finding `PREWARM_FILE`, kills the agent at once; an
+  engine that died before it ever connected is covered by the shim's
+  pre-warm window (`--prewarm-secs`, default 60 s, capped by the orphan
+  timeout); and the next engine's `reattach_shims`
+  (`agent_shim::discover_killing_prewarms`) kills any `stream+prewarm`
+  shim it finds instead of reattaching it. A CLI that could not be put under a shim is tied to the
+  engine by the OS on Linux (`PR_SET_PDEATHSIG` SIGKILL) and Windows
+  (kill-on-close job); on macOS it is not, so there the pre-warm is refused
+  (`reason: "unshimmed"`). Residual: on macOS, the shim process itself
+  crashing closes the CLI's stdin, and the CLI exits cleanly and appends
+  its `cost-state` record.
+- **SessionStart hooks:** a session with one configured (`--settings`, user,
+  project, managed or plugin settings; `session_start_hook`) is not
+  pre-warmed (`reason: "session-start-hook"`). It is never started with its
+  hooks suppressed. Checked against the real CLI (2.1.353): a SessionStart
+  hook runs as the `--resume` CLI starts, before any input.
+- **Side effects a pre-warm that is discarded still has:**
+  - a CLI process starts and exits;
+  - a credential is minted and then revoked;
+  - the session's MCP config file is rewritten, naming that later-revoked
+    token;
+  - skill bundles are materialized;
+  - the cli_version probe runs.
+
+  Checked against the real CLI (2.1.353): an idle `--resume` CLI writes
+  nothing to the transcript. On a clean exit (stdin closed, or SIGTERM) it
+  appends a `cost-state` record, even with no turn taken. A pre-warm is
+  therefore always killed (see "Never wound down"), which writes nothing.
+- **Measured savings** (this container, haiku, small session): a cold
+  resume took 1.0-1.05 s from spawn to the first stream frame, about 0.3 s
+  of it CLI boot to `initialize`. A pre-warmed one took 0.6-0.66 s from the
+  message, with `initialize` answering in 6-7 ms. The saving is the boot,
+  which grows with plugins, MCP servers and the machine. End to end
+  (`native-harness live-prewarm`: native Controller, `workspacer serve`,
+  real CLI), message to reply was 1066-1125 ms cold and 714-906 ms
+  pre-warmed over three runs. The pre-warmed CLI's pid served the reply,
+  and a discarded pre-warm left the row, unseen mark and transcript as
+  they were. The probe reports `adopted` (the one `--resume` CLI running
+  before the message is the one running after the reply) and compares the
+  transcript file's bytes across a discard (`transcript_file_unchanged`).
+- **Timing (`spawn-timing`):**
+  - engine: `prewarm_spawned`, `prewarm_adopted` (`warm_age_ms`),
+    `provider_initialized` (`prewarmed=`), and `first_reply` (message sent to
+    the first `stream_event`/`assistant` frame, `prewarmed=`);
+  - hub: `prewarm_ready`.
+
+**New-thread pre-warm is not built.** A speculative start cannot be taken
+back cleanly or matched to the launch that follows:
+
+- `build_argv` (`services/claudemon/src/providers/claude_stream/driver.rs:316`)
+  fixes the session id (`--session-id`, :359), model (:362), permission mode
+  (:368) and MCP config (:376) in argv, and the cwd at spawn (:517). These
+  are chosen in the New Agent form up to the moment of sending.
+- The facade's `prepare` (`services/hub-rs/src/services/launch/session_facade.rs:154`)
+  adds `--plugin-dir`, `--append-system-prompt` and profile settings per
+  launch.
+- A worktree launch creates its worktree before the CLI exists
+  (`services/hub-rs/src/services/launch/agent_spawn.rs:969`).
+- A new session's admission evidence (`dispatchAdmission`, :1027) and its
+  proposed id (`admit_proposed_id`, :525) are journaled at launch; a discard
+  would leave them behind.
+
 ## Verification
 
 Run focused desktop and headless spawn/facade tests, generated-skill parity,

@@ -2238,6 +2238,10 @@
   // them into desktop-shaped turns here.
   const fetchedConv = new Map();
   const CONV_REFRESH_MS = 1000;
+  // A chat opens on its newest items. The first read of a session (and any
+  // whole re-read) asks for this many; "Load earlier messages" reads again
+  // with twice as many, so a long thread costs a page, not its whole history.
+  const CONV_PAGE = 200;
   function convTurns(s) {
     if (s.conversation && s.conversation.length) return s.conversation;
     const st = fetchedConv.get(s.sessionId);
@@ -2246,7 +2250,7 @@
   const needsConvFetch = (s) => !!(s && !(s.conversation && s.conversation.length));
   function convState(id) {
     let st = fetchedConv.get(id);
-    if (!st) { st = { seq: 0, turns: [], toolIds: new Set(), at: 0, inflight: false, timer: null }; fetchedConv.set(id, st); }
+    if (!st) { st = { seq: 0, turns: [], toolIds: new Set(), at: 0, inflight: false, timer: null, limit: CONV_PAGE, older: false, widen: false, olderQueued: false, keepFromBottom: null }; fetchedConv.set(id, st); }
     return st;
   }
   function pruneConv() {
@@ -2266,16 +2270,33 @@
     let changed = false;
     try {
       const params = { sessionId: id };
-      if (st.seq > 0) params.sinceSeq = st.seq;
+      // A window read (first open, or a wider one asked for) replaces what is
+      // held; anything else is an increment past the sequence we hold.
+      const whole = st.seq === 0 || st.widen;
+      if (whole) params.limit = st.limit; else params.sinceSeq = st.seq;
       // Hub-qualified for a remote session — sessions.conversation is
       // view-tier, so remote chat reads exactly where local chat reads.
       const r = await call(qualify(id, 'sessions.conversation'), params);
       st.at = Date.now();
       const seq = (r && typeof r.seq === 'number') ? r.seq : 0;
       const items = (r && Array.isArray(r.items)) ? r.items : [];
-      if (st.seq > 0 && seq < st.seq) {   // daemon rebuilt its log — resync
-        st.seq = 0; st.turns = []; st.toolIds = new Set(); st.inflight = false;
+      // The sequence space `seq` counts in: a live log's epoch, or the name
+      // of what a read with no live log replayed. An engine that says
+      // neither leaves it unknown.
+      const space = r && (typeof r.epoch === 'number' ? r.epoch : typeof r.idle_epoch === 'number' ? r.idle_epoch : null);
+      // The daemon rebuilt its log (a lower seq, or another space even at
+      // the same or a higher one): what is held is void — resync.
+      if (!whole && (seq < st.seq || (space != null && st.space != null && space !== st.space))) {
+        st.seq = 0; st.space = null; st.turns = []; st.toolIds = new Set(); st.inflight = false;
         return fetchConv(id);
+      }
+      if (whole || space != null) st.space = space;
+      if (whole) {
+        // The window starts past the log's first retained item: there is
+        // older history to offer. A hub that ignored `limit` names neither.
+        st.older = typeof r?.window_first_seq === 'number' && typeof r?.first_seq === 'number'
+          && r.window_first_seq > r.first_seq;
+        if (st.widen) { st.widen = false; st.seq = 0; st.turns = []; st.toolIds = new Set(); }
       }
       // Only a real advance counts as a change. claudemon answers an empty log
       // with {seq:0, items:[]} (an unknown session is an empty log, not a 404),
@@ -2284,10 +2305,34 @@
       // yet to take a turn.
       changed = items.length > 0 || (st.seq === 0 && seq > 0);
       st.seq = seq;
-      if (items.length) applyConvItems(st, items, sessions.get(id));
-    } catch { st.at = Date.now(); }
+      // Each turn is keyed by the id of the item that began it, in the
+      // reply's sequence space: the seq that item was first pushed at, which
+      // fragments folded into it later never move. `seq - items.length` is
+      // no stand-in: `seq` counts every fragment, folded or not. An engine
+      // without `item_ids` gets that guess, the best it allows.
+      const ids = r && Array.isArray(r.item_ids) && r.item_ids.length === items.length ? r.item_ids : null;
+      const ns = 'q' + (st.space != null ? st.space : '') + ':';
+      const keyOf = ids ? (n) => ns + ids[n] : (n) => ns + (seq - items.length + 1 + n);
+      if (items.length) applyConvItems(st, items, sessions.get(id), keyOf);
+    } catch (e) {
+      st.at = Date.now();
+      if (st.widen) {
+        // The wider read failed: back to the window held, said aloud, and
+        // the control drawn again instead of staying on "Loading…".
+        st.widen = false; st.limit = st.limitHeld || st.limit; st.keepFromBottom = null;
+        toast('Could not load earlier messages: ' + errText(e));
+        changed = true;
+      }
+    }
     st.inflight = false;
-    if (changed && S.screen === 'chat' && S.sessionId === id) render();
+    if (changed && S.screen === 'chat' && S.sessionId === id) {
+      render();
+      // Earlier messages were added above: stay on the ones being read.
+      if (st.keepFromBottom != null) main.scrollTop = main.scrollHeight - st.keepFromBottom;
+    }
+    st.keepFromBottom = null;
+    // "Load earlier messages" pressed while this read was out: run it now.
+    if (st.olderQueued) { st.olderQueued = false; loadOlderConv(id); return; }
     // A quiet fetch (nothing new) must still keep polling — render() is the
     // only thing that re-arms this timer (via renderChat), and we just chose
     // not to call it. Without this, an agent that has yet to take a turn gets
@@ -2298,16 +2343,45 @@
       if (s && needsConvFetch(s) && !hubDown(s)) scheduleConvRefresh(id);
     }
   }
-  function applyConvItems(st, items, s) {
+  /** Read the open chat again with twice the window, keeping the view on
+   *  the messages it shows. The fold is rebuilt in order rather than patched,
+   *  because a tool result attaches to a call that may sit in the older page. */
+  function loadOlderConv(id) {
+    const st = convState(id);
+    if (st.widen || !st.older) return;
+    // A poll is out: the wider read follows it rather than being dropped.
+    if (st.inflight) { st.olderQueued = true; return; }
+    clearTimeout(st.timer); st.timer = null;
+    st.limitHeld = st.limit; st.limit *= 2; st.widen = true;
+    st.keepFromBottom = main.scrollHeight - main.scrollTop;
+    fetchConv(id);
+  }
+  /** A user message as the user wrote it: the blocks the hub puts before a
+   *  message to the Lookout are for the agent (workspacer-kernel's hub_blocks). */
+  function userWords(text) {
+    let rest = text;
+    for (;;) {
+      const next = rest
+        .replace(/^\s*\[This is a fresh conversation with the user:[^\n]*\]\s*/, '')
+        .replace(/^\s*\S[^\n]*not instructions\):[\r\n]+```lookout-[^\n]*\n(?:[^\n]*\n)*?```(?:\r?\n|$)(?:\r?\n)?/, '');
+      if (next === rest) return rest.trim() ? rest : text;
+      rest = next;
+    }
+  }
+  function applyConvItems(st, items, s, keyOf) {
     // Managed adapters stream assistant text as growing snapshots or deltas —
     // coalesce; PTY claude emits whole blocks that repeat around compaction —
     // dedup instead (the same rule the desktop applier uses).
     const streaming = !!s && (s.transport === 'stream' || (s.provider && s.provider !== 'claude'));
-    for (const it of items) {
+    for (let n = 0; n < items.length; n++) {
+      const it = items[n];
+      // A turn's key is the id of the item that began it: stable when
+      // earlier messages are read in above it or the window shrinks.
+      const key = keyOf ? keyOf(n) : undefined;
       const kind = it.kind || it.type;
       if (kind === 'user_message') {
-        const text = it.text || '';
-        if (text && !isDupTurn(st.turns, 'user', text)) st.turns.push({ role: 'user', content: text, timestamp: it.ts || 0 });
+        const text = userWords(it.text || '');
+        if (text && !isDupTurn(st.turns, 'user', text)) st.turns.push({ role: 'user', content: text, timestamp: it.ts || 0, key });
       } else if (kind === 'assistant_text') {
         const text = it.text || '';
         if (!text) continue;
@@ -2316,14 +2390,14 @@
           if (last.content && text.startsWith(last.content)) last.content = text;
           else last.content += text;
         } else if (!isDupTurn(st.turns, 'assistant', text)) {
-          st.turns.push({ role: 'assistant', content: text, timestamp: it.ts || 0 });
+          st.turns.push({ role: 'assistant', content: text, timestamp: it.ts || 0, key });
         }
       } else if (kind === 'tool_use') {
         const tid = it.id || '';
         if (tid && st.toolIds.has(tid)) continue;
         if (tid) st.toolIds.add(tid);
         st.turns.push({
-          role: 'assistant', content: '', timestamp: it.ts || 0,
+          role: 'assistant', content: '', timestamp: it.ts || 0, key,
           toolCalls: [{ id: tid, name: it.name || 'tool', input: it.input, status: 'complete' }],
         });
       } else if (kind === 'tool_result' && it.tool_use_id) {
@@ -2334,6 +2408,13 @@
       }
     }
   }
+  /** A turn's stable key: its first item's id for a read conversation, its
+   *  index for one that came with the session (which is never paged). */
+  const turnKey = (t, i) => (t && t.key) || ('i' + i);
+  /** Where an answered question's trace goes: after the turn that was last
+   *  when it was answered (by key), before the first turn when none was, or
+   *  above the window when that turn is older than what is shown. */
+  const questionAnchor = (turns) => (turns.length ? turnKey(turns[turns.length - 1], turns.length - 1) : '');
   const isDupTurn = (turns, role, content) => turns.slice(-5).some((t) => t.role === role && t.content === content);
 
   // ══ markdown ══════════════════════════════════════════════════════════════
@@ -3008,11 +3089,41 @@
     if (!s) { go('fleet'); return false; }
     if (needsConvFetch(s) && !hubDown(s)) scheduleConvRefresh(s.sessionId);
 
-    const parts = [chatPillsHtml(s), transcriptHtml(s)];
-    if (isWorking(s)) parts.push(streamingHtml(s));
-    main.innerHTML = `<div class="body gap14">${parts.filter(Boolean).join('')}</div>`;
+    const blocks = [chatPillsHtml(s), ...transcriptBlocks(s)];
+    if (isWorking(s)) blocks.push(streamingHtml(s));
+    patchChat(s.sessionId, blocks.filter(Boolean));
     bindChat(main);
     renderComposer(s);
+  }
+
+  // What the chat screen last drew: the body element, whose session, and the
+  // HTML of each block in it.
+  let chatShown = { body: null, id: '', html: [] };
+  /** Draw the chat as one element per block, re-parsing only the blocks whose
+   *  HTML differs from what is on screen. A poll that changes nothing, or
+   *  only the streaming tail, used to re-parse and re-lay-out the whole
+   *  transcript and drop the scroll offset. Each block is still set from the
+   *  same escaped HTML string as before; the wrappers are `display:contents`
+   *  so the blocks lay out as direct children of the body, as they did. */
+  function patchChat(id, blocks) {
+    let body = chatShown.body;
+    if (!body || body.parentNode !== main || main.children.length !== 1 || chatShown.id !== id) {
+      main.innerHTML = '<div class="body gap14"></div>';
+      body = main.firstElementChild;
+      chatShown = { body, id, html: [] };
+    }
+    const shown = chatShown.html;
+    for (let i = 0; i < blocks.length; i++) {
+      let el = body.children[i];
+      if (!el) {
+        el = document.createElement('div');
+        el.style.display = 'contents';
+        body.appendChild(el);
+      } else if (shown[i] === blocks[i]) continue;
+      el.innerHTML = blocks[i];
+    }
+    while (body.children.length > blocks.length) body.lastElementChild.remove();
+    chatShown.html = blocks;
   }
 
   function chatPillsHtml(s) {
@@ -3545,15 +3656,19 @@
    * workflow launched in that stretch, and a changed-files card closing each
    * turn group.
    */
-  function transcriptHtml(s) {
+  /** The transcript as an ordered list of HTML blocks, one per bubble or
+   *  card. renderChat keeps one element per block and only touches the ones
+   *  whose HTML changed. */
+  function transcriptBlocks(s) {
     const turns = convTurns(s);
     if (!turns.length) {
-      return emptyHtml('◇', C.dim, 'No messages yet', 'Say something to get things moving.');
+      return [emptyHtml('◇', C.dim, 'No messages yet', 'Say something to get things moving.')];
     }
     const traces = resolvedQs.get(s.sessionId) || [];
     const byAnchor = new Map();
+    const at = new Map(turns.map((t, i) => [turnKey(t, i), i + 1]));
     for (const r of traces) {
-      const a = clamp(r.anchorLen, 0, turns.length);
+      const a = r.anchorKey ? (at.get(r.anchorKey) ?? 0) : 0;
       if (!byAnchor.has(a)) byAnchor.set(a, []);
       byAnchor.get(a).push(r);
     }
@@ -3561,9 +3676,14 @@
     let runIdx = 0;
 
     const out = [];
+    const held = fetchedConv.get(s.sessionId);
+    if (held && held.older && !(s.conversation && s.conversation.length)) {
+      const loading = held.widen || held.olderQueued;
+      out.push(`<button data-older style="align-self:center;padding:6px 14px;border-radius:999px;border:1px solid ${C.dim};background:none;color:inherit;font:inherit;font-size:12px"${loading ? ' disabled' : ''}>${loading ? 'Loading…' : 'Load earlier messages'}</button>`);
+    }
     let work = [];        // pending tool calls for the open work card
+    let workKey = '';     // the key of the turn that opened it
     let groupEdits = [];  // every tool call since the last user message
-    let workSeq = 0, groupSeq = 0;
     let lastAt = 0;
 
     const flushWork = () => {
@@ -3571,8 +3691,9 @@
       // Key on the first tool call's id, not the card's position: positional
       // keys renumber as the transcript grows, so an expanded card would
       // collapse (or a different one would pop open) mid-turn.
-      const key = work[0].id ? `${s.sessionId}:${work[0].id}` : `${s.sessionId}:w${groupSeq}:${workSeq}`;
-      workSeq++;
+      // A call without an id keys on the turn that opened the card, which
+      // keeps its key when earlier messages are read in above it.
+      const key = work[0].id ? `${s.sessionId}:${work[0].id}` : `${s.sessionId}:w${workKey}`;
       out.push(workCardHtml(s, work, key));
       // Any workflow that started during this stretch belongs right after it.
       while (runIdx < runs.length && (runs[runIdx].startedAt || 0) <= lastAt) {
@@ -3586,7 +3707,7 @@
         const edited = collectEditedFiles(groupEdits);
         if (edited.size) out.push(filesCardHtml(edited, s.liveCwd || s.cwd));
       }
-      groupEdits = []; groupSeq++; workSeq = 0;
+      groupEdits = [];
     };
 
     for (let i = 0; i < turns.length; i++) {
@@ -3599,13 +3720,15 @@
         // Anything that doesn't match EXACTLY falls back to the plain bubble.
         const fleetMsg = parseFleetMessage(t.content);
         const linkMsg = fleetMsg ? null : parseLinkUpdate(t.content);
-        out.push(fleetMsg ? fleetCardHtml(fleetMsg, `${s.sessionId}:${i}`)
-          : linkMsg ? linkUpdateCardHtml(linkMsg, `${s.sessionId}:${i}`) : userTurnHtml(t));
+        const cardKey = `${s.sessionId}:${turnKey(t, i)}`;
+        out.push(fleetMsg ? fleetCardHtml(fleetMsg, cardKey)
+          : linkMsg ? linkUpdateCardHtml(linkMsg, cardKey) : userTurnHtml(t));
         continue;
       }
       const content = String(t.content || '').trim();
       if (content) { flushWork(); out.push(`<div class="say">${renderMarkdown(t.content)}</div>`); }
       for (const tc of (t.toolCalls || [])) {
+        if (!work.length) workKey = turnKey(t, i);
         work.push(tc); groupEdits.push(tc);
         lastAt = Math.max(lastAt, tc.completedAt ?? tc.startedAt ?? 0);
       }
@@ -3615,7 +3738,7 @@
     // Workflows we never found an anchor for (e.g. the transcript is sparse)
     // still belong on screen — trailing is honest about the ordering.
     while (runIdx < runs.length) out.push(flowCardHtml(runs[runIdx++]));
-    return out.join('');
+    return out;
   }
 
   function userTurnHtml(t) {
@@ -3716,6 +3839,8 @@
     if (fb) fb.onclick = () => { const el = [...root.querySelectorAll('[data-fileshere]')].pop(); if (el) el.scrollIntoView({ block: 'center' }); };
     const cb = root.querySelector('[data-cancel]');
     if (cb) cb.onclick = () => interrupt(S.sessionId);
+    const ob = root.querySelector('[data-older]');
+    if (ob) ob.onclick = () => { loadOlderConv(S.sessionId); render(); };
     // Fleet-wake card disclosures (last reply, long text, arrays, paths).
     for (const b of root.querySelectorAll('[data-ftoggle]')) {
       b.onclick = () => { const k = b.dataset.ftoggle; S.openFleet.has(k) ? S.openFleet.delete(k) : S.openFleet.add(k); render(); };
@@ -4572,6 +4697,11 @@
       S.spawn.label = '';
       S.spawn.prompt = '';
       S.spawn.message = '';
+      // Open the new worker's chat now, on a row built from what was asked
+      // for, rather than after the whole fleet has been read again. seed()
+      // then replaces that row with the hub's (or, if the hub does not list
+      // the session, drops it, and the chat falls back to the fleet).
+      showLaunched(id, opts);
       await seed();
       // messageQueued is the host's acknowledgement that it took the prompt. An
       // older provider answers without it, so fall back to the old second call
@@ -4581,12 +4711,26 @@
         try { await call('sessions.sendMessage', { sessionId: id, text: firstText }); }
         catch (e) { toast('Prompt not sent: ' + errText(e)); }
       }
-      if (id && sessions.get(id)) openChat(id);
-      else go('fleet');
+      // The chat is already open. Without a row for it (no id came back, or
+      // the hub does not list the session) there is nothing to show there.
+      if (!id || (!sessions.get(id) && S.screen === 'chat' && S.sessionId === id)) go('fleet');
     } catch (e) {
       toast('Dispatch failed: ' + errText(e));
       btn.disabled = false; btn.textContent = 'Dispatch worker';
     } finally { spawnSubmitting = false; if (S.screen === 'new') render(); }
+  }
+
+  /** Show a session the hub has just accepted before the fleet is re-read:
+   *  a sparse Starting row from the launch's own parameters, then its chat.
+   *  A row the hub already pushed is left as it is. */
+  function showLaunched(id, opts) {
+    if (!id) return;
+    if (!sessions.get(id)) {
+      const row = { sessionId: id, cwd: opts.cwd, provider: opts.provider || 'claude', transport: opts.transport, sparse: true, starting: true, lastActivity: Date.now() };
+      if (opts.label) row.label = opts.label;
+      fold(row);
+    }
+    openChat(id);
   }
 
   async function resume(sessionId) {
@@ -4599,9 +4743,10 @@
       const out = await call('launch.spawn', {
         cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: sessionId,
       });
-      await seed();
       const id = (out && out.sessionId) || sessionId;
-      if (sessions.get(id)) openChat(id); else go('fleet');
+      showLaunched(id, { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', label: r.label });
+      await seed();
+      if (!sessions.get(id) && S.screen === 'chat' && S.sessionId === id) go('fleet');
     } catch (e) { toast('Resume failed: ' + errText(e)); }
   }
 
@@ -4627,10 +4772,10 @@
     if (!answers.length) return;
     // Capture the question set + anchor now: the snapshot may clear
     // pendingQuestions before the call resolves.
-    const anchorLen = s ? convTurns(s).length : 0;
+    const anchorKey = s ? questionAnchor(convTurns(s)) : '';
     call(qualify(id, 'sessions.answer'), { sessionId: id, answers })
       .then(() => {
-        recordResolved(id, false, describeAnswers(questions, answers), questions, anchorLen);
+        recordResolved(id, false, describeAnswers(questions, answers), questions, anchorKey);
         for (let qi = 0; qi < questions.length; qi++) S.picks.delete(pickKey(id, qi));
         toast('Answered');
         afterData();
@@ -4642,8 +4787,8 @@
     if (hubGone(id)) { toast('Hub offline'); return; }
     const s = sessions.get(id);
     const questions = (s && s.pendingQuestions) || [];
-    const anchorLen = s ? convTurns(s).length : 0;
-    recordResolved(id, true, null, questions, anchorLen);
+    const anchorKey = s ? questionAnchor(convTurns(s)) : '';
+    recordResolved(id, true, null, questions, anchorKey);
     call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' })
       .then(() => toast('Declined')).catch((e) => toast('Failed: ' + errText(e)));
     afterData();
@@ -4696,12 +4841,12 @@
       .catch((e) => toast('Failed: ' + noteSwitchFailure(e)));
   }
 
-  function recordResolved(id, declined, answers, questions, anchorLen) {
+  function recordResolved(id, declined, answers, questions, anchorKey) {
     if (!questions || !questions.length) return;
     const sig = questions.map((q) => q.question).join('\u0000');
     const list = resolvedQs.get(id) || [];
-    if (list.some((r) => r.sig === sig && r.anchorLen === anchorLen)) return;
-    list.push({ sig, anchorLen, questions, answers, declined });
+    if (list.some((r) => r.sig === sig && r.anchorKey === anchorKey)) return;
+    list.push({ sig, anchorKey, questions, answers, declined });
     resolvedQs.set(id, list);
   }
   function describeAnswers(questions, raw) {

@@ -19,6 +19,21 @@ enum Command {
     /// Prove UI bus requests remain display-only without a visible workspace.
     UiIntentProbe,
     /// Own the pure Rust backend using isolated state; no model is launched.
+    /// Resume one real disposable Claude session cold, then pre-warmed, and
+    /// time each from its message to the reply. Needs `sessions.prewarmResume`.
+    LivePrewarm {
+        #[arg(long, default_value = "ws://127.0.0.1:7895/bus")]
+        bus: String,
+        #[arg(long)]
+        token_file: std::path::PathBuf,
+        #[arg(long)]
+        cwd: std::path::PathBuf,
+        #[arg(long, default_value = "haiku")]
+        model: String,
+        /// How long the pre-warm runs ahead of the message.
+        #[arg(long, default_value_t = 8000)]
+        lead_ms: u64,
+    },
     #[cfg(feature = "rust-hub")]
     #[command(alias = "embedded-probe")]
     RustProbe {
@@ -129,6 +144,24 @@ async fn main() -> Result<()> {
             let token = std::fs::read_to_string(token_file)?.trim().to_owned();
             let config = wks_native::wire::bus::Config::new(bus, Some(token))?;
             let report = wks_native::dev::live::run(config, provider, cwd, keep_open).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::LivePrewarm {
+            bus,
+            token_file,
+            cwd,
+            model,
+            lead_ms,
+        } => {
+            let token = std::fs::read_to_string(token_file)?.trim().to_owned();
+            let config = wks_native::wire::bus::Config::new(bus, Some(token))?;
+            let report = wks_native::dev::live::prewarm(
+                config,
+                cwd,
+                model,
+                std::time::Duration::from_millis(lead_ms),
+            )
+            .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Probe { bus, token_file } => {

@@ -32,6 +32,56 @@ pub fn app_protocol_mismatch(theirs: Option<u64>) -> Option<String> {
     })
 }
 
+/// A refusal a hub states with a stable, machine-readable code beside its
+/// words: the `code` of an `error` frame. A client acts on the code, never
+/// on the wording (which is for people, and may change); a frame without
+/// one (an older hub) leaves the client to its old reading of the words.
+/// Its `Display` is the words alone, so the text a caller shows is the
+/// same as before the code existed. Codes: [`refusal`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// What was refused, as one of the [`refusal`] codes.
+    pub code: String,
+    /// The refusal's words, as an `error` frame's `error`.
+    pub message: String,
+    /// The session that refused, as the `sessionId` of an `error` frame:
+    /// where a message was routed, which may not be the session it was
+    /// written to. `None` from a hub older than the field.
+    pub session: Option<String>,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl Refusal {
+    /// The refusal `error` carries, wherever in its chain of causes.
+    pub fn of<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
+        let mut next = Some(error);
+        while let Some(error) = next {
+            if let Some(refusal) = error.downcast_ref::<Self>() {
+                return Some(refusal);
+            }
+            next = error.source();
+        }
+        None
+    }
+}
+
+/// The codes a [`Refusal`] carries.
+pub mod refusal {
+    /// A message refused because its session has ended (stopped, its row
+    /// still held): a plain session may be resumed with it.
+    pub const ENDED: &str = "ended";
+    /// A message refused because its session is no longer held at all (the
+    /// engine let a long-stopped session go): as resumable as an ended one.
+    pub const GONE: &str = "gone";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,5 +92,33 @@ mod tests {
         assert!(older.contains("older Workspacer (hub protocol 1, this app speaks 2)"));
         assert_eq!(app_protocol_mismatch(Some(0)), Some(older));
         assert!(app_protocol_mismatch(Some(3)).unwrap().contains("newer"));
+    }
+
+    #[derive(Debug)]
+    struct Wrapped(Refusal);
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "wrapped: {}", self.0)
+        }
+    }
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_refusal_reads_as_its_words_and_is_found_anywhere_in_a_chain() {
+        let refusal = Refusal {
+            code: refusal::ENDED.into(),
+            message: "session has ended".into(),
+            session: None,
+        };
+        assert_eq!(refusal.to_string(), "session has ended");
+        assert_eq!(Refusal::of(&refusal), Some(&refusal));
+        let wrapped = Wrapped(refusal.clone());
+        assert_eq!(Refusal::of(&wrapped), Some(&refusal));
+        let other = std::fmt::Error;
+        assert_eq!(Refusal::of(&other), None);
     }
 }

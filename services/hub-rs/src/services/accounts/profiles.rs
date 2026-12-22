@@ -450,6 +450,31 @@ fn default_claude_root(profiles: &[Profile], home: &Path) -> PathBuf {
         })
         .unwrap_or_else(|| home.join(".claude"))
 }
+/// The settings file of every Claude account the profile store in
+/// `directory` names, for the startup cleanup of hooks earlier versions left
+/// there. Only reads the store, and names files that need not exist. The
+/// environment's own `CLAUDE_CONFIG_DIR` belongs to the real home: a host
+/// given another one leaves it alone.
+pub fn claude_settings_files(directory: &Path, home: &Path) -> Vec<PathBuf> {
+    let profiles = Profiles::with_home(directory.to_owned(), home.to_owned())
+        .normalized()
+        .unwrap_or_default();
+    let ambient = (home == user_home())
+        .then(|| std::env::var_os("CLAUDE_CONFIG_DIR"))
+        .flatten()
+        .map(PathBuf::from);
+    let mut files: Vec<PathBuf> = profiles
+        .iter()
+        .filter(|profile| profile.provider.is_empty())
+        .filter_map(|profile| config_root(profile, home))
+        .chain(ambient)
+        .filter(|root| root.is_absolute())
+        .map(|root| root.join("settings.json"))
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
 /// What a shared profile links back to the default root, and whether each
 /// is a directory. The login (`.credentials.json`) and the per-account state
 /// (`.claude.json`) are deliberately absent: they are what makes the profile

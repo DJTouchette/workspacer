@@ -110,7 +110,9 @@ pub struct Options {
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
     /// Claude settings file to strip legacy claudemon hook entries from at
-    /// startup. Nothing is written into it; PTY launches carry their hooks.
+    /// startup, with every configured Claude profile's; `None` strips none.
+    /// Nothing is added to them: normal sessions use no hooks, and terminal
+    /// sessions carry theirs per launch.
     pub claude_hook_settings: Option<std::path::PathBuf>,
     pub network_admin_socket: Option<std::path::PathBuf>,
     pub network_admin_token_file: Option<std::path::PathBuf>,
@@ -708,6 +710,16 @@ impl Handle {
             .await
             .map_err(|_| anyhow!("hub stopped before publishing event"))
     }
+    /// Waits for room in the command queue, and returns it to publish with.
+    /// A producer that must check something at the moment it publishes does
+    /// its waiting here, before the check.
+    pub(crate) async fn publish_slot(&self) -> Result<PublishSlot<'_>> {
+        self.tx
+            .reserve()
+            .await
+            .map(PublishSlot)
+            .map_err(|_| anyhow!("hub stopped before publishing event"))
+    }
     fn submit(&self, command: Command) -> Result<()> {
         self.tx.try_send(command).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
@@ -717,6 +729,15 @@ impl Handle {
                 anyhow!("hub stopped; command was not submitted")
             }
         })
+    }
+}
+
+/// Room for one event in the hub's command queue ([`Handle::publish_slot`]).
+pub(crate) struct PublishSlot<'a>(mpsc::Permit<'a, Command>);
+
+impl PublishSlot<'_> {
+    pub(crate) fn publish(self, event: Event) {
+        self.0.send(Command::Publish(event));
     }
 }
 
@@ -740,6 +761,9 @@ mod quiescence_activity_tests;
 
 #[cfg(test)]
 mod conversation_overflow_tests;
+
+#[cfg(test)]
+mod prewarm_disconnect_tests;
 
 #[cfg(test)]
 #[path = "runtime/bus_audit_tests.rs"]

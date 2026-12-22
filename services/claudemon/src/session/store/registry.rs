@@ -64,6 +64,11 @@ impl SessionStore {
             .fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The latest spawn generation claimed for `session_id`, 0 for none.
+    pub fn spawn_generation(&self, session_id: &str) -> u64 {
+        self.generations.get(session_id).map_or(0, |g| *g)
+    }
+
     /// Whether `generation` is still the live one for this session. False once a
     /// restart has claimed a newer one — the caller is a previous lifetime and
     /// must not touch shared state.
@@ -117,6 +122,7 @@ impl SessionStore {
                 st.mode = SessionMode::Stopped;
                 st.tool_calls = s.tool_calls;
                 st.user_prompts = s.user_prompt_count;
+                st.conversation_on_record = s.conversation_on_record;
                 // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a
@@ -196,8 +202,10 @@ impl SessionStore {
                 if let Some(provider) = &s.provider {
                     st.provider = Provider::from(provider.as_str());
                 }
-                if s.transport.as_deref() == Some("stream") {
-                    st.transport = Transport::Stream;
+                match s.transport.as_deref() {
+                    Some("stream") => st.transport = Transport::Stream,
+                    Some(_) => {}
+                    None => st.transport_assumed = true,
                 }
                 if let Ok(t) = OffsetDateTime::from_unix_timestamp(s.created_at) {
                     st.started_at = t;
@@ -220,7 +228,8 @@ impl SessionStore {
     /// re-create the state row from the session id regardless of whether it's
     /// resident — the conversation is re-derived from Claude's on-disk transcript
     /// (`--resume <id>`) or the codex rollout sidecar. Its SQLite row is
-    /// untouched here, so a daemon restart also rehydrates it via
+    /// untouched here (it keeps an idle shutdown's `stop_reason`, so a hub can
+    /// still resume the session on its next message), so a daemon restart also rehydrates it via
     /// `load_recent_sessions`. Only live and recently-stopped sessions are kept.
     pub fn evict_stale_stopped(&self) -> usize {
         self.evict_stale_stopped_at(OffsetDateTime::now_utc().unix_timestamp())
@@ -228,7 +237,7 @@ impl SessionStore {
 
     /// [`evict_stale_stopped`](Self::evict_stale_stopped) with an injected clock,
     /// so tests can force the archive threshold without waiting a real week.
-    pub(super) fn evict_stale_stopped_at(&self, now_unix: i64) -> usize {
+    pub(crate) fn evict_stale_stopped_at(&self, now_unix: i64) -> usize {
         let mut removed = std::collections::HashSet::new();
         self.states.retain(|id, st| {
             let archived = st.is_archived(now_unix);
@@ -321,6 +330,9 @@ impl SessionStore {
             }
             // A new life: whatever ended the last one no longer describes it.
             entry.stop_reason = None;
+            entry.never_written = false;
+            entry.looked_at = None;
+            entry.transport_assumed = false;
             // A spawn onto an existing id is a new telemetry life (resume or
             // restart). The prior process' context evidence cannot cross it.
             entry.execution_engine = self.engines.metadata(session_id);
@@ -380,6 +392,7 @@ impl SessionStore {
     pub fn set_transport(&self, session_id: &str, transport: Transport) {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             entry.transport = transport;
+            entry.transport_assumed = false;
         }
     }
 
@@ -608,15 +621,26 @@ impl SessionStore {
             );
             return;
         }
-        if let Some(mut st) = self.states.get_mut(session_id) {
-            if st.mode != SessionMode::Stopped {
-                st.mode = SessionMode::Stopped;
-                st.updated_at = OffsetDateTime::now_utc();
+        let ended = self.states.get_mut(session_id).and_then(|mut st| {
+            if st.mode == SessionMode::Stopped {
+                return None;
             }
-        }
+            st.mode = SessionMode::Stopped;
+            st.updated_at = OffsetDateTime::now_utc();
+            Some(st.clone())
+        });
         // Closing bytes is the viewer's EOF notification; it must never race
         // an authoritative live state left behind by this same teardown.
         self.release_spawn_plumbing(session_id, cwd);
+        // No SessionEnd hook said so (it did not arrive, or there are no
+        // hooks): the row's end is published, and recorded, from here.
+        if let Some(state) = ended {
+            let _ = self.update_tx.send(SessionUpdate {
+                session_id: session_id.to_string(),
+                event: "SessionEnd".to_string(),
+                state,
+            });
+        }
     }
 
     /// The live-process plumbing shared by both teardown paths. Deliberately
@@ -641,22 +665,198 @@ impl SessionStore {
         self.pty.term_sizes.remove(session_id);
     }
 
-    /// Whether a session has enough history to be worth keeping as a resumable
-    /// row once its process exits.
-    ///
-    /// Mirrors [`SessionState::is_empty_stopped`] but without requiring the row
-    /// to already be `Stopped` — at PTY EOF, `SessionEnd` may not have landed
-    /// yet. A transcript path counts on its own: the conversation exists on
-    /// disk regardless of what the hook counters say.
+    /// Whether a session's row is worth keeping once its process exits:
+    /// everything not proven unused ([`SessionState::is_unused`], settled by
+    /// [`Self::prove_unused`], which the caller runs first).
     pub fn is_resumable(&self, session_id: &str) -> bool {
+        self.states
+            .get(session_id)
+            .is_some_and(|st| !st.is_unused())
+    }
+
+    /// Whether anything shows an agent ran in this terminal: another
+    /// provider's row, a recorded use, or a transcript a hook named or
+    /// [`Self::prove_unused`] found.
+    pub fn agent_seen(&self, session_id: &str) -> bool {
         self.states.get(session_id).is_some_and(|st| {
-            // Non-claude providers drive state from native events, not hooks,
-            // so the prompt/tool counters mean nothing for them — never gate on
-            // them there.
-            !st.provider.is_claude()
-                || st.user_prompts > 0
-                || st.tool_calls > 0
-                || st.transcript_path.is_some()
+            !st.provider.is_claude() || st.conversation_recorded() || st.transcript_path.is_some()
         })
+    }
+
+    /// Look, off the runtime, for the transcripts of `ids` that nothing on
+    /// record says were used, and remember the answer on their rows (see
+    /// [`crate::session::evidence`]); a row whose answer changed is published.
+    /// Returns the ids proven unused now.
+    ///
+    /// `closing` is a terminal agent whose process is gone but whose row its
+    /// teardown has yet to stop; a transcript found for one is recorded on
+    /// its row, since without hooks nothing else would.
+    async fn settle_use(&self, ids: Vec<String>, closing: bool) -> Vec<String> {
+        use crate::session::evidence::{look, Trace};
+        let open = |state: &SessionState| {
+            state.provider.is_claude()
+                && !state.conversation_recorded()
+                && (closing || state.mode == SessionMode::Stopped)
+        };
+        let asked: Vec<(SessionState, u64)> = ids
+            .iter()
+            .filter_map(|id| self.native_get(id))
+            .filter(|state| open(state))
+            .map(|state| {
+                let generation = self.spawn_generation(&state.session_id);
+                (state, generation)
+            })
+            .collect();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let states: Vec<SessionState> = asked.iter().map(|(state, _)| state.clone()).collect();
+        let Ok(traces) = tokio::task::spawn_blocking(move || look(&states)).await else {
+            return Vec::new();
+        };
+        let mut unused = Vec::new();
+        for ((asked, generation), trace) in asked.into_iter().zip(traces) {
+            let id = asked.session_id;
+            // A new life started meanwhile: the answer is about the last one.
+            // (Read before the row is locked: generation locks come first.)
+            if self.spawn_generation(&id) != generation {
+                continue;
+            }
+            let changed = {
+                let Some(mut entry) = self.states.get_mut(&id).filter(|entry| open(entry)) else {
+                    continue;
+                };
+                let hidden = entry.is_empty_stopped();
+                entry.never_written = trace == Trace::Absent;
+                entry.looked_at = Some(std::time::Instant::now());
+                if let Trace::Found(path) = &trace {
+                    entry.conversation_on_record = true;
+                    if closing && entry.transcript_path.is_none() {
+                        entry.transcript_path = Some(path.to_string_lossy().into_owned());
+                    }
+                }
+                if entry.never_written {
+                    unused.push(id.clone());
+                }
+                (hidden != entry.is_empty_stopped()).then(|| entry.clone())
+            };
+            if let Some(state) = changed {
+                self.publish_settled(state);
+            }
+        }
+        unused
+    }
+
+    fn publish_settled(&self, state: SessionState) {
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: state.session_id.clone(),
+            event: "Managed".to_string(),
+            state,
+        });
+    }
+
+    /// Settle whether one stopped session was ever used, looking anew.
+    pub async fn settle_stopped(&self, session_id: &str) {
+        self.settle_use(vec![session_id.to_owned()], false).await;
+    }
+
+    /// Settle, in one look, every stopped row no recent look answered: all
+    /// the restored ones at boot, and later what a timeout or a lag left, or
+    /// an answer older than [`crate::session::evidence::LOOK_AGAIN`].
+    pub async fn settle_restored(&self) {
+        let ids = self
+            .states
+            .iter()
+            .filter(|state| {
+                state.mode == SessionMode::Stopped
+                    && state
+                        .looked_at
+                        .is_none_or(|at| at.elapsed() >= crate::session::evidence::LOOK_AGAIN)
+            })
+            .map(|state| state.key().clone())
+            .collect();
+        self.settle_use(ids, false).await;
+    }
+
+    /// Whether a terminal agent whose process just exited was never used.
+    pub async fn prove_unused(&self, session_id: &str) -> bool {
+        !self
+            .settle_use(vec![session_id.to_owned()], true)
+            .await
+            .is_empty()
+    }
+
+    /// History holds a copy of this session's transcript: it was used. A row
+    /// that said otherwise takes it back.
+    pub(crate) fn note_conversation_on_record(&self, session_id: &str) {
+        let withdrawn = self.states.get_mut(session_id).and_then(|mut entry| {
+            let hidden = entry.is_empty_stopped();
+            entry.conversation_on_record = true;
+            entry.never_written = false;
+            hidden.then(|| entry.clone())
+        });
+        if let Some(state) = withdrawn {
+            self.publish_settled(state);
+        }
+    }
+
+    /// Bring a row's use up to at least `used`, never down, so telling it the
+    /// same thing twice (a replayed journal, a restored row) counts once.
+    /// Published coalesced, like provider status: tool calls come in bursts.
+    pub fn raise_use(&self, session_id: &str, used: &crate::session::evidence::SessionUse) {
+        {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return;
+            };
+            let first = entry.first_prompt.is_none() && used.first_prompt.is_some();
+            if used.prompts <= entry.user_prompts && used.tool_calls <= entry.tool_calls && !first {
+                return;
+            }
+            entry.user_prompts = entry.user_prompts.max(used.prompts);
+            entry.tool_calls = entry.tool_calls.max(used.tool_calls);
+            if first {
+                entry.first_prompt.clone_from(&used.first_prompt);
+            }
+            entry.never_written = false;
+        }
+        self.publish_soon(session_id);
+    }
+
+    /// How much this row was used so far.
+    pub fn session_use(&self, session_id: &str) -> crate::session::evidence::SessionUse {
+        self.states
+            .get(session_id)
+            .map(|state| crate::session::evidence::SessionUse {
+                prompts: state.user_prompts,
+                tool_calls: state.tool_calls,
+                first_prompt: state.first_prompt.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// A row made anew for a session whose old one was evicted from memory
+    /// continues the counts its history kept.
+    pub fn restore_use(&self, db: &crate::store::Db, session_id: &str) {
+        let known = self
+            .states
+            .get(session_id)
+            .is_none_or(|state| state.conversation_recorded());
+        if known {
+            return;
+        }
+        let Ok(Some(row)) = db.history_row(session_id) else {
+            return;
+        };
+        if row.first_prompt.is_some() || row.copy.is_some() {
+            self.note_conversation_on_record(session_id);
+        }
+        self.raise_use(
+            session_id,
+            &crate::session::evidence::SessionUse {
+                prompts: row.user_prompts,
+                tool_calls: row.tool_calls,
+                first_prompt: None,
+            },
+        );
     }
 }

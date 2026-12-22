@@ -21,8 +21,11 @@ Workspacer does two things with an agent, and they couple very differently:
 2. **Observe** — hardcoded to Claude. The "telemetry face" (Fleet Deck cards,
    ambient state, live conversation, token/cost/context, approval & question
    prompts) is reconstructed in `claudemon` from **three Claude-only channels**:
-   - **hooks** — we configure Claude's `settings.json` to POST lifecycle events
-     to claudemon (`SessionStart/PreToolUse/PostToolUse/Stop/…`), which drive the
+   (Normal Claude sessions no longer work this way: they run over the managed
+   `stream` transport and use no hooks. The channels below serve terminal mode,
+   `transport: 'pty'`, which gets its hooks per session.)
+   - **hooks** — each terminal launch carries a `--settings` file that makes
+     Claude POST lifecycle events to claudemon (`SessionStart/PreToolUse/PostToolUse/Stop/…`), which drive the
      `SessionMode` state machine (`session/state.rs`).
    - **JSONL transcript** — claudemon tails `~/.claude` for conversation + usage.
    - **statusLine** — Claude pipes context %/cost/rate-limits to claudemon.
@@ -37,7 +40,7 @@ Workspacer does two things with an agent, and they couple very differently:
 
 ## The opportunity: drive the agents' own protocols
 
-Unlike Claude (which we observe indirectly via injected hooks), Codex and OpenCode
+Unlike terminal-mode Claude (which we observe indirectly via its per-launch hooks), Codex and OpenCode
 expose first-class machine interfaces we can drive directly — so the rich
 integration is *cleaner*, not hackier:
 

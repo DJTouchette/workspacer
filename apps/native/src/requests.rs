@@ -56,6 +56,12 @@ pub trait Policy {
     fn keeps(&self, _before: &Self, _before_failed: bool) -> bool {
         false
     }
+    /// The sessions this request asks the hub about or changes, by id.
+    /// (Nothing is asked about a session the hub may not know yet: a launch
+    /// shown ahead of its receipt.) No default, and every context lists its
+    /// variants one by one: a new request that names a session cannot build
+    /// until it says so here.
+    fn sessions(&self) -> Vec<&str>;
 }
 
 macro_rules! context_requests {
@@ -121,6 +127,12 @@ macro_rules! context_requests {
                     _ => false,
                 }
             }
+
+            fn sessions(&self) -> Vec<&str> {
+                match self {
+                    $(Self::$variant(r) => r.sessions(),)*
+                }
+            }
         }
 
         impl ContextRequest {
@@ -142,6 +154,21 @@ context_requests! {
     Workspace(WorkspaceRequest),
     Topology(TopologyRequest),
     Shell(ShellRequest),
+}
+
+impl ContextRequest {
+    /// This request with `session` left out of it: itself when it does not
+    /// name that session, the rest of a write that names several, and
+    /// `None` when nothing of it remains.
+    pub fn without_session(self, session: &str) -> Option<Self> {
+        if !self.sessions().contains(&session) {
+            return Some(self);
+        }
+        match self {
+            Self::Sessions(request) => request.without_session(session).map(Self::Sessions),
+            _ => None,
+        }
+    }
 }
 
 /// A finished request as its context's `apply` reads it.

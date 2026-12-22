@@ -31,10 +31,65 @@ impl Frame {
     }
 }
 
+/// The model alias table is one per process, and every connection in this
+/// binary forgets its guessed names. A test that reads those names holds
+/// it alone ([`Hub::alone`]); every other test that connects shares it, so
+/// none connects while such a test runs. That is every test here that
+/// connects anything: through [`Hub`], or with [`alias_turn`] when it
+/// serves its own socket.
+static ALIAS_TABLE: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[allow(dead_code)]
+enum AliasGuard {
+    Shared(tokio::sync::OwnedRwLockReadGuard<()>),
+    Alone(tokio::sync::OwnedRwLockWriteGuard<()>),
+}
+
+/// One test's turn at the alias table, shared by every hub it makes: a
+/// second hub in the same test never waits for the lock again (behind a
+/// test queued for it alone, that wait would be on itself).
+struct AliasTurn {
+    alone: bool,
+    _guard: AliasGuard,
+}
+
+thread_local! {
+    /// The turn the test on this thread holds. Each test runs on its own
+    /// current-thread runtime, so its hubs (and tasks) share this thread.
+    static TURN: std::cell::RefCell<std::sync::Weak<AliasTurn>> =
+        const { std::cell::RefCell::new(std::sync::Weak::new()) };
+}
+
+/// This test's turn at the alias table: the one it already holds, or a
+/// new one once no test that holds it alone (`alone`: once none holds it
+/// at all) is connected.
+async fn alias_turn(alone: bool) -> Arc<AliasTurn> {
+    if let Some(turn) = TURN.with(|held| held.borrow().upgrade()) {
+        assert!(
+            turn.alone || !alone,
+            "Hub::alone must be the first hub of its test: this test already shares the alias table, and waiting to hold it alone would wait on itself"
+        );
+        return turn;
+    }
+    let guard = if alone {
+        AliasGuard::Alone(ALIAS_TABLE.clone().write_owned().await)
+    } else {
+        AliasGuard::Shared(ALIAS_TABLE.clone().read_owned().await)
+    };
+    let turn = Arc::new(AliasTurn {
+        alone,
+        _guard: guard,
+    });
+    TURN.with(|held| *held.borrow_mut() = Arc::downgrade(&turn));
+    turn
+}
+
 struct Hub {
     config: Config,
     frames: mpsc::Receiver<Frame>,
     task: tokio::task::JoinHandle<()>,
+    _aliases: Arc<AliasTurn>,
 }
 impl Drop for Hub {
     fn drop(&mut self) {
@@ -43,13 +98,19 @@ impl Drop for Hub {
 }
 impl Hub {
     async fn new() -> Self {
-        Self::serving(false).await
+        Self::serving(false, alias_turn(false).await).await
     }
     /// Serves every accepted client at once, for several controllers on one hub.
     async fn shared() -> Self {
-        Self::serving(true).await
+        Self::serving(true, alias_turn(false).await).await
     }
-    async fn serving(concurrent: bool) -> Self {
+    /// A hub for a test that reads the process-wide alias names: no other
+    /// test in this binary is connected while it lives. It must be the
+    /// test's first hub (a later one shares its turn).
+    async fn alone() -> Self {
+        Self::serving(false, alias_turn(true).await).await
+    }
+    async fn serving(concurrent: bool, aliases: Arc<AliasTurn>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config =
             Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
@@ -68,6 +129,7 @@ impl Hub {
             config,
             frames,
             task,
+            _aliases: aliases,
         }
     }
     async fn frame(&mut self, op: &str, method: Option<&str>) -> Frame {
@@ -181,6 +243,50 @@ fn session(id: &str) -> Value {
 }
 fn snapshot(seq: u64, text: &str) -> Value {
     json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":text}]})
+}
+
+/// A second hub in one test shares the turn the first took at the alias
+/// table: it never waits for the lock again, even behind a test queued to
+/// hold it alone (which waits for this one, so that wait would never end).
+#[tokio::test]
+async fn a_second_hub_in_a_test_shares_its_turn_at_the_alias_table() {
+    let first = Hub::new().await;
+    let (queued, waiting) = std::sync::mpsc::channel();
+    let alone = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let _ = queued.send(());
+                let _turn = alias_turn(true).await;
+            });
+    });
+    waiting.recv().unwrap();
+    // Until that test's wait for the table alone is queued behind this one.
+    timeout(DEADLINE, async {
+        while ALIAS_TABLE.try_read().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the other test queued");
+    let second = timeout(DEADLINE, Hub::shared())
+        .await
+        .expect("a second hub does not wait on its own test");
+    drop((first, second));
+    alone.join().unwrap();
+}
+
+/// A test that needs the alias table alone asks for it first: asked after
+/// a shared hub, it fails at once and says so instead of waiting forever.
+#[tokio::test]
+#[should_panic(expected = "Hub::alone must be the first hub of its test")]
+async fn a_hub_alone_after_a_shared_one_fails_fast() {
+    let _shared = Hub::new().await;
+    // Bounded: without the check this would wait on its own test, and a
+    // wait that ends without the panic fails the test instead of hanging.
+    let _alone = timeout(DEADLINE, Hub::alone()).await;
 }
 
 #[tokio::test]
@@ -684,6 +790,118 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
     assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
 }
 
+/// A session shown earlier in this connection comes back at once (no
+/// loader), with the pages the user had loaded, and is still reconciled by
+/// the usual read. One never settled, or from an earlier connection, is not.
+#[tokio::test]
+async fn returning_to_a_session_shows_its_held_rows_at_once_and_still_reconciles() {
+    let texts = |v: &View| {
+        v.conversation
+            .transcript
+            .rows
+            .iter()
+            .map(|r| r.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b"), session("c")]))
+        .await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(read.value["params"]["sessionId"], "a");
+    read.result(page(400, 201, 200)).await;
+    let v = view(&controller, |v| v.conversation.transcript.rows.len() == 200).await;
+    assert!(v.conversation.transcript.has_older);
+    // One older page, so the window held is wider than a fresh open's.
+    controller.command(Command::LoadOlder).unwrap();
+    let older = hub.frame("call", Some("sessions.conversation")).await;
+    older.result(older_page(400, 1, 200, 201)).await;
+    view(&controller, |v| v.conversation.transcript.rows.len() == 400).await;
+
+    // Never shown before: a loader until its read lands.
+    controller.command(Command::Select("b".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("b")).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(3, "Session B"))
+        .await;
+    view(&controller, |v| texts(v) == ["Session B"]).await;
+
+    // Left while still loading: nothing of "c" is held.
+    controller.command(Command::Select("c".into())).unwrap();
+    let unanswered = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(unanswered.value["params"]["sessionId"], "c");
+
+    // Back to "a": its rows show before the hub answers.
+    controller.command(Command::Select("a".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("a")).await;
+    assert!(!v.conversation.loading, "a held session shows no loader");
+    assert_eq!(v.conversation.transcript.rows.len(), 400);
+    let keys = v
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|r| r.key)
+        .collect::<Vec<_>>();
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(read.value["params"]["sessionId"], "a");
+    assert_eq!(
+        read.value["params"]["limit"], 400,
+        "the reconciling read keeps the pages loaded"
+    );
+    // The answer for "c" lands late and is fenced out.
+    unanswered.result(snapshot(9, "Session C")).await;
+    read.result(page(401, 2, 400)).await;
+    let v = view(&controller, |v| {
+        v.conversation.transcript.seq == Some(401) && !v.conversation.loading
+    })
+    .await;
+    assert!(!texts(&v).contains(&"Session C".to_owned()));
+    assert_eq!(v.conversation.transcript.rows.len(), 400);
+    assert_eq!(v.conversation.transcript.rows[399].text, "message 401");
+    assert_eq!(
+        v.conversation.transcript.rows[398].key, keys[399],
+        "rows keep their identity through the reconciling read"
+    );
+
+    // "c" was never settled, so it loads again; "b" is still held.
+    controller.command(Command::Select("c".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("c")).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(snapshot(9, "Session C")).await;
+    view(&controller, |v| texts(v) == ["Session C"]).await;
+    controller.command(Command::Select("b".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("b")).await;
+    assert!(!v.conversation.loading);
+    assert_eq!(texts(&v), ["Session B"]);
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(snapshot(3, "Session B")).await;
+
+    // Held rows never outlive their connection.
+    read.send.send(Message::Close(None)).await.unwrap();
+    view(&controller, |v| !v.shell.connected).await;
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b"), session("c")]))
+        .await;
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(3, "Session B"))
+        .await;
+    view(&controller, |v| {
+        v.shell.connected && texts(v) == ["Session B"]
+    })
+    .await;
+    controller.command(Command::Select("a".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("a")).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
+}
+
 #[tokio::test]
 async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     let mut hub = Hub::new().await;
@@ -771,6 +989,126 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
     assert_eq!(children[0].status(), "complete");
     assert_eq!(children[0].telemetry.completed_at_ms, Some(2000));
     assert_eq!(children[1].id.as_deref(), Some("t2"));
+}
+
+/// The engine's refusal of a message to a session that has ended, as the
+/// hub passes it on.
+const ENDED_REFUSAL: &str = r#"message delivery rejected: daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","expected":"input","mode":"stopped"}"#;
+
+/// End → type → send → the hub's refusal → the client's resume: a message
+/// to a session ended with the app's End reaches the hub (it was refused
+/// here unseen before, with nothing sent and nothing said), the hub's
+/// "ended" refusal comes back on its receipt and in the notice, and the
+/// resume the window makes of it carries the message once: exactly one
+/// user message is delivered.
+#[tokio::test]
+async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
+    use wks_native::requests::SessionsRequest;
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    let mut row = session("a");
+    row["provider"] = json!("claude");
+    fleet.result(json!([row])).await;
+    let conversation = hub.frame("call", Some("sessions.conversation")).await;
+    conversation.result(snapshot(1, "Done.")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+
+    // End: the hub stops it, and says so.
+    controller
+        .command(Command::Request(ContextRequest::Sessions(
+            SessionsRequest::EndSession {
+                session: "a".into(),
+            },
+        )))
+        .unwrap();
+    let end = hub.frame("call", Some("sessions.signal")).await;
+    assert_eq!(end.value["params"]["signal"], "SIGTERM");
+    end.result(json!({"ok":true})).await;
+    let mut stopped = row.clone();
+    stopped["mode"] = json!("stopped");
+    end.event("sessions.snapshot", stopped).await;
+    view(&controller, |v| {
+        v.sessions
+            .roster
+            .iter()
+            .any(|s| s.id.as_str() == "a" && s.stopped())
+    })
+    .await;
+
+    // Type, send: the message goes to the hub, which refuses it as ended.
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("carry on".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    assert_eq!(send.value["params"]["sessionId"], "a");
+    assert_eq!(send.value["params"]["text"], "carry on");
+    send.send
+        .send(Message::Text(
+            json!({"op":"error","id":send.value["id"],"error":ENDED_REFUSAL,"code":"ended"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| {
+        v.sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r.error.is_some())
+    })
+    .await;
+    let receipt = refused.sessions.receipt.as_ref().unwrap();
+    assert_eq!(receipt.session.as_str(), "a");
+    assert!(matches!(&receipt.action, Action::Send(text) if text == "carry on"));
+    assert!(
+        receipt.error.as_deref().unwrap().contains("has ended"),
+        "{receipt:?}"
+    );
+    assert_eq!(
+        receipt.refusal.as_deref(),
+        Some(workspacer_kernel::refusal::ENDED),
+        "the hub's typed refusal, not its words, is what resumes it"
+    );
+    assert!(refused.shell.notice.contains("has ended"), "said");
+    assert!(
+        refused.sessions.pending_messages.is_empty(),
+        "the refused message is no bubble"
+    );
+
+    // The window resumes it with that message (`resume_after_refusal`).
+    controller
+        .command(Command::Create(wks_native::controller::NewSession {
+            provider: "claude".into(),
+            cwd: "/test".into(),
+            message: "carry on".into(),
+            resume_session_id: Some("a".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    let resume = hub.frame("call", Some("launch.spawn")).await;
+    assert_eq!(resume.value["params"]["resumeSessionId"], "a");
+    assert_eq!(resume.value["params"]["message"], "carry on");
+    resume
+        .result(json!({"sessionId":"a","messageQueued":true}))
+        .await;
+    view(&controller, |v| {
+        v.launch
+            .spawn_receipt
+            .as_ref()
+            .is_some_and(|r| r.error.is_none())
+    })
+    .await;
+    // Nothing else carried it: the refused send was the only other try.
+    while let Some(frame) = live_frame(&mut hub) {
+        assert_ne!(
+            frame.value["method"], "sessions.sendMessage",
+            "sent once, by the resume"
+        );
+        assert_ne!(frame.value["method"], "launch.spawn", "resumed once");
+    }
 }
 
 #[tokio::test]
@@ -934,6 +1272,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
 
 #[tokio::test]
 async fn demo_fixture_completes_a_streaming_send_round_trip() {
+    let _aliases = alias_turn(false).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
     let server = tokio::spawn(wks_native::dev::fixture_hub::serve(listener, 100, 100));
@@ -1041,6 +1380,318 @@ async fn readiness_during_an_inflight_read_queues_a_new_read() {
     view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
 }
 
+/// A read that names its log epoch, as a current engine's does.
+fn snapshot_in(epoch: u64, seq: u64, text: &str) -> Value {
+    let mut reply = snapshot(seq, text);
+    reply["epoch"] = json!(epoch);
+    reply
+}
+
+async fn no_conversation_read(hub: &mut Hub) {
+    assert!(
+        timeout(
+            Duration::from_millis(300),
+            hub.frame("call", Some("sessions.conversation"))
+        )
+        .await
+        .is_err(),
+        "no read follows a ready that names the position already read"
+    );
+}
+
+/// `ready` says where the hub's live log stood. A read that ended at that
+/// sequence in that log epoch missed nothing, so it is not made again:
+/// whether the ready came after the read or overtook it.
+#[tokio::test]
+async fn a_ready_at_the_position_already_read_needs_no_second_read() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a"), session("b")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(snapshot_in(9, 1, "read before ready")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":1,"epoch":9}),
+        )
+        .await;
+    no_conversation_read(&mut hub).await;
+    // The stream is live from there: the next fragment folds on.
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"seq":2,"epoch":9,"items":[{"kind":"assistant_text","text":"streamed"}]}),
+        )
+        .await;
+    let v = view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
+    let shown: String = v
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect();
+    assert!(
+        shown.contains("read before ready") && shown.contains("streamed"),
+        "{shown}"
+    );
+
+    // The ready overtakes the read of another session.
+    controller.command(Command::Select("b".into())).unwrap();
+    let second = hub.frame("call", Some("sessions.conversation")).await;
+    second
+        .event(
+            "sessions.conversation.b",
+            json!({"ready":true,"seq":4,"epoch":11}),
+        )
+        .await;
+    second
+        .result(snapshot_in(11, 4, "b as ready found it"))
+        .await;
+    let v = view(&controller, |v| {
+        !v.conversation.loading && v.conversation.transcript.seq == Some(4)
+    })
+    .await;
+    assert_eq!(
+        v.conversation.transcript.rows[0].text,
+        "b as ready found it"
+    );
+    no_conversation_read(&mut hub).await;
+}
+
+/// Anything short of the same epoch and the same sequence reads again, as
+/// before: a rebuilt log that came round to the same count, a different
+/// sequence, and a ready or a read that names no epoch.
+#[tokio::test]
+async fn a_ready_elsewhere_or_without_an_epoch_still_reads_again() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(snapshot_in(9, 5, "before the revert")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(5)).await;
+    // A revert cut the log and it refilled to the very same count while
+    // this client was not listening: the same sequence, another epoch.
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":5,"epoch":10}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    reread.result(snapshot_in(10, 5, "after the revert")).await;
+    let v = view(&controller, |v| {
+        v.conversation.transcript.rows[0].text == "after the revert"
+    })
+    .await;
+    assert_eq!(v.conversation.transcript.seq, Some(5));
+    // The same epoch, further on.
+    reread
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":6,"epoch":10}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    reread.result(snapshot_in(10, 6, "one more")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(6)).await;
+    // A ready that names a sequence but no epoch, and one that names nothing.
+    for ready in [json!({"ready":true,"seq":6}), json!({"ready":true})] {
+        reread.event("sessions.conversation.a", ready).await;
+        let again = hub.frame("call", Some("sessions.conversation")).await;
+        again.result(snapshot_in(10, 6, "one more")).await;
+    }
+    // A read that named no epoch (an older engine, a replay) matches nothing.
+    reread
+        .event("sessions.conversation.a", json!({"ready":true}))
+        .await;
+    let old = hub.frame("call", Some("sessions.conversation")).await;
+    old.result(snapshot(6, "one more")).await;
+    old.event(
+        "sessions.conversation.a",
+        json!({"ready":true,"seq":6,"epoch":10}),
+    )
+    .await;
+    let again = hub.frame("call", Some("sessions.conversation")).await;
+    again.result(snapshot_in(10, 6, "one more")).await;
+    // A ready that overtakes a read ending somewhere else.
+    again
+        .event("sessions.conversation.a", json!({"ready":true}))
+        .await;
+    let pending = hub.frame("call", Some("sessions.conversation")).await;
+    pending
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":7,"epoch":10}),
+        )
+        .await;
+    pending.result(snapshot_in(10, 6, "one more")).await;
+    let caught_up = hub.frame("call", Some("sessions.conversation")).await;
+    caught_up.result(snapshot_in(10, 7, "caught up")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(7)).await;
+}
+
+/// A read with no live log that replayed a file names what it served
+/// (`idle_epoch`), as a ready with no live log names what a read would
+/// serve. The same name on both, with no epoch on either, needs no second
+/// read, whichever came first; another name, or an epoch on one side only,
+/// reads again.
+#[tokio::test]
+async fn a_ready_naming_the_replay_already_read_needs_no_second_read() {
+    let idle = |idle: u64, seq: u64, text: &str| {
+        let mut reply = snapshot(seq, text);
+        reply["idle_epoch"] = json!(idle);
+        reply
+    };
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(idle(41, 3, "replayed")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":41}),
+        )
+        .await;
+    no_conversation_read(&mut hub).await;
+
+    // The file changed since: another name.
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":42}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    // A ready overtakes it, naming what it then serves.
+    reread
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":42}),
+        )
+        .await;
+    reread.result(idle(42, 4, "replayed again")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(4)).await;
+    no_conversation_read(&mut hub).await;
+
+    // A live log began: a ready with an epoch never matches a replay.
+    reread
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":4,"epoch":12}),
+        )
+        .await;
+    let live = hub.frame("call", Some("sessions.conversation")).await;
+    live.result(snapshot_in(12, 4, "live")).await;
+    view(&controller, |v| {
+        v.conversation.transcript.rows[0].text == "live"
+    })
+    .await;
+    // Nor does a ready naming only a replay match a read of a live log.
+    live.event(
+        "sessions.conversation.a",
+        json!({"ready":true,"seq":0,"idle_epoch":42}),
+    )
+    .await;
+    let again = hub.frame("call", Some("sessions.conversation")).await;
+    again.result(idle(42, 4, "replayed again")).await;
+}
+
+fn replay(idle: u64, seq: u64, text: &str) -> Value {
+    let mut reply = snapshot(seq, text);
+    reply["idle_epoch"] = json!(idle);
+    reply
+}
+
+/// A ready naming the replay already read says nothing new only while the
+/// transcript is still as that read left it: once a delta has moved it on,
+/// the same `idle_epoch` reads again.
+#[tokio::test]
+async fn a_ready_naming_the_replay_reads_again_once_the_transcript_moved() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(replay(41, 3, "replayed")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"session_id":"a","seq":4,"items":[{"kind":"user_message","text":"moved on"}]}),
+        )
+        .await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(4)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":41}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(reread.value["params"]["sessionId"], "a");
+}
+
+/// A ready is judged only against a read made for the selection shown.
+/// Back from a subagent (before its read was answered) the parent shows
+/// its held rows, read for an earlier selection; with the read behind them
+/// failed, a ready naming what that earlier read served still reads again.
+#[tokio::test]
+async fn a_ready_after_switching_back_to_held_rows_reads_again() {
+    use wks_native::controller::ChildTarget;
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let mut parent = session("a");
+    parent["subagents"] = json!([{"id":"task-1","description":"Audit","status":"running"}]);
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([parent])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(replay(41, 3, "Parent reply")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+
+    controller
+        .command(Command::ViewChild(Some(ChildTarget {
+            parent: "a".into(),
+            agent: "task-1".into(),
+        })))
+        .unwrap();
+    // Back before the child's read is answered (a child read landing says
+    // the transcript shown is no reading of the session's log).
+    hub.frame("call", Some("sessions.subagentConversation"))
+        .await;
+    controller.command(Command::ViewChild(None)).unwrap();
+    let back = hub.frame("call", Some("sessions.conversation")).await;
+    back.send
+        .send(Message::Text(
+            json!({"op":"error", "id":back.value["id"], "error":"Read failed"}).to_string(),
+        ))
+        .await
+        .unwrap();
+    view(&controller, |v| {
+        v.sessions.child.is_none()
+            && v.shell.notice.starts_with("Conversation unavailable:")
+            && v.conversation
+                .transcript
+                .rows
+                .iter()
+                .any(|r| r.text == "Parent reply")
+    })
+    .await;
+    back.event(
+        "sessions.conversation.a",
+        json!({"ready":true,"seq":0,"idle_epoch":41}),
+    )
+    .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(reread.value["params"]["sessionId"], "a");
+}
+
 #[tokio::test]
 async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     let mut hub = Hub::new().await;
@@ -1069,6 +1720,7 @@ async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
 // Tungstenite requires this unboxed HTTP response as its handshake callback error.
 #[allow(clippy::result_large_err)]
 async fn authentication_failure_is_visible_without_disclosing_the_credential() {
+    let _aliases = alias_turn(false).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config::new(
         format!("ws://{}/bus", listener.local_addr().unwrap()),
@@ -1104,6 +1756,7 @@ async fn authentication_failure_is_visible_without_disclosing_the_credential() {
 
 #[tokio::test]
 async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
+    let _aliases = alias_turn(false).await;
     use std::sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -1294,8 +1947,11 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
         .command(Command::Create(launch_request()))
         .unwrap();
     let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let mut params = spawn.value["params"].clone();
+    let proposed = proposed_id(&params);
+    params.as_object_mut().unwrap().remove("sessionId");
     assert_eq!(
-        spawn.value["params"],
+        params,
         json!({"provider":"codex","cwd":"/work/project",
         "label":"My session","transport":"stream","skipPermissions":false,"permissionMode":"ask","message":"Please inspect the project"})
     );
@@ -1309,6 +1965,13 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     let created = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert_eq!(created.selected_id(), Some("new"));
     assert!(!created.launch.creating);
+    // This hub named the session itself: what was shown under the proposed
+    // id moved to the real one, and nothing is left under the old.
+    assert!(created.launch.shown.is_none());
+    assert!(!created.sessions.roster.iter().any(|s| s.id == proposed));
+    assert_eq!(created.sessions.pending_messages.len(), 1);
+    assert_eq!(created.sessions.pending_messages[0].session, "new");
+    assert!(created.sessions.pending_messages[0].accepted);
     assert!(
         created
             .launch
@@ -1327,6 +1990,20 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     .await;
     assert_eq!(ready.selected_id(), Some("new"));
     assert!(ready.sessions.roster.iter().any(|s| s.id == "new"));
+    // The roster is read again after the receipt; it lists neither id yet.
+    // The real one is kept as just made; the proposed one is not.
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    let settled = view(&controller, |v| {
+        !v.sessions.loading && v.sessions.roster.iter().any(|s| s.id == "new")
+    })
+    .await;
+    assert!(
+        !settled.sessions.roster.iter().any(|s| s.id == proposed),
+        "no phantom row under the proposed id"
+    );
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "launch.spawn", "duplicate launch");
     }
@@ -1426,9 +2103,26 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
         .command(Command::Create(launch_request()))
         .unwrap();
     let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    view(&controller, |v| v.launch.shown.is_some()).await;
     spawn.send.send(Message::Close(None)).await.unwrap();
+    // At once, not at the spawn's own deadline: the call fails with the
+    // connection, and what the launch showed early is taken back.
     let failed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert!(!failed.launch.creating);
+    assert!(failed.launch.shown.is_none());
+    assert!(
+        !failed
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.id == proposed.as_str()),
+        "no placeholder row is left"
+    );
+    assert!(
+        failed.sessions.pending_messages.is_empty(),
+        "nor its bubble"
+    );
     assert!(
         failed
             .launch
@@ -1466,7 +2160,7 @@ fn creation_validates_hub_paths_without_checking_the_clients_filesystem() {
 #[tokio::test]
 async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection() {
     use wks_native::launch::CatalogKey;
-    let mut hub = Hub::new().await;
+    let mut hub = Hub::alone().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
         .await
@@ -1555,7 +2249,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
 #[tokio::test]
 async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
     use wks_native::launch::CatalogKey;
-    let mut hub = Hub::new().await;
+    let mut hub = Hub::alone().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
         .await
@@ -1841,14 +2535,600 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
             action: Action::Send("new work".into()),
         })
         .unwrap();
+    // The hub, not this client, says the session has ended.
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    assert_eq!(send.value["params"]["sessionId"], "ended");
+    send.send
+        .send(Message::Text(
+            json!({"op":"error","id":send.value["id"],"error":ENDED_REFUSAL,"code":"ended"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
     let rejected = view(&controller, |v| v.sessions.receipt.is_some()).await;
-    assert!(rejected.sessions.receipt.as_ref().unwrap().error.is_some());
+    let receipt = rejected.sessions.receipt.as_ref().unwrap();
+    assert!(receipt.error.is_some());
+    assert_eq!(receipt.refusal.as_deref(), Some("ended"));
     let mut resume = launch_request();
     resume.resume_session_id = Some("ended".into());
     controller.command(Command::Create(resume)).unwrap();
     let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["resumeSessionId"], "ended");
     assert_eq!(spawn.value["params"]["permissionMode"], "ask");
+}
+
+fn paused(id: &str) -> Value {
+    json!({"sessionId":id,"mode":"stopped","transport":"stream","cwd":"/work/project","provider":"codex"})
+}
+
+async fn open_paused(hub: &mut Hub, controller: &Controller) {
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([paused("a")]))
+        .await;
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(json!({"seq":2,"first_seq":1,"items":[
+            {"kind":"user_message","text":"first task"},
+            {"kind":"assistant_text","text":"Done."}
+        ]}))
+        .await;
+    view(controller, |v| {
+        v.selected_id() == Some("a") && v.conversation.transcript.rows.len() == 2
+    })
+    .await;
+}
+
+/// Resuming the open conversation shows it under way before the hub
+/// answers: the row reads Starting and the message waits under the
+/// transcript as the user's own. The receipt confirms the bubble, and the
+/// transcript's echo retires it.
+#[tokio::test]
+async fn a_resume_shows_its_message_and_a_starting_row_before_the_hub_answers() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    open_paused(&mut hub, &controller).await;
+    let mut resume = launch_request();
+    resume.resume_session_id = Some("a".into());
+    resume.message = "  carry on  ".into();
+    controller.command(Command::Create(resume)).unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    assert_eq!(spawn.value["params"]["message"], "carry on");
+    // Nothing has answered the launch yet.
+    let shown = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    assert!(shown.launch.creating && shown.launch.spawn_receipt.is_none());
+    let bubble = &shown.sessions.pending_messages[0];
+    assert_eq!((bubble.text.as_str(), bubble.accepted), ("carry on", false));
+    assert_eq!(bubble.session, "a");
+    let row = shown.sessions.roster.iter().find(|s| s.id == "a").unwrap();
+    assert!(row.starting() && !row.stopped(), "the row reads Starting");
+    assert_eq!(shown.conversation.transcript.rows.len(), 2, "history stays");
+
+    spawn
+        .result(json!({"sessionId":"a","messageQueued":true}))
+        .await;
+    let confirmed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    assert!(
+        confirmed
+            .launch
+            .spawn_receipt
+            .as_ref()
+            .unwrap()
+            .error
+            .is_none()
+    );
+    assert_eq!(confirmed.sessions.pending_messages.len(), 1);
+    assert!(confirmed.sessions.pending_messages[0].accepted);
+    assert!(
+        !confirmed.conversation.loading,
+        "no loader over the history"
+    );
+
+    // The hub records the message its own way; the echo still retires it.
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(json!({"seq":3,"first_seq":1,"items":[
+            {"kind":"user_message","text":"first task"},
+            {"kind":"assistant_text","text":"Done."},
+            {"kind":"user_message","text":"carry on\n\n(resumed)"}
+        ]}))
+        .await;
+    let echoed = view(&controller, |v| v.conversation.transcript.rows.len() == 3).await;
+    assert!(echoed.sessions.pending_messages.is_empty());
+}
+
+/// A refused resume takes back what it showed: the bubble goes and the row
+/// is paused again, unless a newer snapshot already said otherwise.
+#[tokio::test]
+async fn a_refused_resume_takes_back_its_bubble_and_starting_row() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    open_paused(&mut hub, &controller).await;
+    let mut resume = launch_request();
+    resume.resume_session_id = Some("a".into());
+    controller.command(Command::Create(resume.clone())).unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    spawn
+        .send
+        .send(Message::Text(
+            json!({"op":"error","id":spawn.value["id"],"error":"codex is not installed"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    assert!(
+        refused
+            .launch
+            .spawn_receipt
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("not installed")
+    );
+    assert!(refused.sessions.pending_messages.is_empty());
+    let row = refused
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == "a")
+        .unwrap();
+    assert!(row.stopped() && !row.starting(), "paused again");
+
+    // A snapshot that arrives while the launch is out is newer than what
+    // was shown: a refusal then leaves the row as the hub last said.
+    controller.command(Command::Create(resume)).unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    spawn
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","label":"Woke elsewhere"}),
+        )
+        .await;
+    view(&controller, |v| {
+        v.sessions
+            .roster
+            .iter()
+            .any(|s| s.label == "Woke elsewhere")
+    })
+    .await;
+    spawn
+        .send
+        .send(Message::Text(
+            json!({"op":"error","id":spawn.value["id"],"error":"already running"}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| {
+        v.launch
+            .spawn_receipt
+            .as_ref()
+            .is_some_and(|r| r.error.as_deref().is_some_and(|e| e.contains("already")))
+    })
+    .await;
+    assert!(refused.sessions.pending_messages.is_empty());
+    let row = refused
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == "a")
+        .unwrap();
+    assert!(!row.stopped(), "the newer snapshot stands");
+    assert_eq!(row.label, "Woke elsewhere");
+}
+
+/// A hub that lists the resume as starting and then refuses it has not
+/// started anything: the row is paused again, and the roster is read anew
+/// rather than left to the next slow reconciliation.
+#[tokio::test]
+async fn resume_refused_after_the_hub_listed_it_starting_is_paused_again() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    open_paused(&mut hub, &controller).await;
+    let mut resume = launch_request();
+    resume.resume_session_id = Some("a".into());
+    controller.command(Command::Create(resume)).unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    spawn
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"unknown","starting":true,"label":"Listed"}),
+        )
+        .await;
+    view(&controller, |v| {
+        v.sessions.roster.iter().any(|s| s.label == "Listed")
+    })
+    .await;
+    spawn
+        .send
+        .send(Message::Text(
+            json!({"op":"error","id":spawn.value["id"],"error":"codex is not installed"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let row = refused
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == "a")
+        .unwrap();
+    assert!(row.stopped() && !row.starting(), "paused again");
+    assert!(refused.sessions.pending_messages.is_empty());
+    hub.frame("call", Some("sessions.snapshots")).await;
+}
+
+/// The id a fresh launch proposes for its session: a version 4 UUID in the
+/// lowercase hyphenated form a hub accepts.
+fn proposed_id(params: &Value) -> String {
+    let id = params["sessionId"].as_str().expect("a proposed sessionId");
+    let parts: Vec<&str> = id.split('-').collect();
+    assert_eq!(
+        parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+        [8, 4, 4, 4, 12],
+        "{id}"
+    );
+    assert!(
+        id.chars()
+            .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        "{id}"
+    );
+    assert!(parts[2].starts_with('4'), "version 4: {id}");
+    assert!(
+        matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'),
+        "{id}"
+    );
+    id.to_owned()
+}
+
+/// A new session opens before the hub answers, under the id this client
+/// proposes: a Starting row, selected, with the first message as the
+/// user's own bubble and no loader. Nothing is read for it until the
+/// receipt; then the bubble waits for the transcript's echo. An undelivered
+/// message comes back as a draft instead.
+#[tokio::test]
+async fn a_new_session_opens_on_its_first_message_before_the_hub_answers() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    view(&controller, |v| v.shell.connected).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    let before = view(&controller, |v| v.launch.shown.is_some()).await;
+    assert!(before.launch.creating && before.launch.spawn_receipt.is_none());
+    assert_eq!(before.launch.shown.as_ref().unwrap(), proposed.as_str());
+    assert_eq!(before.selected_id(), Some(proposed.as_str()));
+    assert!(!before.conversation.loading, "nothing to load yet");
+    let row = before
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == proposed.as_str())
+        .expect("a row for it");
+    assert!(row.starting() && !row.stopped());
+    assert_eq!(
+        (row.label.as_str(), row.cwd.as_str()),
+        ("My session", "/work/project")
+    );
+    let bubble = &before.sessions.pending_messages[0];
+    assert_eq!(bubble.text, "Please inspect the project");
+    assert!(!bubble.accepted && bubble.session == proposed.as_str());
+    // A request about it is not sent: the hub may not know the session yet.
+    controller
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Sessions(
+                wks_native::requests::SessionsRequest::Checkpoints {
+                    session: proposed.clone(),
+                },
+            ),
+        ))
+        .unwrap();
+
+    spawn
+        .result(json!({"sessionId":proposed,"messageQueued":true}))
+        .await;
+    let opened = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    assert_eq!(opened.selected_id(), Some(proposed.as_str()));
+    assert!(opened.launch.shown.is_none());
+    assert!(!opened.conversation.loading, "nothing to load yet");
+    assert!(opened.sessions.pending_messages[0].accepted);
+    // Only now is anything asked about the session; the first such call is
+    // its conversation, not the request made while it was only shown.
+    let read = loop {
+        let frame = hub.frame("call", None).await;
+        let asked = frame.value["params"].to_string().contains(&proposed);
+        if asked {
+            break frame;
+        }
+    };
+    assert_eq!(read.value["method"], "sessions.conversation");
+    read.result(json!({"seq":1,"first_seq":1,"items":[
+        {"kind":"user_message","text":"Please inspect the project"}
+    ]}))
+    .await;
+    let echoed = view(&controller, |v| !v.conversation.transcript.rows.is_empty()).await;
+    assert!(echoed.sessions.pending_messages.is_empty());
+
+    // Not confirmed as delivered: a draft to review, never a bubble.
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    hub.frame("call", Some("launch.spawn"))
+        .await
+        .result(json!({"sessionId":"second"}))
+        .await;
+    let unsent = view(&controller, |v| v.selected_id() == Some("second")).await;
+    assert!(unsent.sessions.pending_messages.is_empty());
+    assert!(
+        unsent
+            .launch
+            .spawn_receipt
+            .as_ref()
+            .unwrap()
+            .unsent_message
+            .is_some()
+    );
+}
+
+/// The hub's own snapshot can say a launched session is working before the
+/// launch's receipt arrives. The receipt then adds only what it knows (the
+/// worktree the agent runs in): the row does not read Starting again.
+#[tokio::test]
+async fn a_receipt_does_not_take_a_launched_row_back_to_starting() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([])).await;
+    view(&controller, |v| v.shell.connected).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    view(&controller, |v| v.launch.shown.is_some()).await;
+    fleet
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":proposed,"mode":"working","transport":"stream",
+                "cwd":"/work/project","label":"My session"}),
+        )
+        .await;
+    let working = |v: &View| {
+        v.sessions
+            .roster
+            .iter()
+            .any(|s| s.id == proposed.as_str() && s.working())
+    };
+    view(&controller, working).await;
+    spawn
+        .result(json!({"sessionId":proposed,"messageQueued":true,
+            "worktree":{"projectCwd":"/work/project","executionCwd":"/trees/project/fix",
+                "requested":true,"allocated":true,"fallback":false,"branch":"wks/fix"}}))
+        .await;
+    let confirmed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let row = confirmed
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == proposed.as_str())
+        .expect("its row");
+    assert!(row.working() && !row.starting(), "still what the hub said");
+    assert_eq!(row.cwd.as_str(), "/trees/project/fix", "where it runs");
+}
+
+/// A refused launch takes back what it showed: the row and the bubble go,
+/// and the conversation that was open before is open again.
+#[tokio::test]
+async fn a_refused_launch_takes_back_its_row_and_reopens_what_was_open() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    open_paused(&mut hub, &controller).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    view(&controller, |v| v.selected_id() == Some(proposed.as_str())).await;
+    spawn
+        .send
+        .send(Message::Text(
+            json!({"op":"error","id":spawn.value["id"],"error":"codex is not installed"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let receipt = refused.launch.spawn_receipt.as_ref().unwrap();
+    assert!(receipt.error.as_ref().unwrap().contains("not installed"));
+    assert!(refused.launch.shown.is_none() && !refused.launch.creating);
+    assert_eq!(refused.selected_id(), Some("a"), "back where it was");
+    assert!(
+        !refused
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.id == proposed.as_str())
+    );
+    assert!(refused.sessions.pending_messages.is_empty());
+}
+
+/// A hub that refuses the proposed id has not refused the launch: an id
+/// already in use is proposed again under another, and a hub that takes no
+/// proposal gets the launch with none, opening on its receipt as before.
+#[tokio::test]
+async fn a_refused_session_id_is_proposed_again_or_left_to_the_hub() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    view(&controller, |v| v.shell.connected).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let refuse = |frame: &Frame, error: &str| {
+        let send = frame.send.clone();
+        let reply = json!({"op":"error","id":frame.value["id"],"error":error}).to_string();
+        async move { send.send(Message::Text(reply)).await.unwrap() }
+    };
+    let first = hub.frame("call", Some("launch.spawn")).await;
+    let one = proposed_id(&first.value["params"]);
+    refuse(&first, "sessionId is already in use; propose a new one").await;
+    let second = hub.frame("call", Some("launch.spawn")).await;
+    let two = proposed_id(&second.value["params"]);
+    assert_ne!(one, two);
+    let shown = view(&controller, |v| v.selected_id() == Some(two.as_str())).await;
+    assert!(shown.launch.creating && shown.launch.spawn_receipt.is_none());
+    assert!(!shown.sessions.roster.iter().any(|s| s.id == one.as_str()));
+    assert_eq!(shown.sessions.pending_messages.len(), 1);
+
+    refuse(
+        &second,
+        "sessionId cannot be proposed for a leased remote launch",
+    )
+    .await;
+    let third = hub.frame("call", Some("launch.spawn")).await;
+    assert!(third.value["params"].get("sessionId").is_none());
+    assert_eq!(
+        third.value["params"]["message"],
+        "Please inspect the project"
+    );
+    let waiting = view(&controller, |v| v.launch.shown.is_none()).await;
+    assert!(waiting.launch.creating && waiting.launch.spawn_receipt.is_none());
+    assert!(waiting.sessions.roster.is_empty() && waiting.sessions.pending_messages.is_empty());
+    third
+        .result(json!({"sessionId":"real","messageQueued":true}))
+        .await;
+    let created = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    assert_eq!(created.selected_id(), Some("real"));
+    assert!(created.sessions.pending_messages[0].accepted);
+}
+
+/// Transcript reads ask the engine for the end of each long result and for
+/// the list of what it cut: a cut result's row is labelled as clipped even
+/// though what arrived fits the row. Inputs are asked for whole.
+#[tokio::test]
+async fn transcript_reads_ask_for_result_tails_and_label_what_the_engine_cut() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a")]))
+        .await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(
+        read.value["params"],
+        json!({"sessionId":"a","limit":200,"resultChars":65536,"clip":"end"})
+    );
+    read.result(json!({"seq":4,"first_seq":1,"items":[
+        {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+        {"kind":"tool_result","tool_use_id":"t1","content":"...ok"},
+        {"kind":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}},
+        {"kind":"tool_result","tool_use_id":"t2","content":"a b"}
+    ],"clipped":[{"index":1,"result_chars":900000}]}))
+        .await;
+    let shown = view(&controller, |v| v.conversation.transcript.rows.len() == 2).await;
+    let rows = &shown.conversation.transcript.rows;
+    assert_eq!(rows[0].tool.as_ref().unwrap().output, "...ok");
+    assert!(rows[0].truncated, "the engine cut it: labelled");
+    assert!(!rows[1].truncated, "whole");
+}
+
+/// A hub or engine that does not know `clip` answers without the list of
+/// what was cut, and may have kept the START of a long result unmarked:
+/// such a reply is not shown. It is read again whole, and so is everything
+/// else on that connection. A reply with nothing long enough to have been
+/// cut is used as it is.
+#[tokio::test]
+async fn a_hub_that_ignores_clip_is_read_whole() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b")]))
+        .await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(first.value["params"]["clip"], "end");
+    let start_only = "s".repeat(65536);
+    first
+        .result(json!({"seq":2,"first_seq":1,"items":[
+            {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+            {"kind":"tool_result","tool_use_id":"t1","content":start_only}
+        ]}))
+        .await;
+    let again = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(
+        again.value["params"],
+        json!({"sessionId":"a","limit":200}),
+        "asked whole"
+    );
+    let whole = format!("{}THE END", "s".repeat(70000));
+    again
+        .result(json!({"seq":2,"first_seq":1,"items":[
+            {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+            {"kind":"tool_result","tool_use_id":"t1","content":whole}
+        ]}))
+        .await;
+    let shown = view(&controller, |v| !v.conversation.transcript.rows.is_empty()).await;
+    let row = &shown.conversation.transcript.rows[0];
+    assert!(row.tool.as_ref().unwrap().output.ends_with("THE END"));
+    assert!(row.truncated, "cut here, to its newest output");
+
+    // The rest of the connection asks for results whole.
+    controller.command(Command::Select("b".into())).unwrap();
+    let other = loop {
+        let frame = hub.frame("call", Some("sessions.conversation")).await;
+        if frame.value["params"]["sessionId"] == "b" {
+            break frame;
+        }
+    };
+    assert_eq!(other.value["params"], json!({"sessionId":"b","limit":200}));
+}
+
+/// A reply with no items and no list of what was cut says nothing about
+/// whether the engine knows `clip` (one that does once answered a session
+/// with no log that way): the connection keeps asking for result tails.
+#[tokio::test]
+async fn an_empty_reply_without_the_cut_list_keeps_clipping_on() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b")]))
+        .await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(first.value["params"]["clip"], "end");
+    first
+        .result(json!({"seq":0,"first_seq":0,"items":[]}))
+        .await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
+    controller.command(Command::Select("b".into())).unwrap();
+    let other = loop {
+        let frame = hub.frame("call", Some("sessions.conversation")).await;
+        if frame.value["params"]["sessionId"] == "b" {
+            break frame;
+        }
+    };
+    assert_eq!(
+        other.value["params"],
+        json!({"sessionId":"b","limit":200,"resultChars":65536,"clip":"end"})
+    );
 }
 
 #[tokio::test]
@@ -2113,6 +3393,57 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
         v.conversation.transcript.seq == Some(4) && v.sessions.pending_messages.is_empty()
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(json!({"seq":1,"first_seq":1,"items":[]})).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("whats your name".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    send.result(json!({"ok":true})).await;
+    // The conversation echoes what the agent received: digest first.
+    let delivered = format!(
+        "{}\n```lookout-digest\n- Update the CLI [d2ac] in demo: finished\n```\n\nwhats your name",
+        workspacer_kernel::hub_blocks::DIGEST_HEADING
+    );
+    let items = json!([
+        {"kind":"user_message","text":delivered},
+        {"kind":"assistant_text","text":"I'm Juno, your assistant."}
+    ]);
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(json!({"seq":3,"first_seq":1,"items":items}))
+        .await;
+    let settled = view(&controller, |v| {
+        v.conversation.transcript.seq == Some(3) && v.sessions.pending_messages.is_empty()
+    })
+    .await;
+    let rows: Vec<_> = settled
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|r| (r.role.as_str(), r.text.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("You", "whats your name"),
+            ("Assistant", "I'm Juno, your assistant.")
+        ]
+    );
 }
 
 #[tokio::test]
@@ -2579,6 +3910,7 @@ async fn foreign_ui_requests_cannot_navigate_the_local_workspace() {
 
 #[tokio::test]
 async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_replays() {
+    let _aliases = alias_turn(false).await;
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
     for hello in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4636,6 +5968,7 @@ async fn project_groups_list_watch_save_and_remove() {
 /// same reason instead of the hub's per-method "unknown method".
 #[tokio::test]
 async fn a_hub_of_another_protocol_is_named_and_gets_no_calls() {
+    let _aliases = alias_turn(false).await;
     for (hello, words) in [
         (
             json!({"op":"hello","scope":"operator"}),

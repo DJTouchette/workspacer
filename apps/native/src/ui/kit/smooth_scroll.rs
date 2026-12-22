@@ -158,7 +158,7 @@ impl Workspace {
             return; // Already pinned to the newest message.
         }
         let top = self.header_bounds.size.height + px(16.);
-        let bottom = self.composer_dock_bounds.size.height + px(12.);
+        let bottom = self.dock_height() + px(12.);
         let max = self.list.max_offset_for_scrollbar().height + top + bottom;
         let offset = -self.list.scroll_px_offset_for_scrollbar().y;
         if offset - gpui::px(step) >= max - gpui::px(0.5) {

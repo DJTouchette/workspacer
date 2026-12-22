@@ -18,9 +18,19 @@ use workspacer_hub::services::{
     shell::config::Config,
     workspace::worktrees::Worktrees,
 };
+/// Which inventory read to hold (1-based), the signal that it was reached,
+/// and the permit that lets it answer.
+type HeldRead = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+/// A terminal session only the engine knows: this hub did not launch it.
+const RAN_IN_A_TERMINAL: &str = "6f0c2f4e-3a51-4a7c-9d0a-5a1f5f2b7c11";
+const STREAMED: &str = "0b7f3d1c-52d5-4f0e-8a77-0d5a8e6a9c42";
+/// One from before the engine kept the transport: it reads as `pty`.
+const UNRECORDED: &str = "3d9a6e55-0c1b-4e0f-b1f7-7f0a4c2f9d10";
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
+    /// Every `launch.prewarm` the engine was asked for.
+    prewarms: Mutex<Vec<Plan>>,
     fail_prepare: AtomicBool,
     fail_spawn: AtomicBool,
     leave_message_unqueued: AtomicBool,
@@ -28,6 +38,26 @@ struct Fake {
     messages: Mutex<Vec<(String, String)>>,
     definitive_rejection: AtomicBool,
     end_owner: Mutex<Option<Arc<RwLock<Value>>>>,
+    /// How many times the engine's session inventory has been read.
+    inventory_reads: std::sync::atomic::AtomicUsize,
+    /// One inventory read to hold: which one (1-based), a signal that it was
+    /// reached, and the permit that lets it answer.
+    held_inventory: Mutex<Option<HeldRead>>,
+}
+impl Fake {
+    /// Hold the `nth` inventory read until the second notify is signalled;
+    /// the first fires when that read is reached.
+    fn hold_inventory_read(
+        &self,
+        nth: usize,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let (reached, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self.held_inventory.lock().unwrap() = Some((nth, reached.clone(), release.clone()));
+        (reached, release)
+    }
 }
 impl LaunchPreparation for Fake {
     fn prepare<'a>(&'a self, _: &'a mut Plan, _: &'a str) -> Operation<'a, ()> {
@@ -45,6 +75,17 @@ impl LaunchPreparation for Fake {
 impl LaunchEngine for Fake {
     fn sessions(&self) -> Operation<'_, Value> {
         Box::pin(async move {
+            let read = self.inventory_reads.fetch_add(1, Ordering::SeqCst) + 1;
+            let held = self
+                .held_inventory
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|(nth, _, _)| *nth == read);
+            if let Some((_, reached, release)) = held {
+                reached.notify_one();
+                release.notified().await;
+            }
             Ok(json!(
                 self.plans
                     .lock()
@@ -53,6 +94,16 @@ impl LaunchEngine for Fake {
                     .map(|p| json!({"session_id":p.session_id,"mode":"input"}))
                     .collect::<Vec<_>>()
             ))
+        })
+    }
+    fn session<'a>(&'a self, session: &'a str) -> Operation<'a, Value> {
+        Box::pin(async move {
+            let transport = if session == STREAMED { "stream" } else { "pty" };
+            let mut row = json!({"session_id":session,"provider":"claude","transport":transport});
+            if session == UNRECORDED {
+                row["transport_assumed"] = json!(true);
+            }
+            Ok(row)
         })
     }
     fn spawn<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
@@ -90,6 +141,12 @@ impl LaunchEngine for Fake {
     }
     fn stop<'a>(&'a self, _: &'a str) -> Operation<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+    fn prewarm<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
+        Box::pin(async move {
+            self.prewarms.lock().unwrap().push(plan.clone());
+            Ok(json!({"prewarmed": true}))
+        })
     }
 }
 struct Fixture {
@@ -241,14 +298,14 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let fixture = Fixture::new();
     let params = fixture.workflow_params();
     fixture.fake.fail_prepare.store(true, Ordering::SeqCst);
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err();
     assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(params.clone())
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("facade unavailable")
+        error.to_string().contains("facade unavailable"),
+        "{error:#}"
     );
     let id = params["taskId"].as_str().unwrap().to_owned();
     assert!(
@@ -266,14 +323,14 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let task = fixture.workflow.tasks.task(&id).unwrap().unwrap();
     let mut retry = params;
     retry["expectedTaskRevision"] = task["revision"].clone();
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(retry)
+        .await
+        .unwrap_err();
     assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(retry)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("do not retry blindly")
+        error.to_string().contains("do not retry blindly"),
+        "{error:#}"
     );
     assert!(
         fixture
@@ -384,6 +441,48 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
             .unwrap()
             .contains("wks-result")
     );
+}
+/// Claude launches over stream unless something says terminal: the request,
+/// the config, or, for a resume, what the session ran in before.
+#[tokio::test]
+async fn a_claude_launch_is_a_stream_unless_a_terminal_is_asked_for() {
+    let fixture = Fixture::new();
+    let launched = async |params: Value| {
+        let mut params = params;
+        params["provider"] = json!("claude");
+        params["cwd"] = json!(fixture.project);
+        fixture.coordinator.spawn_sanitized(params).await.unwrap();
+        let plan = fixture.fake.plans.lock().unwrap().pop().unwrap();
+        plan.endpoint == "/sessions/spawn"
+    };
+    assert!(!launched(json!({})).await);
+    assert!(launched(json!({"transport":"pty"})).await);
+    assert!(launched(json!({"resumeSessionId":RAN_IN_A_TERMINAL})).await);
+    assert!(!launched(json!({"resumeSessionId":STREAMED})).await);
+    assert!(!launched(json!({"resumeSessionId":UNRECORDED})).await);
+    // The native app and the phone pages name stream for every resume.
+    let other = "a41c07d2-8e55-4b0b-9c6e-2f3d1a7b5e90";
+    let named = json!({"resumeSessionId":other,"transport":"stream"});
+    assert!(!launched(named).await);
+    // One this hub launched keeps its own, whatever the engine says.
+    let spawned = fixture
+        .coordinator
+        .spawn_sanitized(json!({"provider":"claude","transport":"pty","cwd":fixture.project}))
+        .await
+        .unwrap();
+    let id = spawned["sessionId"].as_str().unwrap();
+    let generation = fixture.coordinator.lifecycle.records()[id]
+        .generation
+        .clone();
+    fixture.fake.plans.lock().unwrap().clear();
+    let lifecycle = &fixture.coordinator.lifecycle;
+    lifecycle.stopped(id, &generation).await.unwrap();
+    assert!(launched(json!({"resumeSessionId":id})).await);
+
+    Config::open(fixture.dir.path().join("config/config.yaml"))
+        .save(json!({"claude":{"transport":"pty"}}), true)
+        .unwrap();
+    assert!(launched(json!({})).await);
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -1373,6 +1472,194 @@ async fn a_rejoin_keeps_the_access_it_was_launched_with() {
             .await
             .is_err()
     );
+}
+
+/// A launch proposing a session id holds that id from admission until it
+/// settles, and the lifecycle only records the session later, after the
+/// worktree and lineage work. In between, nothing the hub or engine knows
+/// names the id, so the claim alone is what refuses a second proposal of it.
+///
+/// The first launch is held at its inventory read inside the lifecycle: past
+/// admission, with no record yet. That is the window the claim exists for,
+/// reached deterministically rather than by racing two calls.
+#[tokio::test]
+async fn a_proposed_id_in_flight_is_refused_before_the_lifecycle_records_it() {
+    let fixture = Fixture::new();
+    let id = "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
+    let params = json!({"cwd":fixture.project,"provider":"codex","model":"gpt-5.4","sessionId":id});
+    // Read 1 is admission asking whether the engine knows the id; read 2 is
+    // the lifecycle's inventory, taken before it records anything.
+    let (reached, release) = fixture.fake.hold_inventory_read(2);
+    let first = tokio::spawn({
+        let (coordinator, params) = (fixture.coordinator.clone(), params.clone());
+        async move { coordinator.spawn_sanitized(params).await }
+    });
+    reached.notified().await;
+    assert!(
+        !fixture.coordinator.lifecycle.contains(id),
+        "the first launch is admitted but not yet recorded"
+    );
+    assert!(fixture.fake.plans.lock().unwrap().is_empty());
+
+    let refused = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already in use"), "{refused}");
+    assert_eq!(
+        fixture.fake.inventory_reads.load(Ordering::SeqCst),
+        2,
+        "the second proposal was refused before it asked the engine anything"
+    );
+    assert!(!first.is_finished(), "the first launch is still in flight");
+
+    release.notify_one();
+    let receipt = first.await.unwrap().unwrap();
+    assert_eq!(receipt["sessionId"], id);
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1, "one session");
+    // Settled: the claim is released, and what refuses the id now is the
+    // session itself.
+    let refused = fixture
+        .coordinator
+        .spawn_sanitized(params)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already in use"), "{refused}");
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
+}
+
+/// The resume a client sends after opening a paused Claude session, with and
+/// without its message: `launch.prewarm` resolves the same launch, so the
+/// `launch.spawn` that follows adopts it, and nothing is recorded first.
+#[tokio::test]
+async fn a_prewarmed_resume_is_adopted_by_the_launch_with_the_same_params() {
+    let fixture = Fixture::new();
+    let params = |extra: Value| {
+        let mut params = json!({"cwd":fixture.project,"provider":"claude","transport":"stream","skipPermissions":false,"permissionMode":"default"});
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        params
+    };
+    let first = fixture
+        .coordinator
+        .spawn_sanitized(params(json!({"label":"Kept","message":"start"})))
+        .await
+        .unwrap();
+    let id = first["sessionId"].as_str().unwrap().to_owned();
+    let generation = fixture.coordinator.lifecycle.records()[&id]
+        .generation
+        .clone();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&id, &generation)
+        .await
+        .unwrap();
+    let resume = params(json!({"resumeSessionId":id,"label":"Kept"}));
+    // Off by default.
+    assert_eq!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(resume.clone())
+            .await
+            .unwrap(),
+        json!({"prewarmed": false, "reason": "off"})
+    );
+    let mut config = fixture.config.get();
+    config["sessions"]["prewarmResume"] = json!(true);
+    fixture.config.save(config, true).unwrap();
+    for refused in [
+        json!({"worktree": true}),
+        json!({"template": "review"}),
+        json!({"launchIntegrationId": "plugin"}),
+    ] {
+        let mut asked = resume.clone();
+        for (key, value) in refused.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        assert_eq!(
+            fixture.coordinator.prewarm_sanitized(asked).await.unwrap()["reason"],
+            "unsupported",
+            "{refused}"
+        );
+    }
+    // A session another hub dispatched here is never pre-warmed.
+    let mut dispatched = workspacer_hub::services::launch::spawn_plan::resolve(
+        &params(json!({"label":"Dispatched"})),
+        &json!({}),
+        None,
+        std::path::Path::new(&fixture.project),
+        "dispatched",
+        false,
+    )
+    .unwrap();
+    dispatched.metadata["remoteOrigin"] = json!({"hub": "peer"});
+    fixture
+        .coordinator
+        .lifecycle
+        .launch(dispatched)
+        .await
+        .unwrap();
+    let dispatched_generation = fixture.coordinator.lifecycle.records()["dispatched"]
+        .generation
+        .clone();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped("dispatched", &dispatched_generation)
+        .await
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    assert_eq!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(params(
+                json!({"resumeSessionId":"dispatched","label":"Dispatched"})
+            ))
+            .await
+            .unwrap()["reason"],
+        "unsupported"
+    );
+    assert!(fixture.fake.prewarms.lock().unwrap().is_empty());
+    let mut with_message = resume.clone();
+    with_message["message"] = json!("hi");
+    assert!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(with_message)
+            .await
+            .is_err()
+    );
+    let before = fixture.coordinator.lifecycle.records()[&id].clone();
+    assert_eq!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(resume.clone())
+            .await
+            .unwrap(),
+        json!({"prewarmed": true})
+    );
+    let after = fixture.coordinator.lifecycle.records()[&id].clone();
+    assert_eq!(
+        after.generation, before.generation,
+        "the record is untouched"
+    );
+    assert_eq!(after.metadata, before.metadata);
+    assert_eq!(after.phase, before.phase);
+    let warm = fixture.fake.prewarms.lock().unwrap()[0].clone();
+    assert_eq!(warm.request["resume"], id.as_str());
+    let mut send = resume.clone();
+    send["message"] = json!("carry on");
+    fixture.coordinator.spawn_sanitized(send).await.unwrap();
+    let plans = fixture.fake.plans.lock().unwrap();
+    assert_eq!(plans[0].request["warm"], warm.request["warm"], "adopted");
+    assert_eq!(plans[0].request["first_message"], "carry on");
+    assert_eq!(fixture.coordinator.lifecycle.prewarmed(), None);
 }
 
 /// A launch attaches the tickets it starts with before its process does, so

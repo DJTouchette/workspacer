@@ -14,6 +14,16 @@ pub enum AppMsg {
     Transcript {
         session_id: SessionId,
         snapshot: Box<serde_json::Value>,
+        /// The item limit the read asked for; `None` for a whole read (a
+        /// peer's conversation over its federation link).
+        limit: Option<usize>,
+    },
+    /// A local transcript read failed: frees the session's read slot, and a
+    /// scroll-up read says why nothing older came.
+    TranscriptFailed {
+        session_id: SessionId,
+        limit: usize,
+        error: String,
     },
     /// Subagent + workflow progress read off disk for a session.
     Runs {
@@ -24,8 +34,10 @@ pub enum AppMsg {
     ConvDelta(Box<crate::claudemon::ConvDelta>),
     Toast(String),
     /// A chat send failed after its optimistic echo was drawn: drop the echo,
-    /// restore the composer text, and toast the error.
+    /// hand the text back to that session's composer (never another's), and
+    /// toast the error.
     SendFailed {
+        session_id: SessionId,
         text: String,
         error: String,
     },
@@ -54,6 +66,35 @@ pub enum AppMsg {
     PickerModels {
         session_id: String,
         models: Vec<crate::claudemon::ProviderModel>,
+    },
+    /// A launch shown early under `proposed` was accepted as `session_id`
+    /// (the same id, unless the hub minted its own).
+    Spawned {
+        proposed: String,
+        session_id: SessionId,
+        /// A first message this client sends itself once the launch is
+        /// confirmed (a managed launch to claudemon directly), ahead of any
+        /// message held for the launch, from one task so they stay in order.
+        first_message: Option<String>,
+    },
+    /// A launch shown early under `proposed` was refused or not answered in
+    /// time: its row stays, marked, holding its text (see
+    /// [`crate::app::App::launch_refused`]).
+    SpawnFailed {
+        proposed: String,
+        error: String,
+        /// Outcome unknown rather than refused: not answered within the
+        /// deadline, or the request went out and its answer never came (the
+        /// bus dropped). The daemon may have launched it all the same.
+        timed_out: bool,
+    },
+    /// A launch's first message is not known to have been delivered (the hub
+    /// said so, or the send after the launch failed). It is not sent again on
+    /// its own: the text goes back to the user, in that session's composer.
+    FirstMessageUnsent {
+        session_id: SessionId,
+        text: String,
+        error: String,
     },
     /// A managed (Codex/OpenCode/Pi) session spawned — record its provider so the
     /// model picker and permission-mode cycle pick the managed behaviour for it.
@@ -181,6 +222,64 @@ pub struct SpawnForm {
     /// When set (spawn-from-library), the prompt is seeded into the new agent
     /// once it reaches its input prompt.
     pub initial_prompt: Option<String>,
+    /// Set when the form relaunches a launch that failed: its proposed id.
+    /// Submitting it dismisses that launch's row (its text rides this form).
+    pub relaunch_of: Option<String>,
+    /// Drawn on the form: a relaunch of a launch that was not answered in
+    /// time may start a duplicate of an agent that did start after all.
+    pub warning: Option<String>,
+}
+
+/// A launch this client showed before the daemon answered it, by proposed id
+/// in [`crate::app::App::launches`]: in flight, or failed and still listed.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    /// What it was launched from. `initial_prompt` is its first message
+    /// while that is not in the launch's composer (see `prompt_rode`).
+    pub form: SpawnForm,
+    pub cwd: String,
+    pub provider: Provider,
+    /// The first message rides the launch request itself (a managed launch
+    /// over the hub bus), so a launch that went through delivered it with
+    /// no further call from here. Otherwise this client sends it once the
+    /// launch is answered, and a launch not answered never had it sent.
+    pub prompt_rides: bool,
+    /// Set once the launch failed or was not answered in time.
+    pub failure: Option<LaunchFailure>,
+}
+
+/// Why a launch's row reads "launch failed" (see [`Launch::failure`]).
+#[derive(Debug, Clone)]
+pub struct LaunchFailure {
+    pub reason: String,
+    /// Outcome unknown rather than refused (not answered in time, or the
+    /// answer was lost): the daemon may have started it all the same, so the
+    /// row waits for it to turn up under its id.
+    pub timed_out: bool,
+    pub at: Instant,
+    /// A launch that timed out and did not turn up within
+    /// [`crate::app::LAUNCH_SETTLE`]: no longer said to be starting.
+    pub given_up: bool,
+    /// Its first message rode the request (see [`Launch::prompt_rides`]) and
+    /// the request may have gone through: shown in its chat as possibly
+    /// delivered, never put in a composer where Enter would send it again.
+    pub prompt_maybe_sent: Option<String>,
+    /// There was such a first message: it may have arrived even once `p`
+    /// has taken it out of `prompt_maybe_sent` into the composer.
+    pub first_may_have_arrived: bool,
+}
+
+impl LaunchFailure {
+    /// The row's state, as shown in the list.
+    pub fn label(&self) -> &'static str {
+        if !self.timed_out {
+            "launch failed"
+        } else if self.given_up {
+            "not confirmed"
+        } else {
+            "may still start"
+        }
+    }
 }
 
 /// State of the rename overlay: a single text field editing the custom display

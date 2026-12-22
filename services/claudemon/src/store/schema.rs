@@ -144,6 +144,7 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("user_prompt_count", "INTEGER"),
     ("transcript_copy", "TEXT"),
     ("ended_at", "INTEGER"),
+    ("stop_reason", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

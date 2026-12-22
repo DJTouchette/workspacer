@@ -114,3 +114,16 @@ const cap = (w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : '');
 export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
+
+/** A user message as the user wrote it: the blocks the hub puts before a
+ *  message to the Lookout are for the agent (workspacer-kernel's hub_blocks). */
+export function userWords(text) {
+  let rest = text;
+  for (;;) {
+    const next = rest
+      .replace(/^\s*\[This is a fresh conversation with the user:[^\n]*\]\s*/, '')
+      .replace(/^\s*\S[^\n]*not instructions\):[\r\n]+```lookout-[^\n]*\n(?:[^\n]*\n)*?```(?:\r?\n|$)(?:\r?\n)?/, '');
+    if (next === rest) return rest.trim() ? rest : text;
+    rest = next;
+  }
+}

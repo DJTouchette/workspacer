@@ -31,6 +31,7 @@ const FULL: &[&str] = &[
     "workflows.request",
     "launch.spawn",
     "launch.fork",
+    "launch.prewarm",
     "sessions.sendMessage",
     "sessions.review",
     "sessions.setGoal",

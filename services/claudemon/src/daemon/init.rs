@@ -1,5 +1,15 @@
-//! `claudemon init` — merges claudemon's hook configuration into the user's
-//! `~/.claude/settings.json` atomically and idempotently.
+//! Claude Code's hooks, as claudemon uses them.
+//!
+//! Normal (stream) sessions use none. A terminal (PTY) session gets ours for
+//! that launch alone, through `--settings` ([`launch_settings`]); the user's
+//! own settings files are never given any. What an earlier version or
+//! `claudemon init` left in them is stripped at host startup
+//! ([`strip_legacy_at`]), or by `claudemon init --remove`.
+//!
+//! `claudemon init` without `--remove` still merges the hooks into the user's
+//! `~/.claude/settings.json`, for a standalone daemon. It is deprecated.
+//! Global hooks fire for every Claude process on the machine, stream sessions
+//! included, and on Windows each one starts Git Bash plus curl.
 //!
 //! The hook schema Claude Code expects per event is:
 //!
@@ -15,22 +25,18 @@
 //!
 //! We identify our own entries by a tagged command string so re-running
 //! `init` doesn't append duplicates.
-//!
-//! Workspacer itself no longer writes the global file: a PTY Claude launch gets
-//! our hooks per launch through `--settings` ([`launch_settings`]), and the
-//! host strips entries an earlier version left behind ([`strip_legacy_at`]).
-//! Global hooks fired for every Claude process on the machine, stream sessions
-//! included, and on Windows each one started Git Bash plus curl.
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde_json::{json, Value};
 
+use super::settings_file::{self, write_atomic, Node};
 use crate::session::state::HookEventKind;
 
 /// Hook events claudemon registers, derived from `HookEventKind::REGISTERABLE`.
@@ -122,28 +128,95 @@ fn status_line_entry(hook_port: u16, inner: Option<&str>) -> Value {
     entry
 }
 
+/// Whether `command` is a hook command an earlier version wrote. A tag alone is
+/// not proof: someone may have built on our line. Every shape there was:
+/// - `claudemon init`, on any port, the header first in single quotes, then
+///   (for Windows) in double ones;
+/// - the first Electron releases, always on port 7890: with a tag of their
+///   own, then (for Windows) with none.
+fn is_our_hook(command: &str) -> bool {
+    const ELECTRON: [&str; 3] = [
+        "curl -s -X POST http://localhost:7890/hook -H 'Content-Type: application/json' -d \"$(cat)\" # workspacer-managed",
+        "curl -s -X POST http://localhost:7890/hook -H 'Content-Type: application/json' -d @- # workspacer-managed",
+        "curl -s -X POST http://localhost:7890/hook -H \"Content-Type: application/json\" -d @-",
+    ];
+    if ELECTRON.contains(&command) {
+        return true;
+    }
+    port_after(command, "curl -s -X POST http://127.0.0.1:").is_some_and(|(port, _)| {
+        let ours = hook_command(port);
+        command == ours || command == ours.replace('"', "'")
+    })
+}
+
+/// The port number following `prefix` in `command`, and what comes after it.
+fn port_after<'a>(command: &'a str, prefix: &str) -> Option<(u16, &'a str)> {
+    let rest = command.strip_prefix(prefix)?;
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    Some((rest[..end].parse().ok()?, &rest[end..]))
+}
+
+/// What a settings doc's `statusLine` is to us.
+#[derive(Debug, PartialEq, Eq)]
+enum StatusLine {
+    /// Not ours (or not there).
+    Theirs,
+    /// Our forwarder, with nothing of the user's in it.
+    Bare,
+    /// Our wrapper around this command of the user's.
+    Around(String),
+    /// It has our tag but is not what we write, so what in it is the user's
+    /// cannot be told. Left alone.
+    Unclear,
+}
+
+/// The wrapper has had one shape ([`status_line_command`]) since the first
+/// version that wrote one; the stash came later, and has to agree.
+fn status_line(entry: Option<&Value>) -> StatusLine {
+    let Some((entry, command)) =
+        entry.and_then(|entry| Some((entry, entry.get("command")?.as_str()?)))
+    else {
+        return StatusLine::Theirs;
+    };
+    if !command.contains(STATUS_TAG) {
+        return StatusLine::Theirs;
+    }
+    let inner = || -> Option<Option<&str>> {
+        let (port, _) = port_after(
+            command,
+            &format!("i=$(cat); {PIPE_INPUT}curl -s --max-time 2 -X POST http://127.0.0.1:"),
+        )?;
+        let bare = status_line_command(port, None);
+        if command == bare {
+            return Some(None);
+        }
+        let forward = bare.strip_suffix(STATUS_TAG)?.strip_suffix(' ')?;
+        let inner = command
+            .strip_prefix(forward)?
+            .strip_prefix("; ")?
+            .strip_prefix(PIPE_INPUT)?
+            .strip_suffix(STATUS_TAG)?
+            .strip_suffix(' ')?;
+        (!inner.contains(STATUS_TAG)).then_some(Some(inner))
+    };
+    match (inner(), entry.get(STATUS_STASH_KEY)) {
+        (Some(None), None) => StatusLine::Bare,
+        (Some(Some(inner)), None) => StatusLine::Around(inner.to_string()),
+        (Some(Some(inner)), Some(stash)) if stash == inner => StatusLine::Around(inner.to_string()),
+        _ => StatusLine::Unclear,
+    }
+}
+
 /// The user's own statusLine command, given whatever is in a settings doc's
 /// `statusLine`: their command untouched when it isn't ours, the command we
-/// wrapped when it is, and `None` when there was nothing to wrap. Preferring the
-/// stash means the common case never depends on parsing a shell string; the
-/// parse is only reached for entries written before the stash existed.
+/// wrapped when it is, and `None` when there was nothing to wrap or it cannot
+/// be told ([`StatusLine::Unclear`], which callers check first).
 fn inner_status_line(entry: Option<&Value>) -> Option<String> {
-    let entry = entry?;
-    let command = entry.get("command").and_then(Value::as_str)?;
-    if !command.contains(STATUS_TAG) {
-        return Some(command.to_string());
+    match status_line(entry) {
+        StatusLine::Theirs => entry?.get("command")?.as_str().map(str::to_string),
+        StatusLine::Around(inner) => Some(inner),
+        StatusLine::Bare | StatusLine::Unclear => None,
     }
-    if let Some(stashed) = entry.get(STATUS_STASH_KEY).and_then(Value::as_str) {
-        return Some(stashed.to_string());
-    }
-    let body = command.trim_end().strip_suffix(STATUS_TAG)?.trim_end();
-    let (_, tail) = body.rsplit_once(PIPE_INPUT)?;
-    // With no inner command the last `printf | …` in the line is our own forward;
-    // that shape means there was nothing of the user's to recover.
-    if tail.starts_with("curl ") && tail.contains("/statusline") {
-        return None;
-    }
-    Some(tail.to_string())
 }
 
 fn settings_path() -> Result<PathBuf> {
@@ -165,72 +238,251 @@ fn hook_entry(hook_port: u16, http: bool) -> Value {
 }
 
 /// The user-level settings file a Claude child reads: its `CLAUDE_CONFIG_DIR`
-/// (a profile) or `~/.claude`.
+/// (a profile, else the one it inherits from this process) or `~/.claude`.
 pub fn user_settings_path(env: &HashMap<String, String>) -> Option<PathBuf> {
+    let inherited = std::env::var("CLAUDE_CONFIG_DIR").ok();
     env.get("CLAUDE_CONFIG_DIR")
+        .or(inherited.as_ref())
         .map(|dir| dir.trim())
         .filter(|dir| !dir.is_empty())
         .map(|dir| PathBuf::from(dir).join("settings.json"))
         .or_else(|| settings_path().ok())
 }
 
-/// Strip claudemon entries an earlier version merged into `path`, once per file
-/// per process. Profile settings are symlinks to the primary file, so the write
-/// goes to the link's target rather than replacing the link.
-pub fn strip_legacy_at(path: &Path) -> Result<bool> {
-    static DONE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
-        std::sync::OnceLock::new();
-    let target = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err).with_context(|| format!("resolving {}", path.display())),
-    };
-    if !DONE
+/// Whether a Claude launch may clean the settings file its child reads. Off
+/// until the process that owns the engine says so, which it does not when it
+/// was started with `--no-claudemon-init` or `--no-claude-hooks`.
+static CLEAN_AT_LAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// Allow or forbid launches to clean settings files ([`strip_legacy_for`]).
+pub fn set_clean_at_launch(allowed: bool) {
+    CLEAN_AT_LAUNCH.store(allowed, Ordering::Release);
+}
+
+/// What cleaning one settings file came to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    pub changed: bool,
+    /// What looked like ours and was left because it is not what we wrote.
+    pub left: Vec<&'static str>,
+}
+
+/// One lock per settings file (links resolved), holding whether this process
+/// is done with it. Whoever comes second waits for the first, so a launch
+/// never starts its child while the startup cleanup is still on the same file;
+/// and one file that does not answer holds up no other.
+#[doc(hidden)] // Public for tests, which hold it to stand in for a dead disk.
+pub fn settings_file_lock(target: &Path) -> Arc<Mutex<bool>> {
+    static FILES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<bool>>>>> = OnceLock::new();
+    let mut files = FILES
         .get_or_init(Default::default)
         .lock()
-        .unwrap()
-        .insert(target.clone())
-    {
-        return Ok(false);
+        .unwrap_or_else(PoisonError::into_inner);
+    files.entry(target.to_owned()).or_default().clone()
+}
+
+/// The file kept changing while we were at it. The next launch tries again.
+#[derive(Debug, thiserror::Error)]
+#[error("{} kept changing while it was being cleaned", .0.display())]
+struct Contended(PathBuf);
+
+/// Take the entries an earlier version merged into `path` back out, once per
+/// file per process. Profile settings are symlinks to the primary file, so the
+/// write goes to the link's target rather than replacing the link.
+pub fn clean_settings(path: &Path) -> Result<Cleaned> {
+    anyhow::ensure!(path.is_absolute(), "hook settings path must be absolute");
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Cleaned::default()),
+        Err(err) => return Err(err).with_context(|| format!("resolving {}", path.display())),
+    };
+    let lock = settings_file_lock(&target);
+    let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    if *done {
+        return Ok(Cleaned::default());
     }
+    let cleaned = strip_file(&target, &mut || {});
+    *done = !matches!(&cleaned, Err(err) if err.is::<Contended>());
+    cleaned
+}
+
+/// [`clean_settings`], logging what it left: whether anything was removed.
+pub fn strip_legacy_at(path: &Path) -> Result<bool> {
+    let cleaned = clean_settings(path)?;
+    for left in cleaned.left {
+        tracing::warn!(path = %path.display(), "Claude settings: {left}");
+    }
+    Ok(cleaned.changed)
+}
+
+/// How often a file that changes under us is read again before giving up.
+const STRIP_ATTEMPTS: u32 = 5;
+
+/// Remove the entries we wrote from the settings file at `target` (a resolved
+/// path), handing a wrapped statusLine back. Everything else in it stays byte
+/// for byte, a file with nothing of ours or that does not parse is not
+/// written, and none is ever created. A file someone saves meanwhile is read
+/// again, and left alone if that goes on. `before_check` is for tests.
+fn strip_file(target: &Path, before_check: &mut dyn FnMut()) -> Result<Cleaned> {
+    if let (Some(dir), Some(name)) = (target.parent(), target.file_name()) {
+        settings_file::sweep_temporaries(dir, |of| name == of);
+    }
+    for attempt in 0..STRIP_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let (text, stripped, left) = stripped_text(target)?;
+        let Some(stripped) = stripped else {
+            return Ok(Cleaned {
+                changed: false,
+                left,
+            });
+        };
+        if settings_file::replace_if_unchanged(target, &text, &stripped, before_check)? {
+            return Ok(Cleaned {
+                changed: true,
+                left,
+            });
+        }
+    }
+    Err(Contended(target.to_owned()).into())
+}
+
+/// The file at `target`, what [`strip_file`] would make of it (`None` when
+/// there is nothing to remove), and what it would leave with a warning.
+fn stripped_text(target: &Path) -> Result<(String, Option<String>, Vec<&'static str>)> {
+    // Asked first: reading a pipe takes what it holds, or never returns.
+    let meta = fs::metadata(target).with_context(|| format!("reading {}", target.display()))?;
+    anyhow::ensure!(meta.is_file(), "{} is not a file", target.display());
     let text =
-        fs::read_to_string(&target).with_context(|| format!("reading {}", target.display()))?;
-    if !text.contains(TAG) && !text.contains(STATUS_TAG) {
-        return Ok(false);
+        fs::read_to_string(target).with_context(|| format!("reading {}", target.display()))?;
+    let marks = [
+        TAG,
+        STATUS_TAG,
+        "# workspacer-managed",
+        "localhost:7890/hook",
+    ];
+    if !marks.iter().any(|mark| text.contains(mark)) {
+        return Ok((text, None, Vec::new()));
     }
-    let doc =
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", target.display()))?;
-    let (stripped, removed) = strip_our_entries(doc);
-    if removed {
-        write_atomic(&target, &(serde_json::to_string_pretty(&stripped)? + "\n"))
-            .with_context(|| format!("rewriting {}", target.display()))?;
+    let (stripped, left) =
+        strip_text(&text).with_context(|| format!("parsing {}", target.display()))?;
+    Ok((text, stripped, left))
+}
+
+/// [`strip_our_entries`] on the file's own text, cutting out our entries and
+/// nothing else.
+fn strip_text(text: &str) -> Result<(Option<String>, Vec<&'static str>)> {
+    let doc = Node::parse(text)?;
+    let (want, found) = strip_our_entries(doc.read(text)?);
+    if !found.removed {
+        return Ok((None, found.left));
     }
-    Ok(removed)
+    let spans = |members: &[settings_file::Member]| -> Vec<_> {
+        members.iter().map(|member| member.span.clone()).collect()
+    };
+    let mut cuts = Vec::new();
+    let mut edits = Vec::new();
+
+    if let Some(entry) = doc.get("statusLine") {
+        match status_line(Some(&entry.read(text)?)) {
+            StatusLine::Bare => {
+                let gone: Vec<bool> = doc
+                    .members()
+                    .iter()
+                    .map(|m| m.key == "statusLine")
+                    .collect();
+                cuts.extend(settings_file::remove_items(
+                    &doc.span,
+                    &spans(doc.members()),
+                    &gone,
+                ));
+            }
+            StatusLine::Around(inner) => {
+                if let Some(command) = entry.get("command") {
+                    edits.push((command.span.clone(), serde_json::to_string(&inner)?));
+                }
+                let gone: Vec<bool> = entry
+                    .members()
+                    .iter()
+                    .map(|m| m.key == STATUS_STASH_KEY)
+                    .collect();
+                cuts.extend(settings_file::remove_items(
+                    &entry.span,
+                    &spans(entry.members()),
+                    &gone,
+                ));
+            }
+            StatusLine::Theirs | StatusLine::Unclear => {}
+        }
+    }
+
+    if let Some(hooks) = doc.get("hooks") {
+        let mut events_gone = Vec::new();
+        for event in hooks.members() {
+            let groups = event.value.items();
+            let mut groups_gone = Vec::new();
+            let mut inner_cuts = Vec::new();
+            for group in groups {
+                let Some(list) = group.get("hooks") else {
+                    groups_gone.push(false);
+                    continue;
+                };
+                let gone = list
+                    .items()
+                    .iter()
+                    .map(|hook| Ok(is_our_entry(&hook.read(text)?)))
+                    .collect::<Result<Vec<bool>>>()?;
+                let all = !gone.is_empty() && gone.iter().all(|gone| *gone);
+                groups_gone.push(all);
+                if !all {
+                    let items: Vec<_> = list.items().iter().map(|n| n.span.clone()).collect();
+                    inner_cuts.extend(settings_file::remove_items(&list.span, &items, &gone));
+                }
+            }
+            let all = !groups.is_empty() && groups_gone.iter().all(|gone| *gone);
+            events_gone.push(all);
+            if !all {
+                let items: Vec<_> = groups.iter().map(|n| n.span.clone()).collect();
+                cuts.extend(settings_file::remove_items(
+                    &event.value.span,
+                    &items,
+                    &groups_gone,
+                ));
+                cuts.extend(inner_cuts);
+            }
+        }
+        cuts.extend(settings_file::remove_items(
+            &hooks.span,
+            &spans(hooks.members()),
+            &events_gone,
+        ));
+    }
+
+    edits.extend(cuts.into_iter().map(|cut| (cut, String::new())));
+    let stripped = settings_file::apply(text, edits);
+    // The same removal done on the parsed document must agree.
+    anyhow::ensure!(
+        serde_json::from_str::<Value>(&stripped).is_ok_and(|doc| doc == want),
+        "removing our entries did not come out right"
+    );
+    Ok((Some(stripped), found.left))
 }
 
 /// [`strip_legacy_at`] for the file a child with `env` reads, logging rather
-/// than failing a launch.
+/// than failing a launch. Nothing when the cleanup is turned off.
 pub fn strip_legacy_for(env: &HashMap<String, String>) {
+    if !CLEAN_AT_LAUNCH.load(Ordering::Acquire) {
+        return;
+    }
     let Some(path) = user_settings_path(env) else {
         return;
     };
     match strip_legacy_at(&path) {
         Ok(true) => tracing::info!(path = %path.display(), "stripped legacy claudemon hooks"),
         Ok(false) => {}
-        Err(err) => tracing::warn!(?err, "could not strip legacy claudemon hooks"),
+        Err(err) => tracing::warn!("could not strip legacy claudemon hooks: {err:#}"),
     }
-}
-
-/// Host startup: strip the legacy entries from `~/.claude/settings.json`.
-pub async fn strip_legacy_global() -> Result<bool> {
-    let path = settings_path()?;
-    tokio::task::spawn_blocking(move || strip_legacy_at(&path)).await?
-}
-
-/// [`strip_legacy_global`] for an embedded host that names the file itself.
-pub async fn strip_legacy_global_at(path: PathBuf) -> Result<bool> {
-    anyhow::ensure!(path.is_absolute(), "hook settings path must be absolute");
-    tokio::task::spawn_blocking(move || strip_legacy_at(&path)).await?
 }
 
 /// The settings document a PTY Claude launch passes with `--settings`: the
@@ -342,7 +594,13 @@ pub fn launch_settings(
         format!("claude-settings-{:016x}.json", hasher.finish())
     };
     let path = dir.join(name);
-    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+    if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+        // Marks it used today, for [`prune_launch_settings`].
+        let _ = fs::File::options()
+            .append(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+    } else {
         write_atomic(&path, &text).with_context(|| format!("writing {}", path.display()))?;
     }
     rest.splice(
@@ -356,20 +614,148 @@ pub fn launch_settings(
     Ok(path)
 }
 
+/// How long a launch settings file is kept after its last launch, however
+/// unused it looks.
+const LAUNCH_SETTINGS_KEEP: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Delete the per-launch settings files in `dir` that no agent can still be
+/// using. A terminal agent ends with the engine that started it unless a
+/// shim holds it, and a shim's record in `shims` names the file on its argv.
+/// So one that no record names, and that no launch used for a week, is
+/// unused. If any record cannot be read nothing is deleted. Called at boot,
+/// before this engine launches anything. Returns how many went, not counting
+/// what a crash left half-written there, which nothing can be using.
+pub fn prune_launch_settings(dir: &Path, shims: &Path) -> std::io::Result<usize> {
+    settings_file::sweep_temporaries(dir, |of| {
+        of.starts_with("claude-settings-") && of.ends_with(".json")
+    });
+    let files = match fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err),
+    };
+    let mut records = String::new();
+    match fs::read_dir(shims) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                // The shim binaries' own folder.
+                if entry.file_name() == "bin" || !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                records += &fs::read_to_string(entry.path().join(workspacer_shim::ENGINE_FILE))?;
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let mut pruned = 0;
+    for file in files {
+        let file = file?;
+        let name = file.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|name| name.starts_with("claude-settings-") && name.ends_with(".json"))
+        else {
+            continue;
+        };
+        let old = file
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age > LAUNCH_SETTINGS_KEEP);
+        if old && !records.contains(name) {
+            fs::remove_file(file.path())?;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
+
+/// What `claudemon init` says before it writes the user's settings file.
+const INIT_DEPRECATED: &str = "\
+warning: `claudemon init` is deprecated and will be removed in a later release.
+  Workspacer does not need Claude Code hooks in your settings file. Its normal
+  sessions use no hooks, and a terminal-mode session gets them for that launch
+  only. The entries written here fire for every Claude process on this machine,
+  and Workspacer removes them the next time it starts.
+  To remove them now, run `claudemon init --remove`.";
+
 /// `claudemon init`: merge our hooks into `~/.claude/settings.json` for a
-/// standalone daemon. Workspacer hosts never call this (see the module docs).
+/// standalone daemon. Deprecated; Workspacer hosts never call this (see the
+/// module docs).
 pub async fn run_with_port(dry_run: bool, hook_port: u16) -> Result<()> {
+    eprintln!("{INIT_DEPRECATED}");
     merge_settings_at(settings_path()?, dry_run, hook_port, true)
 }
 
-fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool) -> Result<()> {
-    let existing = match fs::read_to_string(&path) {
-        Ok(text) if text.trim().is_empty() => Value::Object(Default::default()),
-        Ok(text) => {
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
+/// `claudemon init --remove`: take our entries back out of the user's settings
+/// file, and out of `CLAUDE_CONFIG_DIR`'s when that is set. Adds nothing.
+pub fn run_remove(dry_run: bool) -> Result<()> {
+    let mut paths = vec![settings_path()?];
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        paths.push(PathBuf::from(dir).join("settings.json"));
+    }
+    let mut done = Vec::new();
+    let mut failed = false;
+    for path in paths {
+        let target = match fs::canonicalize(&path) {
+            Ok(target) => target,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                println!("{} does not exist", path.display());
+                continue;
+            }
+            Err(err) => return Err(err).with_context(|| format!("resolving {}", path.display())),
+        };
+        if done.contains(&target) {
+            continue;
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Value::Object(Default::default()),
+        let cleaned = if dry_run {
+            stripped_text(&target).map(|(_, stripped, left)| Cleaned {
+                changed: stripped.is_some(),
+                left,
+            })
+        } else {
+            strip_file(&target, &mut || {})
+        };
+        match cleaned {
+            Ok(cleaned) => {
+                match (cleaned.changed, dry_run) {
+                    (false, _) => println!("{} has no claudemon entries", path.display()),
+                    (true, true) => {
+                        println!("would remove claudemon entries from {}", path.display())
+                    }
+                    (true, false) => println!("removed claudemon entries from {}", path.display()),
+                }
+                for left in cleaned.left {
+                    eprintln!("warning: {}: {left}", path.display());
+                }
+            }
+            // The other file can still be cleaned.
+            Err(err) => {
+                eprintln!("error: {err:#}");
+                failed = true;
+            }
+        }
+        done.push(target);
+    }
+    anyhow::ensure!(!failed, "not every settings file could be cleaned");
+    Ok(())
+}
+
+fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool) -> Result<()> {
+    // Written through a symlink, not over it.
+    let path = fs::canonicalize(&path).unwrap_or(path);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+    };
+    let existing = match text.as_deref().filter(|text| !text.trim().is_empty()) {
+        Some(text) => {
+            serde_json::from_str(text).with_context(|| format!("parsing {}", path.display()))?
+        }
+        None => json!({}),
     };
 
     let command = hook_command(hook_port);
@@ -405,19 +791,14 @@ fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool)
         return Ok(());
     }
 
-    // Atomic write: tmpfile in the same dir, then rename.
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    match &text {
+        Some(text) => anyhow::ensure!(
+            settings_file::replace_if_unchanged(&path, text, &formatted, &mut || {})?,
+            "{} was changed by someone else just now; nothing was written, run this again",
+            path.display()
+        ),
+        None => write_atomic(&path, &formatted)?,
     }
-    let tmp = path.with_extension("json.claudemon.tmp");
-    {
-        let mut f =
-            fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(formatted.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, &path)
-        .with_context(|| format!("renaming {} → {}", tmp.display(), path.display()))?;
 
     if report && !changed_events.is_empty() {
         println!(
@@ -447,6 +828,8 @@ fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool)
 /// (the only mutation, and a purely subtractive cleanup of our own tag).
 pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> Result<()> {
     let global = settings_path()?;
+    // Written through a symlink, not over it.
+    let global = fs::canonicalize(&global).unwrap_or(global);
 
     // Read the user's existing statusLine command (if any) so we can wrap it —
     // read-only; we never write their global file's statusLine.
@@ -462,13 +845,18 @@ pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> 
     // global file, with the user's command inside it. Unwrap rather than ignore:
     // ignoring it wraps nothing here and then the strip below removes the global
     // entry, and their command exists nowhere any more.
+    let global_line = status_line(global_doc.get("statusLine"));
     let inner_status = inner_status_line(global_doc.get("statusLine"));
 
     // Build the overlay: a fresh doc carrying only our hooks + statusLine.
     let command = hook_command(hook_port);
     let (overlay_doc, _) = merge_hooks(Value::Object(Default::default()), &command);
     let mut overlay_doc = overlay_doc;
-    if let Some(obj) = overlay_doc.as_object_mut() {
+    // One we cannot read stays in the global file, and in effect.
+    if let (Some(obj), true) = (
+        overlay_doc.as_object_mut(),
+        global_line != StatusLine::Unclear,
+    ) {
         obj.insert(
             "statusLine".to_string(),
             status_line_entry(hook_port, inner_status.as_deref()),
@@ -476,13 +864,10 @@ pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> 
     }
     let overlay_formatted = serde_json::to_string_pretty(&overlay_doc)? + "\n";
 
-    // Strip our previously-installed entries from the global file (subtractive).
-    let (stripped_global, removed) = strip_our_entries(global_doc);
-
     if dry_run {
         println!("# would write overlay to {}", overlay_path.display());
         println!("{overlay_formatted}");
-        if removed {
+        if strip_our_entries(global_doc).1.removed {
             println!("# would strip claudemon entries from {}", global.display());
         }
         return Ok(());
@@ -492,10 +877,8 @@ pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> 
         .with_context(|| format!("writing overlay {}", overlay_path.display()))?;
     println!("✓ wrote overlay settings to {}", overlay_path.display());
 
-    if removed {
-        let stripped_formatted = serde_json::to_string_pretty(&stripped_global)? + "\n";
-        write_atomic(&global, &stripped_formatted)
-            .with_context(|| format!("rewriting {}", global.display()))?;
+    // Strip our previously-installed entries from the global file (subtractive).
+    if global.exists() && strip_file(&global, &mut || {})?.changed {
         println!(
             "✓ stripped stale claudemon entries from {}",
             global.display()
@@ -504,97 +887,90 @@ pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> 
     Ok(())
 }
 
-/// Atomic write: tmpfile in the same dir, fsync, then rename over the target.
-/// The tmp name is unique so two launches writing the same file cannot race.
-fn write_atomic(path: &Path, contents: &str) -> Result<()> {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let tmp = path.with_extension(format!(
-        "json.claudemon.{}.{}.tmp",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    {
-        let mut f =
-            fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(contents.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("renaming {} → {}", tmp.display(), path.display()))?;
-    Ok(())
+/// What [`strip_our_entries`] came across.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Found {
+    removed: bool,
+    left: Vec<&'static str>,
 }
 
-/// Remove claudemon's own tagged hook groups and statusLine from a settings doc,
-/// leaving every user-authored entry intact. Returns the pruned doc and whether
-/// anything was removed. Used by the overlay path to prevent double-firing hooks
-/// when a prior `claudemon init` had written into the global file.
-fn strip_our_entries(mut doc: Value) -> (Value, bool) {
+/// Whether a `hooks` entry runs a command we wrote.
+fn is_our_entry(hook: &Value) -> bool {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(is_our_hook)
+}
+
+/// Remove the hooks and statusLine we wrote from a settings doc, leaving every
+/// other entry intact, one that shares a group with ours included. One that
+/// has our tag but not our shape was edited by someone: it stays, and is
+/// reported.
+fn strip_our_entries(mut doc: Value) -> (Value, Found) {
+    let mut found = Found::default();
     let Some(obj) = doc.as_object_mut() else {
-        return (doc, false);
+        return (doc, found);
     };
-    let mut removed = false;
 
     // Unwrap our statusLine wrapper (leave a user's own untouched). Removing the
     // key outright would delete the user's command along with our wrapper — this
     // file is where it lives, so put theirs back and only drop the entry when
     // there was nothing but ours in it.
-    if obj
-        .get("statusLine")
-        .and_then(|sl| sl.get("command"))
-        .and_then(Value::as_str)
-        .is_some_and(|c| c.contains(STATUS_TAG))
-    {
-        match inner_status_line(obj.get("statusLine")) {
-            Some(inner) => {
-                if let Some(sl) = obj.get_mut("statusLine").and_then(Value::as_object_mut) {
-                    sl.insert("command".to_string(), Value::String(inner));
-                    sl.remove(STATUS_STASH_KEY);
-                }
-            }
-            None => {
-                obj.remove("statusLine");
-            }
+    match status_line(obj.get("statusLine")) {
+        StatusLine::Theirs => {}
+        StatusLine::Bare => {
+            obj.remove("statusLine");
+            found.removed = true;
         }
-        removed = true;
+        StatusLine::Around(inner) => {
+            if let Some(line) = obj.get_mut("statusLine").and_then(Value::as_object_mut) {
+                line.insert("command".to_string(), Value::String(inner));
+                line.remove(STATUS_STASH_KEY);
+            }
+            found.removed = true;
+        }
+        StatusLine::Unclear => found
+            .left
+            .push("a statusLine with claudemon's tag is not what claudemon wrote; left as it is"),
     }
 
-    // Drop our hook groups per event, pruning now-empty event arrays.
+    // Drop our hooks per event, pruning the groups and events that empties.
     if let Some(hooks) = obj.get_mut("hooks").and_then(Value::as_object_mut) {
         let mut empty_events = Vec::new();
+        let mut unclear = false;
         for (event, arr) in hooks.iter_mut() {
             let Some(arr) = arr.as_array_mut() else {
                 continue;
             };
             let before = arr.len();
-            arr.retain(|group| {
-                let ours = group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .is_some_and(|inner| {
-                        inner.iter().any(|h| {
-                            h.get("command")
-                                .and_then(Value::as_str)
-                                .is_some_and(|c| c.contains(TAG))
-                        })
-                    });
-                !ours
+            arr.retain_mut(|group| {
+                let Some(inner) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                let hooks = inner.len();
+                inner.retain(|hook| !is_our_entry(hook));
+                found.removed |= inner.len() != hooks;
+                unclear |= inner.iter().any(|hook| {
+                    hook.get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| command.contains(TAG))
+                });
+                inner.len() == hooks || !inner.is_empty()
             });
-            if arr.len() != before {
-                removed = true;
-            }
-            if arr.is_empty() {
+            if arr.is_empty() && before > 0 {
                 empty_events.push(event.clone());
             }
         }
         for ev in empty_events {
             hooks.remove(&ev);
         }
+        if unclear {
+            found
+                .left
+                .push("a hook with claudemon's tag is not what claudemon wrote; left as it is");
+        }
     }
 
-    (doc, removed)
+    (doc, found)
 }
 
 /// Merge our statusLine forwarder into the settings doc, returning `true` if it
@@ -603,14 +979,20 @@ fn strip_our_entries(mut doc: Value) -> (Value, bool) {
 /// We *wrap* any existing `statusLine.command` so the user's own status line
 /// keeps rendering while a copy of Claude Code's statusLine JSON is forwarded to
 /// claudemon — the only channel carrying context-%/cost/rate-limit data.
-/// Idempotent: once our `STATUS_TAG` is present we leave the entry alone (this
-/// also prevents double-wrapping). `padding` and other keys are preserved.
+/// Idempotent: our own wrapper is unwrapped first, and one that has our tag but
+/// not our shape is left alone (it cannot be wrapped twice). `padding` and other keys are preserved.
 fn merge_status_line(doc: &mut Value, hook_port: u16) -> bool {
     let Some(obj) = doc.as_object_mut() else {
         tracing::warn!("settings.json top-level value is not an object; skipping statusLine merge");
         return false;
     };
     let existing = obj.get("statusLine");
+    if status_line(existing) == StatusLine::Unclear {
+        tracing::warn!(
+            "statusLine has claudemon's tag but is not what claudemon wrote; left as is"
+        );
+        return false;
+    }
 
     // Recover the original command before rebuilding our wrapper. A tag proves
     // ownership, not that a previous ephemeral listener port is still current.
@@ -843,8 +1225,8 @@ mod tests {
         );
         merge_status_line(&mut doc, 7890);
 
-        let (pruned, removed) = strip_our_entries(doc);
-        assert!(removed);
+        let (pruned, found) = strip_our_entries(doc);
+        assert!(found.removed);
         // Our SessionStart group is gone (and the now-empty event pruned).
         assert!(pruned["hooks"].get("SessionStart").is_none());
         // The user's PreToolUse hook survives, and our group there is gone.
@@ -871,8 +1253,8 @@ mod tests {
         // the key goes away entirely.
         let mut doc = json!({});
         assert!(merge_status_line(&mut doc, 7890));
-        let (pruned, removed) = strip_our_entries(doc);
-        assert!(removed);
+        let (pruned, found) = strip_our_entries(doc);
+        assert!(found.removed);
         assert!(pruned.get("statusLine").is_none());
     }
 
@@ -882,8 +1264,8 @@ mod tests {
         // user's command is recovered from the shell string itself.
         let wrapped = status_line_command(7890, Some("bash ~/legacy.sh"));
         let doc = json!({ "statusLine": { "type": "command", "command": wrapped } });
-        let (pruned, removed) = strip_our_entries(doc);
-        assert!(removed);
+        let (pruned, found) = strip_our_entries(doc);
+        assert!(found.removed);
         assert_eq!(pruned["statusLine"]["command"], json!("bash ~/legacy.sh"));
     }
 
@@ -932,8 +1314,8 @@ mod tests {
             ]},
             "statusLine": { "type": "command", "command": "bash ~/mine.sh" }
         });
-        let (pruned, removed) = strip_our_entries(doc.clone());
-        assert!(!removed);
+        let (pruned, found) = strip_our_entries(doc.clone());
+        assert!(!found.removed);
         assert_eq!(pruned, doc, "a file with no claudemon entries is untouched");
     }
 
@@ -1097,5 +1479,350 @@ mod tests {
         assert_eq!(after, json!({"hooks": {}, "theme": "x"}));
         // Once per file per process.
         assert!(!strip_legacy_at(&primary).unwrap());
+    }
+
+    /// It is the user's file: a hook of theirs in a group with ours stays, a
+    /// statusLine we wrapped comes back, and its permissions do not change.
+    #[test]
+    fn stripping_keeps_a_users_hook_beside_ours_and_the_files_permissions() {
+        let dir = scratch();
+        let path = dir.as_path().join("settings.json");
+        let theirs = json!({"type": "command", "command": "echo mine"});
+        let mut doc = json!({"hooks": {
+            "Stop": [{"matcher": "", "hooks": [
+                theirs, {"type": "command", "command": hook_command(7890)}]}],
+            "PreToolUse": [{"hooks": [{"type": "command", "command": hook_command(7890)}]}],
+            "Notification": [],
+        }, "statusLine": {"type": "command", "command": "mine.sh", "padding": 2}});
+        merge_status_line(&mut doc, 7890);
+        fs::write(&path, doc.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        // What an earlier version left when it died mid-write.
+        let leftover = dir.join("settings.json.claudemon.tmp");
+        fs::write(&leftover, "{}").unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let file = fs::File::options().append(true).open(&leftover).unwrap();
+        file.set_modified(std::time::SystemTime::now() - day)
+            .unwrap();
+        assert!(strip_legacy_at(&path).unwrap());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            json!({
+                "hooks": {"Stop": [{"matcher": "", "hooks": [theirs]}], "Notification": []},
+                "statusLine": {"type": "command", "command": "mine.sh", "padding": 2},
+            })
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let mut left: Vec<_> = fs::read_dir(dir.as_path())
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["settings.json", "settings.json.claudemon-backup"],
+            "no temp file is left"
+        );
+    }
+
+    /// Every line an earlier version wrote, copied from the versions that
+    /// wrote them, and none that only looks like one.
+    #[test]
+    fn only_hook_commands_we_wrote_are_ours() {
+        for ours in [
+            "curl -s -X POST http://127.0.0.1:7890/hook -H 'content-type: application/json' -d @- # claudemon-hook",
+            "curl -s -X POST http://127.0.0.1:41235/hook -H \"content-type: application/json\" -d @- # claudemon-hook",
+            "curl -s -X POST http://localhost:7890/hook -H 'Content-Type: application/json' -d \"$(cat)\" # workspacer-managed",
+            "curl -s -X POST http://localhost:7890/hook -H 'Content-Type: application/json' -d @- # workspacer-managed",
+            "curl -s -X POST http://localhost:7890/hook -H \"Content-Type: application/json\" -d @-",
+        ] {
+            assert!(is_our_hook(ours), "{ours}");
+            for theirs in [
+                format!("{ours} && mine.sh"),
+                format!("mine.sh; {ours}"),
+                format!("{ours} "),
+                ours.replace("7890", "7890/other").replace("41235", "99999"),
+                ours.replace(" -s ", " "),
+            ] {
+                assert!(!is_our_hook(&theirs), "{theirs}");
+            }
+        }
+        for theirs in [
+            "",
+            TAG,
+            "mine.sh # claudemon-hook",
+            "curl -s -X POST http://127.0.0.1:/hook -H \"content-type: application/json\" -d @- # claudemon-hook",
+        ] {
+            assert!(!is_our_hook(theirs), "{theirs}");
+        }
+    }
+
+    /// Ours with nothing in it goes, ours around a command gives it back, and
+    /// anything else with our tag stays exactly as it is, with a warning.
+    #[test]
+    fn a_status_line_that_only_carries_our_tag_is_left_alone() {
+        let line = |entry: Value| status_line(Some(&entry));
+        let bare = status_line_command(7890, None);
+        assert_eq!(line(json!({"command": bare})), StatusLine::Bare);
+        for inner in [
+            "mine.sh",
+            "a | b # note",
+            "printf '%s' \"$i\" | twice",
+            "one\ntwo",
+            " padded ",
+        ] {
+            let command = status_line_command(1, Some(inner));
+            let want = StatusLine::Around(inner.into());
+            assert_eq!(line(json!({"command": command})), want, "{inner}");
+            let stashed = json!({"command": command, STATUS_STASH_KEY: inner});
+            assert_eq!(line(stashed), want, "{inner}");
+        }
+        let wrapped = status_line_command(7890, Some("mine.sh"));
+        for unclear in [
+            json!({"command": format!("mine.sh {STATUS_TAG}")}),
+            json!({"command": format!("{wrapped} | tee log")}),
+            json!({"command": wrapped.replace("--max-time 2", "--max-time 9")}),
+            json!({"command": wrapped, STATUS_STASH_KEY: "another.sh"}),
+            json!({"command": bare, STATUS_STASH_KEY: "mine.sh"}),
+            json!({"command": status_line_command(7890, Some(&wrapped))}),
+        ] {
+            assert_eq!(line(unclear.clone()), StatusLine::Unclear, "{unclear}");
+            // Beside a hook that is ours: that goes, this stays.
+            let text = json!({"statusLine": unclear, "hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": hook_command(7890)},
+                {"type": "command", "command": format!("mine.sh {TAG}")},
+            ]}]}})
+            .to_string();
+            let (stripped, left) = strip_text(&text).unwrap();
+            let stripped: Value = serde_json::from_str(&stripped.unwrap()).unwrap();
+            assert_eq!(stripped["statusLine"], unclear);
+            assert_eq!(
+                stripped["hooks"]["Stop"][0]["hooks"],
+                json!([{"type": "command", "command": format!("mine.sh {TAG}")}])
+            );
+            assert_eq!(left.len(), 2, "{left:?}");
+            // Nor does a launch replace it with one that forgets it.
+            let doc = launch_doc(json!({}), Some(&json!({"statusLine": unclear})), 1, true);
+            assert_eq!(doc["statusLine"], unclear);
+        }
+    }
+
+    /// The user's own order, spacing and spelling survive; only the entries
+    /// that are ours are gone from the text.
+    #[test]
+    fn stripping_leaves_every_other_byte_alone() {
+        let hook = |port| {
+            let command = serde_json::to_string(&hook_command(port)).unwrap();
+            format!("{{ \"type\": \"command\",\r\n \"command\": {command} }}")
+        };
+        let wrapped =
+            serde_json::to_string(&status_line_command(7890, Some("mine \u{e9}"))).unwrap();
+        let theirs = r#"{"command":"echo \u0041",  "type":"command"}"#;
+        let ours = hook(7890);
+        let with = format!(
+            "{{\r\n\t\"zeta\": 1.50,\r\n\t\"hooks\": {{\r\n\t\t\"Stop\": [{{\"matcher\":\"\", \"hooks\": [ {ours}, {theirs},{ours} ]}}, {{\"hooks\":[{ours}]}}],\r\n\t\t\"PreToolUse\": [{{\"hooks\":[{ours}]}}],\r\n\t\t\"Notification\": [  ]\r\n\t}},\r\n\t\"statusLine\": {{\"padding\": 0, \"command\": {wrapped}, \"claudemonOriginalCommand\": \"mine \u{e9}\" }},\r\n\t\"alpha\": {{\"b\":1,\"a\":[ ]}}\r\n}}"
+        );
+        let without = format!(
+            "{{\r\n\t\"zeta\": 1.50,\r\n\t\"hooks\": {{\r\n\t\t\"Stop\": [{{\"matcher\":\"\", \"hooks\": [ {theirs} ]}}],\r\n\t\t\"Notification\": [  ]\r\n\t}},\r\n\t\"statusLine\": {{\"padding\": 0, \"command\": \"mine \u{e9}\" }},\r\n\t\"alpha\": {{\"b\":1,\"a\":[ ]}}\r\n}}"
+        );
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        fs::write(&path, &with).unwrap();
+        assert!(strip_legacy_at(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), without);
+        let backup = dir.join("settings.json.claudemon-backup");
+        assert_eq!(fs::read_to_string(backup).unwrap(), with);
+        // Ours alone, at either end of the file.
+        let bare = serde_json::to_string(&status_line_command(1, None)).unwrap();
+        for (text, want) in [
+            (
+                format!(r#"{{ "statusLine":{{"command":{bare}}}, "b":1}}"#),
+                r#"{ "b":1}"#,
+            ),
+            (
+                format!(r#"{{ "b":1 , "statusLine":{{"command":{bare}}} }}"#),
+                r#"{ "b":1 }"#,
+            ),
+            (format!(r#"{{ "statusLine":{{"command":{bare}}} }}"#), "{}"),
+        ] {
+            assert_eq!(strip_text(&text).unwrap().0.as_deref(), Some(want));
+        }
+        // Which of two of the same name counts is the reader's choice.
+        let twice = format!(r#"{{"hooks":{{}},"hooks":{{"Stop":[{{"hooks":[{ours}]}}]}}}}"#);
+        assert!(strip_text(&twice).is_err());
+    }
+
+    /// Claude Code saves the file between our read and our write: its change
+    /// is kept, and our entries still go. If that never ends, we give up.
+    #[test]
+    fn a_change_saved_while_stripping_is_not_lost() {
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        let text = |theme: u32| {
+            json!({"theme": theme, "hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": hook_command(7890)}]}]}})
+            .to_string()
+        };
+        fs::write(&path, text(0)).unwrap();
+        let mut saves = 0;
+        let cleaned = strip_file(&path, &mut || {
+            if saves < 2 {
+                saves += 1;
+                fs::write(&path, text(saves)).unwrap();
+            }
+        });
+        assert!(cleaned.unwrap().changed);
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after, json!({"theme": 2, "hooks": {}}));
+
+        fs::write(&path, text(0)).unwrap();
+        let error = strip_file(&path, &mut || {
+            saves += 1;
+            fs::write(&path, text(saves)).unwrap();
+        })
+        .unwrap_err();
+        assert!(error.is::<Contended>(), "{error:#}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text(saves));
+    }
+
+    /// A launch does not start its child while the startup cleanup is still
+    /// on the file that child reads; another file is not held up.
+    #[test]
+    fn whoever_comes_second_waits_for_the_first() {
+        let dir = fs::canonicalize(scratch()).unwrap();
+        let (busy, free) = (dir.join("busy.json"), dir.join("free.json"));
+        fs::write(&busy, "{}").unwrap();
+        fs::write(&free, "{}").unwrap();
+        let lock = settings_file_lock(&busy);
+        let first = lock.lock().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let launch = std::thread::spawn(move || {
+            strip_legacy_at(&free).unwrap();
+            tell.send("free").unwrap();
+            strip_legacy_at(&busy).unwrap();
+            tell.send("busy").unwrap();
+        });
+        assert_eq!(told.recv().unwrap(), "free");
+        let wait = std::time::Duration::from_millis(200);
+        assert!(told.recv_timeout(wait).is_err());
+        drop(first);
+        assert_eq!(told.recv().unwrap(), "busy");
+        launch.join().unwrap();
+    }
+
+    /// Nothing to do means nothing written: no file, no folder, not even the
+    /// same bytes again. One that does not parse is left as it is.
+    #[test]
+    fn stripping_writes_nothing_when_nothing_is_ours_or_the_file_is_malformed() {
+        let dir = scratch();
+        let absent = dir.as_path().join("profile/settings.json");
+        assert!(!strip_legacy_at(&absent).unwrap());
+        assert!(!dir.as_path().join("profile").exists());
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(9999);
+        let case = |name: &str, text: &str| {
+            let path = dir.as_path().join(name);
+            fs::write(&path, text).unwrap();
+            fs::File::options()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            let before = fs::metadata(&path).unwrap().modified().unwrap();
+            let result = strip_legacy_at(&path);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "{name}");
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+            result
+        };
+        let clean = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#;
+        assert!(!case("clean.json", clean).unwrap());
+        // The tag outside a hook or a statusLine is not an entry of ours.
+        let mentioned = format!(r#"{{"note":"{TAG}"}}"#);
+        assert!(!case("mentioned.json", &mentioned).unwrap());
+        assert!(case("malformed.json", &format!("{{ {TAG}")).is_err());
+    }
+
+    /// Only a file no shim's agent names, and no launch used lately, goes.
+    #[test]
+    fn launch_settings_are_pruned_only_when_nothing_can_use_them() {
+        let dir = scratch();
+        let (files, shims) = (dir.as_path().join("files"), dir.as_path().join("shims"));
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 0);
+        assert!(!files.exists());
+        fs::create_dir_all(&files).unwrap();
+        fs::create_dir_all(shims.join("bin")).unwrap();
+        let old = std::time::SystemTime::now() - LAUNCH_SETTINGS_KEEP * 2;
+        let make = |name: &str, old_file: bool| {
+            fs::write(files.join(name), "{}").unwrap();
+            if old_file {
+                let file = fs::File::options().append(true).open(files.join(name));
+                file.unwrap().set_modified(old).unwrap();
+            }
+        };
+        make("claude-settings-old.json", true);
+        make("claude-settings-held.json", true);
+        make("claude-settings-new.json", false);
+        make("someone-elses.json", true);
+        // A crash mid-write left the first of these; the second is being
+        // written.
+        make("claude-settings-0a.json.claudemon.1.2.tmp", true);
+        make("claude-settings-0b.json.claudemon.1.3.tmp", false);
+        let shim = shims.join("s1.abcd");
+        fs::create_dir(&shim).unwrap();
+        // A shim whose record cannot be read may hold any of them.
+        assert!(prune_launch_settings(&files, &shims).is_err());
+        assert!(files.join("claude-settings-old.json").exists());
+        let argv = json!([
+            "claude",
+            "--settings",
+            files.join("claude-settings-held.json").to_string_lossy()
+        ]);
+        fs::write(
+            shim.join(workspacer_shim::ENGINE_FILE),
+            json!({"session_id": "s1", "config": {"argv": argv}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 1);
+        let mut left: Vec<String> = fs::read_dir(&files)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "claude-settings-0b.json.claudemon.1.3.tmp",
+                "claude-settings-held.json",
+                "claude-settings-new.json",
+                "someone-elses.json"
+            ]
+        );
+        // The shim is gone, and with it its agent.
+        fs::remove_dir_all(&shim).unwrap();
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 1);
+        // A relaunch with an old file's settings marks it used.
+        let launch = || {
+            let mut argv = args(&["claude"]);
+            let env = HashMap::from([(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                dir.as_path().join("none").to_string_lossy().into_owned(),
+            )]);
+            launch_settings(&mut argv, "/", &env, &files, 4321, true).unwrap()
+        };
+        let path = launch();
+        let file = fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        assert_eq!(launch(), path);
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 0);
     }
 }

@@ -56,9 +56,13 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
         .unwrap()
         .unwrap();
     assert_eq!(handshake.topic, "sessions.conversation.stream-fixture");
+    // Ready says where the engine's live log stood: nothing tailed yet, so
+    // everything the transcript goes on to hold follows on this topic.
+    // There is no live log yet, and no read has replayed a file for it, so
+    // there is nothing for an `idle_epoch` to name: a reader reads again.
     assert_eq!(
         handshake.data.unwrap(),
-        json!({"session_id":"stream-fixture","ready":true})
+        json!({"session_id":"stream-fixture","ready":true,"seq":0})
     );
     let mut file = std::fs::OpenOptions::new()
         .append(true)

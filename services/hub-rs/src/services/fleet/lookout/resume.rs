@@ -195,6 +195,10 @@ pub(crate) fn row_launch(row: &Value, provider: &str) -> std::result::Result<Val
     }
     let mut spawn = json!({});
     for key in ["provider", "cwd", "transport", "label"] {
+        // Nothing recorded it, so the config decides (as in `resume_params`).
+        if key == "transport" && row["transport_assumed"] == true {
+            continue;
+        }
         if let Some(value) = row[key].as_str().filter(|v| !v.trim().is_empty()) {
             spawn[key] = json!(value);
         }

@@ -11,7 +11,8 @@
 //! - the processes it started (agents, PTY wrappers, shells): CPU and memory,
 //!   grouped by command name;
 //! - the whole system's CPU, load and available memory;
-//! - UI renders, controller steps and hub calls over the interval.
+//! - UI renders, controller steps and hub calls over the interval, and the
+//!   waits a user sits through: opening a conversation and starting an agent.
 //!
 //! One summary line per sample also goes to `wks-native.log`, and slow work
 //! warns there (at most once a second per kind). `WKS_PERF=0` turns the
@@ -104,6 +105,46 @@ pub static COMPLETION: Stat = Stat::new("controller completion", Duration::from_
 pub static PUBLISH: Stat = Stat::new("view publish", Duration::from_millis(50));
 /// The controller's once-a-second maintenance.
 pub static MAINTAIN: Stat = Stat::new("controller maintenance", Duration::from_millis(100));
+/// From the user picking a conversation to its settled content reaching the
+/// window: the command, the read, the publish and the window's own sync. The
+/// render that follows is in [`RENDER`].
+pub static OPEN: Stat = Stat::new("conversation open", Duration::from_millis(250));
+/// From submitting a launch or a composer resume to its receipt reaching the
+/// window that sent it: what the user waits on before the agent is known up.
+pub static SPAWN: Stat = Stat::new("spawn to receipt", Duration::from_secs(5));
+
+/// A user-visible wait that spans frames: begun at the action, recorded
+/// into a [`Stat`] when what it waited for arrives. Beginning again restarts
+/// it (only the latest action is still waited on); one never begun, or
+/// already finished, records nothing.
+#[derive(Debug, Default)]
+pub struct Wait(Option<Instant>);
+
+impl Wait {
+    pub fn begin(&mut self) {
+        self.0 = Some(Instant::now());
+    }
+
+    /// Drop the wait without recording it (the action was refused or lost).
+    pub fn cancel(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Records the wait, if one is pending; says whether it did.
+    pub fn finish(&mut self, stat: &Stat) -> bool {
+        match self.0.take() {
+            Some(started) => {
+                stat.record(started.elapsed());
+                true
+            }
+            None => false,
+        }
+    }
+}
 
 const SLOW_CALL: Duration = Duration::from_secs(2);
 
@@ -134,6 +175,16 @@ pub fn hub_call(method: &str, took: Duration, ok: bool) {
     if took >= SLOW_CALL && rate_limit(&SLOW_CALL_WARNED) {
         tracing::warn!(target: "wks_native::perf", method, took_ms = us / 1000, ok, "slow hub call");
     }
+}
+
+/// How many calls of `method` are held for the next sample.
+#[cfg(test)]
+pub(crate) fn held_calls(method: &str) -> u64 {
+    HUB_CALLS
+        .lock()
+        .ok()
+        .and_then(|calls| calls.as_ref().and_then(|c| c.get(method).map(|c| c.n)))
+        .unwrap_or(0)
 }
 
 fn take_calls() -> Value {
@@ -223,6 +274,8 @@ fn sample_loop(mut file: std::fs::File, every: Duration) {
                 "renders_per_s": (renders as f64 / secs * 10.).round() / 10.,
                 "render": render,
                 "terminal_render": TERMINAL_RENDER.take(),
+                "open": OPEN.take(),
+                "spawn": SPAWN.take(),
             },
             "controller": {
                 "command": COMMAND.take(),
@@ -580,6 +633,21 @@ mod tests {
         assert_eq!(v["max_ms"], 10.0);
         assert_eq!(v["avg_ms"], 7.0);
         assert_eq!(S.take()["n"], 0);
+    }
+
+    #[test]
+    fn a_wait_records_once_and_only_when_begun() {
+        static S: Stat = Stat::new("test wait", Duration::from_secs(60));
+        let mut wait = Wait::default();
+        assert!(!wait.finish(&S), "nothing was waited on");
+        wait.begin();
+        assert!(wait.pending());
+        assert!(wait.finish(&S));
+        assert!(!wait.finish(&S), "one action records one wait");
+        wait.begin();
+        wait.cancel();
+        assert!(!wait.finish(&S));
+        assert_eq!(S.take()["n"], 1);
     }
 
     #[test]

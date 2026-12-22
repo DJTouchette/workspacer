@@ -31,6 +31,32 @@ mod state;
 pub use state::*;
 use state::{fuzzy_match, TOAST_TTL};
 
+/// Items a transcript read asks for until the user scrolls up for more. A
+/// chat opens on its tail, so this bounds what is fetched, folded and wrapped
+/// however long the conversation is.
+pub(crate) const CONVERSATION_PAGE: usize = 400;
+
+/// The most items a scroll-up read asks for: paging doubles the limit up to
+/// here and no further.
+pub(crate) const CONVERSATION_LIMIT_MAX: usize = CONVERSATION_PAGE * 64;
+
+/// How long a launch that was not answered in time is still said to be
+/// starting: after this its row reads "not confirmed" (it is still adopted
+/// should the agent turn up later under its proposed id).
+pub(crate) const LAUNCH_SETTLE: Duration = Duration::from_secs(120);
+
+/// A second press of the same key is needed for what this names: the first
+/// only says what would be lost (see [`App::armed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Armed {
+    Quit,
+    /// Dismiss this failed launch, dropping the text it holds.
+    Dismiss(String),
+}
+
+/// How many other chats' wrapped transcripts are kept beside the open one.
+pub(crate) const TRANSCRIPT_RENDERS_KEPT: usize = 4;
+
 mod agents;
 mod cleanup;
 mod nodes;
@@ -242,6 +268,69 @@ pub struct App {
     /// Cleared by [`App::invalidate_transcript_cache`] whenever the inputs
     /// change; the renderer refills it when the width differs.
     pub transcript_cache: Option<TranscriptCache>,
+    /// Renders of chats shown before the current one, most recent first, so
+    /// coming back to one whose fold has not changed re-wraps nothing. Each is
+    /// only used again for the same session, width and commit count.
+    pub transcript_parked: Vec<TranscriptCache>,
+    /// Rows for launches this client asked for and is already showing, until
+    /// the daemon lists the session itself (see [`App::show_starting`]).
+    pub starting: Vec<Agent>,
+    /// Ids in `starting` whose launch has not been answered yet. Nothing is
+    /// attached to, read from or sent to a session the daemon may not know:
+    /// the terminal and transcript wait for the confirmation, actions on it
+    /// are refused with a notice (see [`App::blocked_by_launch`]), and a
+    /// message typed meanwhile is held in `launch_held`.
+    pub launching: HashSet<String>,
+    /// A message typed into a chat whose launch is still being answered, by
+    /// the proposed id. Sent to the id the launch is confirmed under, or put
+    /// back in the composer if the launch is refused.
+    pub launch_held: HashMap<String, String>,
+    /// How long a launch may go unanswered before its row reads "may still
+    /// start" ([`crate::bus::LAUNCH_DEADLINE`]; shorter in tests).
+    pub launch_deadline: Duration,
+    /// What was typed into each chat's composer and left there, by agent
+    /// id: the composer is per chat, so leaving a chat keeps its text for
+    /// when it is shown again rather than carrying it into the next one or
+    /// dropping it (see [`App::switch_composer`]). A first message a launch
+    /// could not confirm delivering lands here too, when its chat is not
+    /// the one shown.
+    pub drafts: HashMap<String, String>,
+    /// The chat `input` is the composer of; `None` in the list.
+    pub composer_for: Option<String>,
+    /// Every launch shown before the daemon answered it, by proposed id,
+    /// from the moment it is asked for until it is confirmed, adopted
+    /// late, or dismissed. A failed one keeps its row, marked, and its text
+    /// in its chat's composer; nothing opens over what the user is doing.
+    pub launches: HashMap<String, Launch>,
+    /// A first message that went with a launch whose answer never came, by
+    /// the session the launch turned out to be: it may not have arrived.
+    /// Shown in that chat; `p` puts it in the composer.
+    pub unconfirmed_first: HashMap<String, String>,
+    /// What a second press of the same key would do (see [`Armed`]). Set by
+    /// the first press, cleared by any key.
+    pub armed: Option<Armed>,
+    /// [`App::armed`] as it was before the key being handled.
+    pub armed_before: Option<Armed>,
+    /// Per-session item limit for transcript reads, once the user has asked
+    /// for more than the first page (see [`App::load_older`]).
+    pub conv_limits: std::collections::HashMap<SessionId, usize>,
+    /// The session whose older history is being read, with the limit that
+    /// read asked for. Only a snapshot read with that limit (or more) ends it.
+    pub older_loading: Option<(String, usize)>,
+    /// The limit of the read each session's fold was last built from
+    /// (`usize::MAX` for a whole read). A snapshot read with less is one asked
+    /// before a wider read landed, and is not adopted over it.
+    pub read_limits: HashMap<SessionId, usize>,
+    /// Per session, the limit of the scroll-up read out for it (the only
+    /// reads that ask for more than its `conv_limits`). Cleared when its
+    /// limits are reset, so a wide read asked before a close or a log
+    /// rebuild that lands after it is known for stale and dropped.
+    pub wide_reads: HashMap<SessionId, usize>,
+    /// Lines the transcript had at the last draw (committed plus live tail).
+    pub chat_total: usize,
+    /// Set when a wider snapshot landed for the open chat: the distance from
+    /// the bottom the view should keep. The renderer applies and clears it.
+    pub chat_restore: Option<usize>,
     /// Top-line offset of the transcript viewport. Authoritative after each
     /// render, which clamps it to the content height. `usize` on purpose: a
     /// very long transcript can wrap to more than `u16::MAX` lines.
@@ -344,6 +433,23 @@ impl App {
             runs: std::collections::HashMap::new(),
             resyncing: std::collections::HashMap::new(),
             transcript_cache: None,
+            transcript_parked: Vec::new(),
+            starting: Vec::new(),
+            launching: HashSet::new(),
+            launch_held: HashMap::new(),
+            launch_deadline: crate::bus::LAUNCH_DEADLINE,
+            drafts: HashMap::new(),
+            composer_for: None,
+            launches: HashMap::new(),
+            unconfirmed_first: HashMap::new(),
+            armed: None,
+            armed_before: None,
+            conv_limits: std::collections::HashMap::new(),
+            older_loading: None,
+            read_limits: HashMap::new(),
+            wide_reads: HashMap::new(),
+            chat_total: 0,
+            chat_restore: None,
             chat_scroll: 0,
             chat_follow: false,
             insert_mode: false,
@@ -393,6 +499,101 @@ impl App {
     /// True when `sid` is a remote (peer-hub) session.
     pub fn is_remote_session(&self, sid: &str) -> bool {
         self.hub_of(sid).is_some()
+    }
+
+    /// Gate an action on a launch still being answered: the daemon may not
+    /// know the id yet, or may confirm it under another. Toasts and returns
+    /// true so the caller sends nothing.
+    pub(super) fn blocked_by_launch(&mut self, sid: &str) -> bool {
+        if !self.is_launch_row(sid) {
+            return false;
+        }
+        let msg = match self.failed_launch(sid).map(|(_, failure)| failure) {
+            None => "still starting — try again once the agent is up".to_string(),
+            Some(failure) => format!("{} — S relaunches it, X dismisses it", failure.label()),
+        };
+        self.set_toast(msg);
+        true
+    }
+
+    /// Retire the optimistic echo of a message to `session_id` whose send
+    /// failed: it is only ever drawn in that session's chat.
+    fn drop_echo_for(&mut self, session_id: &str) {
+        if self.pending_echo.is_some() && self.chat_session_id().as_deref() == Some(session_id) {
+            self.pending_echo = None;
+            self.invalidate_transcript_cache();
+        }
+    }
+
+    /// Carry an armed quit across a key that is part of asking again
+    /// (the keys of a repeated `:q`).
+    pub(super) fn keep_quit_armed(&mut self) {
+        if self.armed_before == Some(Armed::Quit) {
+            self.armed = Some(Armed::Quit);
+        }
+    }
+
+    /// Quit, unless that would lose what the user meant to send: failed
+    /// launches still listed, unsent drafts, a message held for a launch, or
+    /// what is in the composer. Then the first request says what would be
+    /// lost, and only a second one in a row quits. (Nothing of it is kept
+    /// across a restart, so it is asked rather than persisted.)
+    pub(super) fn request_quit(&mut self) {
+        let failed = self
+            .launches
+            .values()
+            .filter(|launch| launch.failure.is_some())
+            .count();
+        let mut drafts = self
+            .drafts
+            .values()
+            .filter(|draft| !draft.trim().is_empty())
+            .count()
+            + self.launch_held.len();
+        if self.composer_for.is_some() && !self.input.trim().is_empty() {
+            drafts += 1;
+        }
+        drafts += self.unconfirmed_first.len();
+        if (failed == 0 && drafts == 0) || self.armed_before == Some(Armed::Quit) {
+            self.should_quit = true;
+            return;
+        }
+        let mut lost = Vec::new();
+        if failed > 0 {
+            lost.push(format!(
+                "{failed} failed launch{}",
+                if failed == 1 { "" } else { "es" }
+            ));
+        }
+        if drafts > 0 {
+            lost.push(format!(
+                "{drafts} unsent draft{}",
+                if drafts == 1 { "" } else { "s" }
+            ));
+        }
+        self.armed = Some(Armed::Quit);
+        self.set_toast(format!(
+            "{} would be lost — quit again to quit anyway",
+            lost.join(" and ")
+        ));
+    }
+
+    /// True for a row this client shows for a launch: in flight, or failed.
+    /// The daemon may not know its id: nothing is read from or sent to it.
+    pub fn is_launch_row(&self, sid: &str) -> bool {
+        self.launching.contains(sid) || self.launches.contains_key(sid)
+    }
+
+    /// The failed launch shown under `sid`, if that row is one.
+    pub fn failed_launch(&self, sid: &str) -> Option<(&Launch, &LaunchFailure)> {
+        self.launches
+            .get(sid)
+            .and_then(|launch| launch.failure.as_ref().map(|failure| (launch, failure)))
+    }
+
+    /// [`App::blocked_by_launch`] or [`App::blocked_by_offline_hub`].
+    pub(super) fn blocked(&mut self, sid: &str) -> bool {
+        self.blocked_by_launch(sid) || self.blocked_by_offline_hub(sid)
     }
 
     /// Gate an action on a session: returns true (and toasts why) when the
@@ -457,12 +658,94 @@ impl App {
             AppMsg::Transcript {
                 session_id,
                 snapshot,
+                limit,
             } => {
+                let limit = limit.unwrap_or(usize::MAX);
+                // A read asked before a wider one landed would put back the
+                // narrower window: what the fold holds is newer and wider.
+                // The read is over either way: its slot is free, so the next
+                // delta gap reads again rather than waiting out the timeout.
                 self.resyncing.remove(&session_id);
+                // Wider than this session reads now, and no scroll-up read
+                // asked for it since its limits were last reset: asked
+                // before a close or a log rebuild. Adopting it would raise
+                // the limits the reset just put back.
+                let wide = limit != usize::MAX && limit > self.conv_limit(session_id.as_str());
+                if wide
+                    && self
+                        .wide_reads
+                        .get(session_id.as_str())
+                        .is_none_or(|asked| limit != *asked)
+                {
+                    return;
+                }
+                if wide {
+                    self.wide_reads.remove(session_id.as_str());
+                }
+                if self
+                    .read_limits
+                    .get(session_id.as_str())
+                    .is_some_and(|held| limit < *held)
+                {
+                    return;
+                }
+                // The read a scroll-up asked for, and not some narrower read
+                // that was already out when it was asked.
+                let widened = self
+                    .older_loading
+                    .take_if(|(sid, asked)| sid.as_str() == session_id.as_str() && limit >= *asked)
+                    .is_some();
+                // Every later read of this session asks for at least what the
+                // fold now holds, or it would be dropped above. Raised for any
+                // wider read adopted, not only the one `older_loading` names:
+                // that slot is one for all sessions, and a scroll-up in
+                // another chat takes it while this one's read is out.
+                if limit != usize::MAX && limit > self.conv_limit(session_id.as_str()) {
+                    self.conv_limits.insert(session_id.clone(), limit);
+                }
+                self.read_limits.insert(session_id.clone(), limit);
+                // A re-opened chat whose fold the delta feed kept current gets
+                // back exactly what it holds: keep the fold, and with it the
+                // wrapped render memoized for it.
+                let current = self
+                    .folds
+                    .get(session_id.as_str())
+                    .is_some_and(|fold| fold.stands_at(&snapshot));
+                if current {
+                    if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
+                        self.retire_echo();
+                    }
+                    return;
+                }
                 self.adopt_snapshot(session_id.as_str(), &snapshot);
-                if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
+                let open = self.chat_session_id().as_deref() == Some(session_id.as_str());
+                // The wider read a scroll-up asked for: keep the view on the
+                // lines it showed rather than jumping to the new top. The
+                // distance from the bottom is taken now, from the transcript as
+                // last drawn, so lines appended while the read was out count.
+                if widened && open && !self.chat_follow {
+                    self.chat_restore = Some(self.chat_total.saturating_sub(self.chat_scroll));
+                }
+                if open {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
+                }
+            }
+            AppMsg::TranscriptFailed {
+                session_id,
+                limit,
+                error,
+            } => {
+                self.resyncing.remove(&session_id);
+                if self.wide_reads.get(session_id.as_str()) == Some(&limit) {
+                    self.wide_reads.remove(session_id.as_str());
+                }
+                let widened = self
+                    .older_loading
+                    .take_if(|(sid, asked)| sid.as_str() == session_id.as_str() && *asked == limit)
+                    .is_some();
+                if widened {
+                    self.set_toast(format!("Could not read earlier messages: {error}"));
                 }
             }
             AppMsg::ConvDelta(delta) => self.apply_conv_delta(*delta),
@@ -470,15 +753,20 @@ impl App {
                 self.runs.insert(session_id, *runs);
             }
             AppMsg::Toast(t) => self.set_toast(t),
-            AppMsg::SendFailed { text, error } => {
-                self.pending_echo = None;
-                self.invalidate_transcript_cache();
-                // Give the user their message back to retry (unless they've
-                // already started typing something else).
-                if self.input.is_empty() {
-                    self.input = text;
-                }
-                self.set_toast(format!("Failed: {error}"));
+            AppMsg::SendFailed {
+                session_id,
+                text,
+                error,
+            } => {
+                self.drop_echo_for(session_id.as_str());
+                // Back to its own session's composer, ahead of anything typed
+                // since, to retry.
+                let here = self.hand_back(session_id.as_str(), text);
+                self.set_toast(if here {
+                    format!("Failed: {error}")
+                } else {
+                    format!("Failed: {error}; the message is back in that chat's composer")
+                });
             }
             AppMsg::TerminalUnavailable(sid) => self.mark_no_terminal(sid),
             AppMsg::ShellSpawned {
@@ -534,6 +822,35 @@ impl App {
                         }
                     }
                 }
+            }
+            AppMsg::Spawned {
+                proposed,
+                session_id,
+                first_message,
+            } => {
+                let held = self.launch_confirmed(&proposed, session_id.clone());
+                match (first_message, held) {
+                    (Some(first), held) => self.send_in_order(session_id, first, held),
+                    (None, Some(held)) => self.send_chat(session_id, held),
+                    (None, None) => {}
+                }
+            }
+            AppMsg::SpawnFailed {
+                proposed,
+                error,
+                timed_out,
+            } => self.launch_refused(&proposed, &error, timed_out),
+            AppMsg::FirstMessageUnsent {
+                session_id,
+                text,
+                error,
+            } => {
+                self.drop_echo_for(session_id.as_str());
+                let here = self.hand_back(session_id.as_str(), text);
+                self.set_toast(format!(
+                    "First message not confirmed delivered ({error}); it is back in {} composer",
+                    if here { "this chat's" } else { "that chat's" }
+                ));
             }
             AppMsg::ManagedSpawned {
                 session_id,
@@ -851,10 +1168,16 @@ impl App {
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
         let ok_msg = ok_msg.to_string();
-        let reopen = self.chat_session_id();
+        // Not a launch still being answered: it is read once confirmed.
+        let reopen = self
+            .chat_session_id()
+            .filter(|sid| !self.is_launch_row(sid));
         // A remote chat's transcript refetch rides the federation link, not
         // claudemon (which has never heard of the session).
         let reopen_hub = reopen.as_deref().and_then(|sid| self.hub_of(sid));
+        let limit = reopen
+            .as_deref()
+            .map_or(CONVERSATION_PAGE, |sid| self.conv_limit(sid));
         let bus = self.bus.clone();
         tokio::spawn(async move {
             match fut.await {
@@ -868,7 +1191,7 @@ impl App {
                                     .await;
                             }
                             (Some(_), None) => {} // remote without a bus: nothing to refetch
-                            (None, _) => fetch_transcript(&cm, &tx, sid).await,
+                            (None, _) => fetch_transcript(&cm, &tx, sid, limit).await,
                         }
                     }
                 }

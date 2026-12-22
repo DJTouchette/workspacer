@@ -20,6 +20,15 @@ pub struct LaunchState {
     /// answer; empty until it arrives or when none are configured.
     pub acp_agents: Vec<crate::launch::AcpAgentChoice>,
     pub creating: bool,
+    /// The new session shown ahead of the launch's receipt, under the id
+    /// this client proposed: selected, but not yet known to exist. Cleared
+    /// by the receipt, which confirms it, renames it or takes it back.
+    pub shown: Option<crate::kernel::SessionId>,
+    /// The number of the launch `shown` is (its receipt's `number`): the
+    /// same when its id is proposed again, another for the next launch.
+    pub shown_number: u64,
+    /// The session the launch on its way resumes, if it is a resume.
+    pub resuming: Option<crate::kernel::SessionId>,
     pub spawn_receipt: Option<SpawnReceipt>,
     /// The handoff in flight (at most one per connection).
     pub handoff: Option<handoff::Progress>,

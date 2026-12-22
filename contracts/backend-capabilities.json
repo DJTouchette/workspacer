@@ -90,6 +90,7 @@
     "agents.dispatchPrepare",
     "agents.dispatchReplay",
     "launch.fork",
+    "launch.prewarm",
     "fleet.notifyWhen",
     "sessions.orphans",
     "sessions.reparent",
@@ -470,6 +471,10 @@
     "projects.linksChanged": "projectLinks.changed"
   },
   "currentAdditions": {
+    "launch.prewarm": {
+      "authority": "launch.spawn",
+      "reason": "Rust resume pre-warm: launch.spawn's own sanitized params and admission for resuming a paused Claude stream session, without a message; it resolves the same plan and starts the same CLI early, held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (no worktree, template, workflow step, launch integration, fork, remote or the assistant), and off unless sessions.prewarmResume is on. {cancel: true} only discards the pre-warm. It grants nothing launch.spawn would not."
+    },
     "fs.compareWrite": {
       "authority": "fs.write",
       "reason": "Rust host conditional file write: the same authenticated ambient host-path authority as fs.write. Canonical absolute path selects the file; contents and expected are inert text, force only bypasses the content comparison. None grants provider, process, permission or caller-identity authority."

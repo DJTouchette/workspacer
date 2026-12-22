@@ -182,6 +182,13 @@ impl Origin {
             .as_object_mut()
             .ok_or_else(|| anyhow!("spawn parameters must be an object"))?;
         map.remove("remoteOrigin");
+        // The peer names the session it starts; an id proposed here would be
+        // dropped on the way, leaving the client showing a thread nobody has.
+        if map.get("sessionId").is_some_and(|id| !id.is_null()) {
+            bail!(
+                "sessionId cannot be proposed for a launch on another hub; its reply names the session"
+            )
+        }
         let cwd = map
             .get("cwd")
             .and_then(Value::as_str)

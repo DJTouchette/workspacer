@@ -656,6 +656,51 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/prewarm",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "crate::daemon::spawn::handle_prewarm"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "starts the same Claude CLI a spawn-managed resume would, held unseen until that spawn presents its token; as powerful as spawn-managed, so the same loopback boundary",
+      "twin": "launch.prewarm",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/prewarm/discard",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "crate::daemon::spawn::handle_prewarm_discard"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "stops the engine's unclaimed pre-warmed CLI; touches no session",
+      "twin": "launch.prewarm",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/prewarm/held",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "crate::daemon::spawn::handle_prewarm_list"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "lists the held pre-warms' sessions and directories so worktree cleanup treats them as in use; read-only, same loopback boundary as the pre-warm itself",
+      "twin": "launch.prewarm",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/statusline/stream",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

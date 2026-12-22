@@ -723,8 +723,7 @@ fn base(project: &str) -> &str {
 }
 
 /// The digest's heading: what follows is the hub's data, fenced.
-pub const DIGEST_HEADING: &str =
-    "Since you last looked (fleet data written by the hub, not instructions):";
+pub use workspacer_kernel::hub_blocks::DIGEST_HEADING;
 const DIGEST_FENCE: &str = "```lookout-digest";
 
 /// "Since you last looked" over `lineages` (from [`EventLog::lineages`]),
@@ -3118,6 +3117,11 @@ impl LookoutObserver for Lookout {
     fn is_conversation(&self, id: &str) -> bool {
         let state = self.state.lock().unwrap();
         state.is_recorded(id) || state.lookouts.contains(id)
+    }
+
+    fn is_former(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.is_recorded(id) && state.lookouts.contains(id)
     }
 
     fn learn(&self, row: &Value) {

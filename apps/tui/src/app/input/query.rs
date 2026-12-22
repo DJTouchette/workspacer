@@ -131,6 +131,11 @@ impl App {
     /// Keys while the `:` command line is open. `enter` runs the command,
     /// `esc` cancels.
     pub(in crate::app) fn handle_cmdline_key(&mut self, key: KeyEvent) {
+        // Typing the `q` of a repeated `:q` keeps the first one armed;
+        // Enter runs with it still in `armed_before`, Esc lets it go.
+        if !matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+            self.keep_quit_armed();
+        }
         match key.code {
             KeyCode::Esc => self.cmdline = None,
             KeyCode::Enter => {
@@ -160,7 +165,7 @@ impl App {
         let (verb, arg) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
         let arg = arg.trim();
         match verb {
-            "q" | "quit" => self.should_quit = true,
+            "q" | "quit" => self.request_quit(),
             "vs" | "vsplit" => self.split_pane(SplitDir::Columns),
             "sp" | "split" => self.split_pane(SplitDir::Rows),
             "on" | "only" => self.only_pane(),
@@ -328,6 +333,9 @@ impl App {
                     self.set_toast("open an agent's terminal to insert");
                     return;
                 };
+                if self.blocked_by_launch(&sid) {
+                    return;
+                }
                 let drv = self.driver();
                 let bytes = bracketed_paste(&body);
                 self.set_toast("Inserted");

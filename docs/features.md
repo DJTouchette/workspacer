@@ -203,7 +203,7 @@ deleted.
 
 | Feature | What it does | Maturity |
 |---|---|---|
-| Hook intake | Receives all Claude Code hook events; deferred-hook approval gate | 🟢 Solid |
+| Hook intake | Terminal-mode Claude only: receives its hook events; deferred-hook approval gate. Normal sessions use no hooks | 🟢 Solid |
 | Managed provider adapters | Supported `claude_stream` / `codex` / `copilot` / `opencode` adapters use shared state updates; Pi remains experimental daemon substrate, not a supported Workspacer spawn | 🟢 Solid |
 | AskUserQuestion shim | `POST /mcp/ask/:session_id` parks a supported managed session in Question until `/answer`; Codex/OpenCode/Copilot mount it through their MCP integrations | 🔵 Working |
 | Codex restart durability + resume | Session→thread sidecar under `~/.workspacer/codex-threads`; a restarted daemon lazily replays the thread's rollout into the conversation, and spawn-managed resume rejoins via `thread/resume` | 🔵 Working |
@@ -215,7 +215,7 @@ deleted.
 | Model pricing | Built-in per-model rates (Claude + OpenAI) price every session's cost readout; edit/extend via `~/.workspacer/model-rates.json` (`{"<model-prefix>": {"input": $/M, "output": $/M, "cached_input": $/M}}`, longest prefix wins, hot-reloaded) | 🔵 Working |
 | Wrapper protocol | External-process PTY mirroring over WebSocket | 🔵 Working |
 | `claudemon watch` TUI | Built-in dashboard + chat TUI | 🔵 Working |
-| `claudemon init` | Merge hooks into `~/.claude/settings.json` (standalone daemon only; Workspacer passes hooks per PTY launch) | 🔵 Working |
+| `claudemon init` | Deprecated. Merges hooks into `~/.claude/settings.json` for a standalone daemon; `--remove` takes them out. Workspacer passes hooks per terminal launch instead | 🔵 Working |
 | Summarizer | One-shot Haiku summary endpoint | 🔵 Working |
 
 ## 13. Platform, packaging & ops

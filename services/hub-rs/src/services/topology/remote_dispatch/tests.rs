@@ -577,6 +577,17 @@ async fn owned_runtime_intercepts_remote_spawn_and_observes_return_channel() {
     })
     .await
     .unwrap();
+    // The peer names the session it starts: an id proposed for it is
+    // refused here, where the launch is forwarded, and nothing starts.
+    let mut proposing = params();
+    proposing["sessionId"] = "3f2b6c1e-8a4d-4c7b-9e21-5d0a7b6c4f13".into();
+    let refused = owner
+        .call("hub:worker/launch.spawn", proposing)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("another hub"), "{refused}");
+    assert_eq!(execution.starts.load(Ordering::SeqCst), 0);
     let response = owner
         .call("hub:worker/launch.spawn", params())
         .await
@@ -755,6 +766,16 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     let next=owner.call("workflows.request",json!({"op":"next","callerSessionId":"local-owner","taskId":task["taskId"],"cwd":project})).await.unwrap();
     let plan = &next["dispatch"];
     let params = json!({"executionTarget":"paired","remoteCwd":"Q:\\remote-only\\repo","cwd":project,"taskId":task["taskId"],"workflowStepId":plan["stepId"],"expectedTaskRevision":plan["expectedTaskRevision"],"parentSessionId":"local-owner","dispatchOwnerSessionId":"local-owner","stage":plan["stage"],"role":plan["role"],"template":plan["template"],"provider":"claude","model":"sonnet","templateParams":{"task":"Implement the scoped change"}});
+    // A paired worker's session is named by this hub, never by the client.
+    let mut proposing = params.clone();
+    proposing["sessionId"] = "3f2b6c1e-8a4d-4c7b-9e21-5d0a7b6c4f13".into();
+    let refused = owner
+        .call("launch.spawn", proposing)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("paired launch"), "{refused}");
+    assert_eq!(execution.starts.load(Ordering::SeqCst), 0);
     let result = owner.call("launch.spawn", params.clone()).await.unwrap();
     assert!(result["sessionId"].as_str().unwrap().starts_with("paired:"));
     assert_ne!(result["sessionId"], result["remoteSessionId"]);

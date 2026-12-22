@@ -342,6 +342,15 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(c);
     }
 
+    // A resume the CLI found no conversation for, after it exited.
+    {
+        let mut s = base("claude_resume_refused", Provider::Claude);
+        s.transport = Transport::Stream;
+        s.mode = SessionMode::Stopped;
+        s.provider_status.resume_refused = true;
+        cases.push(case("claude_resume_refused", s));
+    }
+
     // A prompt-cache picture folded from the transcript only (no live frame),
     // with no reported TTL: estimated.
     {
@@ -527,6 +536,23 @@ pub(crate) fn all() -> Vec<Case> {
         let mut c = case("stopped_idle_archived", s);
         c.archived = true;
         cases.push(c);
+    }
+
+    // Stopped without ever being used, as the engine proved.
+    {
+        let mut s = base("stopped_never_used", Provider::Claude);
+        s.mode = SessionMode::Stopped;
+        s.transport = Transport::Stream;
+        s.never_written = true;
+        cases.push(case("stopped_never_used", s));
+    }
+
+    // Restored from a row that never recorded its transport.
+    {
+        let mut s = base("transport_not_recorded", Provider::Claude);
+        s.mode = SessionMode::Stopped;
+        s.transport_assumed = true;
+        cases.push(case("transport_not_recorded", s));
     }
 
     // A canonical selection without a resolved window (unknown model).

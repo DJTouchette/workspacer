@@ -103,17 +103,20 @@ impl SessionFacade {
         }
         Ok(())
     }
-    fn mint(&self, plan: &Plan, generation: &str) -> Result<String> {
-        let label = format!("session:{}", plan.session_id);
+    /// A fresh bearer, not yet valid: [`Self::mint`] records it.
+    fn bearer() -> Result<String> {
         let mut bytes = [0; 24];
         rand::rngs::OsRng
             .try_fill_bytes(&mut bytes)
             .map_err(|_| anyhow::anyhow!("credential random source unavailable"))?;
-        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
+    fn mint(&self, plan: &Plan, generation: &str, token: &str) -> Result<()> {
+        let label = format!("session:{}", plan.session_id);
         auth::update_records(&self.tokens, |records| {
             records.retain(|r| r.label != label);
             let mut record = auth::Record {
-                token: token.clone(),
+                token: token.to_owned(),
                 scope: "operator".into(),
                 label,
                 created: crate::protocol::now(),
@@ -128,8 +131,7 @@ impl SessionFacade {
             }
             records.push(record);
             Ok(())
-        })?;
-        Ok(token)
+        })
     }
 }
 impl LaunchPreparation for SessionFacade {
@@ -167,58 +169,23 @@ impl LaunchPreparation for SessionFacade {
             if enabled {
                 self.ready().await?;
             }
-            // The role's skills, and the user's own, ride the same readiness
-            // gate as the facade they drive: Claude gets `--plugin-dir`,
-            // Codex `skill_roots`. The Lookout (set by `lookout_role` before
-            // preparation) gets its own plugin.
-            let (mut instructions, skills) = if enabled {
-                let launch = crate::services::launch::launch_instructions::launch(
-                    &plan.session_id,
-                    &plan.provider,
-                    std::path::Path::new(
-                        plan.request["cwd"]
-                            .as_str()
-                            .ok_or_else(|| anyhow::anyhow!("launch requires cwd"))?,
-                    ),
-                    &self.home,
-                    if plan.metadata["lookout"] == true {
-                        crate::services::launch::launch_instructions::SkillRole::Lookout
-                    } else if plan.metadata["isWakeTarget"] == true {
-                        crate::services::launch::launch_instructions::SkillRole::Manager
-                    } else {
-                        crate::services::launch::launch_instructions::SkillRole::Ordinary
-                    },
-                );
-                (launch.text, launch.skills)
-            } else {
-                Default::default()
-            };
-            if !self.instructions.trim().is_empty() {
-                if !instructions.is_empty() {
-                    instructions.push_str("\n\n");
-                }
-                instructions.push_str(&self.instructions);
-            }
+            let cwd = std::path::PathBuf::from(
+                plan.request["cwd"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("launch requires cwd"))?,
+            );
             let library = crate::services::workspace::library::Library::new(
                 self.directory
                     .parent()
                     .ok_or_else(|| anyhow::anyhow!("session MCP directory has no config parent"))?
                     .to_owned(),
             );
-            let selected = library.selected_mcp(
-                std::path::Path::new(plan.request["cwd"].as_str().unwrap()),
-                &plan.mcp_item_ids,
-                !plan.isolated,
-            )?;
-            let token = if enabled {
-                Some(self.mint(plan, generation)?)
-            } else {
-                None
-            };
-            if plan.provider == "claude" {
-                let path = self.directory.join(format!("{}.json", plan.session_id));
+            let selected = library.selected_mcp(&cwd, &plan.mcp_item_ids, !plan.isolated)?;
+            let token = if enabled { Some(Self::bearer()?) } else { None };
+            // Claude reads its MCP servers from a per-session file.
+            let mut allowed = vec![];
+            let config = if plan.provider == "claude" {
                 let mut servers = json!({});
-                let mut allowed = vec![];
                 if let Some(token) = &token {
                     servers["workspacer"] = json!({"type":"http","url":self.endpoint.as_ref().unwrap().as_str(),"headers":{"Authorization":format!("Bearer {token}")}});
                     allowed.push("mcp__workspacer".to_string());
@@ -227,6 +194,72 @@ impl LaunchPreparation for SessionFacade {
                     servers[id] = config.clone();
                     allowed.push(format!("mcp__{id}"));
                 }
+                (!allowed.is_empty()).then(|| {
+                    (
+                        self.directory.join(format!("{}.json", plan.session_id)),
+                        json!({"mcpServers":servers}),
+                    )
+                })
+            } else {
+                None
+            };
+            // The role's skills, and the user's own, ride the same readiness
+            // gate as the facade they drive: Claude gets `--plugin-dir`,
+            // Codex `skill_roots`. The Lookout (set by `lookout_role` before
+            // preparation) gets its own plugin.
+            //
+            // Skill preparation, the credential record and the MCP file are
+            // independent file work (two of them an fsync each), so they run
+            // side by side. Scoped threads inside one blocking section: all
+            // three have finished before this returns, so a launch that is
+            // abandoned here can never record a credential afterwards.
+            let prepared = &*plan;
+            let (launch, minted, written) = crate::services::platform::blocking(|| {
+                std::thread::scope(|scope| {
+                    let launch = enabled.then(|| {
+                        scope.spawn(|| {
+                            crate::services::launch::launch_instructions::launch(
+                                &prepared.session_id,
+                                &prepared.provider,
+                                &cwd,
+                                &self.home,
+                                if prepared.metadata["lookout"] == true {
+                                    crate::services::launch::launch_instructions::SkillRole::Lookout
+                                } else if prepared.metadata["isWakeTarget"] == true {
+                                    crate::services::launch::launch_instructions::SkillRole::Manager
+                                } else {
+                                    crate::services::launch::launch_instructions::SkillRole::Ordinary
+                                },
+                            )
+                        })
+                    });
+                    let written = config
+                        .as_ref()
+                        .map(|(path, document)| scope.spawn(|| atomic_json(path, document, true)));
+                    let minted = token
+                        .as_deref()
+                        .map_or(Ok(()), |token| self.mint(prepared, generation, token));
+                    let panicked = || anyhow::anyhow!("launch preparation panicked");
+                    (
+                        launch.map(|work| work.join().map_err(|_| panicked())),
+                        minted,
+                        written.map_or(Ok(()), |work| work.join().map_err(|_| panicked())?),
+                    )
+                })
+            });
+            minted?;
+            written?;
+            let (mut instructions, skills) = match launch.transpose()? {
+                Some(launch) => (launch.text, launch.skills),
+                None => Default::default(),
+            };
+            if !self.instructions.trim().is_empty() {
+                if !instructions.is_empty() {
+                    instructions.push_str("\n\n");
+                }
+                instructions.push_str(&self.instructions);
+            }
+            if plan.provider == "claude" {
                 let key = if plan.endpoint == "/sessions/spawn" {
                     "argv"
                 } else {
@@ -238,8 +271,7 @@ impl LaunchPreparation for SessionFacade {
                 let argv = plan.request[key]
                     .as_array_mut()
                     .ok_or_else(|| anyhow::anyhow!("invalid provider arguments"))?;
-                if !allowed.is_empty() {
-                    atomic_json(&path, &json!({"mcpServers":servers}), true)?;
+                if let Some((path, _)) = &config {
                     argv.extend([json!("--mcp-config"), json!(path)]);
                 }
                 // Reading its own skill folders never asks.

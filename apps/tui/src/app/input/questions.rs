@@ -34,7 +34,7 @@ impl App {
             return;
         }
         let sid = agent.session_id.clone();
-        if self.blocked_by_offline_hub(sid.as_str()) {
+        if self.blocked(sid.as_str()) {
             return;
         }
         // `driver_for`: a remote session's approve goes hub-qualified
@@ -182,7 +182,7 @@ impl App {
         }
         let raw = labels.join(", ");
         if n == 1 {
-            if self.blocked_by_offline_hub(&sid) {
+            if self.blocked(&sid) {
                 return;
             }
             self.question_flow = None;
@@ -231,7 +231,7 @@ impl App {
             return;
         }
         if n == 1 {
-            if self.blocked_by_offline_hub(&sid) {
+            if self.blocked(&sid) {
                 return;
             }
             // Single question keeps the immediate `{option}` fast path — except

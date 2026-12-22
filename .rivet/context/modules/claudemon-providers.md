@@ -357,7 +357,7 @@ projection copies them in camelCase.
 
 | Claudemon key | Hub key | Shape |
 | --- | --- | --- |
-| `message_receipts` | `messageReceipts` | `[{uuid, state, at}]`, newest last: at most 32, at most 10 settled (`completed`/`cancelled`), none older than 10 minutes. `state` uses the CLI's words: `queued`, `started`, `completed` and `cancelled`. |
+| `message_receipts` | `messageReceipts` | `[{uuid, state, at, mid_turn?}]`, newest last: at most 32, at most 10 settled (`completed`/`cancelled`), none older than 10 minutes but those still `queued`, which go when the session stops. `mid_turn` is true for a message written while a turn was running (the driver's own mode, just before the write): the CLI queues every message it reads, so only those are held. `state` uses the CLI's words: `queued`, `started`, `completed` and `cancelled`. |
 | `mcp_servers` | `mcpServers` | `[{name, status, error?}]`. `status` is `connected`, `failed`, `needs-auth`, `pending` or `disabled`; Codex statuses are mapped onto that set. |
 | `active_hooks` | `activeHooks` | `[{id, name, event, started_at}]` (`startedAt` on the hub). Hooks are removed when they respond, and cleared at turn end (a main-thread `result`, Codex `turn/completed`), on a driver respawn and when the session stops. |
 | `fast_mode` / `fast_mode_disabled_reason` | `fastMode` / `fastModeDisabledReason` | The CLI's own `fast_mode_state` (`on`, `off` or `cooldown`) and its reason. It is never set from what we requested. |
@@ -378,8 +378,19 @@ Claude stream wire facts, captured live on CLI 2.1.299 (2026-10-14):
   choose it (it must be a UUID). The same value is the frame's uuid and, for a send
   into an idle session, the echoed `user_message.uuid` (rewind/fork id); a steer
   into a running turn is echoed without one, but its receipts still arrive
-  under our uuid via `command_lifecycle`. The reply's `message_uuid` names it for Claude
+  under our uuid via `command_lifecycle`, and the
+  echo names that uuid as `receipt_uuid`. That echo lands where it was sent,
+  so its answer directly follows the reply it waited behind: the driver starts
+  a reply that follows assistant text with a blank line, or the two would fold
+  into one word. The reply's `message_uuid` names it for Claude
   stream rows only.
+- A `--resume` of an id the CLI holds no conversation for draws one `result`
+  (`is_error`, `errors: ["No conversation found…"]`, on newer CLIs also
+  `startup_failure_reason: "resume_target_not_found"`) and an exit some 400 ms
+  later. The row carries `resume_refused` from that frame until its next life:
+  its log, with the message and the error, goes when it stops, and the CLI
+  wrote no transcript, so nothing else tells a client its message was lost.
+  The hub marks no unseen turn for it.
 - With `--include-hook-events`, hooks emit `system/hook_started {hook_id,
   hook_name, hook_event}` and later `hook_response {…, exit_code, stdout,
   stderr, outcome: success|error|cancelled}`. The flag is added only when
