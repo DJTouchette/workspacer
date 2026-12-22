@@ -673,6 +673,17 @@ const RECORD_MAX: usize = 4 * SMALL;
 /// needed them for.
 const RULES_MAX: usize = 1024 * 1024;
 
+/// Whether the hub made this worktree to review somebody else's pull request
+/// (`services/workspace/worktrees.rs` marks it). A snapshot's `add` runs the
+/// user's clean filters, and one named by a relative path would be the pull
+/// request's own program.
+fn holds_a_review(git_dir: &Path) -> bool {
+    std::fs::read(git_dir.join("workspacer-allocation.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| record["review"] == true)
+}
+
 impl Repo {
     /// The work tree `cwd` belongs to, or why it has none.
     pub(crate) async fn discover(cwd: &Path, deadline: Instant) -> Result<Self, Skip> {
@@ -703,6 +714,11 @@ impl Repo {
             top: PathBuf::from(top),
             git_dir: PathBuf::from(git_dir),
         };
+        if holds_a_review(&repo.git_dir) {
+            return Err(Skip::new(
+                "this worktree holds a pull request under review; turn changes are not recorded there",
+            ));
+        }
         sweep_stale_indexes(&repo.git_dir);
         Ok(repo)
     }

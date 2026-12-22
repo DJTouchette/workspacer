@@ -208,6 +208,7 @@ impl LaunchPreparation for SessionFacade {
             let selected = library.selected_mcp(
                 std::path::Path::new(plan.request["cwd"].as_str().unwrap()),
                 &plan.mcp_item_ids,
+                !plan.isolated,
             )?;
             let token = if enabled {
                 Some(self.mint(plan, generation)?)

@@ -24,6 +24,9 @@ pub struct Plan {
     /// servers selected (`agents.ignoreExternalMcp`): `.mcp.json`, project
     /// and user servers are skipped; the facade and library picks still load.
     pub strict_mcp: bool,
+    /// Runs in a checkout of somebody else's code (see [`isolate`]): library
+    /// servers come from the user's own library only.
+    pub isolated: bool,
 }
 impl Plan {
     pub fn receipt(&self, response: &Value) -> Result<Value> {
@@ -539,7 +542,94 @@ pub fn resolve(
         full_access: skip,
         mcp_item_ids,
         strict_mcp,
+        isolated: false,
     })
+}
+
+/// Whether `provider` can be started without loading what a checkout says.
+pub fn can_isolate(provider: &str) -> Result<()> {
+    if !matches!(provider, "claude" | "codex") {
+        bail!(
+            "this folder holds a pull request under review, somebody else's code; only Claude and Codex can start there without loading its settings"
+        );
+    }
+    Ok(())
+}
+
+/// Start in `cwd` without loading what the checkout there says about how to
+/// run: it is somebody else's pull request (`worktrees::review_worktree`).
+/// Hooks, MCP servers, permissions and skills from its `.claude`, `.mcp.json`
+/// and `.codex` are skipped, and `git_config` (`git::foreign_code_guard`)
+/// holds for the git commands the agent runs. The user's own
+/// settings still apply. What the agent itself decides to run is not limited
+/// here: that is the permission mode's part.
+pub fn isolate(plan: &mut Plan, cwd: &Path, git_config: &[String]) -> Result<()> {
+    can_isolate(&plan.provider)?;
+    let key = if plan.endpoint == "/sessions/spawn" {
+        "argv"
+    } else {
+        "extra_args"
+    };
+    if plan.request[key].is_null() {
+        plan.request[key] = json!([]);
+    }
+    let args = plan.request[key]
+        .as_array_mut()
+        .ok_or_else(|| anyhow!("invalid provider arguments"))?;
+    if plan.provider == "claude" {
+        // Not `project` and not `local`: both come with the checkout.
+        args.extend([json!("--setting-sources"), json!("user")]);
+        plan.strict_mcp = true;
+    } else {
+        // Codex reads a folder's `.codex` once it is trusted, and a worktree
+        // of a trusted project is. An inline table, because a path has dots.
+        let mut folders = std::collections::BTreeSet::new();
+        for path in [Some(cwd), git_root(cwd).as_deref()].into_iter().flatten() {
+            let path = path
+                .to_str()
+                .ok_or_else(|| anyhow!("the folder's path is not Unicode"))?;
+            // Codex names a Windows folder without the verbatim prefix, and
+            // in lower case.
+            let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+            folders.insert(path.to_owned());
+            if cfg!(windows) {
+                folders.insert(path.to_ascii_lowercase());
+            }
+        }
+        let trust: Vec<String> = folders
+            .iter()
+            .map(|path| format!("{}={{trust_level=\"untrusted\"}}", json!(path)))
+            .collect();
+        args.extend([
+            json!("-c"),
+            json!(format!("projects={{{}}}", trust.join(","))),
+            // Its AGENTS.md would speak as the user's own instructions.
+            json!("-c"),
+            json!("project_doc_max_bytes=0"),
+        ]);
+    }
+    if !plan.request["env"].is_object() {
+        plan.request["env"] = json!({});
+    }
+    // How `git -c` hands its config to the commands it starts.
+    let quoted: Vec<String> = git_config
+        .iter()
+        .map(|pair| format!("'{}'", pair.replace('\'', r"'\''").replace('!', r"'\!'")))
+        .collect();
+    plan.request["env"]["GIT_CONFIG_PARAMETERS"] = json!(quoted.join(" "));
+    // cmd.exe looks for programs in the working directory first.
+    if cfg!(windows) {
+        plan.request["env"]["NoDefaultCurrentDirectoryInExePath"] = json!("1");
+    }
+    plan.isolated = true;
+    Ok(())
+}
+
+fn git_root(cwd: &Path) -> Option<std::path::PathBuf> {
+    crate::services::workspace::worktrees::artifact_cleanup::linked_worktree(cwd)
+        .ok()
+        .flatten()
+        .map(|(root, _)| root)
 }
 
 /// What the Lookout is told it is, as its system instructions: a template

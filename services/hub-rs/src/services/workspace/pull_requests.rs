@@ -269,6 +269,7 @@ macro_rules! with_provider {
 }
 
 // After `with_provider!`, which it uses.
+mod checkout;
 pub(crate) mod create;
 pub(crate) mod inbox;
 pub(crate) mod review;

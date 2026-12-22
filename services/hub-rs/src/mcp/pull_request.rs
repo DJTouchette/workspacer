@@ -133,15 +133,28 @@ fn named(link: &Value) -> Value {
     json!({"url": link["url"], "provider": link["provider"]})
 }
 
+/// The pull request `session` may write to. One it only reviews is not: the
+/// review is the user's to submit.
 async fn target(client: &Client, session: &str) -> Result<Value> {
-    linked(client, session)
-        .await?
-        .map(|link| named(&link))
+    let link = linked(client, session).await?;
+    if let Some(link) = &link {
+        may_write(link)?;
+    }
+    link.map(|link| named(&link))
         .ok_or_else(|| {
             anyhow!(
                 "no pull request is linked to this session; open one with create_pull_request, or link an existing one with link_pull_request"
             )
         })
+}
+
+fn may_write(link: &Value) -> Result<()> {
+    if link["role"] == "review" {
+        bail!(
+            "this session reviews the pull request: nothing is posted to it from here. Give the user your findings; they submit the review themselves"
+        );
+    }
+    Ok(())
 }
 
 pub(super) async fn call(
@@ -224,6 +237,9 @@ pub(super) async fn call(
             client.call(methods::PR_COMMENT, call).await
         }
         "create_pull_request" => {
+            if let Some(link) = linked(client, &session).await? {
+                may_write(&link)?;
+            }
             let cwd = match params["cwd"]
                 .as_str()
                 .map(str::trim)
@@ -269,6 +285,13 @@ mod tests {
         assert_eq!(partial["problem"], "no access");
         assert_eq!(partial["pullRequest"]["state"], "open");
         assert_eq!(partial["threads"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reviewing_session_posts_nothing() {
+        let error = may_write(&json!({"url": "u", "role": "review"})).unwrap_err();
+        assert!(error.to_string().contains("they submit the review"));
+        may_write(&json!({"url": "u"})).unwrap();
     }
 
     #[test]

@@ -178,7 +178,9 @@ fn library_seeding_merge_edit_secret_roundtrip_and_selected_mcp() {
     let mut edited = global;
     edited["title"] = json!("Edited");
     service.save(&edited).unwrap();
-    let selected = service.selected_mcp(&project, &["example".into()]).unwrap();
+    let selected = service
+        .selected_mcp(&project, &["example".into()], true)
+        .unwrap();
     assert_eq!(selected["example"]["env"]["KEY"], "private-value");
     service.save(&json!({"scope":"project","cwd":project,"id":"example","title":"Project","kind":"mcp","mcp":{"type":"http","url":"http://localhost/fixture","headers":{"Authorization":"project-secret"}}})).unwrap();
     let items = service
@@ -191,7 +193,9 @@ fn library_seeding_merge_edit_secret_roundtrip_and_selected_mcp() {
         "__WKS_SECRET__"
     );
     assert_eq!(
-        service.selected_mcp(&project, &["example".into()]).unwrap()["example"]["headers"]["Authorization"],
+        service
+            .selected_mcp(&project, &["example".into()], true)
+            .unwrap()["example"]["headers"]["Authorization"],
         "project-secret"
     );
     assert!(service.list(&json!({"kind":"dispatchh"})).is_err());
@@ -798,7 +802,7 @@ fn malformed_mcp_frontmatter_does_not_become_a_partial_launch_configuration() {
         assert!(listed[0].get("mcp").is_none(), "{field}: {}", listed[0]);
         assert!(
             service
-                .selected_mcp(root.path(), &["malformed".into()])
+                .selected_mcp(root.path(), &["malformed".into()], true)
                 .unwrap()
                 .is_empty(),
             "{field}"

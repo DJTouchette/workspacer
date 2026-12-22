@@ -25,6 +25,7 @@ pub mod launch_instructions;
 pub mod models;
 pub mod receipt;
 pub mod result_contracts;
+pub mod review;
 pub mod session_facade;
 pub mod spawn_plan;
 pub mod user_skills;

@@ -34,14 +34,26 @@ async fn capture(command: &mut tokio::process::Command, timeout: Duration) -> Re
     })
 }
 async fn git(cwd: &Path, args: &[&str]) -> Result<Output> {
+    git_with(cwd, &[], args, Duration::from_secs(15)).await
+}
+/// `git` with more `key=value` config, ahead of the ones that always hold.
+async fn git_with(
+    cwd: &Path,
+    config: &[String],
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output> {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd).arg("--no-replace-objects");
     for key in GIT_NO_EXEC {
         command.args(["-c", key]);
     }
+    for pair in config {
+        command.args(["-c", pair]);
+    }
     // Allocation must not execute repository hooks during checkout.
     command.args(["-c", "core.hooksPath=/dev/null"]).args(args);
-    capture(&mut command, Duration::from_secs(15)).await
+    capture(&mut command, timeout).await
 }
 async fn git_text(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = git(cwd, args).await?;
@@ -95,6 +107,30 @@ async fn linked(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     )?;
     Ok((own != common).then_some((own, common)))
 }
+/// The commit at a pull request's head, by where it is fetched from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestHead {
+    pub url: String,
+    /// A full ref name there.
+    pub reference: String,
+}
+
+/// Whether `cwd` is in a worktree that holds a pull request under review:
+/// somebody else's code, which nothing here may run by itself. The mark is in
+/// the worktree's Git administration directory, where no commit can put one.
+/// One that cannot be read counts as marked.
+pub fn review_worktree(cwd: &Path) -> bool {
+    let Ok(Some((_, git_dir))) = artifact_cleanup::linked_worktree(cwd) else {
+        return false;
+    };
+    match std::fs::read(git_dir.join(artifact_cleanup::WORKTREE_ALLOCATION)) {
+        Ok(bytes) => {
+            serde_json::from_slice::<Value>(&bytes).map_or(true, |record| record["review"] == true)
+        }
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 pub struct Reservation {
     pub cwd: PathBuf,
     _admission: WorktreeAdmission,
@@ -133,7 +169,35 @@ impl Worktrees {
             .as_path(),
         )
     }
+    /// A worktree on a new branch at the commit `head` names, for reviewing
+    /// it. That commit is somebody else's: no setup command, dependency link,
+    /// git hook or filter runs on it, and the worktree is marked so that
+    /// nothing later trusts it either (see [`review_worktree`]).
+    pub async fn create_review(
+        &self,
+        repo: &Path,
+        name: &str,
+        head: &PullRequestHead,
+    ) -> Result<Created> {
+        // A ref of its own keeps the commit from being collected until the
+        // new branch holds it.
+        let held = format!("refs/workspacer/review/{}", uuid::Uuid::new_v4().simple());
+        let created = async {
+            let commit = super::git::fetch_commit(repo, &head.url, &head.reference, &held).await?;
+            self.create_from(json!({"repoCwd":repo,"name":name}), Some(&commit))
+                .await
+        }
+        .await;
+        if let Err(error) = git(repo, &["update-ref", "-d", &held]).await {
+            tracing::warn!(%error, "a fetched pull request's temporary ref was not removed");
+        }
+        created
+    }
     pub async fn create_reserved(&self, params: Value) -> Result<Created> {
+        self.create_from(params, None).await
+    }
+    /// `review`: check out this commit instead of the project's own.
+    async fn create_from(&self, params: Value, review: Option<&str>) -> Result<Created> {
         let _operation = self.operations.lock().await;
         let cwd = paths::canonicalize(Path::new(
             params["repoCwd"]
@@ -156,6 +220,13 @@ impl Worktrees {
             });
         };
         let project = std::fs::canonicalize(project)?;
+        // A worktree made from a review's holds the same code.
+        let foreign = review.is_some() || review_worktree(&project);
+        let guard = if foreign {
+            super::git::foreign_code_guard(&project).await?
+        } else {
+            Vec::new()
+        };
         let source_lease = if let Some((own, _)) = linked(&project).await? {
             Some(WorktreeMaintenance::acquire_git_dir(&own)?)
         } else {
@@ -186,17 +257,16 @@ impl Worktrees {
             if std::fs::symlink_metadata(&destination).is_ok() {
                 continue;
             }
-            let result = git(
-                &project,
-                &[
-                    "worktree",
-                    "add",
-                    "-b",
-                    &branch,
-                    &paths::git_argument(&destination)?,
-                ],
-            )
-            .await?;
+            let path = paths::git_argument(&destination)?;
+            let mut argv = vec!["worktree", "add", "-b", &branch, &path];
+            if let Some(commit) = review {
+                argv.insert(2, "--no-track");
+                argv.push(commit);
+            }
+            // A review has no other place to run, so a big checkout gets
+            // its time.
+            let timeout = Duration::from_secs(if review.is_some() { 180 } else { 15 });
+            let result = git_with(&project, &guard, &argv, timeout).await?;
             if !result.ok {
                 if result.stderr.to_lowercase().contains("already exists") {
                     continue;
@@ -219,6 +289,9 @@ impl Worktrees {
             // need not serialize allocations in other repositories/worktrees.
             drop(_operation);
             let mut allocation = json!({"version":1,"cwd":destination,"root":root,"createdAt":crate::protocol::now()});
+            if foreign {
+                allocation["review"] = json!(true);
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
@@ -227,6 +300,16 @@ impl Worktrees {
                 allocation["ino"] = json!(meta.ino());
             }
             atomic_json(&own.join("workspacer-allocation.json"), &allocation, true)?;
+            if foreign {
+                let mut result = json!({"ok":true,"path":destination,"branch":branch});
+                if let Some(commit) = review {
+                    result["commit"] = json!(commit);
+                }
+                return Ok(Created {
+                    result,
+                    reservation: Some(reservation),
+                });
+            }
             let links = link_dependencies(&project, &destination)
                 .await
                 .unwrap_or_default();
