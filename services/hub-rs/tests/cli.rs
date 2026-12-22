@@ -444,6 +444,12 @@ fn standalone_smoke(parent_pipe: bool) {
     let hook_port = hook.local_addr().unwrap().port();
     drop(api);
     drop(hook);
+    let settings = home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let left_behind = json!({"theme":"dark","hooks":{"Stop":[{"hooks":[
+        {"type":"command","command":"curl http://127.0.0.1:7890/hook # claudemon-hook"}]}]}})
+    .to_string();
+    std::fs::write(&settings, &left_behind).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
     command.arg("serve");
     if parent_pipe {
@@ -479,6 +485,7 @@ fn standalone_smoke(parent_pipe: bool) {
             .stdin(Stdio::piped())
             .env_remove("HUB_TOKEN")
             .env_remove("WORKSPACER_ALLOW_NEW_TOKEN")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("APPDATA", &xdg)
@@ -502,8 +509,13 @@ fn standalone_smoke(parent_pipe: bool) {
     let banner: Value =
         serde_json::from_str(&banner).expect("launcher stdout should contain only JSON banner");
     assert_eq!(banner["service"], "workspacer-rust");
-    // Serve only strips legacy claudemon hooks; it never creates the file.
-    assert!(!home.join(".claude/settings.json").exists());
+    // Serve strips the hooks an earlier version left, unless told not to.
+    let settings = std::fs::read_to_string(&settings).unwrap();
+    if parent_pipe {
+        assert_eq!(settings, left_behind);
+    } else {
+        assert!(!settings.contains("claudemon-hook") && settings.contains("dark"));
+    }
     assert!(banner["busUrl"].as_str().unwrap().starts_with("ws://"));
     assert_eq!(
         std::fs::read_to_string(config.join("remote-token"))
@@ -787,6 +799,7 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
                 "https://environment.fixture:8443/path",
             )
             .env("WORKSPACER_PARENT_PID", std::process::id().to_string())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("APPDATA", root.path().join("xdg"))
@@ -1302,6 +1315,7 @@ fn standalone_parent_death_stops_hub_even_while_its_stdin_writer_remains_open() 
             .arg("--home-dir")
             .arg(&home)
             .env("WORKSPACER_PARENT_PID", parent.0.id().to_string())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("APPDATA", root.path().join("appdata"))
@@ -1425,6 +1439,7 @@ fn launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll
         .env(KEY, root.path())
         .env("HUB_TOKEN", "ambient-fixture")
         .env("WORKSPACER_USAGE_POLL_ON_BOOT", "1")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .env("XDG_DATA_HOME", root.path().join("data"))
@@ -1467,6 +1482,7 @@ fn launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll
         .arg(&lost)
         .env("WORKSPACER_ALLOW_NEW_TOKEN", "1")
         .env_remove("HUB_TOKEN")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .output()
@@ -1618,6 +1634,7 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
         .arg(&home)
         .env("WKS_CLI_PLUGIN_BUILD_FIXTURE", root.path())
         .env("WORKSPACER_PARENT_PID", std::process::id().to_string())
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("APPDATA", root.path().join("appdata"))

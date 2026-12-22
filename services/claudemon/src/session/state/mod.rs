@@ -171,9 +171,18 @@ pub struct SessionState {
     /// The first message, once this engine has seen it, for its history row.
     #[serde(skip)]
     pub first_prompt: Option<String>,
-    /// History holds a first prompt or a transcript copy for this session.
+    /// History holds a first prompt or a transcript copy for this session, or
+    /// its transcript was seen on disk.
     #[serde(skip)]
     pub conversation_on_record: bool,
+    /// When the disk was last looked at for this row (see [`super::evidence`]).
+    #[serde(skip)]
+    pub looked_at: Option<std::time::Instant>,
+    /// Whether anything recorded [`Self::transport`]: false on a row restored
+    /// from before it was kept, which reads as the terminal default. The
+    /// guess is never written back, and a resume does not rely on it.
+    #[serde(default)]
+    pub transport_assumed: bool,
     /// Proven, when it last stopped or was restored, that its CLI wrote no
     /// transcript (see [`super::evidence`]). Cleared by a new life or any use.
     #[serde(default)]
@@ -390,6 +399,8 @@ impl SessionState {
             user_prompts: 0,
             first_prompt: None,
             conversation_on_record: false,
+            looked_at: None,
+            transport_assumed: false,
             never_written: false,
             last_event: None,
             transcript_path: None,
@@ -802,6 +813,7 @@ impl SessionState {
         // The agent is alive: what a look at the disk found no longer holds.
         if event.event != "SessionEnd" {
             self.never_written = false;
+            self.looked_at = None;
         }
         self.last_event = Some(event.event.clone());
         if self.cwd.is_none() {

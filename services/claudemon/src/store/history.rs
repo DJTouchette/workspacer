@@ -46,7 +46,8 @@ pub struct HistoryFacts {
     pub id: String,
     pub cwd: String,
     pub provider: String,
-    pub transport: String,
+    /// `None` when nothing recorded it (`SessionState::transport_assumed`).
+    pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
     pub config_root: Option<String>,
@@ -67,7 +68,7 @@ impl HistoryFacts {
             id: state.session_id.clone(),
             cwd: state.cwd.clone().unwrap_or_default(),
             provider: state.provider.to_string(),
-            transport: state.transport.to_string(),
+            transport: (!state.transport_assumed).then(|| state.transport.to_string()),
             title: state
                 .thread_name
                 .as_deref()
@@ -185,6 +186,7 @@ impl HistoryRow {
             "mode": "stopped",
             "provider": self.provider(),
             "transport": self.transport(),
+            "transport_assumed": self.transport.is_none(),
             "title": self.title,
             "model": self.model,
             "requested_model": self.requested_model,
@@ -304,7 +306,7 @@ const RECORD_SET: &str = "
     last_event_at = MAX(sessions.last_event_at, ?11),
     cwd = CASE WHEN sessions.cwd = '' THEN ?2 ELSE sessions.cwd END,
     provider = ?3,
-    transport = ?4,
+    transport = COALESCE(?4, sessions.transport),
     title = COALESCE(?5, sessions.title),
     transcript_path = COALESCE(?6, sessions.transcript_path),
     config_root = COALESCE(sessions.config_root, ?7),

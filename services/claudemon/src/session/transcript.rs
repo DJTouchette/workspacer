@@ -90,10 +90,16 @@ pub fn allow_root(root: impl Into<PathBuf>) {
 }
 
 /// Every directory a transcript may legitimately be read from: the default
-/// projects dir plus any profile config dir a spawn declared.
+/// projects dir, the one of this daemon's own `CLAUDE_CONFIG_DIR` (which a
+/// child that sets none inherits), plus any profile config dir a spawn
+/// declared.
 pub(crate) fn allowed_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = EXTRA_ROOTS.lock().map(|r| r.clone()).unwrap_or_default();
-    if let Some(dir) = projects_dir() {
+    let inherited = crate::session::account_usage::root_projects_dir("");
+    if inherited.is_absolute() && !roots.contains(&inherited) {
+        roots.push(inherited);
+    }
+    if let Some(dir) = projects_dir().filter(|dir| !roots.contains(dir)) {
         roots.push(dir);
     }
     roots

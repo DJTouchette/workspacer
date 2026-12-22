@@ -130,6 +130,19 @@ overwriting (`create_new`), and only into Claude's projects roots or Codex's
 `sessions` directory. Conversation, transcript and handoff reads fall back to
 the copy.
 
+Stream Claude sessions have no hooks: their driver counts prompts, main-thread
+tool calls and the first prompt (`raise_use`), and the recorder max-merges them.
+A row whose `transport` is NULL reads as `pty` with `transport_assumed: true`;
+the guess is never written back.
+
+`session/evidence.rs` decides whether a stopped Claude session was never used:
+nothing counted or recorded, and no transcript under any known root. A config
+root that is missing, or a folder that cannot be read, proves nothing, and the
+session stays listed and resumable. The answer is `never_written` on the row
+(`neverWritten` on the hub), settled at stop, at boot (2 s limit) and hourly by
+the sweep. Listing never touches the disk; an evicted row's
+`GET /sessions/{id}` uses a listing of the folders kept for a minute.
+
 ## Migration and rollback contract
 
 `schema.rs` currently supports user_version 8 and refuses a higher version.

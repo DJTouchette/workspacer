@@ -102,12 +102,14 @@ impl SessionStore {
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
             entry.never_written = false;
+            entry.looked_at = None;
             // With the row's first word of this life, not after it: a client
             // must not read the last life's refusal as this one's.
             entry.provider_status.resume_refused = false;
             entry.provider = provider;
             if let Some(transport) = transport {
                 entry.transport = transport;
+                entry.transport_assumed = false;
             }
             if let Some(root) = config_root {
                 entry.config_root = Some(crate::session::account_usage::normalize_root(root));

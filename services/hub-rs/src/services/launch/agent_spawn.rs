@@ -822,8 +822,9 @@ impl SpawnCoordinator {
             }
             resume_selection(&mut params, &previous.metadata);
         }
-        // The planner's own fallback is stream: a terminal session nothing
-        // else describes is asked about, so resuming it stays in a terminal.
+        // The planner's own fallback is stream, so a resume that names no
+        // transport asks what the session ran in. One that names it (the
+        // native app and the phone pages always say stream) decides.
         let resumed = text(&params, "resumeSessionId").to_owned();
         if !resumed.is_empty()
             && text(&params, "transport").is_empty()

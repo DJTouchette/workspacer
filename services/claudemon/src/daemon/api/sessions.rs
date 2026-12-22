@@ -289,6 +289,47 @@ mod tests {
         assert_eq!(sessions[0]["provider"], "codex");
     }
 
+    /// A row from before the transport was kept reads as a terminal one, says
+    /// that nothing recorded it, and the guess is not written back.
+    #[tokio::test]
+    async fn an_unrecorded_transport_is_marked_and_stays_unrecorded() {
+        use crate::store::history::HistoryFacts;
+        let state = test_state();
+        let event = crate::session::HookEvent {
+            event: "UserPromptSubmit".into(),
+            session_id: "old-row".into(),
+            cwd: Some("/tmp/proj".into()),
+            timestamp: None,
+            payload: serde_json::Map::new(),
+        };
+        state.db.record_event(&event).unwrap();
+        let restored = SessionStore::new();
+        restored.hydrate(state.db.load_recent_sessions(10).unwrap());
+        let resident = ApiState {
+            store: restored.clone(),
+            db: state.db.clone(),
+            conv: ConversationStore::new(),
+        };
+        for state in [&state, &resident] {
+            let (_, body) = request(state.clone(), get("/sessions/old-row")).await;
+            let row: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["transport"], "pty");
+            assert_eq!(row["transport_assumed"], true, "{row}");
+        }
+        let rewrite = || {
+            let row = restored.get("old-row").unwrap();
+            let facts = HistoryFacts::from_state(&row);
+            state.db.record_history(&[(facts, true)]).unwrap();
+            state.db.history_row("old-row").unwrap().unwrap().transport
+        };
+        assert_eq!(rewrite(), None);
+        restored.set_transport("old-row", crate::session::state::Transport::Pty);
+        assert_eq!(rewrite().as_deref(), Some("pty"));
+        let (_, body) = request(resident, get("/sessions/old-row")).await;
+        let row: Value = serde_json::from_slice(&body).unwrap();
+        assert!(row.get("transport_assumed").is_none(), "{row}");
+    }
+
     /// What a restarted engine lists: every session that was used, whatever
     /// its row's counts say, and none that is proven never used. Rows a
     /// stream session left behind before it was counted all say 0/0.

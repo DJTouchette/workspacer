@@ -206,8 +206,10 @@ async fn run_controlled(
             store.hydrate_execution(&db);
             tracing::info!(count, "hydrated prior sessions from db");
             // Before the first list is served, and before a session still
-            // running under its shim is brought back to life.
-            store.settle_restored().await;
+            // running under its shim is brought back to life. A slow disk
+            // holds neither up: what it has not answered yet stays listed,
+            // and is settled when it does.
+            settle_within(&store, SETTLE_LIMIT).await;
         }
         Ok(_) => {}
         Err(err) => tracing::warn!(?err, "hydrating sessions from db failed"),
@@ -224,6 +226,17 @@ async fn run_controlled(
     }
     if let Some(settings) = crate::agent_shim::configure(&cfg.db_path) {
         reattach_shims(&settings, &db, &store, &conv).await;
+        // Before this engine launches a terminal agent of its own.
+        let (dir, shims) = (
+            cfg.db_path.with_file_name("claude-settings"),
+            settings.state_root.clone(),
+        );
+        match tokio::task::spawn_blocking(move || init::prune_launch_settings(&dir, &shims)).await?
+        {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "deleted unused launch settings files"),
+            Err(err) => tracing::debug!(?err, "launch settings files left in place"),
+        }
     }
 
     // Persistence runs out-of-band: subscribe to the raw-hook broadcast and
@@ -398,6 +411,9 @@ async fn run_controlled(
 
     Ok(())
 }
+
+/// How long boot waits to learn which restored sessions were never used.
+const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long boot waits for reattached agents' journals to be replayed.
 const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -874,4 +890,42 @@ fn spawn_persistence_task(
             }
         }
     });
+}
+
+/// Learn which restored sessions were never used, waiting at most `limit`:
+/// the look goes on without its caller, and publishes what it finds.
+async fn settle_within(store: &SessionStore, limit: std::time::Duration) {
+    let settling = tokio::spawn({
+        let store = store.clone();
+        async move { store.settle_restored().await }
+    });
+    if tokio::time::timeout(limit, settling).await.is_err() {
+        tracing::warn!("still looking for transcripts of restored sessions");
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+    use crate::session::state::Transport;
+    use crate::session::{PendingWrite, SessionMode};
+
+    /// Boot does not wait for a look that takes too long, and the row it had
+    /// no answer for is listed until there is one.
+    #[tokio::test]
+    async fn a_slow_look_is_not_waited_for_and_still_answers() {
+        let root = crate::testtmp::dir().join(format!("settle-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = SessionStore::new();
+        let (stream, dir) = (Some(Transport::Stream), root.to_string_lossy());
+        store.register_managed_as("slow", "/work", "claude", stream, Some(&dir));
+        store.set_managed_mode("slow", SessionMode::Stopped, PendingWrite::Keep);
+        let mut updates = store.subscribe();
+        settle_within(&store, std::time::Duration::ZERO).await;
+        assert!(!store.get("slow").unwrap().is_empty_stopped());
+        let wait = std::time::Duration::from_secs(20);
+        let update = tokio::time::timeout(wait, updates.recv()).await;
+        assert!(update.unwrap().unwrap().state.is_empty_stopped());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

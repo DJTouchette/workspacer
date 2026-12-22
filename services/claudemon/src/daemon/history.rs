@@ -48,6 +48,8 @@ struct Recorder {
     copies: mpsc::Sender<SessionState>,
     seen_agent: HashSet<String>,
     last: HashMap<String, (Mark, Instant)>,
+    /// The last sweep's look for transcripts.
+    settling: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// What a row write is due on whenever it changes: the session's mode, the
@@ -80,6 +82,7 @@ impl Recorder {
             copies,
             seen_agent: HashSet::new(),
             last: HashMap::new(),
+            settling: None,
         }
     }
 
@@ -146,11 +149,11 @@ impl Recorder {
                 .insert(state.session_id.clone(), (mark(state), Instant::now()));
         }
         self.write(states.clone()).await;
-        for state in &states {
-            // One whose stop was missed in a lag; the rest are settled.
-            if state.mode == SessionMode::Stopped && !state.never_written {
-                self.store.settle_stopped(&state.session_id).await;
-            }
+        // A stop missed in a lag, a look that boot did not wait for, or an
+        // answer due another look. Off this loop, one at a time.
+        if self.settling.as_ref().is_none_or(|task| task.is_finished()) {
+            let store = self.store.clone();
+            self.settling = Some(tokio::spawn(async move { store.settle_restored().await }));
         }
         for state in states {
             self.queue_copy(state);
@@ -308,6 +311,7 @@ mod tests {
         spawn(store.clone(), db.clone());
         tokio::time::sleep(Duration::from_millis(50)).await;
         let root = crate::testtmp::dir().join(format!("use-root-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
         let root = root.to_string_lossy().into_owned();
         let mut updates = store.subscribe();
         for id in ["use-1", "idle-2"] {

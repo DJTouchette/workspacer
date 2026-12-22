@@ -2,6 +2,8 @@ use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
 use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_hub::{Options, backend::Backend, client::Client};
+/// One engine at a time in a process.
+static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn legacy(port: u16) -> Value {
     let hook = json!({"hooks":[{"type":"command","command":format!("curl -s -X POST http://127.0.0.1:{port}/hook -H \"content-type: application/json\" -d @- # claudemon-hook")}]});
     json!({
@@ -42,8 +44,82 @@ async fn legacy_strip_keeps_user_hooks_and_status_line_and_touches_nothing_else(
     );
     assert_eq!(std::fs::read_to_string(untouched).unwrap(), "unchanged");
 }
+/// Every configured Claude profile's settings file is cleaned at startup, not
+/// only the default one; nothing is created for a profile that has none, and
+/// a file that does not parse is left alone and stops nothing.
+#[tokio::test]
+async fn startup_strips_every_claude_profiles_settings() {
+    let _engine = ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let dirty = serde_json::to_string(&legacy(7890)).unwrap();
+    let write = |root: &std::path::Path, text: &str| {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("settings.json"), text).unwrap();
+    };
+    let (primary, work, broken, codex) = (
+        home.join(".claude"),
+        home.join(".claude-work"),
+        dir.path().join("broken"),
+        dir.path().join("codex"),
+    );
+    let malformed = "{ malformed # claudemon-hook";
+    write(&primary, &dirty);
+    write(&work, &dirty);
+    write(&broken, malformed);
+    write(&codex, &dirty);
+    std::fs::write(
+        config.join("claude-profiles.json"),
+        json!({"profiles":[
+            {"id":"default","name":"Default","isDefault":true},
+            {"id":"broken","name":"Broken","configDir":broken},
+            {"id":"new","name":"New","configDir":"~/.claude-new"},
+            {"id":"work","name":"Work","configDir":"~/.claude-work"},
+            {"id":"codex","name":"Codex","provider":"codex","configDir":codex},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let start = async |hooks: Option<std::path::PathBuf>| {
+        let mut options = Options::default();
+        options.home_dir = Some(home.clone());
+        options.config_dir = Some(config.clone());
+        options.claude_hook_settings = hooks;
+        let owner = Backend::start(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("sessions.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+            options,
+        )
+        .await
+        .unwrap();
+        owner.shutdown().await.unwrap();
+    };
+    let read = |root: &std::path::Path| std::fs::read_to_string(root.join("settings.json"));
+    // Asked not to: none is.
+    start(None).await;
+    assert_eq!(read(&work).unwrap(), dirty);
+    start(Some(primary.join("settings.json"))).await;
+    for root in [&primary, &work] {
+        let text = read(root).unwrap();
+        assert!(!text.contains("claudemon"), "{text}");
+        assert!(text.contains("echo user-hook") && text.contains("printf user-status"));
+    }
+    assert_eq!(read(&broken).unwrap(), malformed);
+    assert_eq!(read(&codex).unwrap(), dirty, "not a Claude account");
+    assert!(!home.join(".claude-new").exists());
+}
 #[tokio::test]
 async fn backend_strips_legacy_hooks_without_writing_its_own_and_still_ingests_hooks() {
+    let _engine = ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let settings = home.join(".claude/settings.json");

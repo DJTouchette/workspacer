@@ -117,11 +117,13 @@ Claude only) writes `type: "http"` hooks when the CLI is >= 2.1.63
 (`HTTP_HOOKS_SINCE`, probed via the cached `cli_version`), else the curl command.
 Global command hooks fired for every Claude process, stream sessions included,
 and on Windows each started Git Bash plus curl; that was the bursty slowdown with
-several agents. Claude stream launches strip legacy entries from their
+several agents. Launch files (`<db dir>/claude-settings/`) unused for a week and named by no
+shim record are deleted at boot. Claude stream launches strip legacy entries from their
 account's settings (`strip_legacy_for`) and register no hooks. Claude sessions
 started outside Workspacer are no longer adopted through hooks.
 
-`claudemon init` uses marker-based merges to preserve unrelated hook/status-line
+`claudemon init` is deprecated (it warns, and still works); `init --remove` only
+removes. It uses marker-based merges to preserve unrelated hook/status-line
 configuration. Overlay mode writes the standalone overlay and removes previously
 installed Workspacer entries from the global file to avoid double reporting.
 Check registration lists, subroute vocabulary, overlay behavior and parse-failure

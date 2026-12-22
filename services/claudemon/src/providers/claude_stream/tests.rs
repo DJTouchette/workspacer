@@ -2818,6 +2818,26 @@ mod replay {
         assert_eq!(count((0, 0), None), (2, 2));
     }
 
+    /// The first message is the session's first, on the first engine or a
+    /// later one's replay, unless there was a conversation before it.
+    #[test]
+    fn a_replay_keeps_the_first_prompt() {
+        let first = |fresh: bool| {
+            let mut line = Line::new(false);
+            line.totals.used =
+                UseTally::from(recorded_use(&json!({"use_before":[0, 0]}))).first_of(fresh);
+            let journal = vec![
+                sent(user("/compact")),
+                sent(user("fix the login")),
+                sent(user("and the logout")),
+            ];
+            let r = replay_into(line, false, journal);
+            r.line.store.session_use("sid-e").first_prompt
+        };
+        assert_eq!(first(true).as_deref(), Some("fix the login"));
+        assert_eq!(first(false), None, "a resumed conversation began earlier");
+    }
+
     #[test]
     fn a_user_message_in_flight_reads_as_working() {
         let r = replay(
