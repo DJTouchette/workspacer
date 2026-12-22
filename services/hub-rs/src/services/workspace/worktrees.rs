@@ -145,6 +145,19 @@ pub struct Worktrees {
     // Holds a candidate through checkout and metadata registration. Returned
     // admission reservations then fence cleanup until daemon registration.
     operations: tokio::sync::Mutex<()>,
+    /// Runs between the steps of making a worktree of somebody else's code.
+    #[cfg(test)]
+    at: std::sync::Mutex<Option<StepHook>>,
+}
+#[cfg(test)]
+type StepHook = Box<dyn FnMut(Step, &Path) -> Result<()> + Send>;
+/// The steps of [`Worktrees::create_from`] for somebody else's code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// The worktree is there, empty, on a commit with nothing in it.
+    Added,
+    /// Its mark is written; none of the code is there yet.
+    Marked,
 }
 impl Worktrees {
     pub fn new(home: PathBuf, config: Arc<Config>) -> Arc<Self> {
@@ -152,7 +165,17 @@ impl Worktrees {
             home,
             config,
             operations: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            at: Default::default(),
         })
+    }
+    fn step(&self, step: Step, path: &Path) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.at.lock().unwrap().as_mut() {
+            return hook(step, path);
+        }
+        let _ = (step, path);
+        Ok(())
     }
     pub fn root(&self) -> Result<PathBuf> {
         let config = self.config.get();
@@ -172,7 +195,9 @@ impl Worktrees {
     /// A worktree on a new branch at the commit `head` names, for reviewing
     /// it. That commit is somebody else's: no setup command, dependency link,
     /// git hook or filter runs on it, and the worktree is marked so that
-    /// nothing later trusts it either (see [`review_worktree`]).
+    /// nothing later trusts it either (see [`review_worktree`]). The mark is
+    /// there before any of that code: a crash leaves either an empty
+    /// worktree or a marked one.
     pub async fn create_review(
         &self,
         repo: &Path,
@@ -220,12 +245,14 @@ impl Worktrees {
             });
         };
         let project = std::fs::canonicalize(project)?;
-        // A worktree made from a review's holds the same code.
-        let foreign = review.is_some() || review_worktree(&project);
-        let guard = if foreign {
-            super::git::foreign_code_guard(&project).await?
-        } else {
-            Vec::new()
+        // The commit of somebody else's to check out, if it is one: a worktree
+        // made from a review's holds the same code.
+        let foreign = match review {
+            Some(commit) => Some(commit.to_owned()),
+            None if review_worktree(&project) => {
+                Some(git_text(&project, &["rev-parse", "--verify", "HEAD^{commit}"]).await?)
+            }
+            None => None,
         };
         let source_lease = if let Some((own, _)) = linked(&project).await? {
             Some(WorktreeMaintenance::acquire_git_dir(&own)?)
@@ -258,49 +285,20 @@ impl Worktrees {
                 continue;
             }
             let path = paths::git_argument(&destination)?;
-            let mut argv = vec!["worktree", "add", "-b", &branch, &path];
-            if let Some(commit) = review {
-                argv.insert(2, "--no-track");
-                argv.push(commit);
-            }
-            // A review has no other place to run, so a big checkout gets
-            // its time.
-            let timeout = Duration::from_secs(if review.is_some() { 180 } else { 15 });
-            let result = git_with(&project, &guard, &argv, timeout).await?;
-            if !result.ok {
-                if result.stderr.to_lowercase().contains("already exists") {
-                    continue;
-                }
-                return Ok(Created {
-                    result: json!({"ok":false,"error":result.stderr.trim()}),
-                    reservation: None,
-                });
-            }
-            let (own, _) = linked(&destination)
-                .await?
-                .ok_or_else(|| anyhow!("allocated path is not a linked worktree"))?;
-            let admission = WorktreeAdmission::acquire(destination.to_str().unwrap())?
-                .ok_or_else(|| anyhow!("allocated path has no admission fence"))?;
-            let reservation = Reservation {
-                cwd: destination.clone(),
-                _admission: admission,
-            };
-            // The path now has the daemon-shared reservation. Slow setup hooks
-            // need not serialize allocations in other repositories/worktrees.
-            drop(_operation);
-            let mut allocation = json!({"version":1,"cwd":destination,"root":root,"createdAt":crate::protocol::now()});
-            if foreign {
-                allocation["review"] = json!(true);
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let meta = std::fs::metadata(&destination)?;
-                allocation["dev"] = json!(meta.dev());
-                allocation["ino"] = json!(meta.ino());
-            }
-            atomic_json(&own.join("workspacer-allocation.json"), &allocation, true)?;
-            if foreign {
+            if let Some(commit) = &foreign {
+                let reservation = match self
+                    .add_foreign(&project, &root, &destination, &branch, commit)
+                    .await?
+                {
+                    Added::Ready(reservation) => reservation,
+                    Added::NameTaken => continue,
+                    Added::Failed(error) => {
+                        return Ok(Created {
+                            result: json!({"ok":false,"error":error}),
+                            reservation: None,
+                        });
+                    }
+                };
                 let mut result = json!({"ok":true,"path":destination,"branch":branch});
                 if let Some(commit) = review {
                     result["commit"] = json!(commit);
@@ -310,11 +308,35 @@ impl Worktrees {
                     reservation: Some(reservation),
                 });
             }
+            let result = git(&project, &["worktree", "add", "-b", &branch, &path]).await?;
+            if !result.ok {
+                if result.stderr.to_lowercase().contains("already exists") {
+                    continue;
+                }
+                return Ok(Created {
+                    result: json!({"ok":false,"error":result.stderr.trim()}),
+                    reservation: None,
+                });
+            }
+            let (own, reservation) = reserve(&destination).await?;
+            // The path now has the daemon-shared reservation. Slow setup hooks
+            // need not serialize allocations in other repositories/worktrees.
+            drop(_operation);
+            let mut allocation = allocation(&destination, &root)?;
+            atomic_json(
+                &own.join(artifact_cleanup::WORKTREE_ALLOCATION),
+                &allocation,
+                true,
+            )?;
             let links = link_dependencies(&project, &destination)
                 .await
                 .unwrap_or_default();
             allocation["dependencyLinks"] = json!(links);
-            atomic_json(&own.join("workspacer-allocation.json"), &allocation, true)?;
+            atomic_json(
+                &own.join(artifact_cleanup::WORKTREE_ALLOCATION),
+                &allocation,
+                true,
+            )?;
             let setup = run_setup(
                 &resolve_setup(&self.config.get(), &[&cwd, &project]),
                 &project,
@@ -337,6 +359,167 @@ impl Worktrees {
             reservation: None,
         })
     }
+
+    /// A worktree at somebody else's `commit`, on the new `branch`. It starts
+    /// on a commit with nothing in it and gets its mark there; only then do
+    /// the files and the branch become theirs. Whatever fails leaves neither
+    /// the worktree nor the branch.
+    async fn add_foreign(
+        &self,
+        project: &Path,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        commit: &str,
+    ) -> Result<Added> {
+        let guard = super::git::foreign_code_guard(project).await?;
+        let start = empty_commit(project, &guard).await?;
+        let path = paths::git_argument(destination)?;
+        let argv = [
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--no-track",
+            "-b",
+            branch,
+            &path,
+            &start,
+        ];
+        let failure = match git_with(project, &guard, &argv, Duration::from_secs(15)).await {
+            Ok(added) if added.ok => None,
+            Ok(added) if added.stderr.to_lowercase().contains("already exists") => {
+                return Ok(Added::NameTaken);
+            }
+            Ok(added) => Some(added.stderr.trim().to_owned()),
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(failure) = failure {
+            // Git makes the branch first. It is only ours to delete where we
+            // put it.
+            let branch = format!("refs/heads/{branch}");
+            let _ = git(project, &["update-ref", "-d", &branch, &start]).await;
+            return Ok(Added::Failed(failure));
+        }
+        match self.fill_foreign(root, destination, commit).await {
+            Ok(reservation) => Ok(Added::Ready(reservation)),
+            Err(error) => {
+                let mut error = error.to_string();
+                if let Err(left) = discard(project, &guard, &path, branch).await {
+                    tracing::warn!(%left, path, branch, "a failed worktree was not removed");
+                    error = format!("{error} (and {path} could not be removed: {left})");
+                }
+                Ok(Added::Failed(error))
+            }
+        }
+    }
+
+    async fn fill_foreign(
+        &self,
+        root: &Path,
+        destination: &Path,
+        commit: &str,
+    ) -> Result<Reservation> {
+        self.step(Step::Added, destination)?;
+        let (own, reservation) = reserve(destination).await?;
+        let mut allocation = allocation(destination, root)?;
+        allocation["review"] = json!(true);
+        atomic_json(
+            &own.join(artifact_cleanup::WORKTREE_ALLOCATION),
+            &allocation,
+            true,
+        )?;
+        // The rename too must be on disk before any of the files are.
+        #[cfg(unix)]
+        std::fs::File::open(&own)?.sync_all()?;
+        self.step(Step::Marked, destination)?;
+        // Read again here: git config can depend on the worktree.
+        let guard = super::git::foreign_code_guard(destination).await?;
+        // A review has no other place to run, so a big checkout gets its time.
+        let argv = ["reset", "--quiet", "--hard", commit];
+        let filled = git_with(destination, &guard, &argv, Duration::from_secs(180)).await?;
+        if !filled.ok {
+            bail!("{}", filled.stderr.trim());
+        }
+        Ok(reservation)
+    }
+}
+
+enum Added {
+    Ready(Reservation),
+    /// Something else has this name: try another.
+    NameTaken,
+    Failed(String),
+}
+
+/// The new worktree's own Git directory, and the reservation that keeps
+/// cleanup away from it.
+async fn reserve(destination: &Path) -> Result<(PathBuf, Reservation)> {
+    let (own, _) = linked(destination)
+        .await?
+        .ok_or_else(|| anyhow!("allocated path is not a linked worktree"))?;
+    let admission = destination
+        .to_str()
+        .map(WorktreeAdmission::acquire)
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| anyhow!("allocated path has no admission fence"))?;
+    let reservation = Reservation {
+        cwd: destination.to_owned(),
+        _admission: admission,
+    };
+    Ok((own, reservation))
+}
+
+/// The record that says this hub made the worktree at `destination`.
+fn allocation(destination: &Path, root: &Path) -> Result<Value> {
+    let mut allocation =
+        json!({"version":1,"cwd":destination,"root":root,"createdAt":crate::protocol::now()});
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(destination)?;
+        allocation["dev"] = json!(meta.dev());
+        allocation["ino"] = json!(meta.ino());
+    }
+    Ok(allocation)
+}
+
+/// A commit with no files and no parent.
+async fn empty_commit(project: &Path, guard: &[String]) -> Result<String> {
+    let run = async |args: &[&str]| -> Result<String> {
+        let output = git_with(project, guard, args, Duration::from_secs(15)).await?;
+        if !output.ok {
+            bail!("{}", output.stderr.trim());
+        }
+        Ok(output.stdout.trim().to_owned())
+    };
+    // Its name depends on the repository's hash; stdin is empty.
+    let tree = run(&["mktree"]).await?;
+    run(&[
+        "-c",
+        "user.name=Workspacer",
+        "-c",
+        "user.email=workspacer@localhost",
+        "commit-tree",
+        &tree,
+        "-m",
+        "Empty start of a worktree",
+    ])
+    .await
+}
+
+/// Remove a worktree and its branch that [`Worktrees::add_foreign`] just made.
+async fn discard(project: &Path, guard: &[String], path: &str, branch: &str) -> Result<()> {
+    for args in [
+        &["worktree", "remove", "--force", path][..],
+        &["branch", "--quiet", "-D", branch],
+    ] {
+        let output = git_with(project, guard, args, Duration::from_secs(60)).await?;
+        if !output.ok {
+            bail!("{}", output.stderr.trim());
+        }
+    }
+    Ok(())
 }
 
 pub fn slug(name: &str) -> String {
@@ -581,3 +764,7 @@ pub async fn link_dependencies(source: &Path, destination: &Path) -> Result<Vec<
     }
     Ok(linked)
 }
+
+#[cfg(test)]
+#[path = "worktrees/foreign_tests.rs"]
+mod foreign_tests;
