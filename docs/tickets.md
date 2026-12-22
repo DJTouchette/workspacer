@@ -62,7 +62,7 @@ session carries on.
 
 The changes are made as the Jira account you signed in with, and Jira's own
 permissions decide what it allows. The controls show only on the hub owner's
-own connection. Other devices you gave a token, plugins and agents cannot
+own connection. Other devices you gave a token, plugins, jobs and agents cannot
 change tickets.
 
 - **Comment.** Write Markdown in the box above the comments and press

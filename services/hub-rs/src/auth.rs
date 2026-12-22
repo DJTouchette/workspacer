@@ -699,6 +699,32 @@ pub fn owner_methods() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(String::as_str)
 }
+/// The methods that speak for the user, to other people: each call needs the
+/// user's own click. The owner's authority is not enough, since the hub's
+/// services hold it too and act for agents (a job an agent proposed, a queued
+/// item). They are all owner-only methods; the other owner-only methods only
+/// read, or change something on this machine.
+///
+/// A method that lets an agent's proposal through is one of these.
+pub const PERSONAL_METHODS: &[&str] = &[
+    workspacer_kernel::vocabulary::methods::PR_SUBMIT_REVIEW,
+    workspacer_kernel::vocabulary::methods::TICKETS_COMMENT,
+    workspacer_kernel::vocabulary::methods::TICKETS_TRANSITION,
+    workspacer_kernel::vocabulary::methods::TICKETS_CREATE,
+];
+/// Whether only the user in person may call `method` (see
+/// [`PERSONAL_METHODS`]), by the name it has today or an earlier one, here or
+/// on a peer hub (`hub:<peer>/<method>`).
+pub fn personal(method: &str) -> bool {
+    is_personal(method, PERSONAL_METHODS)
+}
+fn is_personal(method: &str, personal: &[&str]) -> bool {
+    let bare = method
+        .strip_prefix("hub:")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(method, |(_, bare)| bare);
+    crate::retired::current(bare).is_some_and(|method| personal.contains(&method))
+}
 fn topic_spec(topic: &str) -> Option<&'static Topic> {
     let rows = &vocabulary().topics;
     // The Go registry chooses exact names before wildcard patterns.
@@ -927,6 +953,34 @@ impl Identity {
 #[cfg(test)]
 mod desktop_contract_tests {
     use super::*;
+
+    /// Every owner-only method is either the user's alone or one the hub's
+    /// services may call too. A new one has to be put on a side here.
+    #[test]
+    fn every_owner_method_is_the_users_alone_or_expressly_not() {
+        // Reads, or changes only this machine; nobody else sees a call.
+        let shared = [
+            "ui.htmlCardDiff",
+            "app.diagnose",
+            "launch.providerReadiness",
+            "ui.downloadProjectIcon",
+        ];
+        for method in owner_methods() {
+            assert_ne!(
+                PERSONAL_METHODS.contains(&method),
+                shared.contains(&method),
+                "{method}"
+            );
+        }
+        for method in PERSONAL_METHODS {
+            assert!(owner_service(method), "{method} is not owner-only");
+            assert!(personal(method) && personal(&format!("hub:peer/{method}")));
+        }
+        assert!(!personal("tickets.mine") && !personal("hub:peer/pr.inbox"));
+        // An earlier name counts as the method it became.
+        assert!(is_personal("agents.close", &["sessions.close"]));
+        assert!(is_personal("hub:peer/agents.close", &["sessions.close"]));
+    }
 
     #[test]
     fn desktop_service_manifest_authority_cases() {

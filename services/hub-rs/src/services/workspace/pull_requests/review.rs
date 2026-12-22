@@ -52,6 +52,7 @@ fn owner(caller: &Caller) -> Result<()> {
     if !caller.authenticated_host
         || !caller.trusted
         || caller.scope != "operator"
+        || caller.federated
         || !caller.plugin_id.is_empty()
     {
         bail!("pr.submitReview requires the server owner");
