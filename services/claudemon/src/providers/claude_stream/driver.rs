@@ -156,9 +156,10 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
             Ok(group) => drive(&store, &conv, &cfg, group, tasks, None, startup).await,
             Err(err) => Err(err),
         };
-        if let Err(err) = result {
+        if let Err(err) = &result {
             tracing::warn!(?err, session = %session_id, "claude stream session ended with error");
         }
+        note_failed_start(&store, &cfg, generation, result).await;
         // Child gone → a Stopped, resumable row (same lifecycle as PTY spawns).
         // Both drops belong to this lifetime or to neither. Forgetting the
         // conversation unconditionally was the hole left beside the guarded
@@ -169,6 +170,69 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
             conv.forget(&session_id);
         }
     });
+}
+
+/// How a CLI's life ended.
+#[derive(Debug, Default)]
+pub(super) struct Ended {
+    /// It wrote a frame: it got as far as running.
+    spoke: bool,
+    /// It was sent messages, and called no tool.
+    only_prompted: bool,
+    /// It exited by itself, and why: its last words, or how it exited.
+    /// `None` when it was stopped.
+    by_itself: Option<String>,
+}
+
+/// Say of a new conversation's CLI that exited by itself (or could not be
+/// run) before writing any of it that the session never started. Only that:
+/// one whose transcript is there, or may be somewhere not known, began.
+async fn note_failed_start(
+    store: &SessionStore,
+    cfg: &SpawnConfig,
+    generation: u64,
+    result: anyhow::Result<Ended>,
+) {
+    use crate::session::evidence::{look, Trace};
+    if cfg.resume.is_some() {
+        return;
+    }
+    let (spoke, why) = match result {
+        Err(err) => (
+            false,
+            crate::session::provider_status::clip(&format!("{err:#}")),
+        ),
+        // Up, and never sent anything: it ended unused, as any other.
+        Ok(ended) if ended.spoke && !ended.only_prompted => return,
+        Ok(Ended {
+            spoke,
+            by_itself: Some(why),
+            ..
+        }) => (spoke, why),
+        Ok(_) => return,
+    };
+    let Some(state) = store.native_get(&cfg.session_id) else {
+        return;
+    };
+    let trace = tokio::task::spawn_blocking(move || look(&[state]).pop()).await;
+    match trace {
+        Ok(Some(Trace::Absent)) => {}
+        Ok(Some(Trace::Unsure)) if !spoke => {}
+        _ => return,
+    }
+    tracing::warn!(session = %cfg.session_id, %why, "claude stream session never started");
+    store.note_start_failed(&cfg.session_id, generation, why);
+}
+
+/// Most stderr lines kept to explain a CLI that fails to start.
+const LAST_WORDS: usize = 20;
+
+/// What `lines`, the end of a CLI's stderr, say of why it exited: the last
+/// that names an error, else the last.
+fn last_words(lines: &VecDeque<String>) -> Option<String> {
+    let error = |line: &&String| line.to_ascii_lowercase().contains("error");
+    let line = lines.iter().rev().find(error).or(lines.back())?;
+    Some(crate::session::provider_status::clip(line))
 }
 
 /// A resumed session's driver only narrates new turns, so seed the pane with
@@ -601,23 +665,39 @@ pub(super) async fn drive(
     seeded_tasks: TaskFold,
     reattach: Option<Reattach>,
     startup: Startup,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Ended> {
     let session_id = cfg.session_id.clone();
+    let mut ended = Ended {
+        // A CLI taken back spoke to the engine before this one.
+        spoke: reattach.is_some(),
+        ..Ended::default()
+    };
+    let mut by_itself = false;
     let io = group.take_io().context("claude stream: no pipes")?;
     let mut stdin = io.stdin;
     let mut lines = BufReader::new(io.stdout).lines();
 
     // Surface the CLI's stderr in the daemon log — it's the only place launch
-    // failures (bad flag, auth) explain themselves.
-    if let Some(stderr) = io.stderr {
-        let sid = session_id.clone();
+    // failures (bad flag, auth) explain themselves. The end of it is kept for
+    // a CLI that fails to start.
+    let said = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    let stderr_read = io.stderr.map(|stderr| {
+        let (sid, said) = (session_id.clone(), said.clone());
         tokio::spawn(async move {
             let mut err_lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = err_lines.next_line().await {
                 tracing::debug!(session = %sid, line = %line, "claude stream stderr");
+                let line: String = line.chars().filter(|c| !c.is_control()).collect();
+                if !line.trim().is_empty() {
+                    let mut said = said.lock().unwrap();
+                    said.push_back(line.trim().to_owned());
+                    if said.len() > LAST_WORDS {
+                        said.pop_front();
+                    }
+                }
             }
-        });
-    }
+        })
+    });
 
     // Serialize all stdin writes through one task that owns the pipe, so the
     // several send sites (prompts, control responses, control requests) never
@@ -798,6 +878,7 @@ pub(super) async fn drive(
                         tracing::debug!(session = %session_id, line = %line, "claude stream: unparsed stdout line");
                         continue;
                     };
+                    ended.spoke = true;
                     first_reply.observe(&value, &session_id, startup.prewarmed);
                     if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
                         continue;
@@ -809,7 +890,11 @@ pub(super) async fn drive(
                         &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
                     );
                 }
-                Ok(None) => break, // stdout EOF — child is exiting
+                Ok(None) => {
+                    // stdout EOF — child is exiting
+                    by_itself = true;
+                    break;
+                }
                 Err(err) => return Err(err.into()),
             },
             msg = rx.recv() => match msg {
@@ -984,6 +1069,7 @@ pub(super) async fn drive(
                     let line = line.trim();
                     if line.is_empty() { continue; }
                     let Ok(value) = serde_json::from_str::<Value>(line) else { continue; };
+                    ended.spoke = true;
                     if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
                         continue;
                     }
@@ -994,6 +1080,7 @@ pub(super) async fn drive(
                         &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
                     );
                 }
+                by_itself = true;
                 break;
             }
         }
@@ -1005,7 +1092,16 @@ pub(super) async fn drive(
     drop(out_tx);
     let teardown = group.shutdown(STREAM_EXIT_GRACE).await;
     tracing::info!(session = %session_id, ?teardown, "claude stream provider torn down");
-    Ok(())
+    ended.only_prompted = totals.used.only_prompted();
+    if let Some(how) = group.exit_words().filter(|_| by_itself) {
+        // Its last lines may still be on their way; nothing it left running
+        // holds the pipe, but a wait is never open-ended.
+        if let Some(read) = stderr_read {
+            let _ = tokio::time::timeout(STREAM_EXIT_GRACE, read).await;
+        }
+        ended.by_itself = Some(last_words(&said.lock().unwrap()).unwrap_or(how));
+    }
+    Ok(ended)
 }
 
 /// Pick up a CLI a previous engine left running under an agent shim.
@@ -1065,8 +1161,11 @@ pub fn reattach_session(
             }
             Err(error) => Err(error),
         };
-        if let Err(err) = result {
-            tracing::warn!(?err, session = %session_id, "claude stream reattach ended with error");
+        match result {
+            Ok(ended) => note_failed_start(&store, &cfg, generation, Ok(ended)).await,
+            Err(err) => {
+                tracing::warn!(?err, session = %session_id, "claude stream reattach ended with error")
+            }
         }
         if store.deregister_managed(&session_id, generation) {
             conv.forget(&session_id);

@@ -542,6 +542,10 @@ pub struct SessionPatch {
     /// read may still say so of the life before.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub resume_refused: Option<bool>,
+    /// Why its latest life's start failed, as folded (empty: it did not),
+    /// for the same reason.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub start_failed: Option<String>,
 }
 
 impl SessionPatch {
@@ -603,7 +607,8 @@ impl SessionPatch {
             tool_calls,
             subagents,
             workflows,
-            resume_refused
+            resume_refused,
+            start_failed
         );
     }
 

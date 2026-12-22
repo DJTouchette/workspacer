@@ -2001,6 +2001,9 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     let mut params = spawn.value["params"].clone();
     let proposed = proposed_id(&params);
     params.as_object_mut().unwrap().remove("sessionId");
+    // The first message has an id too, by which to ask whether it was read.
+    let message = params.as_object_mut().unwrap().remove("messageUuid");
+    proposed_id(&json!({"sessionId": message}));
     assert_eq!(
         params,
         json!({"provider":"codex","cwd":"/work/project",

@@ -226,7 +226,10 @@ fn settings_path() -> Result<PathBuf> {
 
 /// First Claude Code release with `type: "http"` hooks (its CHANGELOG, 2.1.63).
 /// Claude POSTs the event itself, so a hook costs no process; older CLIs get
-/// the curl command.
+/// the curl command. So does `SessionStart` on every one: the CLI skips an
+/// HTTP hook there (seen on 2.1.354: "HTTP hooks are not supported for
+/// SessionStart"). That event is what says a terminal agent is at its prompt,
+/// so without it the session is not listed and its first message never typed.
 pub const HTTP_HOOKS_SINCE: (u32, u32, u32) = (2, 1, 63);
 
 fn hook_entry(hook_port: u16, http: bool) -> Value {
@@ -505,7 +508,6 @@ fn launch_doc(base: Value, user: Option<&Value>, hook_port: u16, http: bool) -> 
         *hooks = json!({});
     }
     let hooks = hooks.as_object_mut().expect("checked above");
-    let entry = hook_entry(hook_port, http);
     for event in HOOK_EVENTS {
         let groups = hooks
             .entry((*event).to_string())
@@ -513,7 +515,8 @@ fn launch_doc(base: Value, user: Option<&Value>, hook_port: u16, http: bool) -> 
         if !groups.is_array() {
             *groups = json!([]);
         }
-        let mut entry = entry.clone();
+        let http = http && *event != HookEventKind::SessionStart.as_str();
+        let mut entry = hook_entry(hook_port, http);
         if *event == HookEventKind::Elicitation.as_str() {
             // The router holds this hook open until the user answers the
             // card (`daemon::hook::ELICITATION_HOLD`); say how long the CLI
@@ -1349,6 +1352,10 @@ mod tests {
         let doc = launch_doc(json!({}), Some(&user), 4321, true);
         for event in HOOK_EVENTS {
             let mut entry = json!({ "type": "http", "url": "http://127.0.0.1:4321/hook" });
+            if *event == "SessionStart" {
+                // The CLI runs no HTTP hook there.
+                entry = json!({ "type": "command", "command": hook_command(4321) });
+            }
             if *event == "Elicitation" {
                 // Held open until the user answers the card in the app; the
                 // CLI is told to wait past the router's own hold.

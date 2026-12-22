@@ -1660,6 +1660,20 @@ impl Workspace {
             // A new failure is read from its first line, not where the last
             // one was left scrolled.
             self.launch_error_scroll.set_offset(gpui::Point::default());
+            // This window's own new session: its first message is held like a
+            // resume's, until it is known that the agent read it.
+            if own_launch
+                && receipt.session.is_some()
+                && receipt.unsent_message.is_none()
+                && !self.extras.resumed.contains_key(&receipt.number)
+            {
+                let message = self.prompt.read(cx).value().to_string();
+                if !message.trim().is_empty() {
+                    let sent = sessions::sent::SentDraft::new(message.clone(), message);
+                    let sent = sent.cleared();
+                    self.extras.resumed.insert(receipt.number, sent);
+                }
+            }
             if let Some(id) = &receipt.session {
                 // Like opening a project on the desktop: the hub's registry
                 // records it as recently used. Best effort; never blocks.

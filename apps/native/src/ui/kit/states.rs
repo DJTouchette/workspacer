@@ -248,8 +248,16 @@ impl Workspace {
                 false,
             )
         } else if let Some(stopped) = self.selected_session().filter(|s| s.stopped()) {
-            // The pane says what the list says: Paused or Ended.
-            if self.paused(stopped) {
+            // The pane says what the list says: Paused, Ended, or that it
+            // could not start.
+            if self.start_failed(stopped).is_some() {
+                (
+                    "state-session-not-started",
+                    "This session couldn’t start",
+                    "Nothing was sent. Send a message to start it again.",
+                    false,
+                )
+            } else if self.paused(stopped) {
                 (
                     "state-session-paused",
                     "This session is paused",

@@ -850,6 +850,9 @@ pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<Str
 /// Best-effort: a failed restore leaves the resume to fail or start fresh
 /// exactly as it would have without history.
 async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
+    // The app may have been reopened while the agent it closed is still
+    // writing the conversation's last lines.
+    crate::agent_shim::last_agent_gone(session_id).await;
     let (db, id) = (db.clone(), session_id.to_owned());
     match tokio::task::spawn_blocking(move || {
         crate::store::history::restore_before_resume(&db, &id)
@@ -938,6 +941,16 @@ pub async fn handle_managed(
         .clone()
         .or_else(|| payload.resume.clone().filter(|_| !payload.fork))
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    // A session whose start failed before anything of it was written has no
+    // conversation to rejoin: sent to again, it starts anew, still itself.
+    if !payload.fork
+        && !payload.require_resume
+        && payload.resume.as_deref() == Some(session_id.as_str())
+        && store.start_failed(&session_id)
+    {
+        tracing::info!(%session_id, "the last start failed; starting it anew");
+        payload.resume = None;
+    }
     // A resume or fork reads the source's provider transcript. If the provider
     // has since deleted it, put the history copy back first.
     if let Some(source) = payload.resume.as_deref() {
@@ -1046,7 +1059,7 @@ pub async fn handle_managed(
 /// the row stays exactly as it was.
 ///
 /// Answers `{"prewarmed": true}`, or `{"prewarmed": false, "reason"}` when
-/// this session is not pre-warmed (it is live, its engine is not this one, a
+/// this session is not pre-warmed (it is live, its start failed, its engine is not this one, a
 /// `SessionStart` hook is configured, its worktree is busy, it could not run
 /// under a shim where nothing else would kill it with the engine, or it was
 /// discarded before it was held). A malformed request is a 400.
@@ -1107,6 +1120,11 @@ pub async fn handle_prewarm(
     {
         return skip("live");
     }
+    // Nothing to resume: its next launch starts anew.
+    if store.start_failed(&resume) {
+        return skip("never-started");
+    }
+    crate::agent_shim::last_agent_gone(&resume).await;
     let bin = payload
         .bin
         .clone()

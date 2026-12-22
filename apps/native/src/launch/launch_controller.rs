@@ -308,15 +308,21 @@ impl ControllerLoop {
                     request.resume_session_id.as_deref().map(SessionId::from);
                 // A resume of the session held warm adopts it at the hub.
                 self.prewarm_launched(request.resume_session_id.as_deref());
+                if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
+                    params["messageUuid"] = json!(uuid);
+                }
                 if let Some(id) = request.resume_session_id.as_deref() {
                     self.resume_out(number, &id.into(), request.message.trim());
-                    if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
-                        params["messageUuid"] = json!(uuid);
-                    }
                 }
                 self.show_resume(number, &request);
-                if let Some(id) = self.show_launch(number, &request).await {
+                let shown = self.show_launch(number, &request).await;
+                if let Some(id) = &shown {
                     params["sessionId"] = json!(id.as_str());
+                }
+                if request.resume_session_id.is_none() && !request.message.trim().is_empty() {
+                    // Named by the receipt where nothing was shown.
+                    let id = shown.unwrap_or_default();
+                    self.launch_out(number, &id, request.message.trim());
                 }
                 self.spawn(number, request, params);
             }
@@ -588,6 +594,9 @@ impl ControllerLoop {
             });
             self.place_launch(&id, number, request);
             self.open_launch(&id).await;
+        }
+        if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
+            params["messageUuid"] = json!(uuid);
         }
         self.view.launch.creating = true;
         self.spawn(number, request.clone(), params);
@@ -1069,7 +1078,9 @@ impl ControllerLoop {
                 // Preserve the acknowledged identity across an older fleet read.
                 if !self.sessions.contains_key(&id) {
                     self.upsert_patch(&row);
-                } else if self.sessions.get(&id).is_some_and(Session::stopped) {
+                } else if request.resume_session_id.is_some()
+                    && self.sessions.get(&id).is_some_and(Session::stopped)
+                {
                     // A resume of the same id: the held row still
                     // says it ended. The hub accepted the restart, so
                     // it reads Starting until the next snapshot.

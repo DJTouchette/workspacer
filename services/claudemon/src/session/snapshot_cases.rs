@@ -351,6 +351,17 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(case("claude_resume_refused", s));
     }
 
+    // A new session whose CLI exited before it wrote anything.
+    {
+        let mut s = base("claude_start_failed", Provider::Claude);
+        s.transport = Transport::Stream;
+        s.mode = SessionMode::Stopped;
+        s.user_prompts = 1;
+        s.never_written = true;
+        s.provider_status.start_failed = Some("error: unknown option".into());
+        cases.push(case("claude_start_failed", s));
+    }
+
     // A prompt-cache picture folded from the transcript only (no live frame),
     // with no reported TTL: estimated.
     {

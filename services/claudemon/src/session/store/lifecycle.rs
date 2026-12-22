@@ -106,6 +106,7 @@ impl SessionStore {
             // With the row's first word of this life, not after it: a client
             // must not read the last life's refusal as this one's.
             entry.provider_status.resume_refused = false;
+            entry.provider_status.start_failed = None;
             entry.provider = provider;
             if let Some(transport) = transport {
                 entry.transport = transport;

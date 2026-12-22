@@ -84,6 +84,20 @@ pub(in crate::ui) const RESUME_STOPPED: &str =
 /// words do not claim that it was not.
 pub(in crate::ui) const RESUME_UNSURE: &str = "The session has stopped, and nothing shows whether it read your message. The message is back in the composer: check the conversation before you send it again.";
 
+/// What a session whose CLI exited before anything was written says, `why`
+/// being the CLI's own last words.
+fn couldnt_start(session: &Session, why: &str) -> String {
+    let why = why.trim_end_matches('.');
+    format!("{} couldn’t start: {why}", session.provider.label())
+}
+
+/// The same as a notice, once the message it was sent is back.
+fn not_started(session: &Session) -> String {
+    let why = session.status.start_failed.as_deref();
+    let what = couldnt_start(session, why.unwrap_or("it exited"));
+    format!("{what}. Your message is back in the composer: send it to try again.")
+}
+
 /// The conversation shown has the agent at work after its last refusal: a
 /// later resume (from here or anywhere) found it.
 fn found_since_refused(rows: &VecDeque<Arc<Row>>) -> bool {
@@ -152,11 +166,13 @@ impl Workspace {
     /// resume says so on the receipt). Any other stopped session's message
     /// goes to the hub, which decides ([`Self::resumes_after_refusal`]), and
     /// so does a paused manager's or Lookout conversation's
-    /// ([`Self::hub_routes`]).
+    /// ([`Self::hub_routes`]). One whose start failed is started again from
+    /// here ([`Self::start_failed`]).
     pub(in crate::ui) fn resumable(&self, session: &Session) -> bool {
         session.stopped()
             && session.provider.resumable()
             && (self.paused(session) && !hub_routes(session)
+                || self.start_failed(session).is_some()
                 || self.extras.resume_open.as_deref() == Some(session.id.as_str()))
     }
 
@@ -180,6 +196,16 @@ impl Workspace {
             && !session.lookout
             && !session.wake_target
             && !self.nothing_to_resume(session)
+    }
+
+    /// Why this stopped session never started, as the engine says: its CLI
+    /// exited before anything was written. There is nothing to resume and
+    /// nothing to lose: its next message starts it anew, as the same session
+    /// (its name, folder, ticket and links stay). Not a Lookout
+    /// conversation's, whose messages the hub routes.
+    pub(in crate::ui) fn start_failed<'a>(&self, session: &'a Session) -> Option<&'a str> {
+        let why = session.status.start_failed.as_deref()?;
+        (session.stopped() && !session.lookout).then_some(why)
     }
 
     /// What the conversation shown says of `session`, once read: whether it
@@ -211,6 +237,7 @@ impl Workspace {
     pub(in crate::ui) fn nothing_to_resume(&self, session: &Session) -> bool {
         session.provider == Provider::Claude
             && session.stopped()
+            && self.start_failed(session).is_none()
             && self.extras.resume_open.as_deref() != Some(session.id.as_str())
             && (self.refused(session)
                 || self.shown_read(session).map_or_else(
@@ -358,14 +385,19 @@ impl Workspace {
                     self.no_conversation_found(session, &sent, window, cx);
                     continue;
                 }
-                Fate::Unread => RESUME_STOPPED,
-                Fate::Unsure => RESUME_UNSURE,
+                Fate::Unread => RESUME_STOPPED.to_owned(),
+                Fate::Unsure => RESUME_UNSURE.to_owned(),
+                Fate::NotStarted => {
+                    let mut roster = view.sessions.roster.iter();
+                    let session = roster.find(|s| s.id == settled.session);
+                    session.map_or_else(|| RESUME_STOPPED.into(), not_started)
+                }
             };
             if sent.is_empty() {
                 continue;
             }
             self.extras.notice = if self.view.is_selected(session) {
-                words.into()
+                words
             } else {
                 // Its composer is not the one on screen.
                 let mut roster = view.sessions.roster.iter();
@@ -379,7 +411,10 @@ impl Workspace {
 
     /// What the composer of this stopped session says a message does, on
     /// its hint line; a refused send says the first of these too.
-    pub(in crate::ui) fn stopped_hint(&self, session: &Session) -> &'static str {
+    pub(in crate::ui) fn stopped_hint(&self, session: &Session) -> String {
+        if let Some(why) = self.start_failed(session) {
+            return format!("{} · sending tries again", couldnt_start(session, why));
+        }
         if self.refused(session) && self.nothing_to_resume(session) {
             NO_CONVERSATION_FOUND
         } else if self.nothing_to_resume(session) {
@@ -399,6 +434,7 @@ impl Workspace {
         } else {
             "Ended"
         }
+        .into()
     }
 
     /// Remember what the shown conversation said of a stopped session
@@ -493,6 +529,7 @@ impl Workspace {
             && !session.starting()
             // A refused resume ran no turn (an older hub marks it all the same).
             && !(session.stopped() && self.refused(session))
+            && self.start_failed(session).is_none()
             && self
                 .seen_sent
                 .as_ref()
@@ -500,6 +537,9 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {
+        if self.start_failed(session).is_some() {
+            return ("Couldn’t start", p.error);
+        }
         let delegated = self.delegated(session);
         // Agents still at work outrank Finished: the turn that ended only
         // handed the work off, and their results wake this session again. A
@@ -662,6 +702,7 @@ impl Workspace {
                     && !s.lookout
                     && wks_native::topology::federation::host_of(s.id.as_str()).is_none()
                     && self.resumable(s)
+                    && self.start_failed(s).is_none()
             })
             .cloned()
     }
