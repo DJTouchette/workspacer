@@ -28,7 +28,7 @@ impl Host for Desk {
     fn idle(&self, session: &str) -> bool {
         !self.busy.lock().unwrap().contains(session)
     }
-    async fn send(&self, session: &str, text: &str) -> MessageOutcome {
+    async fn tell(&self, session: &str, text: &str) -> MessageOutcome {
         self.sent
             .lock()
             .unwrap()
