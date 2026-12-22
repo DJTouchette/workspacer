@@ -373,6 +373,7 @@ impl Policy for Request {
             | Self::ProjectLinks
             | Self::LinkAction(_)
             | Self::PrThreads { .. }
+            | Self::PrDetails(_)
             | Self::PrForBranch { .. }
             | Self::PrAction(_)
             | Self::PrDraft { .. }
