@@ -969,6 +969,7 @@ impl Workspace {
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
         self.sync_ticket_projects(next);
+        self.sync_ticket_writes(next, window, cx);
         if self.view.sessions.selected != next.sessions.selected {
             self.extras.confirm_end = None;
             // An armed Discard never carries over to another session's

@@ -188,6 +188,13 @@
     "tickets.search",
     "tickets.get",
     "tickets.attachment",
+    "tickets.transitions",
+    "tickets.projects",
+    "tickets.issueTypes",
+    "tickets.createFields",
+    "tickets.comment",
+    "tickets.transition",
+    "tickets.create",
     "sessions.unlinkPullRequest",
     "launch.providers",
     "launch.models",
@@ -524,6 +531,34 @@
     "tickets.attachment": {
       "authority": "git.status",
       "reason": "Rust ticket attachment read: id must be digits. Only the API-token transport downloads: from the configured site's own content endpoint (Server links must stay on that origin), capped at 11 MiB (one bus message once base64-encoded), returned inline as a data URL and never written to disk; acli never downloads. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); nothing is held after the call, persisted or returned."
+    },
+    "tickets.transitions": {
+      "authority": "git.status",
+      "reason": "Rust ticket read for the status menu: key must match PROJ-123 before it becomes a REST path segment; answers the workflow moves Jira offers the user, with the fields each asks for. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.projects": {
+      "authority": "git.status",
+      "reason": "Rust ticket read for the New ticket form: projects the user can create tickets in; query (at most 100 characters) is one URL query value for Jira Cloud and a substring filter for Jira Server. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.issueTypes": {
+      "authority": "git.status",
+      "reason": "Rust ticket read for the New ticket form: project must match a Jira project key before it becomes a REST path segment; answers its ticket types. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.createFields": {
+      "authority": "git.status",
+      "reason": "Rust ticket read for the New ticket form: project must match a Jira project key; issueType is only compared with the types Jira lists, and the id Jira gave (digits) is the REST path segment. Answers the fields the type asks for. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.comment": {
+      "authority": "git.push",
+      "reason": "Rust ticket comment: an external write as the signed-in user, comparable to git.push. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. key must match PROJ-123 and body is inert Markdown of at most 32,767 characters, converted to Jira's document format. Sent at most once: requestId names the submit, redirects are not followed, and a lost answer is reported as uncertain, never retried. The hub records the change's id, ticket and time in its own ticket-writes.json. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned."
+    },
+    "tickets.transition": {
+      "authority": "git.push",
+      "reason": "Rust ticket move: an external write as the signed-in user, comparable to git.push. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. key must match PROJ-123, transitionId is digits and must be one Jira offers now, and each entry of fields must be a field of that move with a value of its kind (a select's id one of Jira's choices, a user only me or unassigned). A required field without a control is named and nothing is sent. Sent at most once: requestId names the submit, redirects are not followed, and a lost answer is reported as uncertain, never retried. The hub records the change's id, ticket and time in its own ticket-writes.json. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned."
+    },
+    "tickets.create": {
+      "authority": "git.push",
+      "reason": "Rust ticket create: an external write as the signed-in user, comparable to git.push. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. project and parent must be Jira keys, issueType one of the project's types, title one line of at most 255 characters, description inert Markdown of at most 32,767 characters, and each entry of fields a field of the type's create screen with a value of its kind. A required field without a control is named and nothing is sent. Sent at most once: requestId names the submit, redirects are not followed, and a lost answer is reported as uncertain, never retried. The hub records the change's id, ticket and time in its own ticket-writes.json. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned."
     },
     "pr.reply": {
       "authority": "git.push",

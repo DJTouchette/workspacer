@@ -183,6 +183,13 @@
     "tickets.search": "query is at most 200 characters and becomes a validated Jira key, a number tried in configured project keys, or title words with every JQL/Lucene metacharacter removed inside hub-built JQL; never a path, argv flag or URL. Read-only",
     "tickets.get": "key must match ^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$ after upper-casing before it becomes a REST path segment or one acli argv element. Read-only",
     "tickets.attachment": "id must be 1-20 ASCII digits before it becomes a REST path segment; content is fetched only from the configured site's origin, capped at 16 MiB and returned inline. Read-only",
+    "tickets.transitions": "key must match ^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$ after upper-casing before it becomes a REST path segment. Read-only, API token only",
+    "tickets.projects": "query is at most 100 characters and becomes one encoded URL query value (Cloud) or a substring filter over Jira's own list (Server); never a path or argv. Read-only, API token only",
+    "tickets.issueTypes": "project must match ^[A-Z][A-Z0-9_]{0,49}$ after upper-casing before it becomes a REST path segment. Read-only, API token only",
+    "tickets.createFields": "project must match ^[A-Z][A-Z0-9_]{0,49}$ before it becomes a REST path segment; issueType is only compared with the ids and names Jira listed, and Jira's own numeric id is what reaches the path. Read-only, API token only",
+    "tickets.comment": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): key is a validated ticket key in the REST path, body is inert Markdown text (at most 32,767 characters) converted to Jira's document format, requestId names the submit in the hub's own ticket-writes.json so it is sent once; the token is sent only to the configured https site, redirects are not followed",
+    "tickets.transition": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): key is a validated ticket key in the REST path, transitionId is digits and must be one Jira offers now, fields is a map checked against that move's own fields by forms::fill (inert text, one of Jira's option ids, me/unassigned, labels), requestId names the submit so it is sent once; the token is sent only to the configured https site, redirects are not followed",
+    "tickets.create": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): project and parent are validated Jira keys, issueType must be one Jira lists, title and description are inert text, fields is a map checked against the type's create screen by forms::fill, requestId names the submit so it is sent once; the token is sent only to the configured https site, redirects are not followed",
     "pr.reply": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.comment": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.resolve": "an external state change as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and resolved is a strict boolean; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
@@ -1172,6 +1179,12 @@
         "reason": "stored as the reference's web address after url::Url parsing; only http(s) without credentials is accepted. The hub never requests it for a ticket or link; a pull request URL is handed to sessions.linkPullRequest, whose remote::parse_pull_request accepts only GitHub or Azure DevOps pull requests before any provider call. Clients open it in the user's browser on click"
       }
     },
+    "tickets.projects": {
+      "query": {
+        "kind": "regex",
+        "reason": "plain words of at most 100 characters, never a pattern: one URL-encoded query value to Jira Cloud's project search, or a lowercase substring compared with Jira Server's own project list; never a path, argv or JQL"
+      }
+    },
     "launch.prewarm": {
       "launchIntegrationId": {
         "kind": "id",
@@ -1358,6 +1371,12 @@
     },
     "sessions.snapshots": {
       "known": "A caller-held map of sessionId to row hash, read only by fleet_list::delta, which compares each entry with the hash the hub computes from its own row and names a match in same instead of sending the row again. Keys and values are never stored, echoed, joined into a path or passed to a process; same carries ids from the hub's rows, and a forged or stale entry can only make a row be sent again or named as unchanged to the caller who sent it"
+    },
+    "tickets.transition": {
+      "fields": "A map of Jira field id to text or a list of words. forms::fill refuses an id the move Jira offers does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids Jira listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
+    },
+    "tickets.create": {
+      "fields": "A map of Jira field id to text or a list of words. forms::fill refuses an id the type's create screen does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids Jira listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
     },
     "launch.prewarm": {
       "$": "The launch.spawn payload, as agents.spawn's: transformed into a provider launch plan by agent_spawn::spawn_owned (Role::Prewarm), which refuses templates, so templateParams never render. cancel and resumeSessionId on the discard form only select which held pre-warm is discarded."

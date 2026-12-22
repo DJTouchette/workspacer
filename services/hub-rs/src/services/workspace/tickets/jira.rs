@@ -32,7 +32,6 @@ use std::{
 const SUMMARY_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated";
 /// And what the details page adds.
 const DETAIL_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated,reporter,created,labels,description,attachment,comment,parent,subtasks";
-/// The largest attachment the hub fetches for the app.
 /// The largest attachment downloaded: it goes back base64-encoded (4/3
 /// larger) in one JSON reply, which must stay under a remote client's 16 MiB
 /// bus message limit.
@@ -40,10 +39,16 @@ pub(crate) const ATTACHMENT_LIMIT: u64 = 11 * 1024 * 1024;
 const ACLI_TIMEOUT: Duration = Duration::from_secs(30);
 /// An API call (not an attachment download), and how much of its answer is read.
 const API_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a read may take in all, waits for a rate limit included: less
+/// than the 30 seconds a bus call has.
+const READ_BUDGET: Duration = Duration::from_secs(24);
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 const ACLI_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_LIMIT: usize = 100;
 pub(crate) const INSTALL_HINT: &str = "Set tickets.jira.site and an API token (JIRA_API_TOKEN or tickets.jira.tokenFile), or install Atlassian's CLI (https://developer.atlassian.com/cloud/acli/) and run `acli jira auth login`";
+
+pub(super) const NEEDS_TOKEN: &str = "Changing Jira needs an API token on the hub (JIRA_API_TOKEN or tickets.jira.tokenFile, with tickets.jira.site); the acli sign-in only reads";
+pub(super) const BAD_TOKEN: &str = "Jira refused the API token; check tickets.jira.email and the token (JIRA_API_TOKEN or tickets.jira.tokenFile)";
 
 /// `PROJ-123`: a project key (a letter, then letters, digits or `_`) and a
 /// positive number. Keys are upper-cased before they are checked.
@@ -62,6 +67,16 @@ pub(crate) fn key(raw: &str) -> Result<String> {
     }
 }
 
+/// A project key, normalised to upper case, or why it is not one.
+pub(crate) fn project(raw: &str) -> Result<String> {
+    let project = raw.trim().to_ascii_uppercase();
+    if PROJECT.is_match(&project) {
+        Ok(project)
+    } else {
+        bail!("`{}` is not a Jira project key like PROJ", raw.trim())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Api {
     /// Jira Cloud: REST v3, documents in ADF.
@@ -71,7 +86,7 @@ pub(crate) enum Api {
 }
 
 impl Api {
-    fn version(self) -> &'static str {
+    pub(super) fn version(self) -> &'static str {
         match self {
             Api::Cloud => "3",
             Api::Server => "2",
@@ -613,46 +628,43 @@ impl Jira<'_> {
         })
     }
 
-    /// One REST call under `/rest/api/<version>`.
-    async fn rest(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+    /// One REST read under `/rest/api/<version>`. A 429 is waited out within
+    /// [`READ_BUDGET`]; a longer wait is reported ([`Throttled`]).
+    pub(super) async fn rest(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
         let Transport::Rest { site, api, auth } = self.transport else {
-            unreachable!("rest() is only called for the REST transport");
+            bail!(NEEDS_TOKEN);
         };
         let url = format!("{site}/rest/api/{}{path}", api.version());
-        let mut response = self
-            .client
-            .get(&url)
-            .query(query)
-            .header("Authorization", auth)
-            .header("Accept", "application/json")
-            // The composer's menu waits on searches: fail well before an
-            // attachment download would.
-            .timeout(API_TIMEOUT)
-            .send()
-            .await
-            .map_err(|error| anyhow!("Jira request failed: {error}"))?;
-        let status = response.status();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| anyhow!("Jira request failed: {error}"))?
-        {
-            if bytes.len() + chunk.len() > RESPONSE_LIMIT {
-                bail!(
-                    "Jira's answer is larger than {} MiB",
-                    RESPONSE_LIMIT / (1024 * 1024)
-                );
+        let started = tokio::time::Instant::now();
+        let mut backoff = Duration::from_secs(1);
+        let answer = loop {
+            let left = READ_BUDGET.saturating_sub(started.elapsed());
+            let request = self
+                .client
+                .get(&url)
+                .query(query)
+                .header("Authorization", auth)
+                .header("Accept", "application/json")
+                // The composer's menu waits on searches: fail well before an
+                // attachment download would.
+                .timeout(API_TIMEOUT.min(left));
+            let answer = answer(request).await?;
+            if answer.status != 429 {
+                break answer;
             }
-            bytes.extend_from_slice(&chunk);
-        }
-        let body = String::from_utf8_lossy(&bytes);
-        match status.as_u16() {
+            let wait = answer.retry_after.unwrap_or(backoff);
+            // Leave the next try time to answer.
+            if started.elapsed() + wait > READ_BUDGET / 2 {
+                return Err(anyhow!(Throttled(answer.retry_after)));
+            }
+            tokio::time::sleep(wait).await;
+            backoff *= 2;
+        };
+        let body = answer.body;
+        match answer.status.as_u16() {
             200..=299 => serde_json::from_str(&body)
                 .map_err(|_| anyhow!("Jira returned a response that is not JSON")),
-            401 => bail!(
-                "Jira refused the API token; check tickets.jira.email and the token (JIRA_API_TOKEN or tickets.jira.tokenFile)"
-            ),
+            401 => bail!(BAD_TOKEN),
             // Only Jira's own "no such issue" answer: a 404 page from a wrong
             // site or path is a configuration problem, not a missing ticket.
             404 if serde_json::from_str::<Value>(&body)
@@ -663,7 +675,7 @@ impl Jira<'_> {
             404 => {
                 bail!("Jira returned 404 for {url}; check tickets.jira.site (and tickets.jira.api)")
             }
-            _ => bail!("Jira returned {status}: {}", error_message(&body)),
+            _ => bail!("Jira returned {}: {}", answer.status, error_message(&body)),
         }
     }
 
@@ -735,6 +747,75 @@ impl Jira<'_> {
     }
 }
 
+/// One answer from Jira, read whole (up to [`RESPONSE_LIMIT`]).
+pub(super) struct Answer {
+    pub status: reqwest::StatusCode,
+    /// The `Retry-After` header.
+    pub retry_after: Option<Duration>,
+    pub body: String,
+}
+
+/// Send a request and read its answer. The error keeps the `reqwest::Error`,
+/// which says whether the request could have left this machine.
+pub(super) async fn answer(request: reqwest::RequestBuilder) -> Result<Answer> {
+    let failed = |error: reqwest::Error| {
+        let message = format!("Jira request failed: {error}");
+        anyhow::Error::new(error).context(message)
+    };
+    let mut response = request.send().await.map_err(failed)?;
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(retry_after);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if bytes.len() + chunk.len() > RESPONSE_LIMIT {
+            bail!(
+                "Jira's answer is larger than {} MiB",
+                RESPONSE_LIMIT / (1024 * 1024)
+            );
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Answer {
+        status,
+        retry_after,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// `Retry-After`: seconds, or a date.
+fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    let wait = at.signed_duration_since(chrono::Utc::now());
+    Some(wait.to_std().unwrap_or_default())
+}
+
+/// Jira is rate limiting this account; the wait it asked for, if it said.
+#[derive(Debug)]
+pub(super) struct Throttled(pub Option<Duration>);
+
+impl std::fmt::Display for Throttled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(wait) => write!(
+                f,
+                "Jira is limiting requests; try again in {} seconds",
+                wait.as_secs().max(1)
+            ),
+            None => write!(f, "Jira is limiting requests; try again in a minute"),
+        }
+    }
+}
+
+impl std::error::Error for Throttled {}
+
 /// Jira said 404 (or acli said the ticket does not exist).
 #[derive(Debug)]
 struct NotFound(String);
@@ -747,7 +828,7 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
-fn is_missing(error: &anyhow::Error) -> bool {
+pub(super) fn is_missing(error: &anyhow::Error) -> bool {
     if error.downcast_ref::<NotFound>().is_some() {
         return true;
     }
@@ -759,7 +840,7 @@ fn is_missing(error: &anyhow::Error) -> bool {
             || (text.contains("work item") && text.contains("does not exist")))
 }
 
-fn missing(error: anyhow::Error, key: &str) -> anyhow::Error {
+pub(super) fn missing(error: anyhow::Error, key: &str) -> anyhow::Error {
     if is_missing(&error) {
         anyhow!("Jira has no ticket {key}, or you cannot see it")
     } else {
@@ -793,7 +874,7 @@ fn list_items(value: &Value, keys: &[&str]) -> Vec<Value> {
 }
 
 /// Jira's error text: `errorMessages`, else `errors`, else an excerpt.
-fn error_message(body: &str) -> String {
+pub(super) fn error_message(body: &str) -> String {
     let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let mut messages: Vec<String> = value["errorMessages"]
         .as_array()
@@ -825,7 +906,7 @@ fn fields(issue: &Value) -> &Value {
     }
 }
 
-fn text(value: &Value, key: &str) -> String {
+pub(super) fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().trim().to_owned()
 }
 
@@ -843,14 +924,14 @@ fn person(value: &Value) -> String {
 }
 
 /// A named field (`status`, `issuetype`, `priority`): `{name}` or text.
-fn named(value: &Value) -> String {
+pub(super) fn named(value: &Value) -> String {
     match value {
         Value::String(name) => name.trim().to_owned(),
         _ => text(value, "name"),
     }
 }
 
-fn category(status: &Value) -> StatusCategory {
+pub(super) fn category(status: &Value) -> StatusCategory {
     let key = status["statusCategory"]["key"]
         .as_str()
         .unwrap_or_default()

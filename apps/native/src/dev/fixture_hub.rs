@@ -10,6 +10,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 mod catalog;
+mod tickets;
 
 type Socket = WebSocketStream<TcpStream>;
 

@@ -2,7 +2,8 @@
 //! and one ticket's details (description, comments, attachments) with
 //! previews of image and text attachments. Everything is read on the hub,
 //! as the user signed in to the tracker there; a saved attachment goes to
-//! this computer's downloads folder.
+//! this computer's downloads folder. Changes to tickets are in
+//! `ticket_writes`.
 use super::*;
 use crate::ui::shell::features;
 use gpui::AnyElement;
@@ -41,11 +42,13 @@ pub(in crate::ui) struct TicketsUi {
     pub back: Vec<String>,
     /// "Start work" filled in the New session form with this ticket.
     pub start: Option<crate::ui::launch::ticket::TicketStart>,
+    /// Changes being written and made.
+    pub writes: super::ticket_writes::TicketWrites,
     /// The previewed image, decoded once: (attachment id, image).
     image: std::cell::RefCell<Option<(String, Arc<gpui::Image>)>>,
 }
 
-fn category_color(category: Category, p: Palette) -> u32 {
+pub(super) fn category_color(category: Category, p: Palette) -> u32 {
     match category {
         Category::Done => p.success,
         Category::InProgress => p.accent,
@@ -78,7 +81,7 @@ impl Workspace {
     }
 
     /// The tracker's status: the last answer stays while a refresh runs.
-    fn tracker(&self) -> Option<&Tracker> {
+    pub(super) fn tracker(&self) -> Option<&Tracker> {
         self.view
             .workspace
             .ticket_providers
@@ -122,12 +125,19 @@ impl Workspace {
 
     pub(in crate::ui) fn tickets_refresh(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let connected = self.view.shell.connected;
+        let refresh = self
+            .quiet_button("tickets-refresh", "Refresh", IconName::Redo, connected)
+            .debug_selector(|| "tickets-refresh".into())
+            .when(connected, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.open_tickets(cx)))
+            });
         Some(
-            self.quiet_button("tickets-refresh", "Refresh", IconName::Redo, connected)
-                .debug_selector(|| "tickets-refresh".into())
-                .when(connected, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.open_tickets(cx)))
-                })
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(refresh)
+                .children(self.render_new_ticket_button(cx))
                 .into_any_element(),
         )
     }
@@ -178,6 +188,9 @@ impl Workspace {
                 return page.child(self.render_ticket_setup(&tracker, cx));
             }
             Some(_) => {}
+        }
+        if self.ticket_form_open() {
+            return page.child(self.render_ticket_create(cx));
         }
         match self.tickets.selected.clone() {
             Some(key) => page.child(self.render_ticket(key.as_str(), window, cx)),
@@ -432,7 +445,9 @@ impl Workspace {
                 None => chrome::notice_line(format!("Loading {key}…"), chrome::Tone::Loading, p),
             });
         };
-        let mut page = page.child(self.render_ticket_header(&ticket, cx));
+        let mut page = page
+            .child(self.render_ticket_header(&ticket, cx))
+            .children(self.render_ticket_move(&ticket, cx));
         if !ticket.description.is_empty() {
             page = page.child(
                 section("Description", p).child(self.render_untrusted_markdown(
@@ -493,7 +508,7 @@ impl Workspace {
                             .join(" · "),
                     )
                     .child(div().flex_1())
-                    .child(status_pill(summary, p)),
+                    .child(self.render_ticket_status(ticket, status_pill(summary, p), cx)),
             )
             .child(
                 div()
@@ -839,7 +854,7 @@ impl Workspace {
     }
 
     fn render_ticket_comments(
-        &self,
+        &mut self,
         ticket: &Ticket,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -853,6 +868,7 @@ impl Workspace {
             },
             p,
         );
+        rows = rows.children(self.render_comment_box(ticket, window, cx));
         for (ix, comment) in ticket.comments.iter().enumerate() {
             rows = rows.child(
                 chrome::card(p)

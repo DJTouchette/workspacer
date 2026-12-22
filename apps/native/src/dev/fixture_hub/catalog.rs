@@ -440,6 +440,7 @@ pub struct Catalog {
     queue_seq: u64,
     /// Saved project links (`projectLinks.set`), as `project-links.json`.
     links: Vec<Value>,
+    tickets: super::tickets::Tickets,
 }
 
 impl Catalog {
@@ -505,6 +506,7 @@ impl Catalog {
             limits: json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
                 "maxMemoryPressure": 25, "minAvailableMemoryMb": 1024, "minFreeDiskMb": 2048}),
             queue_seq: 0,
+            tickets: Default::default(),
             links: vec![json!({"localPath": NATIVE, "peer": PEER_MAC,
                 "peerPath": MAC_NATIVE, "createdAt": now - 3 * DAY})],
         };
@@ -517,6 +519,9 @@ impl Catalog {
     /// The reply to `method`, or `None` when the catalog does not serve it.
     /// `live` is the fixture's `sessions.snapshots` rows.
     pub fn call(&mut self, method: &str, params: &Value, live: &[Value]) -> Option<Value> {
+        if let Some(answer) = self.tickets.call(method, params) {
+            return Some(answer.unwrap_or_else(|error| json!({"ok": false, "error": error})));
+        }
         let result = match method {
             methods::PROJECT_GROUPS_LIST => Ok(self.list_groups()),
             methods::PROJECT_GROUPS_SAVE => self.save_group(params),

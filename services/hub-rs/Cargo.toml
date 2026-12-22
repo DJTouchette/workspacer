@@ -19,6 +19,8 @@ workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 os_pipe = "1.2"
+# Markdown typed for Jira, read into its document format (the TUI's parser).
+pulldown-cmark = { version = "0.13.4", default-features = false }
 futures-util = "0.3"
 if-addrs = "0.13"
 flate2 = "1"
