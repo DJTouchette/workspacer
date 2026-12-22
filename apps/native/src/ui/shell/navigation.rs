@@ -445,7 +445,7 @@ impl Workspace {
         if self.close_omni(window, cx) {
             return;
         }
-        if self.links.menu.take().is_some() {
+        if self.links.menu.take().is_some() || self.tickets.writes.menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -663,6 +663,7 @@ impl Workspace {
             .children(self.render_file_viewer(window, cx))
             .children(self.render_tasks_sheet(window, cx))
             .children(self.render_link_menu(cx))
+            .children(self.render_status_menu(window, cx))
             .children(self.render_nav_menu(cx))
             .children(self.render_session_menu(cx))
             .children(self.render_lookout_menu(cx))

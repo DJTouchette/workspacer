@@ -225,6 +225,7 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("app.diagnose", 120),
         ("pr.submitReview", 120),
         ("pr.inbox", 60),
+        ("tickets.create", 150),
         ("lookout.open", 420),
         ("sessions.sendMessage", 420),
         // A Peer's send never reaches the Lookout.

@@ -384,10 +384,14 @@ impl Workspace {
             let review = self
                 .render_launch_review(busy, cx)
                 .map(IntoElement::into_any_element);
+            let start_move = self
+                .render_start_move(busy, cx)
+                .map(IntoElement::into_any_element);
             identity
                 .into_iter()
                 .chain(review)
                 .chain(ticket)
+                .chain(start_move)
                 .chain(worktree)
                 .chain(hosts)
                 .chain(chooser)

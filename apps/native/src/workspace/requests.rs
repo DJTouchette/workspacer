@@ -286,6 +286,26 @@ pub enum Request {
     Ticket {
         key: String,
     },
+    /// The moves a ticket's workflow offers now (`tickets.transitions`).
+    TicketMoves {
+        key: String,
+    },
+    /// Projects a ticket can be created in (`tickets.projects`).
+    TicketProjects {
+        query: String,
+    },
+    /// The types of ticket a project takes (`tickets.issueTypes`).
+    TicketTypes {
+        project: String,
+    },
+    /// What creating one takes (`tickets.createFields`).
+    TicketForm {
+        project: String,
+        issue_type: String,
+    },
+    /// Change a ticket or make one, as the user. Never superseded, never
+    /// sent again by itself.
+    TicketWrite(Box<crate::workspace::ticket_writes::Write>),
     /// An attachment, prepared to show: a viewer-sized image or text
     /// (`tickets.attachment`).
     TicketAttachment {
@@ -396,6 +416,11 @@ impl Policy for Request {
             | Self::TicketProviders
             | Self::TicketsMine
             | Self::Ticket { .. }
+            | Self::TicketMoves { .. }
+            | Self::TicketProjects { .. }
+            | Self::TicketTypes { .. }
+            | Self::TicketForm { .. }
+            | Self::TicketWrite(_)
             | Self::TicketAttachment { .. }
             | Self::SaveTicketAttachment { .. }
             | Self::Changes { .. }
@@ -440,6 +465,12 @@ impl Policy for Request {
             Self::TicketProviders => "ticket-providers",
             Self::TicketsMine => "tickets-mine",
             Self::Ticket { .. } => "ticket",
+            Self::TicketMoves { .. } => "ticket-moves",
+            Self::TicketProjects { .. } => "ticket-projects",
+            Self::TicketTypes { .. } => "ticket-types",
+            Self::TicketForm { .. } => "ticket-form",
+            Self::TicketWrite(write) if write.launch => "ticket-launch-write",
+            Self::TicketWrite(_) => "ticket-write",
             Self::TicketAttachment { .. } => "ticket-attachment",
             Self::SaveTicketAttachment { .. } => "ticket-attachment-save",
             Self::Changes { .. } => "changes",
@@ -471,6 +502,7 @@ impl Policy for Request {
                 | Self::Git(_)
                 | Self::SaveFile { .. }
                 | Self::SaveTicketAttachment { .. }
+                | Self::TicketWrite(_)
         )
     }
 
@@ -497,6 +529,11 @@ impl Policy for Request {
             Self::TicketProviders => Some(methods::TICKETS_PROVIDERS),
             Self::TicketsMine => Some(methods::TICKETS_MINE),
             Self::Ticket { .. } => Some(methods::TICKETS_GET),
+            Self::TicketMoves { .. } => Some(methods::TICKETS_TRANSITIONS),
+            Self::TicketProjects { .. } => Some(methods::TICKETS_PROJECTS),
+            Self::TicketTypes { .. } => Some(methods::TICKETS_ISSUE_TYPES),
+            Self::TicketForm { .. } => Some(methods::TICKETS_CREATE_FIELDS),
+            Self::TicketWrite(write) => Some(write.method()),
             Self::TicketAttachment { .. } | Self::SaveTicketAttachment { .. } => {
                 Some(methods::TICKETS_ATTACHMENT)
             }
@@ -733,6 +770,33 @@ impl Request {
                     .await
             }
             Self::Ticket { key } => backend.call(methods::TICKETS_GET, json!({"key":key})).await,
+            Self::TicketMoves { key } => {
+                backend
+                    .call(methods::TICKETS_TRANSITIONS, json!({"key":key}))
+                    .await
+            }
+            Self::TicketProjects { query } => {
+                backend
+                    .call(methods::TICKETS_PROJECTS, json!({"query":query}))
+                    .await
+            }
+            Self::TicketTypes { project } => {
+                backend
+                    .call(methods::TICKETS_ISSUE_TYPES, json!({"project":project}))
+                    .await
+            }
+            Self::TicketForm {
+                project,
+                issue_type,
+            } => {
+                backend
+                    .call(
+                        methods::TICKETS_CREATE_FIELDS,
+                        json!({"project":project,"issueType":issue_type}),
+                    )
+                    .await
+            }
+            Self::TicketWrite(write) => backend.call(write.method(), write.params()).await,
             Self::TicketAttachment { id } => {
                 let reply = backend
                     .call(methods::TICKETS_ATTACHMENT, json!({"id":id}))

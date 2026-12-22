@@ -3,8 +3,11 @@
     "ui.htmlCardDiff",
     "app.diagnose",
     "launch.providerReadiness",
-    "ui.downloadProjectIcon",
-    "pr.submitReview"
+    "pr.submitReview",
+    "tickets.comment",
+    "tickets.transition",
+    "tickets.create",
+    "ui.downloadProjectIcon"
   ],
   "assetMethods": [
     "ui.asset"

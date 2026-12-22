@@ -352,6 +352,8 @@ async fn passive_request_shapes_preserve_foreground_activity() {
         ("pr.draft", Some(json!({"generate": true})), false),
         ("pr.draft", Some(json!({"generate": "true"})), false),
         ("pr.create", Some(json!({"cwd": "/repo"})), false),
+        ("tickets.transitions", Some(json!({"key": "PROJ-7"})), true),
+        ("tickets.comment", Some(json!({"key": "PROJ-7"})), false),
     ];
     assert!(!passive_request(
         "launch.providerReadiness",

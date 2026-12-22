@@ -77,6 +77,7 @@ enum OmniAction {
     OpenScreen(Screen),
     OpenSettings(SettingsSection),
     OpenTicket(String),
+    NewTicket,
     OpenUrl(String),
     ToggleTerminal,
     ToggleSidebar,
@@ -191,6 +192,7 @@ impl Workspace {
 
     pub(in crate::ui) fn open_omni(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.links.menu = None;
+        self.tickets.writes.menu = None;
         self.nav_menu = None;
         self.session_menu = None;
         self.lookout.menu = None;
@@ -403,6 +405,25 @@ impl Workspace {
                     IconName::PanelLeftClose
                 }),
                 action: OmniAction::ToggleSidebar,
+                rank,
+            });
+        }
+        if self.can_write_tickets()
+            && let Some(rank) = match_rank(
+                query,
+                "New ticket",
+                &["New ticket", "Create a Jira ticket", "issue bug task file"],
+            )
+        {
+            items.push(OmniItem {
+                id: "action-new-ticket".into(),
+                section: OmniSection::Actions,
+                title: "New ticket".into(),
+                subtitle: "Create a Jira ticket".into(),
+                badge: String::new(),
+                key_prefix: String::new(),
+                icon: OmniIcon::Ticket,
+                action: OmniAction::NewTicket,
                 rank,
             });
         }
@@ -910,6 +931,7 @@ impl Workspace {
                 self.enter_settings_section(section, cx);
                 self.show_screen(Screen::Settings, window, cx);
             }
+            OmniAction::NewTicket => self.new_ticket(window, cx),
             OmniAction::OpenTicket(key) => self.show_ticket(key, window, cx),
             OmniAction::OpenUrl(url) => {
                 if url.starts_with("https://") || url.starts_with("http://") {
