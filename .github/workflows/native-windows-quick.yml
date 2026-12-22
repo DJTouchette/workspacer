@@ -52,10 +52,14 @@ jobs:
           if ($shimExit -ne 0) { throw 'Agent shim build failed' }
           Copy-Item crates/workspacer-shim/target/release/wks-shim.exe apps/native/target/release/
       # The UI tests use GPUI's test platform; this opens a real DirectX window.
-      - name: Open every Settings page in the real app
+      - name: Open every Settings page and provider tab in the real app
         shell: pwsh
-        timeout-minutes: 5
-        run: ./apps/native/scripts/windows-settings-smoke.ps1 -Exe apps/native/target/release/wks-native.exe -Out windows-settings-smoke
+        timeout-minutes: 8
+        run: |
+          # Real CLIs, so opening a provider's tab lists its models as it does for users.
+          npm install -g @openai/codex @anthropic-ai/claude-code
+          if ($LASTEXITCODE -ne 0) { throw 'Provider CLI install failed' }
+          ./apps/native/scripts/windows-settings-smoke.ps1 -Exe apps/native/target/release/wks-native.exe -Out windows-settings-smoke
       - uses: actions/upload-artifact@v4
         if: always()
         with:
