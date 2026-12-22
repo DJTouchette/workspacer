@@ -188,8 +188,9 @@ async fn embedded_engine_launch_and_authoritative_stop_reconciliation() {
     let mut p = plan(dir.path());
     // A local shell fixture exercises the real PTY admission/registration/reaper;
     // no provider CLI, credentials, network model, or billable work is involved.
-    p.request["argv"] = json!(["/bin/sh", "-c", "exec sleep 120"]);
-    p.request.as_object_mut().unwrap().remove("first_message");
+    p.endpoint = "/sessions/spawn".into();
+    p.request =
+        json!({"session_id":"child","cwd":dir.path(),"argv":["/bin/sh", "-c", "exec sleep 120"]});
     let receipt = service.launch(p).await.unwrap();
     assert_eq!(receipt["sessionId"], "child");
     service.reconcile().await.unwrap();

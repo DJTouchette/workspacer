@@ -245,7 +245,9 @@ fn retained_transport_precedence_and_first_message_receipts_cover_both_engine_ro
         ("codex", None, None, "stream"),
         ("claude", None, None, "stream"),
         ("codex", None, Some("sideways"), "stream"),
-        ("claude", None, Some("sideways"), "pty"),
+        ("claude", None, Some("sideways"), "stream"),
+        ("claude", None, Some("pty"), "pty"),
+        ("claude", Some("pty"), Some("stream"), "pty"),
     ] {
         let mut config = defaults();
         if let Some(value) = configured {
