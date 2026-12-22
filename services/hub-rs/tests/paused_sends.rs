@@ -224,8 +224,15 @@ async fn run(root: PathBuf) {
             .await
             .unwrap();
         let id = opened["sessionId"].as_str().unwrap().to_owned();
+        // The engine says `input` from the launch on, but takes a message only
+        // once its driver runs: the CLI's first line, which names its model,
+        // is read then.
         until("the Lookout is up", async || {
-            mode(&client, &id).await == "input"
+            let row = client
+                .call("sessions.snapshot", json!({"sessionId":id}))
+                .await
+                .unwrap_or_default();
+            row["mode"] == "input" && row["statusLine"]["modelDisplay"].is_string()
         })
         .await;
         id

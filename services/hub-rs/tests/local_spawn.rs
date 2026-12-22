@@ -188,11 +188,15 @@ async fn run(root: PathBuf) {
             .any(|row| row["scopedMcpCall"] == true)
     })
     .await;
+    // The engine says `idle` from the launch on, but takes a message only once
+    // its driver runs: the CLI's first line, which names its model, is read then.
     until("parent-initial-idle", async || {
         client
             .call("sessions.snapshot", json!({"sessionId":parent_id}))
             .await
-            .is_ok_and(|row| row["ambientState"] == "idle")
+            .is_ok_and(|row| {
+                row["ambientState"] == "idle" && row["statusLine"]["modelDisplay"].is_string()
+            })
     })
     .await;
     client
@@ -684,11 +688,15 @@ async fn run(root: PathBuf) {
     };
     assert_eq!(won["sessionId"], twin);
     assert!(lost.contains("already in use"), "{lost}");
-    let closed = client
-        .call("sessions.close", json!({"sessionId": twin}))
-        .await
-        .unwrap();
-    assert_eq!(closed["removed"], true);
+    // Refused, with nothing done, until the launch has reached the session list
+    // and again while its first turn runs.
+    until("codex-twin-closed", async || {
+        client
+            .call("sessions.close", json!({"sessionId": twin}))
+            .await
+            .is_ok_and(|closed| closed["removed"] == true)
+    })
+    .await;
     until("codex-parent-idle", async || {
         client
             .call("sessions.snapshot", json!({"sessionId":codex_id}))
