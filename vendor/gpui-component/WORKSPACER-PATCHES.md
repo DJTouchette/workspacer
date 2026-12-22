@@ -265,3 +265,14 @@ Select focus and closing (`src/select.rs`):
   still accepted picks the application would refuse. Native test:
   `refused_composer_picks_put_the_drafts_choice_back`.
 - `SelectState::is_open()`: read-only, for tests and callers.
+
+Multi-line placeholders (`src/input/element.rs`, `layout_lines`, 2026-12-22):
+
+- Each placeholder line is shaped with its own part of the text runs.
+  Upstream passed the whole placeholder's runs to every line. Linux and macOS
+  ignore the excess; DirectWrite slices the line by the run's length, so on
+  Windows an empty input with a two-line placeholder panicked inside the
+  window procedure and aborted the app (Settings → Providers → Claude, whose
+  launch profile has one). Regression test: native
+  `the_claude_tab_draws_a_profile_with_a_two_line_placeholder`,
+  through the run-length assertion in gpui's test text system.
