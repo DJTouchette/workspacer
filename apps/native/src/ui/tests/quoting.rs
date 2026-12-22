@@ -156,6 +156,8 @@ fn a_reply_carries_its_quotes_and_shows_them_once_sent(cx: &mut TestAppContext) 
         session: "a".into(),
         action: Action::Send(sent.clone()),
         error: None,
+        refusal: None,
+        delivered: Default::default(),
     });
     accepted
         .conversation
@@ -218,6 +220,8 @@ fn a_refused_send_keeps_its_quotes(cx: &mut TestAppContext) {
         session: "a".into(),
         action: Action::Send(sent),
         error: Some("Disconnected; outcome unknown".into()),
+        refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

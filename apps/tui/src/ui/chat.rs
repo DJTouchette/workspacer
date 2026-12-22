@@ -52,13 +52,30 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
         .as_ref()
         .is_none_or(|c| c.width != inner_w || c.commits != commits || c.session_id != session_id);
     if stale {
-        let lines = transcript_committed_lines(app, inner_w);
-        app.transcript_cache = Some(crate::app::TranscriptCache {
+        // Another chat's lines are kept for when it is shown again; this
+        // chat's own stale lines are simply replaced.
+        if let Some(old) = app.transcript_cache.take() {
+            if old.session_id.is_some() && old.session_id != session_id {
+                app.transcript_parked
+                    .retain(|c| c.session_id != old.session_id);
+                app.transcript_parked.insert(0, old);
+                app.transcript_parked
+                    .truncate(crate::app::TRANSCRIPT_RENDERS_KEPT);
+            }
+        }
+        let kept = app
+            .transcript_parked
+            .iter()
+            .position(|c| c.session_id == session_id)
+            .map(|at| app.transcript_parked.remove(at))
+            .filter(|c| c.width == inner_w && c.commits == commits);
+        let cache = kept.unwrap_or_else(|| crate::app::TranscriptCache {
             width: inner_w,
             session_id,
             commits,
-            lines,
+            lines: transcript_committed_lines(app, inner_w),
         });
+        app.transcript_cache = Some(cache);
     }
     let cache = app.transcript_cache.as_ref().expect("cache just ensured");
     // The live tail is rebuilt every frame by design — it's the part that
@@ -69,6 +86,13 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     let total = head_len + tail.len();
     let viewport = rows[0].height.saturating_sub(2) as usize;
     let max_scroll = total.saturating_sub(viewport);
+    // Older history just arrived above the view: stay on the same lines.
+    if let Some(from_bottom) = app.chat_restore.take() {
+        if !app.chat_follow {
+            app.chat_scroll = total.saturating_sub(from_bottom);
+        }
+    }
+    app.chat_total = total;
     let scroll = if app.chat_follow {
         max_scroll
     } else {
@@ -88,7 +112,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
             visible.extend_from_slice(&tail[start..end]);
         }
     }
-    if total == 0 {
+    // A failed launch has no conversation: its chat says what happened to
+    // it and what is kept, above the composer holding its text.
+    let failed = app
+        .chat_session_id()
+        .and_then(|sid| app.failed_launch(&sid))
+        .map(|(launch, failure)| failed_launch_lines(&app.theme, launch, failure, inner_w));
+    if let Some(lines) = failed {
+        visible = lines;
+    } else if total == 0 {
         visible.push(Line::from(Span::styled(
             "no messages yet",
             Style::default().fg(app.theme.dim),
@@ -121,6 +153,70 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     render_composer(f, rows[2], app, &agent);
 }
 
+/// What a failed launch's chat shows: why it failed, in which directory,
+/// whether its first message may have gone with it, and how to go on.
+pub(super) fn failed_launch_lines(
+    t: &Theme,
+    launch: &crate::app::Launch,
+    failure: &crate::app::LaunchFailure,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let w = width.max(10);
+    let (head, color) = match failure.label() {
+        "launch failed" => ("Launch failed", t.bad),
+        "not confirmed" => ("Not confirmed", t.bad),
+        _ => ("Not confirmed: it may still start", t.warn),
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            crate::types::truncate(&format!("{head} in {}", launch.cwd), w),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            crate::types::truncate(&failure.reason, w),
+            Style::default().fg(t.dim),
+        )),
+        Line::raw(""),
+    ];
+    if let Some(prompt) = failure.prompt_maybe_sent.as_deref() {
+        for part in [
+            "Its first message went with the launch",
+            "and may have been delivered:",
+        ] {
+            lines.push(Line::from(Span::styled(part, Style::default().fg(t.warn))));
+        }
+        for line in prompt.lines().take(6) {
+            lines.push(Line::from(Span::raw(crate::types::truncate(
+                &format!("  {line}"),
+                w,
+            ))));
+        }
+        lines.push(Line::from(Span::styled(
+            "p puts it in the composer",
+            Style::default().fg(t.dim),
+        )));
+        lines.push(Line::raw(""));
+    }
+    if failure.given_up {
+        for part in [
+            "It may have started under another name:",
+            "check the list before launching again.",
+        ] {
+            lines.push(Line::from(Span::styled(part, Style::default().fg(t.warn))));
+        }
+    } else if failure.timed_out {
+        lines.push(Line::from(Span::styled(
+            "Should it start, this chat becomes it.",
+            Style::default().fg(t.dim),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        "What you typed for it is kept below. S relaunches it · X dismisses it",
+        Style::default().fg(t.dim),
+    )));
+    lines
+}
+
 pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Option<Agent>) {
     let t = &app.theme;
     let (label, label_color) = if app.insert_mode {
@@ -145,8 +241,27 @@ pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Opti
     // The plan's in-flight step rides the composer's bottom border: it is the one
     // line always on screen in a chat, and "what is it doing right now" is the
     // question you ask while waiting for a reply.
+    // A first message that went with a launch whose answer never came:
+    // shown in place of the plan line (the text is what gets cut short).
+    let unconfirmed = agent
+        .as_ref()
+        .and_then(|a| app.unconfirmed_first.get(a.session_id.as_str()));
+    let block = match unconfirmed {
+        Some(first) => block.title_bottom(Line::from(Span::styled(
+            crate::types::truncate(
+                &format!(
+                    " first message (may not have arrived), p to use: {} ",
+                    first.lines().next().unwrap_or("")
+                ),
+                area.width.saturating_sub(2) as usize,
+            ),
+            Style::default().fg(t.warn),
+        ))),
+        None => block,
+    };
     let block = match agent
         .as_ref()
+        .filter(|_| unconfirmed.is_none())
         .and_then(|a| app.plan_for(a.session_id.as_str()))
         .and_then(|p| {
             plan_lines(t, p, area.width, true)
@@ -201,6 +316,13 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
     // Assistant turn headers name the actual backend (claude / codex / …).
     let agent_label = agent_label(app);
     let mut run: Vec<ToolRow> = Vec::new();
+    if app.chat_has_older() {
+        out.push(Line::from(Span::styled(
+            "↑ earlier messages: scroll up to load",
+            Style::default().fg(t.dim),
+        )));
+        out.push(Line::from(""));
+    }
     for turn in app.turns() {
         let tool_only = turn.role == Role::Assistant
             && !turn.parts.is_empty()

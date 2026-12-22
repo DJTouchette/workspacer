@@ -22,10 +22,15 @@ fn start(orphan_secs: u64, agent: &[&str]) -> Started {
 }
 
 fn start_with(orphan_secs: u64, flags: &[&str], agent: &[&str]) -> Started {
+    start_env(orphan_secs, flags, &[], agent)
+}
+
+fn start_env(orphan_secs: u64, flags: &[&str], env: &[(&str, &str)], agent: &[&str]) -> Started {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("state");
     let socket = tmp.path().join("run").join("a.sock");
     let output = Command::new(env!("CARGO_BIN_EXE_wks-shim"))
+        .envs(env.iter().copied())
         .arg("run")
         .arg("--dir")
         .arg(&dir)
@@ -53,6 +58,7 @@ fn start_with(orphan_secs: u64, flags: &[&str], agent: &[&str]) -> Started {
             .unwrap();
     assert_eq!(info.child_pid as i32, child_pid);
     assert_eq!(info.socket, socket);
+    assert!(info.prewarm, "this shim honours the pre-warm mark");
     Started {
         _tmp: tmp,
         dir,
@@ -259,6 +265,132 @@ fn an_orphaned_shim_stops_its_agent_and_cleans_up() {
         && !shim.socket.exists()));
 }
 
+/// An agent that writes `exit` beside its state when it winds down on its
+/// own (stdin closed, or SIGTERM), as the Claude CLI appends to its
+/// transcript.
+fn graceful_agent(dir: &Path) -> Vec<String> {
+    let mark = dir.join("graceful");
+    vec![
+        "sh".into(),
+        "-c".into(),
+        format!(
+            "trap 'echo term >> {m}; exit 0' TERM; read line; echo eof >> {m}",
+            m = mark.display()
+        ),
+    ]
+}
+
+#[test]
+fn an_unadopted_prewarm_is_killed_outright_when_its_engine_goes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let shim = start(60, &agent);
+    std::fs::write(shim.dir.join(workspacer_shim::PREWARM_FILE), b"").unwrap();
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    // The engine goes away (a crash): nothing is sent, the connection drops.
+    drop(client);
+    assert!(wait_until(Duration::from_secs(5), || !alive(
+        shim.child_pid
+    )));
+    assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()
+        && !shim.socket.exists()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !tmp.path().join("graceful").exists(),
+        "killed, never wound down"
+    );
+}
+
+#[test]
+fn an_adopted_prewarm_outlives_its_engine_like_any_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let shim = start(60, &agent);
+    let marker = shim.dir.join(workspacer_shim::PREWARM_FILE);
+    std::fs::write(&marker, b"").unwrap();
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    // Adopted: the engine removes the mark.
+    std::fs::remove_file(&marker).unwrap();
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        alive(shim.child_pid),
+        "an adopted agent survives its engine"
+    );
+    let mut second = Client::connect(&shim.socket, 0);
+    second.replay();
+    second.send(&ToShim::Stop { grace_ms: 2000 });
+    assert!(matches!(second.next(), Some(FromShim::Exited { .. })));
+    assert!(tmp.path().join("graceful").exists(), "wound down as usual");
+}
+
+#[test]
+fn an_unadopted_prewarm_is_killed_at_the_orphan_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let shim = start(1, &agent);
+    std::fs::write(shim.dir.join(workspacer_shim::PREWARM_FILE), b"").unwrap();
+    assert!(wait_until(Duration::from_secs(10), || !alive(
+        shim.child_pid
+    )));
+    assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!tmp.path().join("graceful").exists());
+}
+
+/// An engine that dies after starting a pre-warm's shim but before it ever
+/// connects leaves no connection to drop: the shim kills the marked agent
+/// once the pre-warm window passes with no engine, long before the orphan
+/// timeout. An unmarked agent is left to the orphan timeout as before.
+#[test]
+fn an_unadopted_prewarm_no_engine_ever_connected_to_is_killed_after_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let marked = start_with(600, &["--prewarm-secs", "1"], &agent);
+    std::fs::write(marked.dir.join(workspacer_shim::PREWARM_FILE), b"").unwrap();
+    let unmarked = start_with(600, &["--prewarm-secs", "1"], &["cat"]);
+    let began = Instant::now();
+    assert!(wait_until(Duration::from_secs(10), || !alive(
+        marked.child_pid
+    )));
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(wait_until(Duration::from_secs(5), || !marked.dir.exists()
+        && !marked.socket.exists()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !tmp.path().join("graceful").exists(),
+        "killed, never wound down"
+    );
+    assert!(alive(unmarked.child_pid), "only a marked agent");
+    let mut client = Client::connect(&unmarked.socket, 0);
+    client.replay();
+    client.send(&ToShim::Stop { grace_ms: 0 });
+    assert!(matches!(client.next(), Some(FromShim::Exited { .. })));
+}
+
+#[test]
+fn a_bad_prewarm_window_is_refused() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wks-shim"))
+        .args([
+            "run",
+            "--dir",
+            "/nonexistent/d",
+            "--socket",
+            "/nonexistent/s",
+        ])
+        .args(["--prewarm-secs", "soon", "--", "cat"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--prewarm-secs"));
+}
+
 #[test]
 fn replay_can_resume_from_a_reported_offset() {
     let shim = start(60, &["cat"]);
@@ -402,4 +534,73 @@ fn a_signal_reaches_a_terminal_agent() {
     }
     client.send(&ToShim::Stop { grace_ms: 0 });
     assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()));
+}
+
+/// A journal write that fails part way (a full disk) is cut back to the last
+/// whole record, so what follows still replays as it was written, and a
+/// lost stdout write is reported both in the welcome and in the frame that
+/// ends the replay (a write can fail while a replay is being sent).
+/// Relies on the debug-build `WKS_SHIM_TEST_FAIL_APPEND` hook, so it runs
+/// only where the shim under test is a debug build.
+#[cfg(debug_assertions)]
+#[test]
+fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
+    let shim = start_env(
+        60,
+        &[],
+        &[("WKS_SHIM_TEST_FAIL_APPEND", "LOSEME")],
+        &[
+            "sh",
+            "-c",
+            "echo before; sleep 0.3; echo LOSEME; sleep 0.3; echo after; while :; do sleep 1; done",
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (welcome, records, live) = loop {
+        let mut client = Client::connect(&shim.socket, 0);
+        let welcome = client.next().expect("welcome");
+        let mut records = Vec::new();
+        let live = loop {
+            match client.next().expect("replay ended early") {
+                FromShim::Out { s, d, .. } => records.push((s, decode_bytes(&d).unwrap())),
+                live @ FromShim::Live { .. } => break live,
+                other => panic!("unexpected {other:?} during replay"),
+            }
+        };
+        if records.iter().any(|(_, d)| d == b"after\n") || Instant::now() > deadline {
+            client.send(&ToShim::Stop { grace_ms: 2000 });
+            break (welcome, records, live);
+        }
+        drop(client);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(
+        records,
+        vec![
+            (Stream::Stdout, b"before\n".to_vec()),
+            (Stream::Stdout, b"after\n".to_vec())
+        ]
+    );
+    assert!(
+        matches!(
+            welcome,
+            FromShim::Welcome {
+                stdout_unjournaled: true,
+                stdin_unjournaled: false,
+                ..
+            }
+        ),
+        "{welcome:?}"
+    );
+    assert!(
+        matches!(
+            live,
+            FromShim::Live {
+                stdout_unjournaled: true,
+                stdin_unjournaled: false,
+                ..
+            }
+        ),
+        "{live:?}"
+    );
 }

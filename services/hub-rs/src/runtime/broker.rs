@@ -308,6 +308,17 @@ impl Core {
             return;
         };
         peer.closed.send_replace(true);
+        // A client's pre-warms go with its connection: a reconnect has a new
+        // id, so nothing could name them again until their TTL. Recorded
+        // here, synchronously, so one still on its way lands discarded.
+        if let Some(lifecycle) = self.services.lifecycle.clone()
+            && lifecycle.connection_closed(id)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                lifecycle.discard_prewarms_of(id).await;
+            });
+        }
         // Negotiated relays retain per-caller local connections for terminal
         // leases. Release that identity even when no RPC is currently pending.
         let relays: Vec<_> = self
@@ -461,7 +472,7 @@ impl Core {
                     result: Some(value),
                     ..Frame::op("result")
                 },
-                Err(error) => Frame::error(p.correlation, error.to_string()),
+                Err(error) => Frame::failure(p.correlation, &error),
             };
             self.send(p.caller, frame);
         }
@@ -555,7 +566,7 @@ impl Core {
                         .is_some_and(|p| p.provider == Some(id))
                 {
                     let result = if frame.op == "error" {
-                        Err(anyhow!(frame.error))
+                        Err(frame.failed())
                     } else {
                         Ok(frame.result.unwrap_or(Value::Null))
                     };
@@ -824,6 +835,10 @@ impl Core {
             // A fork is a local launch only: never forwarded to another hub,
             // and held to the same readiness as a spawn.
             || (bare == "launch.fork"
+                && !external_provider
+                && (qualified.is_some() || !self.launch_ready()))
+            // A pre-warm likewise: only for this hub's own launches.
+            || (bare == "launch.prewarm"
                 && !external_provider
                 && (qualified.is_some() || !self.launch_ready()))
         {

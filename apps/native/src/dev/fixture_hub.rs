@@ -690,6 +690,14 @@ impl Fixture {
                     .await;
                 self.triage.clone()
             }
+            methods::PR_GET if self.options.rich => fixture_pull_request(true),
+            methods::PR_THREADS if self.options.rich => json!({"truncated": false, "unresolved": 1,
+                "threads": [
+                    {"id": "T1", "path": "src/main.rs", "line": 2, "resolvable": true,
+                     "resolved": false, "outdated": false, "comments": [
+                        {"id": "c1", "author": "sam", "body": "Restore the workspace before start, not after."}]},
+                    {"id": "conversation", "resolvable": false, "resolved": false, "outdated": false,
+                     "comments": [{"id": "c2", "author": "rev", "body": "Looks good otherwise."}]}]}),
             methods::SESSIONS_SUBAGENT_CONVERSATION if self.options.rich => {
                 rich_subagent_conversation(id, params["agentId"].as_str().unwrap_or_default())
             }
@@ -759,6 +767,8 @@ impl Fixture {
             ("agents", "managerProvider"),
             ("agents", "checkProviderOnStartup"),
             ("usage", "pollOnBoot"),
+            ("pullRequests", "autoLink"),
+            ("pullRequests", "notifyAgent"),
         ] {
             if let Some(value) = params.pointer(&format!("/{section}/{key}")) {
                 self.config[section][key] = value.clone();
@@ -1509,7 +1519,7 @@ pub fn rich_items() -> Vec<Value> {
         json!({"kind":"user_message","text":"[supervisor] An agent is now blocked on a decision:\n- Session creation review (session:demo-0001, approval)\nRun a /supervise pass now."}),
         json!({"kind":"user_message","text":"[fleet] Worker finished:\n- Session creation review (session:demo-0001, cwd /workspaces/project-1) — last reply: Reviewed session creation; two follow-ups noted.\n- Model selection audit (session:demo-0002, cwd /workspaces/project-2) — FAILED: Credit balance is too low\n\nStructured result — Session creation review (session:demo-0001):\n{\"commit\":\"abc1234\",\"checksRun\":[\"cargo test\"]}\n\nReview each result."}),
         // So does the hub's update about a linked pull request.
-        json!({"kind":"user_message","text":"[pull request] New review comments on acme/app #12 https://github.com/acme/app/pull/12 (2 new):\n\n- src/main.rs:2 (thread T1)\n  sam:\n  > Restore the workspace before start, not after.\n\n- conversation (thread T2)\n  rev:\n  > Looks good otherwise.\n\nRead the full threads with the pull_request tool."}),
+        json!({"kind":"user_message","text":"[pull request] Updates on acme/app #12 https://github.com/acme/app/pull/12 (4 new):\n\n- CI failed on 4f2a9c1d: 2 of 5 checks (event ci-failed)\n  > CI / build (linux) https://github.com/acme/app/actions/runs/1/job/2\n  > CI / lint https://github.com/acme/app/actions/runs/1/job/3\n\n- Approved by rev (event approved)\n\n- Changes requested by sam (event changes-requested)\n  > The order is wrong: start() runs before the layout is back.\n\n- src/main.rs:2 (thread T1)\n  sam:\n  > Restore the workspace before start, not after.\n\nLook into the failed checks."}),
         json!({"kind":"tool_use","id":"subagent-running","name":"Agent","input":{"description":"Review chat rendering and regression coverage","prompt":"Review the native chat rendering pass.\n\n1. Read apps/native/src/ui/markdown.rs and the vendored text renderer.\n2. Compare tables, blockquotes and code fences with the desktop renderer.\n3. Check every theme (Dark, Light, Nord) for contrast regressions.\n4. Run the ui-tests suite and report failures verbatim.\n5. Note anything that looks unpolished, with file and line.\n\nDo not edit files; report findings only."}}),
         json!({"kind":"assistant_text","text":"## Ready for review\n\nThe conversation is easier to scan, with quieter controls and a little more room to read.\n\n- **Clear hierarchy** for headings and paragraphs.\n- Round bullets, comfortable spacing, and `inline code`.\n- File links open a preview in this workspace.\n\n| Area | Status | Notes |\n|:--|:-:|--:|\n| Tables | Done | Header, stripes, wrapping |\n| Blockquotes | Done | Accent rail |\n| Work cards | Done | `Skill` and `Agent` too |\n\n> Quotes read as asides: a slim rail and muted italic copy,\n> so they never compete with the answer.\n\nSee [README.md](README.md:12) or the [session tests](tests/session.rs).\n\n```rust\nlet workspace = connect().await?;\nworkspace.restore_session();\n```"}),
     ];
@@ -1554,10 +1564,38 @@ fn fixture_questions(index: usize) -> Option<Value> {
     })
 }
 
+/// The first session's pull request: `pr.get`'s answer with `details`, the
+/// row's field without.
+fn fixture_pull_request(details: bool) -> Value {
+    let mut pr = json!({"url": "https://github.com/acme/app/pull/12", "provider": "github",
+        "repo": "acme/app", "number": 12, "title": "Restore the workspace on start",
+        "state": "open", "sourceBranch": "feature/restore", "targetBranch": "main",
+        "author": "dj", "reviewDecision": "changes-requested", "mergeable": "conflicts",
+        "checks": {"commit": "4f2a9c1de0b7", "state": "failing", "total": 5, "pending": 0,
+            "failed": 2}});
+    if details {
+        pr["body"] = json!(
+            "Opening a project brings back its sessions, panes and drafts.\n\n- Reads the saved layout once\n- Falls back to an empty workspace"
+        );
+        pr["checks"]["failing"] = json!([
+            {"name": "CI / build (linux)", "url": "https://github.com/acme/app/actions/runs/1/job/2"},
+            {"name": "CI / lint", "url": "https://github.com/acme/app/actions/runs/1/job/3"}]);
+        pr["reviews"] = json!([
+            {"id": "R1", "author": "rev", "verdict": "approved"},
+            {"id": "R2", "author": "sam", "verdict": "changes-requested",
+             "body": "The order is wrong: `start()` runs before the layout is back. Please add a test for it."}]);
+    } else {
+        pr["source"] = json!("branch");
+        pr["unresolved"] = json!(1);
+    }
+    pr
+}
+
 fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {
     match index {
         0 => {
             snapshot["statusLine"] = json!({"contextUsedPct":42.0,"contextWindowSize":200000});
+            snapshot["pullRequest"] = fixture_pull_request(false);
             // The composer's `/` menu: built-ins, a skill, and MCP prompts
             // (`mcp__<server>__<prompt>`, as claudemon maps the CLI catalog).
             snapshot["slashCommands"] = json!([
@@ -1866,6 +1904,34 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
         "provider":"claude","model":"sonnet","transport":"stream","mode":"input",
         "subagents":child_ids.iter().map(|id| json!({"id":id,"type":"Explore","description":format!("Audit {id}"),
             "status":"complete","startedAt":1790852400000i64,"completedAt":1790852442000i64,"toolCalls":40})).collect::<Vec<_>>()});
+    // What each read shows once folded: rows coalesce (a tool result folds
+    // into its call), and the client's row and byte budget drops the oldest
+    // past it, so the settled count is the fold's, never the item count's.
+    // Folded as the controller folds each: the parent (a stream session) as
+    // a streaming transcript, a child's history as a whole read.
+    let folded = |reply: Value, streaming: bool| -> Result<usize> {
+        let mut transcript = crate::conversation::transcript::Transcript::default();
+        transcript.snapshot_for_transport(serde_json::from_value(reply)?, streaming);
+        Ok(transcript.rows.len())
+    };
+    let parent_rows = folded(
+        page(
+            &parent,
+            parent.len() as u64,
+            Some(crate::controller::CONVERSATION_PAGE),
+            None,
+        ),
+        true,
+    )?;
+    let child_rows = children
+        .iter()
+        .map(|(id, items)| {
+            Ok((
+                id.clone(),
+                folded(page(items, items.len() as u64, None, None), false)?,
+            ))
+        })
+        .collect::<Result<BTreeMap<String, usize>>>()?;
     let counter = calls.clone();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -1944,14 +2010,10 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
         .await
         .map_err(|_| anyhow::anyhow!("switch did not settle"))?
     }
-    // Parent rows coalesce (a tool result folds into its call).
-    let parent_rows = parent_items.min(crate::controller::CONVERSATION_PAGE) * 3 / 5;
-    let child_rows = child_items * 3 / 5;
     let showing = |child: Option<String>| {
-        let rows = if child.is_some() {
-            child_rows
-        } else {
-            parent_rows
+        let rows = match &child {
+            Some(child) => child_rows.get(child).copied().unwrap_or_default(),
+            None => parent_rows,
         };
         move |view: &View| {
             view.shell.connected
@@ -2039,6 +2101,25 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
 #[cfg(test)]
 mod child_fixture_tests {
     use super::*;
+
+    /// The harness's top size settles: a child of 5000 items folds to more
+    /// rows than the client keeps, so the switch waits for the rows the
+    /// budget keeps, not one per item pair.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bench_switch_settles_at_the_largest_allowed_size() {
+        let items = 5000;
+        let mut transcript = crate::conversation::transcript::Transcript::default();
+        transcript.snapshot(
+            serde_json::from_value(page(&dense_items(items, "c"), items as u64, None, None))
+                .unwrap(),
+        );
+        assert!(
+            transcript.rows.len() < items * 3 / 5,
+            "the budget binds at this size, which the old settle check missed"
+        );
+        let report = bench_switch(1, items, items).await.unwrap();
+        assert!(report["child_to_parent"]["shown_p50_ms"].as_f64().is_some());
+    }
 
     #[test]
     fn child_lifecycle_finishes_the_same_children_and_ends_the_turn() {

@@ -10,10 +10,30 @@
 //! roster greys them as unreachable until the link is back.
 use anyhow::Result;
 use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::controller::*;
-use crate::kernel::{events, methods};
+use crate::kernel::{SessionId, events, methods};
 use crate::topology::federation;
+use crate::wire::dto::session::SessionPatch;
+
+/// A linked machine's roster read on its way.
+pub(crate) struct PeerSeed {
+    pub begun: Instant,
+    /// Its snapshot events since (see `ControllerLoop::fleet_overlay`).
+    pub overlay: BTreeMap<SessionId, SessionPatch>,
+}
+
+impl PeerSeed {
+    pub(crate) fn begun_now() -> Self {
+        Self {
+            begun: Instant::now(),
+            overlay: BTreeMap::new(),
+        }
+    }
+}
 
 impl ControllerLoop {
     /// Read the connected hub's links. A hub without federation (or one
@@ -52,6 +72,7 @@ impl ControllerLoop {
             .filter(|(_, link)| link.connected)
             .map(|(name, _)| name.clone())
             .collect();
+        self.resumes_unlinked(|host| links.contains_key(host));
         self.view.topology.peers = federation::Links { links, read: true };
         for host in connected {
             self.seed_peer(host);
@@ -64,10 +85,11 @@ impl ControllerLoop {
         if !self.view.shell.connected
             || !federation::peer_name(&host)
             || !self.view.may_call(methods::SESSIONS_SNAPSHOTS)
-            || !self.peer_seeds.insert(host.clone())
+            || self.peer_seeds.contains_key(&host)
         {
             return;
         }
+        self.peer_seeds.insert(host.clone(), PeerSeed::begun_now());
         let backend = self.backend.clone();
         let epoch = self.epoch;
         let method = format!("hub:{host}/{}", methods::SESSIONS_SNAPSHOTS);
@@ -80,7 +102,7 @@ impl ControllerLoop {
     /// Replace `host`'s rows with its roster. A failed read keeps them: the
     /// machine may only be slow, and its link state says whether it is gone.
     pub(crate) fn peer_fleet_read(&mut self, host: String, result: Result<Value>) -> bool {
-        self.peer_seeds.remove(&host);
+        let seed = self.peer_seeds.remove(&host);
         let Some(rows) = result
             .ok()
             .and_then(|reply| crate::wire::dto::session::roster_rows(reply, MAX_SESSIONS))
@@ -91,10 +113,23 @@ impl ControllerLoop {
         self.sessions.retain(|id, _| {
             federation::host_of(id.as_str()) != Some(host.as_str()) || selected.as_ref() == Some(id)
         });
+        // A reply of more rows than are held is cut: it lists only some.
+        let whole = rows.len() < MAX_SESSIONS;
+        let mut listed = BTreeSet::new();
         for row in rows {
             if let Some(row) = federation::qualify_row(&host, row) {
+                listed.extend(crate::wire::dto::session_id(&row).map(SessionId::from));
                 self.upsert(&row);
             }
+        }
+        if let Some(seed) = seed {
+            for (id, patch) in seed.overlay {
+                self.upsert_patch(&patch);
+                listed.insert(id);
+            }
+            self.resumed_sessions_listed(Some(&host), seed.begun.into_std(), |id| {
+                whole && !listed.contains(id)
+            });
         }
         self.fleet_dirty = true;
         true
@@ -135,6 +170,10 @@ impl ControllerLoop {
             return;
         };
         self.upsert(&row);
+        self.overlay_snapshot(&row);
+        if let Some(id) = crate::wire::dto::session_id(&row) {
+            self.resumed_session_described(&id.into());
+        }
         // A snapshot is a sign of life: a link the roster thought offline is back.
         if let Some(link) = self.view.topology.peers.links.get_mut(host)
             && !link.connected

@@ -11,22 +11,83 @@ use crate::kernel::methods;
 use crate::sessions::state::ChildTarget;
 use crate::wire::dto::conversation::PageHeader;
 
-/// A transcript left by a parent/child switch in this connection epoch. Going
-/// back shows it at once while the usual fenced read reconciles it in place.
+/// A settled transcript left by a switch (to another session, or between a
+/// parent and its subagent) in this connection epoch. Going back shows it at
+/// once while the usual fenced read reconciles it in place.
 pub(crate) struct Held {
     pub(crate) epoch: u64,
     pub(crate) transcript: Transcript,
-    /// The parent's conversation window, so its reconciling read keeps any
+    /// A session's conversation window, so its reconciling read keeps any
     /// pages the user had loaded.
     pub(crate) limit: usize,
 }
 
 /// Children held for quick return (newest last), and their retained text.
 pub(crate) const MAX_HELD_CHILDREN: usize = 8;
+/// Sessions held for quick return (most recently shown last).
+pub(crate) const MAX_HELD_SESSIONS: usize = 16;
 
+/// The retained text of the held children, and separately of the held
+/// sessions.
 pub(crate) const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
 
+/// Drop the oldest held transcripts until `held` fits its count and bytes.
+pub(crate) fn trim_held<K>(held: &mut std::collections::VecDeque<(K, Held)>, count: usize) {
+    while held.len() > count
+        || held.iter().map(|(_, h)| h.transcript.bytes).sum::<usize>() > MAX_HELD_BYTES
+    {
+        held.pop_front();
+    }
+}
+
+/// What a conversation read or a `ready` names about where the hub's log
+/// stood (see the hub's `live_streams` module doc). Two name the same
+/// reading only when they are equal: the same `seq` in the same live-log
+/// `epoch`, or, with no live log on either side, the same `idle_epoch`.
+/// A read that named an epoch never matches a ready that did not, nor the
+/// other way round, and one that names neither matches nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogMark {
+    Live { seq: u64, epoch: u64 },
+    Idle(u64),
+}
+
+impl LogMark {
+    pub(crate) fn of(value: &Value) -> Option<Self> {
+        match value.get("epoch").and_then(Value::as_u64) {
+            Some(epoch) => Some(Self::Live {
+                seq: value.get("seq").and_then(Value::as_u64)?,
+                epoch,
+            }),
+            None => value
+                .get("idle_epoch")
+                .and_then(Value::as_u64)
+                .map(Self::Idle),
+        }
+    }
+}
+
+/// The read the transcript shown was folded from: what it named, the
+/// selection it was read for, and the transcript's revision just after.
+/// A ready is judged against this, never a read of another selection (a
+/// held transcript shown on a switch back) or another window (a child's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadMark {
+    mark: LogMark,
+    selection: u64,
+    revision: u64,
+}
+
 impl ControllerLoop {
+    /// Record the read just folded into the transcript shown.
+    fn mark_read(&mut self, mark: Option<LogMark>) {
+        self.read_mark = mark.map(|mark| ReadMark {
+            mark,
+            selection: self.selection,
+            revision: self.view.conversation.transcript.revision,
+        });
+    }
+
     pub(crate) fn child_running(&self) -> bool {
         let Some(target) = &self.view.sessions.child else {
             return false;
@@ -91,9 +152,15 @@ impl ControllerLoop {
             && self.view.sessions.selected.as_ref() != Some(&target.parent)
         {
             self.select(Some(target.parent.clone())).await;
+            // The parent's own held rows, if that just showed them, stay
+            // held for the way back from its child.
+            self.hold_transcript();
         }
         let entering = target.is_some();
         let held = self.take_held(target.as_ref());
+        if let Some(held) = &held {
+            self.transcript_epoch = held.epoch;
+        }
         self.selection += 1;
         self.view.sessions.child = target;
         self.child_seen = None;
@@ -113,11 +180,22 @@ impl ControllerLoop {
             self.fetch_conversation();
         }
         self.dirty = true;
+        self.urgent = true;
+        // Only a read actually sent is waited on.
+        self.switch_read = if entering {
+            self.child_pending
+        } else {
+            self.conversation_pending
+        };
     }
 
-    /// Keep the settled transcript being left by a parent/child switch.
+    /// Keep the settled transcript being left by a switch. One still
+    /// loading, never read, or read on an earlier connection is not kept.
     pub(crate) fn hold_transcript(&mut self) {
-        if self.view.conversation.loading || self.view.conversation.transcript.seq.is_none() {
+        if self.view.conversation.loading
+            || self.view.conversation.transcript.seq.is_none()
+            || self.transcript_epoch != self.epoch
+        {
             return;
         }
         let held = Held {
@@ -128,43 +206,37 @@ impl ControllerLoop {
         match self.view.sessions.child.clone() {
             None => {
                 if let Some(id) = self.view.sessions.selected.clone() {
-                    self.held_parent = Some((id, held));
+                    self.held_sessions.retain(|(key, _)| *key != id);
+                    self.held_sessions.push_back((id, held));
+                    trim_held(&mut self.held_sessions, MAX_HELD_SESSIONS);
                 }
             }
             Some(child) => {
                 self.held_children.retain(|(key, _)| *key != child);
                 self.held_children.push_back((child, held));
-                while self.held_children.len() > MAX_HELD_CHILDREN
-                    || self
-                        .held_children
-                        .iter()
-                        .map(|(_, h)| h.transcript.bytes)
-                        .sum::<usize>()
-                        > MAX_HELD_BYTES
-                {
-                    self.held_children.pop_front();
-                }
+                trim_held(&mut self.held_children, MAX_HELD_CHILDREN);
             }
         }
     }
 
-    /// The held transcript for the parent (`None`) or child about to show,
-    /// only from this connection epoch and only for that exact owner.
+    /// The held transcript for the selected session (`None`) or the child
+    /// about to show, only from this connection epoch and only for that
+    /// exact owner.
     pub(crate) fn take_held(&mut self, target: Option<&ChildTarget>) -> Option<Held> {
         let epoch = self.epoch;
         self.held_children.retain(|(_, h)| h.epoch == epoch);
-        let held = match target {
+        self.held_sessions.retain(|(_, h)| h.epoch == epoch);
+        match target {
             Some(target) => {
                 let ix = self.held_children.iter().position(|(k, _)| k == target)?;
                 self.held_children.remove(ix).map(|(_, h)| h)
             }
-            None => self
-                .held_parent
-                .take()
-                .filter(|(id, _)| self.view.sessions.selected.as_ref() == Some(id))
-                .map(|(_, h)| h),
-        };
-        held.filter(|h| h.epoch == epoch)
+            None => {
+                let id = self.view.sessions.selected.as_ref()?;
+                let ix = self.held_sessions.iter().position(|(k, _)| k == id)?;
+                self.held_sessions.remove(ix).map(|(_, h)| h)
+            }
+        }
     }
 
     pub(crate) fn older_pending(&self) -> bool {
@@ -178,7 +250,14 @@ impl ControllerLoop {
             self.view.conversation.loading_older = false;
             return;
         }
-        let Some(id) = self.view.sessions.selected.clone() else {
+        let Some(id) = self
+            .view
+            .sessions
+            .selected
+            .clone()
+            // A launch shown ahead of its receipt has nothing to page.
+            .filter(|id| !self.launching(id))
+        else {
             self.view.conversation.loading_older = false;
             return;
         };
@@ -186,16 +265,81 @@ impl ControllerLoop {
         let epoch = self.epoch;
         let selection = self.selection;
         self.older_read = Some((epoch, selection));
+        let clip = self.clip_results;
+        self.older_clipped = clip;
         self.push_in_flight(Box::pin(async move {
             Completion::Older(
                 epoch,
                 selection,
                 before,
                 backend
-                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE)
+                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE, clip)
                     .await,
             )
         }));
+    }
+
+    /// Whether the transcript shown now already stands where a `ready` says
+    /// the hub's log stood, so the read after `ready` is skipped: settled,
+    /// folded from a read of this very selection, and
+    ///
+    /// - with a live log on both sides, in the same epoch, at the same
+    ///   sequence (deltas folded on since move it, as they move the log);
+    /// - with none on either, read from what the ready names, and untouched
+    ///   since.
+    fn stands_at(&self, stood: Option<LogMark>) -> bool {
+        let conversation = &self.view.conversation;
+        let (Some(stood), Some(read)) = (stood, self.read_mark) else {
+            return false;
+        };
+        if conversation.loading
+            || self.view.sessions.child.is_some()
+            || read.selection != self.selection
+        {
+            return false;
+        }
+        match (read.mark, stood) {
+            (LogMark::Live { epoch: read, .. }, LogMark::Live { seq, epoch }) => {
+                read == epoch && conversation.transcript.seq == Some(seq)
+            }
+            (LogMark::Idle(read_idle), LogMark::Idle(idle)) => {
+                read_idle == idle && conversation.transcript.revision == read.revision
+            }
+            _ => false,
+        }
+    }
+
+    /// The shown session stopped while shown: its conversation is read
+    /// again. An empty read taken while it ran cannot say whether it never
+    /// wrote a transcript (the engine vouches for that only once it has
+    /// stopped), so the pane and its hint would otherwise keep the running
+    /// session's reading until something else re-read it.
+    pub(crate) fn read_on_stop(&mut self) {
+        let selected = self.view.sessions.selected.clone();
+        let stopped = selected
+            .as_ref()
+            .and_then(|id| self.sessions.get(id))
+            .map(crate::sessions::session::Session::stopped);
+        let live = match (&selected, stopped) {
+            (Some(id), Some(false)) => Some(id.clone()),
+            _ => None,
+        };
+        let was_live = std::mem::replace(&mut self.shown_live, live);
+        if was_live.is_none()
+            || was_live != selected
+            || stopped != Some(true)
+            || self.view.sessions.child.is_some()
+            || !self.view.conversation.transcript.rows.is_empty()
+        {
+            return;
+        }
+        if self.conversation_pending {
+            // The read on its way was asked of the running session.
+            self.resync_after_read = true;
+        } else {
+            self.remote_resync = true;
+            self.fetch_conversation();
+        }
     }
 
     pub(crate) fn fetch_conversation(&mut self) {
@@ -208,10 +352,15 @@ impl ControllerLoop {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
+        // A launch shown ahead of its receipt has nothing to read yet.
+        if self.launching(&id) {
+            return;
+        }
         self.conversation_pending = true;
         self.buffered.clear();
         self.buffered_bytes = 0;
         self.resync_after_read = false;
+        self.ready_position = None;
         self.reset_pending = false;
         self.last_conversation = Instant::now();
         let backend = self.backend.clone();
@@ -234,14 +383,16 @@ impl ControllerLoop {
         // Reconciliation and gap repairs re-read the same window, never the
         // whole retained log.
         let limit = self.conversation_limit;
+        let clip = self.clip_results;
+        self.conversation_clipped = clip;
         self.push_in_flight(Box::pin(async move {
             let result = match since {
                 Some(since) => {
                     backend
-                        .conversation_since(id.as_str(), since, CONVERSATION_PAGE)
+                        .conversation_since(id.as_str(), since, CONVERSATION_PAGE, clip)
                         .await
                 }
-                None => backend.conversation(id.as_str(), Some(limit)).await,
+                None => backend.conversation(id.as_str(), Some(limit), clip).await,
             };
             Completion::Conversation(epoch, selection, result)
         }));
@@ -256,16 +407,27 @@ impl ControllerLoop {
         } else {
             0
         };
+        // Where a `ready` says the log stood, when it says.
+        let stood = LogMark::of(&data);
         if let Ok(delta) = serde_json::from_value::<Delta>(data) {
             if delta.ready {
                 self.push_ready = true;
                 // A subscribe ack alone does not establish the
                 // provider's demand/SSE path. Reseed after ready so
                 // updates between the first read and readiness are
-                // observed even when there is no subsequent delta.
+                // observed even when there is no subsequent delta. One
+                // exception: the ready names exactly what the read ends (or
+                // ended) at (see [`LogMark`]), so there is no such update.
                 if self.conversation_pending {
-                    self.resync_after_read = true;
-                } else {
+                    match stood {
+                        // Judged when the read lands.
+                        Some(stood) if !self.resync_after_read => self.ready_position = Some(stood),
+                        _ => {
+                            self.ready_position = None;
+                            self.resync_after_read = true;
+                        }
+                    }
+                } else if !self.stands_at(stood) {
                     self.fetch_conversation();
                 }
             } else if self.conversation_pending {
@@ -320,6 +482,37 @@ impl ControllerLoop {
         }
     }
 
+    /// Whether a read that asked for clipped results has to be made again,
+    /// whole. A reply that holds items and does not list what was cut is
+    /// from a hub or engine that does not know `clip`: reads on this
+    /// connection ask for results whole from here on. Such a one may still
+    /// have honoured `resultChars` its own way, keeping each long result's
+    /// start and not saying so; a reply holding a result that long is not
+    /// used. One whose results are all shorter had nothing to cut, and is.
+    /// A reply with no items says nothing either way (an engine that knows
+    /// `clip` once answered a session with no log without the list).
+    fn unclipped(&mut self, asked: bool, reply: &Value) -> bool {
+        if !asked || reply.get("clipped").is_some() {
+            return false;
+        }
+        let Some(items) = reply
+            .get("items")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty())
+        else {
+            return false;
+        };
+        self.clip_results = false;
+        let long = |item: &Value| {
+            ["content", "output"].iter().any(|key| {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.len() >= crate::wire::backend::RESULT_CHARS)
+            })
+        };
+        items.iter().any(long)
+    }
+
     pub(crate) fn streaming(&self) -> bool {
         self.view
             .sessions
@@ -332,6 +525,8 @@ impl ControllerLoop {
     pub(crate) fn child_read(&mut self, result: Result<Value>) -> bool {
         self.child_pending = false;
         let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
+        // The read a switch waits on, a loader's or the one behind held rows.
+        self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
         let Some(target) = self.view.sessions.child.clone() else {
             return false;
         };
@@ -363,6 +558,9 @@ impl ControllerLoop {
                     .conversation
                     .transcript
                     .snapshot_for_transport(snapshot, false);
+                self.transcript_epoch = self.epoch;
+                // A sub-agent's transcript is no reading of the session's log.
+                self.read_mark = None;
                 if self
                     .view
                     .shell
@@ -390,6 +588,12 @@ impl ControllerLoop {
         let Ok(value) = result else {
             return false;
         };
+        if self.unclipped(self.older_clipped, &value) {
+            // Read it again, whole.
+            self.view.conversation.loading_older = true;
+            self.fetch_older(before);
+            return false;
+        }
         let header = PageHeader::parse(&value);
         if header.before != Some(before) {
             // No echo: this hub ignored the cursor and sent its
@@ -401,7 +605,7 @@ impl ControllerLoop {
             return false;
         }
         let window_first_seq = header.window_first_seq;
-        if let Ok(page) = serde_json::from_value::<ConversationSnapshot>(value) {
+        if let Ok((page, _)) = ConversationSnapshot::from_reply(value) {
             let streaming = self.streaming();
             if self.view.conversation.transcript.prepend_page(
                 page,
@@ -420,15 +624,35 @@ impl ControllerLoop {
         self.conversation_pending = false;
         let since = self.conversation_since.take();
         self.log_first_reply("conversation", self.last_conversation);
-        self.view.conversation.loading = false;
-        self.view.conversation.loading_older = false;
-        let window_first_seq = result
-            .as_ref()
-            .ok()
-            .and_then(|v| PageHeader::parse(v).window_first_seq);
-        match result
-            .and_then(|v| serde_json::from_value::<ConversationSnapshot>(v).map_err(Into::into))
+        if let Ok(value) = &result
+            && self.unclipped(self.conversation_clipped, value)
         {
+            // Read it again, whole: nothing of this reply is shown.
+            self.remote_resync = since.is_none();
+            self.fetch_conversation();
+            return false;
+        }
+        let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
+        self.view.conversation.loading_older = false;
+        // Where this read says the log stands, when it says.
+        let read_at = result.as_ref().ok().and_then(LogMark::of);
+        // A `ready` overtook this read. Unless the read ended exactly where
+        // that `ready` said the log stood, something may sit between them.
+        if self
+            .ready_position
+            .take()
+            .is_some_and(|stood| Some(stood) != read_at)
+        {
+            self.resync_after_read = true;
+        }
+        let header = result.as_ref().ok().map(PageHeader::parse);
+        let window_first_seq = header.as_ref().and_then(|h| h.window_first_seq);
+        let never_written = header.is_some_and(|h| h.never_written);
+        match result.and_then(|v| {
+            ConversationSnapshot::from_reply(v)
+                .map(|(snapshot, _)| snapshot)
+                .map_err(Into::into)
+        }) {
             Ok(snapshot) => {
                 // Sequence counters restart on reset. A buffered reset
                 // and an in-flight snapshot cannot be ordered by seq:
@@ -436,13 +660,53 @@ impl ControllerLoop {
                 // after observing the reset rather than overwrite newer
                 // state with the reset's earlier retained window.
                 if self.resync_after_read {
+                    // A conversation that has shown nothing yet, whose first
+                    // read a `ready` (or a long run of deltas) overtook
+                    // with no reset seen: the snapshot is a true reading of
+                    // this log, at worst short of what came since. Its rows
+                    // go out now, and the read after the barrier reconciles
+                    // behind them like any other, instead of the reader
+                    // waiting a second round trip on a loader.
+                    let unseeded = was_loading && self.view.conversation.transcript.seq.is_none();
+                    if unseeded && !self.reset_pending && since.is_none() {
+                        let streaming = self.streaming();
+                        self.view.conversation.transcript.snapshot_page(
+                            snapshot,
+                            window_first_seq,
+                            streaming,
+                        );
+                        self.view.conversation.transcript.never_written = never_written;
+                        self.transcript_epoch = self.epoch;
+                        self.mark_read(read_at);
+                        if self
+                            .view
+                            .shell
+                            .notice
+                            .starts_with("Conversation unavailable:")
+                        {
+                            self.view.shell.notice.clear();
+                        }
+                        self.urgent = true;
+                        self.switch_read = false;
+                        self.fetch_conversation();
+                        return true;
+                    }
                     // Only a reset hides the live transcript; an
-                    // overflowed buffer re-reads behind the stream.
-                    self.view.conversation.loading |= self.reset_pending;
+                    // overflowed buffer re-reads behind the stream. An
+                    // unseeded conversation behind a reset is still
+                    // loading: the read it now waits on is the one whose
+                    // rows go out at once, and no empty settled view is
+                    // shown in between.
+                    self.view.conversation.loading = self.reset_pending || unseeded;
+                    self.urgent |= was_loading && !self.view.conversation.loading;
                     self.fetch_conversation();
                     self.dirty = true;
                     return false;
                 }
+                // The read a loading conversation was waiting on, or the
+                // one a switch shown from held rows was: its rows go out
+                // now, not at the next frame tick.
+                self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
                 let streaming = self.streaming();
                 let transcript = &mut self.view.conversation.transcript;
                 match since {
@@ -455,8 +719,12 @@ impl ControllerLoop {
                             return true;
                         }
                     }
-                    None => transcript.snapshot_page(snapshot, window_first_seq, streaming),
+                    None => {
+                        transcript.snapshot_page(snapshot, window_first_seq, streaming);
+                        transcript.never_written = never_written;
+                    }
                 }
+                self.transcript_epoch = self.epoch;
                 if self
                     .view
                     .shell
@@ -472,11 +740,16 @@ impl ControllerLoop {
                         break;
                     }
                 }
+                // After the held deltas: an idle reading is the transcript
+                // as the read left it, and any delta since moves it on.
+                self.mark_read(read_at);
                 if gap {
                     self.fetch_conversation();
                 }
             }
             Err(e) => {
+                // So does the error a loader (or a switch) was waiting on.
+                self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
                 self.push_ready = false;
                 self.view.shell.notice = format!("Conversation unavailable: {e}");
             }

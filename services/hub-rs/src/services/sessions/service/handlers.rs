@@ -342,7 +342,7 @@ struct Transcript {
     cwd: Option<String>,
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -358,6 +358,10 @@ struct Conversation {
     result_chars: Option<u64>,
     #[serde(deserialize_with = "lenient")]
     input_chars: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    clip: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    message_uuid: Option<String>,
 }
 
 impl Conversation {
@@ -367,7 +371,12 @@ impl Conversation {
     /// older than that sequence. `resultChars` clips each tool result and
     /// command output in the reply, for a client that would only discard the
     /// rest; `inputChars` likewise clips the strings in each tool call's
-    /// input (an engine that predates it sends them whole).
+    /// input (an engine that predates it sends them whole). `clip` (`"end"`
+    /// or `"start"`) picks which end of a clipped result is kept and makes
+    /// the reply list what was cut (`clipped`); any other value is ignored.
+    /// `messageUuid` (a UUID) asks whether the provider's own transcript
+    /// holds that message: the reply's `message_recorded`, absent when that
+    /// cannot be said.
     fn query(&self) -> String {
         query([
             self.since_seq.map(|since| format!("since={since}")),
@@ -381,6 +390,14 @@ impl Conversation {
             self.input_chars
                 .filter(|chars| *chars > 0)
                 .map(|chars| format!("input_chars={chars}")),
+            self.clip
+                .as_deref()
+                .filter(|clip| matches!(*clip, "end" | "start"))
+                .map(|clip| format!("clip={clip}")),
+            self.message_uuid
+                .as_deref()
+                .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
+                .map(|uuid| format!("message={}", uuid.hyphenated())),
         ])
     }
 }
@@ -468,14 +485,15 @@ fn route_budget() -> std::time::Duration {
 }
 
 /// The longest a delivery keeps the Lookout's conversation held (see
-/// [`deliver_holding`]). A healthy delivery is bounded by its own engine
-/// steps, each with its own timeout (the embedded daemon answers within
-/// 30 s, a bus call within 30 s): the send, and for an idle-stopped target
-/// the idle check, its resume launch or retry window, possibly behind
-/// another message's resume. This covers all of them chained; only a
-/// wedged delivery reaches it, and then a reset may go ahead rather than
-/// wait on it for good.
-const DELIVERY_HOLD_CAP: std::time::Duration = std::time::Duration::from_secs(180);
+/// [`deliver_holding`]): past everything a delivery may do to learn its
+/// outcome, a resume behind another's included, each step of which has its
+/// own timeout ([`send::send_budget`]), and as much again as any call gets
+/// for the digest before it and the record after it. Only a wedged delivery
+/// reaches this, and then a reset may go ahead rather than wait on it for
+/// good.
+fn delivery_hold_cap() -> std::time::Duration {
+    send::send_budget() + DELIVERY_BUDGET
+}
 
 /// `work`, cut at `deadline` with the broker's own timeout error. Only for
 /// work that has no effect to lose when cut (checking a send's images).
@@ -594,15 +612,24 @@ fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str
 /// `sessions.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
 /// `callerSessionId` is stamped by the MCP facade on an agent's send (and by
 /// the hub on its own deliveries): it only says the user did not write it.
+/// `resumePaused: true` is a client saying the user typed this: a session the
+/// closing app paused resumes with it. Counts only on the user's own send.
+/// `messageUuid` is the caller's own UUID for the message; the reply names
+/// it back (`messageUuid`) when the session's driver stamps it, resumed by
+/// the message or not, and says nothing when it does not.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SendMessage {
+    #[serde(deserialize_with = "lenient")]
+    resume_paused: Option<bool>,
     #[serde(deserialize_with = "lenient")]
     caller_session_id: Option<String>,
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
     text: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    message_uuid: Option<String>,
     #[serde(deserialize_with = "lenient")]
     delivery: Option<String>,
     images: Value,
@@ -773,7 +800,12 @@ impl Sessions {
         self.reparent(&params).await
     }
 
-    async fn list(self: Arc<Self>, params: ListParams) -> Result<Value> {
+    pub(super) async fn list(self: Arc<Self>, params: ListParams) -> Result<Value> {
+        // Until the sidebar is read once, the rows are not the whole list.
+        if self.roster.open.is_some() {
+            self.evicted.wait_filled().await;
+        }
+        self.evicted.set_answered();
         let rows = self.listed_rows();
         let fleet = params.view.as_deref() == Some("fleet");
         if !fleet && params.known.is_none() {
@@ -869,7 +901,8 @@ impl Sessions {
     /// never cut short (see [`deliver_holding`]): like a local handler
     /// the broker stopped waiting for, it finishes, bookkeeping included.
     async fn send(self: Arc<Self>, params: SendMessage, peer: bool) -> Result<Value> {
-        let mut deadline = tokio::time::Instant::now() + DELIVERY_BUDGET;
+        let started = tokio::time::Instant::now();
+        let mut deadline = started + DELIVERY_BUDGET;
         let id = session(&params.session_id)?;
         // Before anything is confined, routed or delivered: a Peer reaches
         // the Lookout only through `lookout.tell` (see `peer_lookout`; the
@@ -903,6 +936,7 @@ impl Sessions {
         // it last looked (see `LookoutObserver::user_message`); what it was
         // shown is marked read only once the send succeeded.
         let user = users_own(&params, peer);
+        let resume_paused = params.resume_paused == Some(true);
         let mut text = params.text;
         // The user's message to a Lookout conversation that a reset ended,
         // or to one that must start afresh now (it was idle too long, or
@@ -950,29 +984,55 @@ impl Sessions {
             }
             hold = route.hold;
         }
+        let wake_paused = user && resume_paused;
+        // A delivery that may first resume a session takes as long as a
+        // launch, and the user waits for it as for one.
+        if wake_paused && !self.running(&id) {
+            deadline = started + route_budget() + DELIVERY_BUDGET;
+        }
         let from = params.from_session_id;
         let result = deliver_holding(
             deadline,
             hold,
-            DELIVERY_HOLD_CAP,
-            self.deliver_send(id, text, delivery, from, images, user),
+            delivery_hold_cap(),
+            self.deliver_send(
+                id,
+                text,
+                delivery,
+                from,
+                params.message_uuid,
+                images,
+                user,
+                wake_paused,
+            ),
         )
         .await;
         where_it_went(result, fresh.as_deref())
+    }
+
+    /// This hub lists the session a message to `id` reaches as not stopped.
+    fn running(&self, id: &str) -> bool {
+        let rows = self.rows.read().unwrap();
+        self.routed(id)
+            .and_then(|target| rows.get(target.as_str()).cloned())
+            .is_some_and(|row| !crate::services::sessions::roster::ended(&row))
     }
 
     /// The delivery of a `sessions.sendMessage` to `id` (after its route):
     /// the Lookout's digest for the user's own message, the send, and once
     /// it went through, the Lookout's record of what it was shown. Runs to
     /// the end whether or not its caller still waits ([`deliver_holding`]).
+    #[allow(clippy::too_many_arguments)]
     async fn deliver_send(
         self: Arc<Self>,
         id: String,
         mut text: Option<String>,
         delivery: claudemon::session::Delivery,
         from: Option<SessionId>,
+        uuid: Option<String>,
         images: Vec<String>,
         user: bool,
+        wake_paused: bool,
     ) -> Result<Value> {
         let mut delivered = None;
         if user
@@ -995,8 +1055,9 @@ impl Sessions {
                 text.as_deref(),
                 delivery,
                 from.as_ref().map(SessionId::as_str),
-                None,
+                uuid.as_deref(),
                 &images,
+                wake_paused,
             )
             .await
             .into_result();
@@ -1351,7 +1412,12 @@ mod tests {
         // own before the broker gives up.
         assert!(route_budget() > DELIVERY_BUDGET);
         assert_eq!(route_budget() + DELIVERY_BUDGET, method);
-        assert!(DELIVERY_HOLD_CAP > DELIVERY_BUDGET && DELIVERY_HOLD_CAP < method);
+        // The hold outlasts any caller, and whatever a delivery may still
+        // do once its caller gave up: wait for a launch, twice.
+        let launch =
+            crate::protocol::provider_timeout("launch.spawn", crate::protocol::CALL_BUDGET);
+        assert!(delivery_hold_cap() > method);
+        assert!(delivery_hold_cap() > launch * 2 + DELIVERY_BUDGET);
     }
 
     /// Waits (in paused time) until only `owners` hold `hold`.
@@ -1371,7 +1437,7 @@ mod tests {
         let error = deliver_holding(
             started + DELIVERY_BUDGET,
             Some(Box::new(hold.clone())),
-            DELIVERY_HOLD_CAP,
+            delivery_hold_cap(),
             async move {
                 let _ = released.await;
                 finished.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1393,7 +1459,7 @@ mod tests {
         let answer = deliver_holding(
             tokio::time::Instant::now() + DELIVERY_BUDGET,
             None,
-            DELIVERY_HOLD_CAP,
+            delivery_hold_cap(),
             async { Ok(7) },
         )
         .await
@@ -1410,7 +1476,7 @@ mod tests {
         deliver_holding(
             started + DELIVERY_BUDGET,
             Some(Box::new(hold.clone())),
-            DELIVERY_HOLD_CAP,
+            delivery_hold_cap(),
             async move {
                 let _ = released.await;
                 let _ = finished.send(());
@@ -1419,11 +1485,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        tokio::time::sleep_until(started + DELIVERY_HOLD_CAP - std::time::Duration::from_secs(1))
+        tokio::time::sleep_until(started + delivery_hold_cap() - std::time::Duration::from_secs(1))
             .await;
         assert_eq!(Arc::strong_count(&hold), 2, "held up to the cap");
         let_go(&hold, 1).await;
-        assert!(started.elapsed() >= DELIVERY_HOLD_CAP);
+        assert!(started.elapsed() >= delivery_hold_cap());
         // The delivery itself still runs to its end.
         release.send(()).unwrap();
         done.await.unwrap();
@@ -1431,16 +1497,33 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_delivery_that_fails_is_an_unknown_outcome() {
+        let hold = Arc::new(());
         let error = deliver_holding::<()>(
             tokio::time::Instant::now() + DELIVERY_BUDGET,
-            None,
-            DELIVERY_HOLD_CAP,
+            Some(Box::new(hold.clone())),
+            delivery_hold_cap(),
             async { panic!("delivery panicked") },
         )
         .await
         .unwrap_err()
         .to_string();
         assert!(error.contains("outcome is unknown"), "{error}");
+        assert_eq!(Arc::strong_count(&hold), 1, "a crash lets go at once");
+        // A caller that goes away leaves the delivery, and its hold, to
+        // finish.
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let caller = tokio::spawn(deliver_holding(
+            tokio::time::Instant::now() + DELIVERY_BUDGET,
+            Some(Box::new(hold.clone())),
+            delivery_hold_cap(),
+            async move { Ok(released.await?) },
+        ));
+        tokio::task::yield_now().await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert_eq!(Arc::strong_count(&hold), 2);
+        release.send(()).unwrap();
+        let_go(&hold, 1).await;
     }
 
     /// The Lookout as `send` sees it: one conversation, `lookout-1`, whose
@@ -1452,6 +1535,9 @@ mod tests {
 
     impl crate::services::sessions::fleet_hooks::LookoutObserver for FakeLookout {
         fn observe(&self, _: &Value, _: &str) {}
+        fn is_former(&self, id: &str) -> bool {
+            id == "former"
+        }
         fn learn(&self, _: &Value) {}
         fn triaged(&self, _: &str, _: &str, _: &str, _: bool, _: Option<&str>, _: Option<&str>) {}
         fn forget(&self, _: &[String]) {}
@@ -1527,6 +1613,8 @@ mod tests {
         entered: tokio::sync::Notify,
         release: tokio::sync::Semaphore,
         sent: std::sync::Mutex<Vec<(String, String)>>,
+        /// Who replaced `replaced`.
+        successor: std::sync::Mutex<String>,
     }
 
     impl crate::services::sessions::fleet_hooks::ManagerLineage for StalledSend {
@@ -1540,7 +1628,10 @@ mod tests {
             Ok(())
         }
         fn wake_target(&self, id: &str) -> Result<String> {
-            Ok(id.to_owned())
+            Ok(match id {
+                "replaced" => self.successor.lock().unwrap().clone(),
+                id => id.to_owned(),
+            })
         }
         fn send<'a>(
             &'a self,
@@ -1569,6 +1660,48 @@ mod tests {
                 )
             })
         }
+    }
+
+    /// The service around fakes, with an empty sidebar.
+    fn sessions(
+        engine: claudemon::daemon::embedded::EmbeddedClient,
+        hub: crate::Handle,
+        lookout: Arc<FakeLookout>,
+        lineage: Option<Arc<StalledSend>>,
+    ) -> Arc<Sessions> {
+        Arc::new(Sessions {
+            pull_requests: None,
+            references: None,
+            dismissals: Default::default(),
+            confirmed: Default::default(),
+            tokens: None,
+            config_dir: None,
+            mutations: tokio::sync::Mutex::new(()),
+            engine,
+            rows: Default::default(),
+            remote_proxies: Default::default(),
+            roster: crate::services::sessions::roster::Sources {
+                open: Some(Arc::new(
+                    crate::services::sessions::session_open::SessionOpen::open(
+                        None, None, None, None,
+                    ),
+                )),
+                ..Default::default()
+            },
+            hub,
+            lifecycle: None,
+            fleet: Arc::new(FakeFleet(lookout)),
+            history: None,
+            lineage: lineage.map(|lineage| lineage as _),
+            wakes: None,
+            workflow_artifacts: None,
+            enrichers: Default::default(),
+            titles: None,
+            queue: Default::default(),
+            announced: Default::default(),
+            idle_resumes: Default::default(),
+            evicted: Default::default(),
+        })
     }
 
     #[tokio::test]
@@ -1605,33 +1738,14 @@ mod tests {
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Semaphore::new(0),
             sent: Default::default(),
+            successor: Default::default(),
         });
-        let service = Arc::new(Sessions {
-            pull_requests: None,
-            references: None,
-            dismissals: Default::default(),
-            confirmed: Default::default(),
-            tokens: None,
-            config_dir: None,
-            mutations: tokio::sync::Mutex::new(()),
-            engine: engine.client(),
-            rows: Default::default(),
-            remote_proxies: Default::default(),
-            roster: Default::default(),
-            hub: hub.handle(),
-            lifecycle: None,
-            fleet: Arc::new(FakeFleet(lookout.clone())),
-            history: None,
-            lineage: Some(lineage.clone()),
-            wakes: None,
-            workflow_artifacts: None,
-            enrichers: Default::default(),
-            titles: None,
-            queue: Default::default(),
-            announced: Default::default(),
-            idle_resumes: Default::default(),
-            evicted: Default::default(),
-        });
+        let service = sessions(
+            engine.client(),
+            hub.handle(),
+            lookout.clone(),
+            Some(lineage.clone()),
+        );
         // The engine and the hub run on threads of their own: only this
         // test's clock stops.
         tokio::time::pause();
@@ -1665,7 +1779,212 @@ mod tests {
             *lookout.delivered.lock().unwrap(),
             vec![("lookout-1".to_owned(), 7, "hello".to_owned())]
         );
+        // The user's message to a session that does not run may resume it
+        // first: its caller waits as long as for a launch.
+        lineage.release.forget_permits(1);
+        let started = tokio::time::Instant::now();
+        let params: SendMessage =
+            parse(json!({"sessionId": "lookout-1", "text": "again", "resumePaused": true}))?;
+        let call = tokio::spawn(service.clone().send(params, false));
+        lineage.entered.notified().await;
+        let error = call.await?.unwrap_err();
+        assert_eq!(error.to_string(), crate::protocol::CALL_TIMED_OUT);
+        assert!(started.elapsed() >= route_budget() + DELIVERY_BUDGET);
+        lineage.release.add_permits(1);
+        let_go(&hold, 2).await;
         tokio::time::resume();
+        // The answer names the session the message went to, not the one a
+        // replacement that finished meanwhile would send the next one to.
+        lineage.release.forget_permits(1);
+        *lineage.successor.lock().unwrap() = "second".into();
+        let params: SendMessage =
+            parse(json!({"sessionId": "replaced", "text": "hi", "resumePaused": true}))?;
+        let call = tokio::spawn(service.clone().send(params, false));
+        lineage.entered.notified().await;
+        *lineage.successor.lock().unwrap() = "third".into();
+        lineage.release.add_permits(1);
+        let sent = call.await??;
+        assert_eq!(sent["sessionId"], "second", "{sent}");
+        assert_eq!(sent["redirected"], true);
+        assert_eq!(lineage.sent.lock().unwrap().last().unwrap().0, "second");
+        drop(service);
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// A session stopped for idleness and since evicted from the engine's
+    /// memory is resumed by whoever could wake it before, for as long as the
+    /// app runs, from its history row alone; one that was ended, closed while
+    /// paused, or a former Lookout conversation by nobody. The resume is
+    /// waited for, and the Lookout's conversation held, for as long as the
+    /// launch may take.
+    #[tokio::test]
+    async fn an_evicted_idle_stop_resumes_and_is_held_until_its_launch_is_known() -> Result<()> {
+        use crate::services::sessions::service::send::MessageOutcome;
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("state.db");
+        let db = claudemon::store::Db::open(&db_path)?;
+        let stopped = |id: &str, reason: Option<&str>| {
+            let mut state =
+                claudemon::session::SessionState::new(id.into(), Some("/work/project".into()));
+            state.mode = claudemon::session::SessionMode::Stopped;
+            state.stop_reason = reason.map(str::to_owned);
+            let days = if id == "last-run" { 9 } else { 8 };
+            state.updated_at -= std::time::Duration::from_secs(days * 24 * 60 * 60);
+            let facts = claudemon::store::history::HistoryFacts::from_state(&state);
+            db.record_history(&[(facts, true)])
+        };
+        // Older than the sessions the engine restores: only its row is left.
+        stopped("last-run", Some("idle"))?;
+        for n in 0..100 {
+            stopped(&format!("newer-{n}"), None)?;
+        }
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path,
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        engine.ready().await?;
+        let (launches, mut launched) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = release.clone();
+        // The launches another process on the bus provides.
+        let mut options = crate::Options::default();
+        options.control_plane_only = true;
+        let hub = crate::Hub::start(options)?;
+        hub.ready().await?;
+        let mut provider = hub.handle().connect().await?;
+        provider.recv().await.unwrap();
+        provider.send(crate::protocol::Frame {
+            methods: vec![methods::LAUNCH_SPAWN.into()],
+            ..crate::protocol::Frame::op("register")
+        })?;
+        provider.recv().await.unwrap();
+        tokio::spawn(async move {
+            while let Some(call) = provider.recv().await {
+                let params = call.params.unwrap_or_default();
+                let slow = params["resumeSessionId"] == "lookout-1";
+                let _ = launches.send(params);
+                if slow {
+                    gate.notified().await;
+                }
+                let _ = provider.send(crate::protocol::Frame {
+                    id: call.id,
+                    result: Some(json!({"messageQueued": true})),
+                    ..crate::protocol::Frame::op("result")
+                });
+            }
+        });
+        let hold = Arc::new(());
+        let lookout = Arc::new(FakeLookout {
+            hold: hold.clone(),
+            delivered: Default::default(),
+        });
+        let service = sessions(engine.client(), hub.handle(), lookout.clone(), None);
+        let open = service.roster.open.clone().unwrap();
+        open.set(json!({"sessionId": "last-run", "open": true}))?;
+        for (id, reason) in [
+            ("lookout-1", Some("idle")),
+            ("manager", Some("idle")),
+            ("worker", Some("idle")),
+            ("closed", Some("idle")),
+            ("former", Some("idle")),
+            ("ended", None),
+        ] {
+            // Seen live by this hub, then stopped, then evicted.
+            open.observe(
+                &json!({"session_id": id, "mode": "input"}),
+                &Default::default(),
+            );
+            stopped(id, reason)?;
+        }
+        let send = async |id: &str, from: Option<&str>, typed: bool| {
+            service
+                .send_message(
+                    id,
+                    Some("carry on"),
+                    Default::default(),
+                    from,
+                    None,
+                    &[],
+                    typed,
+                )
+                .await
+        };
+        // The user's own message, an agent's, and the hub's (the queue's).
+        for (id, from, typed) in [
+            ("manager", None, true),
+            ("worker", Some("manager"), false),
+            ("worker", None, false),
+        ] {
+            let sent = send(id, from, typed)
+                .await
+                .into_result()
+                .unwrap_or_else(|error| panic!("{id} was not resumed: {error:#}"));
+            assert_eq!(sent, json!({"ok": true, "resumed": true}));
+            let launch = launched.recv().await.unwrap();
+            assert_eq!(launch["resumeSessionId"], id);
+            assert_eq!(launch["cwd"], "/work/project");
+            assert_eq!(launch["provider"], "claude");
+            assert!(launch["message"].as_str().unwrap().ends_with("carry on"));
+        }
+        service
+            .close_agent(&parse(json!({"sessionId": "closed"}))?)
+            .await?;
+        for id in ["ended", "closed", "former"] {
+            for (from, typed) in [(None, true), (Some("manager"), false), (None, false)] {
+                let MessageOutcome::Rejected(error) = send(id, from, typed).await else {
+                    panic!("{id} was not refused")
+                };
+                assert_eq!(
+                    workspacer_kernel::Refusal::of(error.as_ref()).map(|r| r.code.as_str()),
+                    Some(workspacer_kernel::refusal::GONE)
+                );
+            }
+        }
+        // One stopped before this engine started, however: only the user's.
+        assert!(matches!(
+            send("last-run", Some("manager"), false).await,
+            MessageOutcome::Rejected(_)
+        ));
+        assert!(launched.try_recv().is_err(), "nothing else was launched");
+        assert!(matches!(
+            send("last-run", None, true).await,
+            MessageOutcome::Delivered(_)
+        ));
+        assert_eq!(
+            launched.recv().await.unwrap()["resumeSessionId"],
+            "last-run"
+        );
+
+        // The paused Lookout, whose launch takes nearly all it may.
+        let params: SendMessage =
+            parse(json!({"sessionId": "lookout-1", "text": "hello", "resumePaused": true}))?;
+        let call = tokio::spawn(service.clone().send(params, false));
+        launched.recv().await.unwrap();
+        tokio::time::pause();
+        tokio::time::sleep(std::time::Duration::from_secs(350)).await;
+        assert!(!call.is_finished(), "gave up on the launch");
+        assert_eq!(Arc::strong_count(&hold), 3, "still held");
+        assert!(lookout.delivered.lock().unwrap().is_empty());
+        tokio::time::resume();
+        release.notify_one();
+        let sent = call.await??;
+        assert_eq!(sent["resumed"], true, "{sent}");
+        let_go(&hold, 2).await;
+        assert_eq!(lookout.delivered.lock().unwrap().len(), 1);
         drop(service);
         hub.shutdown()?;
         engine.shutdown().await?;
@@ -1816,5 +2135,19 @@ mod tests {
             conversation_query(&json!({"limit":200,"resultChars":1,"inputChars":300})),
             "?limit=200&result_chars=1&input_chars=300"
         );
+        assert_eq!(
+            conversation_query(&json!({"resultChars":32768,"clip":"end"})),
+            "?result_chars=32768&clip=end"
+        );
+        assert_eq!(conversation_query(&json!({"clip":"start"})), "?clip=start");
+        // Only the two spellings reach the engine's query string.
+        assert_eq!(conversation_query(&json!({"clip":"end&limit=1"})), "");
+        assert_eq!(conversation_query(&json!({"clip":7})), "");
+        let uuid = "0a1b2c3d-0000-4000-8000-00000000000f";
+        assert_eq!(
+            conversation_query(&json!({"limit":5,"messageUuid":uuid})),
+            format!("?limit=5&message={uuid}")
+        );
+        assert_eq!(conversation_query(&json!({"messageUuid":"a&limit=1"})), "");
     }
 }

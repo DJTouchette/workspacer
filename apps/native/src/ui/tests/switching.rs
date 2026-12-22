@@ -90,6 +90,47 @@ fn switching_paints_the_new_transcript_in_its_first_frame(cx: &mut TestAppContex
     );
 }
 
+/// What the window does with a switch that arrives with its rows (a session
+/// the controller held): it paints them in that frame, at the tail, with no
+/// loader, and never the previous session's text under the same row keys.
+/// That the controller holds and publishes them is the protocol suite's
+/// `returning_to_a_session_shows_its_held_rows_at_once_and_still_reconciles`.
+#[gpui::test]
+fn switching_to_a_held_session_paints_its_rows_in_the_first_frame(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let long = (1..=40)
+        .map(|n| format!("Paragraph {n} of Beta's report."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut alpha = state("a");
+    alpha.conversation.transcript = replies(&["Alpha reply.".into()]);
+    let mut beta = state("b");
+    beta.conversation.transcript = replies(&["Earlier.".into(), long]);
+    let mut show = |view: View| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("state-conversation-loading").is_none());
+        visual
+            .debug_bounds("chat-content-column")
+            .expect("the newest row painted")
+            .size
+            .height
+    };
+    let short = show(alpha.clone());
+    let tall = show(beta);
+    assert!(
+        tall > short * 10.,
+        "Beta painted Alpha's text: {tall:?} vs {short:?}"
+    );
+    let back = show(alpha);
+    assert_eq!(back, short);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.follow && this.chat.restored, "landed on the latest");
+    });
+}
+
 fn dense(count: usize, tag: &str) -> Transcript {
     let mut transcript = Transcript::default();
     let items = wks_native::dev::fixture_hub::dense_items(count, tag)
@@ -215,4 +256,142 @@ fn a_viewed_child_never_shows_its_parents_turn_durations(cx: &mut TestAppContext
     );
     assert!(labels(viewing("t1", timed("Child finished."))).is_empty());
     assert_eq!(labels(parent).len(), 1);
+}
+
+/// A conversation's saved turn history is read, and a finished turn saved,
+/// off the UI thread: opening one never waits on the disk, the labels
+/// arrive when the history does, and a turn still queued when the app quits
+/// is written on the way out. (The order saves are written in is
+/// `timing::tests::queued_saves_are_written_in_order_and_a_flush_leaves_none_behind`.)
+#[gpui::test]
+fn turn_history_is_read_and_saved_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let dir = std::env::temp_dir().join(format!("native-turn-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    let history = timing::history_path(&settings, "test", "a");
+    let start = 1_790_852_400_000i64;
+    let mut saved = TurnClock::default();
+    saved.completed.push_back(timing::CompletedTurn {
+        started_ms: start,
+        ended_ms: start + 10_000,
+        stopped: false,
+    });
+    saved.save(&history).unwrap();
+    let showing = |mode: &str| {
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster)[0].mode = Some(mode.into());
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items: vec![Item {
+                kind: "assistant_text".into(),
+                text: "Finished.".into(),
+                timestamp: chrono::DateTime::from_timestamp_millis(start + 5_000)
+                    .map(|t| t.to_rfc3339()),
+                ..Default::default()
+            }],
+        });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings_path = Some(settings.clone());
+            this.update_view(Arc::new(showing("input")), window, cx);
+            assert!(
+                this.turn_clocks["a"].completed.is_empty(),
+                "the history is not read while the view is applied"
+            );
+            assert!(this.duration_labels.is_empty());
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.turn_clocks["a"].completed.len(), 1);
+        assert_eq!(this.duration_labels.len(), 1, "labelled once it is read");
+    });
+
+    // A turn runs and ends: saved by the writer, merged with the file.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(showing("responding")), window, cx);
+            this.update_view(Arc::new(showing("input")), window, cx);
+            assert_eq!(this.turn_clocks["a"].completed.len(), 2);
+        })
+    });
+    assert_eq!(
+        TurnClock::load(&history).unwrap().completed.len(),
+        1,
+        "not written while the view is applied"
+    );
+    visual.run_until_parked();
+    assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 2);
+    workspace.read_with(&visual, |this, _| assert!(this.local_notice.is_empty()));
+
+    // Another turn ends in the last view before the app quits: the writer
+    // never gets to run, and the turn is saved on the way out all the same.
+    let later = |mode: &str| {
+        let mut view = showing(mode);
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 2,
+            first_seq: 1,
+            items: vec![
+                Item {
+                    kind: "assistant_text".into(),
+                    text: "Finished.".into(),
+                    ..Default::default()
+                },
+                Item {
+                    kind: "assistant_text".into(),
+                    text: "Finished again.".into(),
+                    ..Default::default()
+                },
+            ],
+        });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(later("responding")), window, cx);
+            this.update_view(Arc::new(later("input")), window, cx);
+            assert_eq!(this.turn_clocks["a"].completed.len(), 3);
+            assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 2);
+        })
+    });
+    // The app quits (this test still holds the workspace, so nothing but
+    // the quit hook writes it).
+    visual.quit();
+    assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 3);
+    drop(workspace);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workspace that goes away without the app quitting (its window closed)
+/// writes the finished turns still queued, too.
+#[gpui::test]
+fn a_closed_window_writes_the_turns_still_queued(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let dir = std::env::temp_dir().join(format!("native-turn-release-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let history = dir.join("a.json");
+    let mut clock = TurnClock::default();
+    clock.completed.push_back(timing::CompletedTurn {
+        started_ms: 1_790_852_400_000,
+        ended_ms: 1_790_852_410_000,
+        stopped: false,
+    });
+    workspace.read_with(&visual, |this, _| {
+        this.timing_saves.push(history.clone(), clock);
+    });
+    assert!(TurnClock::load(&history).is_err() || !history.exists());
+    // The window closes and nothing else holds the workspace.
+    visual.update(|window, _| window.remove_window());
+    drop(workspace);
+    drop(visual);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

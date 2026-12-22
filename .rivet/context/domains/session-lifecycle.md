@@ -202,12 +202,76 @@ separate statements (holding both would deadlock).
 The stopped row carries `stop_reason: "idle"` (cleared by `register_managed` /
 `register_spawn`). `session_open` gives it no `ended` mark, so it reads Paused.
 Hub `sessions.sendMessage` turns a definite refusal for such a session into a
-resume carrying the message (`sessions/send.rs::resume_idle`, single-flight,
-claudemon state checked rather than the lagging projection), so senders that
-are not native's composer (hub queue, child wakes, jobs) resume it too. Image
-sends are not auto-resumed. Claudemon still refuses input before a managed
-driver registers; the resume uses the spawn's first message rather than
-changing that.
+resume carrying the message (`sessions/service/send.rs::resume_stopped`,
+single-flight, claudemon state checked rather than the lagging projection), so
+senders that are not native's composer (hub queue, child wakes, jobs) resume it
+too. Claudemon still refuses input before a managed driver registers; the
+resume uses the spawn's first message rather than changing that.
+
+The reason outlives the row's eviction from memory after seven days (it is in
+the history row `GET /sessions/{id}` then answers with), so a session paused
+for longer still resumes, for the same senders. An engine restart forgets it:
+from then on the session counts as paused by the closing app (below).
+`sessions.close` on an idle-stopped session, and a SIGTERM to one, end it: the
+reason goes and no message brings it back. A former Lookout conversation is
+never resumed by a message, whoever sends it.
+
+The resume is single-flight per session (`send::Resumes`) and waits for
+`launch.spawn` as long as the broker allows that launch. `send_budget` adds up
+the steps of a send, each with its own timeout, and the Lookout's hold on its
+conversation (`handlers::delivery_hold_cap`) is derived from it. A new step or a
+longer timeout belongs in those sums. The answer's `redirected` target is the
+session the message was handed to, never a second routing lookup.
+
+A session **paused by the closing app** (open, not marked ended, not seen live
+this run: `SessionOpen::closed_with_app`) resumes the same way only for the
+user's own send with `resumePaused: true`, which native's composer sets. An
+agent's or a Peer's message, a wake, a job, the hub queue and a client that does
+not ask still get the `ended` refusal, so reopening the app never starts what
+the user closed. With `resumePaused`:
+
+- a replaced manager's message resumes (or reaches) its successor, the answer
+  naming it (`sessionId`, `redirected: true`); the old one stays stopped, also
+  when the successor refuses. Only the replacement journal says a manager was
+  replaced; one whose children were merely reparented, with no journal
+  operation, still counts as current;
+- a former Lookout conversation's goes to the current one (the Lookout route
+  runs first), and to none when the Lookout is off;
+- images follow the resume as a second step (a launch carries text only), for
+  idle-stopped sessions too; without the flag an image send is refused.
+
+Native sends a paused manager's or Lookout conversation's message to the hub
+for this reason (`Workspace::hub_resumes`) and resumes every other paused
+session itself. A linked machine's manager is resumed by name: its hub takes
+ours for a Peer.
+
+A typed refusal (`error` frame `code`) also carries `sessionId`: the session it
+was routed to, which may be the successor of the one written to. Native then
+names and opens that one.
+
+Native keeps one record per message a resume carried
+(`apps/native/src/sessions/resumes.rs`, owned by the controller loop); the
+window only holds the draft until the record's outcome (`resumes_settled`).
+
+- The message carries the client's own id (`messageUuid` on `launch.spawn` and
+  `sessions.sendMessage`, `first_message_uuid` at the engine), which a stream
+  Claude writes to its transcript. The hub's reply repeats it only when the
+  engine and provider keep it; without that echo there is no proof either way.
+- Read is settled at once, on a `started` or `completed` receipt or the agent at
+  work under the message on screen. Nothing else is concluded from what is
+  shown: it may be older than the stop.
+- Once the hub says the session stopped (it was up since, or the word is from a
+  roster read begun `UNCONFIRMED_AFTER`, 60 s, after the resume was taken), or a
+  whole roster leaves it out, native reads its conversation once more, with
+  `messageUuid`. `message_recorded: false` there is the only proof that it was
+  not read. Anything short of it gives the text back saying nothing shows
+  whether it was read.
+- `resumeRefused`, or the CLI's "No conversation found" error under the message,
+  makes it Ended instead.
+
+A linked machine's roster read keeps the snapshot events that arrived while it
+was on its way (`PeerSeed::overlay`), like the local one, so it cannot roll a
+running row back to stopped.
 
 A resume inherits the launch record's model selection (`contextWindow`,
 `effort`, `modelIdentity`, `exactModel`, for the same model only) and, when

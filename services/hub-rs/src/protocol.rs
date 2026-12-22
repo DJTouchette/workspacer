@@ -137,6 +137,16 @@ pub struct Frame {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// An `error` frame's stable, machine-readable refusal code, when the
+    /// failure is a [`workspacer_kernel::Refusal`] (see
+    /// [`workspacer_kernel::refusal`]); absent otherwise and from older hubs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    /// An `error` frame's session: the one that refused, when the failure is
+    /// a [`workspacer_kernel::Refusal`] that names it; absent otherwise and
+    /// from older hubs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub scope: String,
 }
@@ -156,6 +166,40 @@ impl Frame {
             id: id.into(),
             error: error.into(),
             ..Self::op("error")
+        }
+    }
+    /// The `error` frame of a call that failed with `error`: its words, and
+    /// the code and session of the [`workspacer_kernel::Refusal`] it
+    /// carries, if any.
+    pub fn failure(id: impl Into<String>, error: &anyhow::Error) -> Self {
+        // A refusal added as context is found on the error itself, not in
+        // its chain of causes.
+        let refusal = error
+            .downcast_ref::<workspacer_kernel::Refusal>()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<workspacer_kernel::Refusal>())
+            });
+        Self {
+            code: refusal.map(|r| r.code.clone()).unwrap_or_default(),
+            session_id: refusal.and_then(|r| r.session.clone()).unwrap_or_default(),
+            ..Self::error(id, error.to_string())
+        }
+    }
+    /// What an `error` frame says as the caller's error: a
+    /// [`workspacer_kernel::Refusal`] when it names a code, so the code
+    /// survives each hop (a Peer hub's answer forwarded here, then on to
+    /// this hub's caller); its words otherwise.
+    pub fn failed(&self) -> anyhow::Error {
+        if self.code.is_empty() {
+            anyhow::anyhow!(self.error.clone())
+        } else {
+            anyhow::Error::new(workspacer_kernel::Refusal {
+                code: self.code.clone(),
+                message: self.error.clone(),
+                session: Some(self.session_id.clone()).filter(|id| !id.is_empty()),
+            })
         }
     }
 }
@@ -201,6 +245,8 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
     }
     let seconds = match method {
         "launch.spawn" => 360,
+        // Inventory, preparation and the engine starting a CLI.
+        "launch.prewarm" => 90,
         "launch.handoffAgentBrief" => 180,
         "launch.handoffSummaryBrief" => 150,
         "app.diagnose" => 120,
@@ -259,4 +305,59 @@ pub(crate) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .expect("UTC time formats as RFC3339")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frame;
+    use workspacer_kernel::{Refusal, refusal};
+
+    /// A refusal's code rides its `error` frame beside its words, and comes
+    /// back out as the same typed refusal on the far side of each hop; a
+    /// plain failure carries no code, and its frame reads as before.
+    #[test]
+    fn a_refusals_code_survives_its_error_frame() {
+        let refused = anyhow::Error::new(Refusal {
+            code: refusal::ENDED.into(),
+            message: "session has ended".into(),
+            session: Some("successor".into()),
+        })
+        .context("message delivery rejected");
+        let frame = Frame::failure("7", &refused);
+        assert_eq!(frame.code, refusal::ENDED);
+        assert_eq!(frame.error, "message delivery rejected");
+        let wire = serde_json::to_value(&frame).unwrap();
+        assert_eq!(wire["code"], refusal::ENDED);
+        assert_eq!(wire["sessionId"], "successor");
+        let back = Frame::decode(wire.to_string().as_bytes()).unwrap().failed();
+        assert_eq!(back.to_string(), "message delivery rejected");
+        assert_eq!(
+            Refusal::of(back.as_ref()).map(|r| r.code.as_str()),
+            Some(refusal::ENDED)
+        );
+        assert_eq!(
+            Refusal::of(back.as_ref()).and_then(|r| r.session.as_deref()),
+            Some("successor")
+        );
+
+        // A refusal added as context to another error still gives its code.
+        let wrapped = anyhow::anyhow!("daemon returned 409 Conflict").context(Refusal {
+            code: refusal::ENDED.into(),
+            message: "session has ended".into(),
+            session: None,
+        });
+        let frame = Frame::failure("9", &wrapped);
+        assert_eq!(frame.code, refusal::ENDED);
+        // One that names no session reads as an older hub's does.
+        let wire = serde_json::to_value(&frame).unwrap();
+        assert!(wire.get("sessionId").is_none(), "{wire}");
+        let back = frame.failed();
+        assert_eq!(Refusal::of(back.as_ref()).unwrap().session, None);
+
+        let plain = Frame::failure("8", &anyhow::anyhow!("no provider for x"));
+        assert!(plain.code.is_empty());
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("code").is_none(), "{wire}");
+        assert!(Refusal::of(plain.failed().as_ref()).is_none());
+    }
 }

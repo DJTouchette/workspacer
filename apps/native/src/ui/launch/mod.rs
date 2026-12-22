@@ -299,13 +299,29 @@ impl Workspace {
     /// title capsule names the project, the page shows where the agent will
     /// work, and the composer at the bottom takes the first message. The
     /// agent's own settings open from the composer only when asked for.
+    /// The first message of this window's own launch while it is on its
+    /// way: shown as the user's bubble, as the conversation will show it,
+    /// instead of sitting in a locked composer. The field keeps the text, so
+    /// a refused launch is back on the form with nothing lost. A launch sent
+    /// to the queue stays a form (it may not start here, or now).
+    pub(super) fn launching_message(&self, cx: &App) -> Option<String> {
+        if !self.spawn_pending {
+            return None;
+        }
+        let text = self.prompt.read(cx).value().trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
     pub(super) fn render_new_session(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette();
         let busy = self.launch_busy();
+        let launching = self
+            .launching_message(cx)
+            .map(|text| self.render_launching_message(&text, window, cx));
         let can_create = self.view.shell.connected && !busy && !self.demo;
         let resume = self.extras.resume.is_some();
         // Short windows give the page, not its margins, the height.
@@ -329,7 +345,8 @@ impl Workspace {
             && (self.projects.picker_open || self.projects.cwd.is_empty());
         let panel = || chrome::card(p).w_full().max_w(px(PANEL_WIDTH)).p_4();
         let title = self.render_launch_title(peer.as_deref(), busy, cx);
-        let composer = self.render_launch_composer(busy, can_create, short, cx);
+        let composer =
+            self.render_launch_composer(busy, can_create, short, launching.is_some(), cx);
         let stage: Vec<gpui::AnyElement> = if details {
             vec![self.render_launch_details(busy, cx).into_any_element()]
         } else {
@@ -459,6 +476,9 @@ impl Workspace {
                             .w_full()
                             .max_w(px(CHAT_WIDTH))
                             .mx_auto()
+                            // Where a conversation shows a message it has
+                            // not echoed yet: just above the composer.
+                            .children(launching)
                             .child(composer),
                     ),
             )
@@ -873,6 +893,8 @@ impl Workspace {
         busy: bool,
         can_create: bool,
         short: bool,
+        // The first message is on screen as a bubble: not here as well.
+        sent: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -945,17 +967,19 @@ impl Workspace {
             .when(detailed, |d| {
                 d.child(self.render_launch_error(uncertain, short))
             })
-            .child(
-                div()
-                    .debug_selector(|| "launch-prompt".into())
-                    // Send with Enter applies to the first message too. The
-                    // context is the prompt's alone: the model menu's search
-                    // beside it keeps its own Enter.
-                    .when(self.settings.enter_sends, |d| {
-                        d.key_context("ComposerEnter")
-                    })
-                    .child(Input::new(&self.prompt).appearance(false).disabled(busy)),
-            )
+            .when(!sent, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "launch-prompt".into())
+                        // Send with Enter applies to the first message too. The
+                        // context is the prompt's alone: the model menu's search
+                        // beside it keeps its own Enter.
+                        .when(self.settings.enter_sends, |d| {
+                            d.key_context("ComposerEnter")
+                        })
+                        .child(Input::new(&self.prompt).appearance(false).disabled(busy)),
+                )
+            })
             .child(
                 div()
                     .flex()

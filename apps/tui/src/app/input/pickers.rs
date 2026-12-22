@@ -12,9 +12,10 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
-        // A linked machine's Lookout (its hub refuses the switch) or an
-        // offline hub's session: say so instead of a picker that cannot apply.
-        if self.blocked_by_offline_hub(&sid) {
+        // A launch still being answered, a linked machine's Lookout (its
+        // hub refuses the switch) or an offline hub's session: say so
+        // instead of a picker that cannot apply.
+        if self.blocked(&sid) {
             return;
         }
         let remote = self.is_remote_session(&sid);
@@ -61,6 +62,9 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
+        if self.blocked_by_launch(&sid) {
+            return;
+        }
         // A handoff spawns the successor HERE, in a cwd that names the peer's
         // filesystem — spawning stays local-only.
         if self.is_remote_session(&sid) {
@@ -183,8 +187,11 @@ impl App {
         let drv = self.driver_for(&sid);
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
-        let reopen = self.chat_session_id();
+        let reopen = self.chat_session_id().filter(|id| !self.is_launch_row(id));
         let reopen_hub = reopen.as_deref().and_then(|id| self.hub_of(id));
+        let limit = reopen
+            .as_deref()
+            .map_or(crate::app::CONVERSATION_PAGE, |id| self.conv_limit(id));
         let bus = self.bus.clone();
         tokio::spawn(async move {
             match drv
@@ -209,7 +216,8 @@ impl App {
                             }
                             (Some(_), None) => {}
                             (None, _) => {
-                                crate::app::tasks::fetch_transcript(&cm, &tx, reopen_sid).await
+                                crate::app::tasks::fetch_transcript(&cm, &tx, reopen_sid, limit)
+                                    .await
                             }
                         }
                     }
@@ -266,20 +274,33 @@ impl App {
                     }
                 }
             } else {
+                // The brief's prompt rides the launch (see `spawn_managed_as`).
                 match drv
-                    .spawn_managed(target.as_str(), &cwd, None, None, false)
+                    .spawn_managed_as(
+                        target.as_str(),
+                        &cwd,
+                        None,
+                        None,
+                        false,
+                        None,
+                        Some(&prompt),
+                    )
                     .await
                 {
-                    Ok(new_sid) => {
+                    Ok(launch) => {
                         let _ = tx.send(AppMsg::ManagedSpawned {
-                            session_id: new_sid.clone(),
+                            session_id: launch.session_id.clone(),
                             provider: target.clone(),
                         });
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
-                        // Managed adapters boot asynchronously; the message
-                        // pipeline queues until the agent is ready, so this lands.
-                        let _ = drv.message(new_sid.as_str(), &prompt).await;
                         fetch_agents(&drv.claudemon, &tx).await;
+                        if let Some(error) = launch.message_error {
+                            let _ = tx.send(AppMsg::FirstMessageUnsent {
+                                session_id: launch.session_id,
+                                text: prompt,
+                                error,
+                            });
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(AppMsg::Toast(format!("Successor spawn failed: {e}")));
@@ -298,6 +319,9 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
+        if self.blocked_by_launch(&sid) {
+            return;
+        }
         // `sessions.setPermissionMode` isn't routed across federation.
         if self.is_remote_session(&sid) {
             self.set_toast("remote session — change its mode on its own machine");

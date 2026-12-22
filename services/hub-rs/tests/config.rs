@@ -588,15 +588,44 @@ fn a_fresh_start_writes_identity_before_config_without_crying_state_loss() {
         assert!(root.join("config/config.yaml").is_file());
         return;
     }
-    for established in [false, true] {
+    // (case, files in the config directory before the start, allow a new
+    // identity, whether it says STATE LOSS)
+    let cases: &[(&str, &[(&str, &str)], bool, bool)] = &[
+        ("fresh", &[], false, false),
+        // A configuration written before the first start (the native app's
+        // `--rust-local-dir` with a seeded config) is not a lost identity.
+        (
+            "seeded config",
+            &[("config.yaml", "claude:\n  defaultModel: haiku\n")],
+            false,
+            false,
+        ),
+        (
+            "established",
+            &[("remote-token", "fixture\n"), ("tokens.json", "[]")],
+            false,
+            true,
+        ),
+        // Restored without its token: refused unless a new identity is
+        // explicitly allowed; allowed, it starts and still says so.
+        (
+            "restored, new identity allowed",
+            &[("config.yaml", "{}\n"), ("tokens.json", "[]")],
+            true,
+            true,
+        ),
+    ];
+    for (case, files, allow, loss) in cases {
         let root = tempfile::tempdir().unwrap();
-        if established {
-            let config = root.path().join("config");
+        let config = root.path().join("config");
+        if !files.is_empty() {
             std::fs::create_dir_all(&config).unwrap();
-            std::fs::write(config.join("remote-token"), "fixture\n").unwrap();
-            std::fs::write(config.join("tokens.json"), "[]").unwrap();
         }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        for (name, contents) in *files {
+            std::fs::write(config.join(name), contents).unwrap();
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "a_fresh_start_writes_identity_before_config_without_crying_state_loss",
@@ -605,12 +634,32 @@ fn a_fresh_start_writes_identity_before_config_without_crying_state_loss() {
             .env(CHILD, root.path())
             .env("HOME", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("xdg"))
-            .output()
-            .unwrap();
+            .env_remove("WORKSPACER_ALLOW_NEW_TOKEN");
+        if *allow {
+            command.env("WORKSPACER_ALLOW_NEW_TOKEN", "1");
+        }
+        let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stderr}");
-        assert_eq!(stderr.contains("STATE LOSS"), established, "{stderr}");
+        assert!(output.status.success(), "{case}: {stderr}");
+        assert_eq!(stderr.contains("STATE LOSS"), *loss, "{case}: {stderr}");
     }
+    // Restored without its token and nothing allowed: the start refuses,
+    // names what it found and how to go on, and mints nothing.
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.yaml"), "{}\n").unwrap();
+    std::fs::write(config.join("tokens.json"), "[]").unwrap();
+    let mut options = workspacer_hub::Options::default();
+    options.config_dir = Some(config.clone());
+    options.data_dir = Some(root.path().join("hub"));
+    let error = workspacer_hub::backend::configure_local_integrations(&mut options)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("STATE LOSS"), "{error}");
+    assert!(error.contains("tokens.json"), "{error}");
+    assert!(error.contains("WORKSPACER_ALLOW_NEW_TOKEN=1"), "{error}");
+    assert!(!config.join("remote-token").exists());
 }
 
 #[test]

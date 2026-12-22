@@ -146,6 +146,10 @@ impl SessionSeen {
         if !(before == Some(Phase::Working) && now == Phase::Done) {
             return false;
         }
+        // The provider refused to resume it: no turn ran, so none finished.
+        if row["resumeRefused"] == true {
+            return false;
+        }
         let at = chrono::Utc::now().timestamp_millis();
         self.change(|unseen| {
             if unseen.len() >= MAX_UNSEEN && !unseen.contains_key(id) {
@@ -235,6 +239,21 @@ mod tests {
                 .unwrap()["version"],
             2
         );
+    }
+
+    #[test]
+    fn a_refused_resume_finished_nothing() {
+        let seen = SessionSeen::open(None, None);
+        seen.observe(&row("a", "responding"));
+        for mode in ["input", "stopped"] {
+            assert!(
+                !seen.observe(&json!({"sessionId":"a","mode":mode,"resumeRefused":true})),
+                "{mode}"
+            );
+        }
+        // Its next life's turn counts again.
+        seen.observe(&row("a", "responding"));
+        assert!(seen.observe(&row("a", "input")));
     }
 
     #[test]

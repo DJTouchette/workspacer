@@ -239,6 +239,9 @@ pub async fn handle(
     set_context_window_in_argv(&mut payload.argv, input_provider, effective_context_window);
     if !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref()) {
         if let Some(source) = resume_from_argv(&payload.argv) {
+            // A PTY resume never drives a pre-warmed stream CLI: one held
+            // for this session must not run beside it.
+            store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
         }
         attach_launch_hooks(&mut payload).await;
@@ -382,16 +385,11 @@ pub fn start_native_pty(
         }
     };
 
-    if let Err(response) = wire_native_pty(
-        store,
-        &session_id,
-        &cwd,
-        &payload.env,
-        pty_handle,
-        Vec::new(),
-    ) {
+    if let Err(response) = wire_native_pty(store, &session_id, &payload, pty_handle, Vec::new()) {
         return response;
     }
+    // A resume of a session evicted from memory counts on from its history.
+    store.restore_use(db, &session_id);
     // The caller's own answer first, argv only as a fallback — see
     // `SpawnPayload::model`. Recorded unconditionally when either is present:
     // the guard used to be "a model appeared on argv", which is empty for every
@@ -409,7 +407,7 @@ pub fn start_native_pty(
     let first_message_queued = payload
         .first_message
         .as_deref()
-        .is_some_and(|text| store.queue_first_message(&session_id, text));
+        .is_some_and(|text| store.queue_first_message(&session_id, text, None));
     tracing::info!(%session_id, %cwd, argv=?payload.argv, first_message_queued, "spawned in-daemon PTY");
 
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
@@ -454,13 +452,14 @@ pub const NATIVE_PTY_PROVIDER: &str = "native";
 fn wire_native_pty(
     store: &SessionStore,
     session_id: &str,
-    cwd: &str,
-    spawn_env: &HashMap<String, String>,
+    payload: &SpawnPayload,
     pty_handle: Arc<pty::PtyHandle>,
     replay: Vec<u8>,
 ) -> Result<(), axum::response::Response> {
     let session_id = session_id.to_string();
-    let cwd = cwd.to_string();
+    let cwd = payload.cwd.clone();
+    let is_claude =
+        !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref());
     // daemon → child input pump (mpsc<WrapperMessage> → PTY)
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();
     let pty_for_input = pty_handle.clone();
@@ -546,14 +545,21 @@ fn wire_native_pty(
         // and make sure we don't leak a pending spawn entry if SessionStart never
         // fired (e.g. claude crashed at startup).
         store_for_reader.reap_pty_owned(&session_for_reader, &handle_for_reader);
-        if store_for_reader.is_resumable(&session_for_reader) {
-            // The session was actually used. Drop the live plumbing but KEEP the
-            // row: `SessionEnd` already marked it Stopped and the desktop lists
-            // it as resumable. Deleting it here raced the post-terminate refetch
-            // burst and made a quit agent disappear from Recent/History.
+        // The process is gone, so its transcript is as it will stay.
+        store_for_reader.prove_unused(&session_for_reader).await;
+        // Only a launch of the Claude CLI gets the benefit of the doubt; a
+        // plain terminal needs a sign that an agent ran in it.
+        if store_for_reader.is_resumable(&session_for_reader)
+            && (is_claude || store_for_reader.agent_seen(&session_for_reader))
+        {
+            // The session was used, or nothing proves it was not. Drop the live
+            // plumbing but KEEP the row, which clients list as resumable.
+            // Deleting it here raced the post-terminate refetch burst and made
+            // a quit agent disappear from Recent/History.
             store_for_reader.release_spawn(&session_for_reader, &cwd_for_reader, generation);
         } else {
-            // Never bound to a real agent — nothing to resume, so drop it whole.
+            // A shell, or an agent proven never used: nothing to resume, so
+            // drop it whole.
             store_for_reader.drop_pending_spawn(&session_for_reader, &cwd_for_reader, generation);
         }
         if let Some(scope) = &store_for_reader.execution_scope {
@@ -572,7 +578,7 @@ fn wire_native_pty(
     // `account_usage::root_from_spawn_env`.
     store.set_config_root(
         &session_id,
-        &crate::session::account_usage::root_from_spawn_env(spawn_env),
+        &crate::session::account_usage::root_from_spawn_env(&payload.env),
     );
     let _ = registered.send(());
     Ok(())
@@ -626,8 +632,7 @@ pub fn reattach_native_pty(
         if wire_native_pty(
             &store,
             &session_id,
-            &payload.cwd,
-            &payload.env,
+            &payload,
             handle.clone(),
             pty::replay_tail(&output),
         )
@@ -779,6 +784,12 @@ pub struct SpawnManagedPayload {
     /// contract are prepended to this text, once, in one turn.
     #[serde(default)]
     pub first_message: Option<String>,
+    /// The caller's uuid for `first_message`, as `uuid` on
+    /// `POST /sessions/:id/message`: stamped on its provider frame by a
+    /// driver that stamps them, and then named in the reply
+    /// (`message_uuid`). Must be a UUID.
+    #[serde(default)]
+    pub first_message_uuid: Option<String>,
     /// `provider: "acp"` only: the configured agent's id (`acp.agents[].id`).
     /// The caller resolved its command into `bin`, its args into
     /// `extra_args` and its env into `env`.
@@ -791,6 +802,13 @@ pub struct SpawnManagedPayload {
     /// is refused, or the session ends with an error, instead.
     #[serde(default)]
     pub require_resume: bool,
+    /// Claude stream only: the token of the pre-warm (`/sessions/prewarm`)
+    /// this spawn claims. The pre-warmed CLI is driven only when this matches
+    /// and the spawn asks for exactly the launch it was started with;
+    /// otherwise, or with no token, any pre-warm of the session is discarded
+    /// and a CLI started as usual.
+    #[serde(default)]
+    pub warm: Option<String>,
 }
 
 /// Why a `require_resume` spawn cannot rejoin its conversation, checked
@@ -866,6 +884,10 @@ pub async fn handle_managed(
     State(db): State<crate::store::Db>,
     Json(mut payload): Json<SpawnManagedPayload>,
 ) -> impl IntoResponse {
+    // Any refusal before the claim below discards the pre-warm this spawn
+    // names, rather than leaving its CLI held until the TTL.
+    let warm =
+        crate::providers::claude_stream::warm::WarmClaim::new(&store.warm, payload.warm.as_deref());
     let Some(adapter) = crate::providers::adapter::managed_adapter(&payload.provider) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -938,6 +960,12 @@ pub async fn handle_managed(
     if !crate::daemon::api::valid_session_id(&session_id) {
         return (StatusCode::BAD_REQUEST, "invalid session_id").into_response();
     }
+    if let Some(uuid) = &payload.first_message_uuid {
+        let Ok(uuid) = Uuid::parse_str(uuid) else {
+            return (StatusCode::BAD_REQUEST, "first_message_uuid must be a UUID").into_response();
+        };
+        payload.first_message_uuid = Some(uuid.hyphenated().to_string());
+    }
     if let Some(problem) = strict_resume_problem(&payload) {
         return (StatusCode::CONFLICT, problem).into_response();
     }
@@ -967,6 +995,15 @@ pub async fn handle_managed(
             Ok(prepared) => prepared,
             Err(err) => return (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response(),
         };
+    // Named in the reply only where a receipt or a transcript will name it.
+    let message_uuid = payload.first_message_uuid.clone().filter(|_| {
+        prepared.is_native()
+            && crate::providers::adapter::managed_adapter(&payload.provider)
+                .is_some_and(|adapter| adapter.stamps_message_uuids())
+    });
+    // Last, once nothing below can refuse: a pre-warm of this session is
+    // this spawn's now, or (no or another token) discarded before it starts.
+    let claimed = warm.claim(&session_id);
     let first_message_queued = match registry.start(
         prepared,
         &store,
@@ -978,19 +1015,194 @@ pub async fn handle_managed(
         persisted_selection,
     ) {
         Ok(queued) => queued,
-        Err(err) => return (StatusCode::CONFLICT, err.to_string()).into_response(),
+        Err(err) => {
+            if claimed {
+                store.warm.release(&session_id);
+            }
+            return (StatusCode::CONFLICT, err.to_string()).into_response();
+        }
     };
 
-    tracing::info!(%session_id, first_message_queued, "spawned managed session");
+    tracing::info!(%session_id, first_message_queued, prewarmed = claimed, "spawned managed session");
 
     // The caller's CONFIRMATION that the first prompt was accepted for
     // delivery — see the PTY route for why it is reported rather than assumed.
-    Json(json!({
+    let mut reply = json!({
         "session_id": session_id,
         "cwd": store.get(&session_id).and_then(|state| state.cwd),
         "first_message_queued": first_message_queued,
-    }))
-    .into_response()
+    });
+    if let Some(uuid) = message_uuid.filter(|_| first_message_queued) {
+        reply["message_uuid"] = json!(uuid);
+    }
+    Json(reply).into_response()
+}
+
+/// `POST /sessions/prewarm` — start a paused Claude stream session's
+/// `--resume` CLI ahead of its next message, held out of sight until the
+/// `/sessions/spawn-managed` that presents `warm` claims it (see
+/// [`crate::providers::claude_stream::warm`]). The body is that spawn's,
+/// without `first_message`. Nothing is registered, recorded or published:
+/// the row stays exactly as it was.
+///
+/// Answers `{"prewarmed": true}`, or `{"prewarmed": false, "reason"}` when
+/// this session is not pre-warmed (it is live, its engine is not this one, a
+/// `SessionStart` hook is configured, its worktree is busy, it could not run
+/// under a shim where nothing else would kill it with the engine, or it was
+/// discarded before it was held). A malformed request is a 400.
+pub async fn handle_prewarm(
+    State(store): State<SessionStore>,
+    State(db): State<crate::store::Db>,
+    Json(mut payload): Json<SpawnManagedPayload>,
+) -> impl IntoResponse {
+    let skip = |reason: &str| Json(json!({ "prewarmed": false, "reason": reason })).into_response();
+    if payload.provider != Provider::Claude {
+        return (
+            StatusCode::BAD_REQUEST,
+            "only Claude stream sessions are pre-warmed",
+        )
+            .into_response();
+    }
+    let Some(token) = payload.warm.clone().filter(|t| !t.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, "a pre-warm needs its warm token").into_response();
+    };
+    let Some(resume) = payload.resume.clone().filter(|_| !payload.fork) else {
+        return (StatusCode::BAD_REQUEST, "only a resume is pre-warmed").into_response();
+    };
+    if payload.first_message.is_some() {
+        return (StatusCode::BAD_REQUEST, "a pre-warm carries no message").into_response();
+    }
+    if payload.session_id.as_deref().is_some_and(|id| id != resume) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "a pre-warm resumes its own session",
+        )
+            .into_response();
+    }
+    if !crate::daemon::api::valid_session_id(&resume) {
+        return (StatusCode::BAD_REQUEST, "invalid session_id").into_response();
+    }
+    if let Some(problem) = cwd_problem(&payload.cwd) {
+        return (StatusCode::BAD_REQUEST, problem).into_response();
+    }
+    let adapter = &crate::providers::claude_stream::ADAPTER
+        as &dyn crate::providers::adapter::ProviderAdapter;
+    // The same normalization `handle_managed` applies, so the launch built
+    // here is the one the claiming spawn builds.
+    adapter.prepare_spawn(&mut payload);
+    match normalize_model_input(
+        payload.provider.as_str(),
+        payload.model.as_deref(),
+        payload.model_identity.as_deref(),
+        payload.context_window,
+    ) {
+        Ok(Some(selection)) => payload.model = Some(selection.legacy_model),
+        Ok(None) => {}
+        Err(err) => return (StatusCode::BAD_REQUEST, err.code()).into_response(),
+    }
+    if store.is_managed(&resume)
+        || store
+            .get(&resume)
+            .is_some_and(|state| state.mode != crate::session::state::SessionMode::Stopped)
+    {
+        return skip("live");
+    }
+    let bin = payload
+        .bin
+        .clone()
+        .unwrap_or_else(|| resolve_provider_bin(payload.provider.as_str()));
+    let lease = |id: &str| db.execution_lease(id);
+    let prepared = match lease(&resume).and_then(|pinned| {
+        store
+            .engines
+            .prepare_resume(pinned.as_ref(), pinned.as_ref(), &payload, &bin)
+    }) {
+        Ok(prepared) => prepared,
+        Err(_) => return skip("engine"),
+    };
+    if !prepared.is_native() {
+        return skip("engine");
+    }
+    if let Some(found) = crate::providers::claude_stream::warm::session_start_hook(
+        &payload.cwd,
+        &payload.env,
+        &payload.extra_args,
+    ) {
+        tracing::info!(session = %resume, hook = %found.display(), "claude pre-warm skipped: a SessionStart hook is configured");
+        return skip("session-start-hook");
+    }
+    // The admission a launch here takes, held only until the pre-warm is
+    // listed (`GET /sessions/prewarm/held`), where worktree cleanup sees it as a
+    // launch's row: so cleanup cannot slip in between, and a held pre-warm
+    // never blocks maintenance.
+    let admission = match super::worktree_admission::WorktreeAdmission::acquire(&payload.cwd) {
+        Ok(admission) => admission,
+        Err(err) => {
+            tracing::info!(session = %resume, %err, "claude pre-warm skipped: the worktree is busy");
+            return skip("worktree-busy");
+        }
+    };
+    let facade = crate::providers::Facade {
+        mcp_url: payload.mcp.clone(),
+        instructions: payload.instructions.clone(),
+    };
+    let cfg = crate::providers::claude_stream::spawn_config(&resume, &payload, bin, None, facade);
+    match crate::providers::claude_stream::warm::prewarm(
+        &store.warm,
+        &token,
+        cfg,
+        crate::providers::claude_stream::warm::WARM_TTL,
+        admission,
+    )
+    .await
+    {
+        Ok(None) => Json(json!({ "prewarmed": true })).into_response(),
+        Ok(Some(reason)) => skip(reason),
+        Err(err) => {
+            tracing::warn!(?err, session = %resume, "claude pre-warm failed to start");
+            skip("start-failed")
+        }
+    }
+}
+
+/// `GET /sessions/prewarm/held` — the pre-warms held now, oldest first:
+/// `[{"session_id", "cwd"}]`. A pre-warmed CLI has no row, so worktree
+/// cleanup reads this beside the session rows (under its maintenance
+/// lease) and treats each `cwd` as in use.
+pub async fn handle_prewarm_list(State(store): State<SessionStore>) -> impl IntoResponse {
+    let held: Vec<Value> = store
+        .warm
+        .held()
+        .into_iter()
+        .map(|(session_id, cwd)| json!({ "session_id": session_id, "cwd": cwd }))
+        .collect();
+    Json(Value::Array(held))
+}
+
+/// `POST /sessions/prewarm/discard` body.
+#[derive(Debug, Default, Deserialize)]
+pub struct PrewarmDiscardPayload {
+    /// Only this session's pre-warm; absent = any session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Only the pre-warm started with this token (`warm`); absent = any.
+    /// A token that names nothing held is remembered, so its pre-warm is
+    /// refused should it arrive after the discard.
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+/// `POST /sessions/prewarm/discard` — stop the held pre-warms (of one
+/// session, or one token, when named) unless a spawn has claimed them.
+/// `{"discarded": bool}`.
+pub async fn handle_prewarm_discard(
+    State(store): State<SessionStore>,
+    Json(payload): Json<PrewarmDiscardPayload>,
+) -> impl IntoResponse {
+    let discarded = store
+        .warm
+        .discard(payload.session_id.as_deref(), payload.token.as_deref());
+    Json(json!({ "discarded": discarded }))
 }
 
 /// Why an ACP spawn cannot start: no agent id, or no usable command.
@@ -1243,29 +1455,36 @@ pub(crate) fn start_native_managed(
         payload.resume.as_deref().filter(|_| payload.fork),
     );
     let register_and_spawn = |generation: Option<u64>| {
-        store.register_managed(&session_id, &payload.cwd, payload.provider.clone());
+        // Same attribution stamp as the PTY path, and for the same reason. Only
+        // Claude has per-config-root accounts, so recording it for a codex/copilot
+        // session would assert something that has no meaning there. Stamped
+        // with the registration, with Claude's transport (its managed adapter
+        // is the stream one), so the history's first record of the session
+        // (perhaps its only one, for a session never used) carries both.
+        let claude = adapter.bills_claude_account();
+        let config_root =
+            claude.then(|| crate::session::account_usage::root_from_spawn_env(&payload.env));
+        store.register_managed_as(
+            &session_id,
+            &payload.cwd,
+            payload.provider.clone(),
+            claude.then_some(crate::session::state::Transport::Stream),
+            config_root.as_deref(),
+        );
+        // A resume of a session evicted from memory counts on from its history.
+        store.restore_use(db, &session_id);
         // After the row is (re)registered, so a previous life's teardown
         // cannot drop them, and before any seed or prompt reaches the log.
         conv.set_launch_preambles(&session_id, preambles.clone());
-        // Same attribution stamp as the PTY path, and for the same reason. Only
-        // Claude has per-config-root accounts, so recording it for a codex/copilot
-        // session would assert something that has no meaning there.
-        if adapter.bills_claude_account() {
-            store.set_config_root(
-                &session_id,
-                &crate::session::account_usage::root_from_spawn_env(&payload.env),
-            );
-        }
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
         // than leaving it to the caller is the whole point: `register_managed`
         // above marks the row `Input` while attaching no wrapper, so a caller that
         // spawned and then posted a message would be refused with a 404 for as long
         // as the provider takes to boot.
-        let first_message_queued = payload
-            .first_message
-            .as_deref()
-            .is_some_and(|text| store.queue_first_message(&session_id, text));
+        let first_message_queued = payload.first_message.as_deref().is_some_and(|text| {
+            store.queue_first_message(&session_id, text, payload.first_message_uuid.clone())
+        });
         // Before the driver starts, so the very first snapshot knows this session's
         // window instead of guessing 200k from the marker-stripped transcript id.
         if let Some(selection) = &persisted_selection {
@@ -1576,6 +1795,96 @@ mod tests {
         assert_eq!(unsupported, vec!["opencode"]);
     }
 
+    /// A terminal Claude whose hooks never arrived is known by its
+    /// transcript alone when it exits: its row stays, is recorded and can be
+    /// resumed. One that wrote none leaves nothing, and neither does a plain
+    /// terminal, even where the disk could not be read.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closing_terminal_agent_is_kept_unless_proven_unused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testtmp::dir().join(format!("pty-close-{}", Uuid::new_v4()));
+        let project = dir.join("root/projects/-work");
+        std::fs::create_dir_all(&project).unwrap();
+        // Writes `$2.jsonl` when told to (`$1`), as the CLI does with its
+        // first message, and exits.
+        let bin = dir.join("claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n[ \"$1\" = used ] && echo '{}' > \"$3/$2.jsonl\"\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let db = crate::store::Db::open(crate::testtmp::db_path("pty-close")).unwrap();
+        crate::daemon::history::spawn(store.clone(), db.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let mut updates = store.subscribe();
+        let id = |name: &str| format!("pty-close-{}-{name}", std::process::id());
+        let run = |name: &str, argv: Value| {
+            let payload: SpawnPayload = serde_json::from_value(json!({
+                "argv": argv, "cwd": dir.to_string_lossy(), "cols": 80, "rows": 24,
+                "env": { "CLAUDE_CONFIG_DIR": dir.join("root").to_string_lossy() },
+            }))
+            .unwrap();
+            let response = start_native_pty(&store, &conv, &db, &id(name), payload, None);
+            assert_eq!(response.status(), StatusCode::OK);
+        };
+        let project = project.to_string_lossy().into_owned();
+        run("used", json!([bin, "used", id("used"), project]));
+        run("unused", json!([bin, "unused", id("unused"), project]));
+        run("shell", json!(["/bin/sh", "-c", "exit 0"]));
+        let mut ended = HashMap::new();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while ended.len() < 3 {
+                let update = updates.recv().await.unwrap();
+                if matches!(update.event.as_str(), "SessionEnd" | "SessionRemoved") {
+                    ended.insert(update.session_id, update.event);
+                }
+            }
+        })
+        .await
+        .expect("every terminal closes");
+        assert_eq!(ended[&id("used")], "SessionEnd");
+        assert_eq!(ended[&id("unused")], "SessionRemoved");
+        assert_eq!(ended[&id("shell")], "SessionRemoved");
+        assert!(store.get(&id("unused")).is_none() && store.get(&id("shell")).is_none());
+        let row = store.get(&id("used")).expect("kept");
+        assert_eq!(row.mode, crate::session::SessionMode::Stopped);
+        assert!(!row.is_empty_stopped());
+        let mut recorded = None;
+        for _ in 0..500 {
+            recorded = db.history_row(&id("used")).unwrap();
+            if recorded.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(recorded.expect("recorded").transcript_path.is_some());
+
+        // A folder that cannot be read leaves the question open: the agent
+        // is kept, a plain terminal still is not.
+        let folder = dir.join("root/projects/loop");
+        std::os::unix::fs::symlink(&folder, &folder).unwrap();
+        run("unsure", json!([bin, "unused", id("unsure"), project]));
+        run("shell-2", json!(["/bin/sh", "-c", "exit 0"]));
+        let closed = |name: &str| {
+            store
+                .get(&id(name))
+                .is_none_or(|s| s.mode == crate::session::SessionMode::Stopped)
+        };
+        for _ in 0..1000 {
+            if closed("unsure") && closed("shell-2") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(store.get(&id("unsure")).is_some());
+        assert!(store.get(&id("shell-2")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A resume that must rejoin its conversation is refused before it
     /// starts when the provider keeps no record of it (it would otherwise
     /// start fresh under the old id), or cannot resume at all.
@@ -1663,6 +1972,7 @@ mod tests {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         }]);
         let plan = resolve_fork(&store, &conv, &fork_payload("claude", Some("u2")))
             .await

@@ -384,6 +384,13 @@ fn normalize_lookout_name(
     Ok(())
 }
 
+/// Whether a paused Claude session's CLI is started when the session is
+/// opened, ahead of the message that resumes it (`sessions.prewarmResume`,
+/// default off). Anything but `true` is off.
+pub fn prewarm_resume(config: &Value) -> bool {
+    config["sessions"]["prewarmResume"] == true
+}
+
 /// Whether the hub writes running lineage summaries with the summary model
 /// (`agents.lookout.summaries`, default true). Off, no summary-model call is
 /// made at all: catch-ups are mechanical and digests list event facts.

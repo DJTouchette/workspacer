@@ -228,6 +228,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let text = format!("{} ", command.insert);
+        // A draft on its way that this command only begins like is replaced
+        // whole, wherever the caret was: nothing of it is an addition.
+        if self.composer.read(cx).value().trim_end() != command.insert {
+            self.extras.composer_from = 0;
+        }
         // Cleared then inserted, so the cursor ends after the command,
         // ready for its arguments (`set_value` leaves it at the start).
         self.composer.update(cx, |input, cx| {

@@ -7,6 +7,8 @@ impl App {
     /// Adopt a fresh LOCAL roster from claudemon and re-fold the fleet.
     pub(in crate::app) fn set_agents(&mut self, list: Vec<Agent>) {
         self.local_agents = list;
+        // A launch that failed or timed out may be in it after all.
+        self.resolve_late_launches();
         self.fold_fleet();
     }
 
@@ -15,6 +17,18 @@ impl App {
     /// changes, so a peer event doesn't wait for the next local poll.
     pub(in crate::app) fn fold_fleet(&mut self) {
         let mut list: Vec<Agent> = self.local_agents.clone();
+        // A launch shown early keeps its Starting row until the daemon lists
+        // the session, then the daemon's row is the only one.
+        self.starting
+            .retain(|row| !list.iter().any(|a| a.session_id == row.session_id));
+        list.extend(self.starting.iter().cloned().map(|mut row| {
+            row.launch_failed = self
+                .launches
+                .get(row.session_id.as_str())
+                .and_then(|launch| launch.failure.as_ref())
+                .map(LaunchFailure::label);
+            row
+        }));
         list.extend(self.remote.agents());
         // Keep a stable order, like the Electron app: agents stay where they are
         // across polls and new sessions are appended at the end, rather than
@@ -56,6 +70,12 @@ impl App {
                 && open.is_some_and(|o| o.is_paused(a.session_id.as_str()));
         }
         let total = list.len();
+        // A chat's draft goes only with its session: not when the session is
+        // merely hidden below (a stopped one with "show all" turned off).
+        let listed: HashSet<&str> = list.iter().map(|a| a.session_id.as_str()).collect();
+        self.drafts.retain(|id, _| listed.contains(id.as_str()));
+        self.unconfirmed_first
+            .retain(|id, _| listed.contains(id.as_str()));
         if !self.show_all_sessions {
             let seen = &self.seen_live;
             list.retain(|a| {

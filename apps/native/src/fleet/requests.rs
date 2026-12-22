@@ -37,6 +37,19 @@ pub enum Request {
 }
 
 impl Policy for Request {
+    /// Jobs and skills: none names a session (a job's spec says what it
+    /// launches, never an existing session).
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::Jobs
+            | Self::JobHistory { .. }
+            | Self::JobRuns
+            | Self::JobAction(JobAction::Save(_) | JobAction::Run(_) | JobAction::Remove(_))
+            | Self::Skills
+            | Self::SkillRemove { .. } => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::Jobs => "jobs",

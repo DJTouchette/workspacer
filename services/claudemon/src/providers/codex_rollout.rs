@@ -524,16 +524,99 @@ fn find_newest_first(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathB
 /// Replay a whole rollout file into conversation items — the offline half of
 /// the tailer, for restoring a Stopped codex session's conversation after a
 /// daemon restart and pre-seeding a resume.
+///
+/// The file is read a row at a time, so a long rollout's text is never held
+/// whole beside the items built from it (a handoff of a stopped session reads
+/// the whole rollout, uncached). The items themselves are all returned: the
+/// handoff brief walks them backwards for its tail and across all of them for
+/// its spine and file lists, and a resume seeds every one.
+///
+/// As a whole-file read did, a file that cannot be read to its end, or that
+/// is not UTF-8, replays as nothing rather than as a part.
 pub fn replay_conversation(path: &Path) -> Vec<ConversationItem> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
+    let mut reader = std::io::BufReader::new(file);
+    let mut items = Vec::new();
+    let mut row = Vec::new();
+    loop {
+        row.clear();
+        match reader.read_until(b'\n', &mut row) {
+            Ok(0) => return items,
+            Ok(_) => {}
+            Err(_) => return Vec::new(),
+        }
+        let Ok(text) = std::str::from_utf8(&row) else {
+            return Vec::new();
+        };
+        // `str::lines` semantics: the newline and a carriage return before it
+        // are not part of the row.
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        items.extend(replay_rows(std::iter::once(text)));
+    }
+}
+
+fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
+    rows.filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .flat_map(|v| translate(&v))
         .filter_map(|u| super::conversation_item(&u))
         .collect()
+}
+
+/// How much of a rollout [`replay_recent`] reads: as much as a stopped Claude
+/// session's view does of its transcript.
+const RECENT_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What [`replay_recent`] read of a rollout.
+pub struct Recent {
+    pub items: Vec<ConversationItem>,
+    /// The whole file was read: `items` is what [`replay_conversation`]
+    /// gives. False: only the tail, which is a VIEW and never a session's
+    /// log (a resume or a fork seeded from it would lose the older history).
+    pub whole: bool,
+    /// Bytes read, for the replay cache's budget.
+    pub bytes: u64,
+}
+
+/// The recent end of a rollout, for VIEWING a stopped session: its last
+/// [`RECENT_TAIL_BYTES`], so opening a long thread does not read and parse
+/// hundreds of megabytes. Every row translates on its own, so starting
+/// mid-file only costs the row the cut lands in. A resume, a fork, a search
+/// and a reattach take the whole rollout ([`replay_conversation`]); a caller
+/// here must not store a tail as the session's log (see [`Recent::whole`]).
+pub fn replay_recent(path: &Path) -> Recent {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<(Vec<u8>, bool)> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        let start = len.saturating_sub(RECENT_TAIL_BYTES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut buf = Vec::new();
+        file.take(len - start).read_to_end(&mut buf)?;
+        Ok((buf, start > 0))
+    };
+    let Ok((buf, partial)) = read() else {
+        return Recent {
+            items: Vec::new(),
+            whole: true,
+            bytes: 0,
+        };
+    };
+    let text = String::from_utf8_lossy(&buf);
+    let mut rows = text.lines();
+    if partial {
+        // Starting mid-file lands inside a row; drop that fragment.
+        rows.next();
+    }
+    Recent {
+        items: replay_rows(rows),
+        whole: !partial,
+        bytes: buf.len() as u64,
+    }
 }
 
 /// Collect every `rollout-*.jsonl` under `sessions_root` (recurses the
@@ -962,6 +1045,212 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], ConversationItem::UserMessage { text, .. } if text == "hi"));
         assert!(matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "OK"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Read a row at a time, a rollout replays exactly as its whole text
+    /// split into lines did: CRLF rows, blank rows, a bad row, no final
+    /// newline; and a file that is not UTF-8 still replays as nothing.
+    #[test]
+    fn replay_conversation_reads_rows_as_the_whole_text_did() {
+        use crate::session::conversation::ConversationItem;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-replay-rows-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-07-10-rows.jsonl");
+        let said = |role: &str, kind: &str, text: &str| {
+            item(json!({ "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] }))
+            .to_string()
+        };
+        let body = format!(
+            "{}\r\n\r\n{{not json\n{}\n\n{}",
+            said("user", "input_text", "one"),
+            said("assistant", "output_text", "two"),
+            said("user", "input_text", "three"),
+        );
+        std::fs::write(&path, &body).unwrap();
+        let texts = |items: &[ConversationItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| match item {
+                    ConversationItem::UserMessage { text, .. }
+                    | ConversationItem::AssistantText { text, .. } => text.clone(),
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        let streamed = replay_conversation(&path);
+        assert_eq!(texts(&streamed), ["one", "two", "three"]);
+        assert_eq!(texts(&streamed), texts(&replay_rows(body.lines())));
+
+        let mut bytes = body.into_bytes();
+        bytes.extend_from_slice(b"\n\xff\xfe\n");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(replay_conversation(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stopped session's view reads the recent end of a long rollout; a
+    /// short one is read whole, exactly as the full replay reads it.
+    #[test]
+    fn replay_recent_reads_only_the_end_of_a_long_rollout() {
+        use crate::session::conversation::ConversationItem;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-replay-recent-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-07-10-th2.jsonl");
+        let said = |role: &str, kind: &str, text: &str| {
+            item(json!({ "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] }))
+            .to_string()
+        };
+        let short = [
+            said("user", "input_text", "first"),
+            said("assistant", "output_text", "OK"),
+        ];
+        std::fs::write(&path, short.join("\n")).unwrap();
+        // Without the replay's own timestamps (these rows carry none).
+        let said_in = |items: &[ConversationItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| match item {
+                    ConversationItem::UserMessage { text, .. } => format!("user: {text}"),
+                    ConversationItem::AssistantText { text, .. } => format!("assistant: {text}"),
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            said_in(&replay_recent(&path).items),
+            ["user: first", "assistant: OK"]
+        );
+        assert_eq!(
+            said_in(&replay_recent(&path).items),
+            said_in(&replay_conversation(&path))
+        );
+
+        // Past the tail: the oldest rows are left unread, the newest kept.
+        let filler = "x".repeat(1024 * 1024);
+        let mut long = vec![said("user", "input_text", "first")];
+        long.extend((0..10).map(|_| said("assistant", "output_text", &filler)));
+        long.push(said("user", "input_text", "last"));
+        std::fs::write(&path, long.join("\n")).unwrap();
+        let whole = replay_conversation(&path);
+        let recent = replay_recent(&path);
+        assert!(!recent.whole, "a tail is marked as one");
+        let recent = recent.items;
+        assert!(matches!(&whole[0], ConversationItem::UserMessage { text, .. } if text == "first"));
+        assert!(recent.len() < whole.len() && recent.len() >= 7);
+        assert!(!matches!(&recent[0], ConversationItem::UserMessage { .. }));
+        assert!(
+            matches!(recent.last(), Some(ConversationItem::UserMessage { text, .. }) if text == "last")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the tail starts is a byte count, not a row or a character. A
+    /// cut inside a multi-byte character costs only the row it lands in, and
+    /// a tool output whose call lies before the cut is still shown (each row
+    /// translates on its own), with every later row whole.
+    #[test]
+    fn replay_recent_survives_a_cut_inside_a_character_and_before_a_tool_output() {
+        use crate::session::conversation::ConversationItem;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-replay-cut-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-07-12-th3.jsonl");
+        let said = |role: &str, kind: &str, text: &str| {
+            item(json!({ "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] }))
+            .to_string()
+        };
+        let call = item(
+            json!({ "type": "function_call", "name": "shell", "call_id": "c1",
+            "arguments": "{\"command\":[\"ls\"]}" }),
+        )
+        .to_string();
+        let output =
+            item(json!({ "type": "function_call_output", "call_id": "c1", "output": "listed" }))
+                .to_string();
+        let after = [
+            output,
+            said("assistant", "output_text", "résumé: 日本語 ✓"),
+            said("user", "input_text", "dernière — ça va ?"),
+        ]
+        .join("\n");
+        // A row of three-byte characters, long enough that the tail's first
+        // byte falls inside it whatever the exact lengths around it. Try
+        // each alignment: one of any three consecutive offsets splits one.
+        for pad in 0..3 {
+            let wide = "語".repeat((RECENT_TAIL_BYTES as usize) / 3);
+            let lines = [
+                said("user", "input_text", "first"),
+                call.clone(),
+                said(
+                    "assistant",
+                    "output_text",
+                    &format!("{}{wide}", "x".repeat(pad)),
+                ),
+                after.clone(),
+            ];
+            std::fs::write(&path, lines.join("\n")).unwrap();
+            let len = std::fs::metadata(&path).unwrap().len();
+            assert!(
+                len > RECENT_TAIL_BYTES,
+                "the rollout is longer than the tail"
+            );
+            let cut = (len - RECENT_TAIL_BYTES) as usize;
+            let recent = replay_recent(&path);
+            assert!(!recent.whole);
+            if pad == 0 {
+                // The fixture does what it says: the cut is inside the wide
+                // row, after the call it orphans.
+                let wide_row_starts = lines[0].len() + 1 + lines[1].len() + 1;
+                assert!(cut > wide_row_starts && cut < len as usize - after.len());
+            }
+            // The row the cut landed in is gone; everything after it is whole.
+            let items = recent.items;
+            assert_eq!(items.len(), 3, "pad {pad}: {items:?}");
+            assert!(
+                matches!(&items[0], ConversationItem::ToolResult { content, .. } if content == "listed"),
+                "pad {pad}: the output outlives its call: {:?}",
+                items[0]
+            );
+            assert!(
+                matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "résumé: 日本語 ✓")
+            );
+            assert!(
+                matches!(&items[2], ConversationItem::UserMessage { text, .. } if text == "dernière — ça va ?")
+            );
+        }
+        // And some alignment did split a character (else this proves less).
+        let split = (0..3).any(|pad| {
+            let wide = "語".repeat((RECENT_TAIL_BYTES as usize) / 3);
+            let lines = [
+                said("user", "input_text", "first"),
+                call.clone(),
+                said(
+                    "assistant",
+                    "output_text",
+                    &format!("{}{wide}", "x".repeat(pad)),
+                ),
+                after.clone(),
+            ];
+            let bytes = lines.join("\n").into_bytes();
+            let cut = bytes.len() - RECENT_TAIL_BYTES as usize;
+            std::str::from_utf8(&bytes[cut..]).is_err()
+        });
+        assert!(split, "one of three alignments cuts inside a character");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -988,3 +988,33 @@ async fn relayed_owner_saves_keep_host_trusted_config_only_at_full_scope() {
     assert_eq!(save(catalog, "/bin/catalog").await, "/bin/full");
     node.shutdown().unwrap();
 }
+
+/// A local caller connection that asked for a pre-warm outlives the idle
+/// sweep for the pre-warm's TTL (closing it would discard the pre-warm);
+/// its cancel, or the TTL passing, ends that.
+#[test]
+fn a_prewarm_keeps_its_callers_connection_for_its_ttl() {
+    use crate::services::launch::agent_lifecycle::PREWARM_TTL;
+    let start = tokio::time::Instant::now();
+    let idle = start + CALLER_IDLE + Duration::from_secs(1);
+    assert!(retained(0, start, None, start), "a call just made");
+    assert!(retained(1, start, None, idle), "a call in flight");
+    assert!(!retained(0, start, None, idle), "idle past the sweep");
+
+    let prewarm = json!({"resumeSessionId": "s"});
+    let kept = keep_until("launch.prewarm", &prewarm, start).unwrap();
+    assert_eq!(kept, Some(start + PREWARM_TTL));
+    assert!(retained(0, start, kept, idle), "kept for the pre-warm");
+    assert!(
+        !retained(0, start, kept, start + PREWARM_TTL),
+        "until its TTL"
+    );
+
+    let cancel = json!({"cancel": true, "resumeSessionId": "s"});
+    assert_eq!(keep_until("launch.prewarm", &cancel, start), Some(None));
+    assert_eq!(
+        keep_until("launch.spawn", &prewarm, start),
+        None,
+        "left alone"
+    );
+}

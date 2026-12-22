@@ -3,6 +3,7 @@
   "actors": [
     "agents.dispatchPrepare",
     "launch.fork",
+    "launch.prewarm",
     "fleet.reportProgress",
     "sessions.sendMessage",
     "sessions.review",

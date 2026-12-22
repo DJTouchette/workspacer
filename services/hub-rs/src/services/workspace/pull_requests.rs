@@ -11,7 +11,10 @@
 //! - `pr.forBranch {cwd}` — the open pull request for the current branch
 //! - `pr.search {cwd, query?, limit?}` — pull requests by number or title,
 //!   for the composer's `#` menu
-//! - `pr.get {url}`, `pr.threads {url}` — details and discussion
+//! - `pr.get {url}` — details: description, reviews, CI and mergeability,
+//!   each absent when it cannot be read; `pr.threads {url}` — discussion
+//! - every method on one pull request takes `provider`, which a GitHub
+//!   Enterprise URL needs
 //! - `pr.reply {url, threadId, body}`, `pr.comment {url, body}`,
 //!   `pr.resolve {url, threadId, resolved}`
 //! - `pr.draft {cwd, base?, generate?}` — a proposed title and description
@@ -34,7 +37,7 @@ use crate::Registrar;
 use crate::runtime::params::lenient;
 use anyhow::{Result, anyhow, bail};
 use credentials::Credentials;
-use model::{Comment, PullRequest, Threads};
+use model::{Comment, PullRequest, Reading, Threads};
 use remote::{Kind, PrRef, Repo};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -47,6 +50,7 @@ use workspacer_kernel::{ProjectPath, methods};
 
 /// What every hosted git service offers for pull requests.
 pub(crate) trait GitProvider: Send + Sync {
+    /// A pull request with everything that can be read about it.
     fn pull_request(&self, pr: &PrRef) -> impl Future<Output = Result<PullRequest>> + Send;
     /// The open pull request whose source is `branch`, if any.
     fn for_branch(
@@ -55,6 +59,8 @@ pub(crate) trait GitProvider: Send + Sync {
         branch: &str,
     ) -> impl Future<Output = Result<Option<PullRequest>>> + Send;
     fn threads(&self, pr: &PrRef) -> impl Future<Output = Result<Threads>> + Send;
+    /// Both of the above for the watch, in as few requests as possible.
+    fn read(&self, pr: &PrRef) -> impl Future<Output = Result<Reading>> + Send;
     fn reply(
         &self,
         pr: &PrRef,
@@ -252,14 +258,19 @@ pub(crate) struct Service {
     /// Sessions' link for a pull request `pr.create` opened; set once the
     /// session service installs (it is built after Workspace).
     pub(crate) opened_linker: std::sync::OnceLock<create::OpenedLinker>,
+    /// Republishes a session whose linked pull request `pr.get` found
+    /// changed; set by the session service too.
+    refreshed: std::sync::OnceLock<Refreshed>,
 }
+
+pub(crate) type Refreshed = Arc<dyn Fn(String) + Send + Sync>;
 
 /// `pullRequests` in config.yaml; both default on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// Link a session to the open pull request for its branch.
     pub auto_link: bool,
-    /// Tell an idle agent about new comments on its linked pull request.
+    /// Tell an idle agent what is new on its linked pull request.
     pub notify: bool,
 }
 
@@ -278,6 +289,7 @@ impl Service {
             links,
             writer,
             opened_linker: Default::default(),
+            refreshed: Default::default(),
         }
     }
 
@@ -285,6 +297,10 @@ impl Service {
     /// The first one set stays.
     pub(crate) fn set_opened_linker(&self, linker: create::OpenedLinker) {
         let _ = self.opened_linker.set(linker);
+    }
+
+    pub(crate) fn set_refreshed(&self, refreshed: Refreshed) {
+        let _ = self.refreshed.set(refreshed);
     }
 
     /// Both providers against a local server, with fixed credentials.
@@ -308,6 +324,7 @@ impl Service {
             links,
             writer: None,
             opened_linker: Default::default(),
+            refreshed: Default::default(),
         }
     }
 
@@ -444,6 +461,10 @@ impl Service {
         with_provider!(self, pr.repo.kind, |p| p.threads(pr).await)
     }
 
+    pub(crate) async fn read(&self, pr: &PrRef) -> Result<Reading> {
+        with_provider!(self, pr.repo.kind, |p| p.read(pr).await)
+    }
+
     pub(crate) async fn reply(&self, pr: &PrRef, thread: &str, body: &str) -> Result<Comment> {
         let comment = with_provider!(self, pr.repo.kind, |p| p.reply(pr, thread, body).await)?;
         self.remember_posted(pr, thread, &comment);
@@ -501,10 +522,20 @@ impl Service {
         Ok(json!({"detected": detected.wire(), "pullRequests": found}))
     }
 
-    /// `pr.get`.
+    /// `pr.get`. What it finds also reaches the row of each session linked
+    /// to the pull request, ahead of the watch's next read.
     async fn get(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
         let pr = params.pull_request(&self)?;
-        Ok(json!(self.pull_request(&pr).await?))
+        let details = self.pull_request(&pr).await?;
+        match self.links.refresh(&pr, &details) {
+            Ok(sessions) => {
+                if let Some(refreshed) = self.refreshed.get() {
+                    sessions.into_iter().for_each(|session| refreshed(session));
+                }
+            }
+            Err(error) => tracing::warn!(%error, "pull request details were not persisted"),
+        }
+        Ok(json!(details))
     }
 
     /// `pr.threads`: the review threads, with the count still unresolved.

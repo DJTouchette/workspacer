@@ -8,7 +8,21 @@ pub(in crate::ui) struct ConnectionCopy {
     pub animated: bool,
 }
 
+/// How the embedded backend's thread reports a start (or run) that ended in
+/// an error (`embedded::EmbeddedBackend::start`).
+pub(in crate::ui) const BACKEND_FAILED: &str = "Backend failed: ";
+
 impl Workspace {
+    /// Why the local backend stopped, when it stopped on an error: its own
+    /// words (a refused identity, a locked database), which say what to do.
+    pub(in crate::ui) fn backend_failure(&self) -> Option<&str> {
+        (!self.view.shell.connected && self.extras.local_paths)
+            .then(|| self.view.shell.notice.strip_prefix(BACKEND_FAILED))
+            .flatten()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+    }
+
     pub(in crate::ui) fn connection_copy(&self) -> ConnectionCopy {
         let (label, title, description, animated) = if self.view.shell.connected {
             (
@@ -26,6 +40,20 @@ impl Workspace {
                 } else {
                     "Restart the local workspace through its owning host when you’re ready."
                 },
+                false,
+            )
+        } else if self.backend_failure().is_some() && !self.has_connected {
+            (
+                "Couldn’t start",
+                "Workspace couldn’t start",
+                "The local workspace stopped before it was ready. Fix the problem below, then restart the app.",
+                false,
+            )
+        } else if self.backend_failure().is_some() {
+            (
+                "Stopped",
+                "Workspace stopped",
+                "The local workspace stopped on an error. Fix the problem below, then restart the app.",
                 false,
             )
         } else if self.extras.local_paths {
@@ -108,6 +136,40 @@ impl Workspace {
             )
     }
 
+    /// The requested-session state the empty pane shows ahead of every
+    /// other, if any.
+    fn requested_session_state(&self) -> Option<&'static str> {
+        if self.requested_session.is_none() {
+            None
+        } else if self.local_notice.starts_with("Opening requested session ") {
+            Some("state-requested-session-loading")
+        } else if self.local_notice.starts_with("Requested session ") {
+            Some("state-requested-session")
+        } else {
+            None
+        }
+    }
+
+    /// The pane shows only the children's work: nothing of the session's
+    /// own yet, and agents of its not anchored to any row.
+    pub(in crate::ui) fn shows_only_children(&self) -> bool {
+        self.view.conversation.transcript.rows.is_empty()
+            && self.view.sessions.child.is_none()
+            && !self.child_ui.agents.unanchored.is_empty()
+    }
+
+    /// The pane shows the connection state (`state-connection`), which
+    /// spells a backend failure out in full (`backend-failure`): the
+    /// conversation is empty (and no thread is starting, which takes a
+    /// connection), nothing but children's work shows, and no requested
+    /// session's state comes first.
+    pub(in crate::ui) fn shows_connection_state(&self) -> bool {
+        self.view.conversation.transcript.rows.is_empty()
+            && !self.shows_only_children()
+            && self.requested_session_state().is_none()
+            && !self.view.shell.connected
+    }
+
     pub(in crate::ui) fn render_empty_state(
         &self,
         compact: bool,
@@ -126,10 +188,9 @@ impl Workspace {
             && self.view.sessions.selected.is_none()
             && self.view.shell.notice.starts_with("Sessions unavailable:")
             && !self.view.sessions.loading;
-        let requested_unavailable =
-            self.requested_session.is_some() && self.local_notice.starts_with("Requested session ");
-        let (key, title, description, animated) = if self.requested_session.is_some()
-            && self.local_notice.starts_with("Opening requested session ")
+        let requested = self.requested_session_state();
+        let (key, title, description, animated) = if requested
+            == Some("state-requested-session-loading")
         {
             (
                 "state-requested-session-loading",
@@ -137,7 +198,7 @@ impl Workspace {
                 "Fetching this session’s messages.",
                 true,
             )
-        } else if requested_unavailable {
+        } else if requested == Some("state-requested-session") {
             (
                 "state-requested-session",
                 "Requested session unavailable",
@@ -186,13 +247,30 @@ impl Workspace {
                 "Its transcript appears here as it works.",
                 false,
             )
-        } else if self.selected_session().is_some_and(Session::stopped) {
-            (
-                "state-session-ended",
-                "This session has ended",
-                "Open session details to review its status or available resume options.",
-                false,
-            )
+        } else if let Some(stopped) = self.selected_session().filter(|s| s.stopped()) {
+            // The pane says what the list says: Paused or Ended.
+            if self.paused(stopped) {
+                (
+                    "state-session-paused",
+                    "This session is paused",
+                    "Send a message to pick it back up where it left off.",
+                    false,
+                )
+            } else if self.nothing_to_resume(stopped) {
+                (
+                    "state-session-ended",
+                    "This session has ended",
+                    "It stopped before its first message, so there is no conversation to resume. Start a new session to carry on.",
+                    false,
+                )
+            } else {
+                (
+                    "state-session-ended",
+                    "This session has ended",
+                    "Open session details to review its status or available resume options.",
+                    false,
+                )
+            }
         } else if self.selected_session().is_some() {
             (
                 "state-new-conversation",
@@ -221,7 +299,7 @@ impl Workspace {
             .min_h_0()
             .pt(self.header_bounds.size.height + px(12.))
             .pb(if self.view.sessions.selected.is_some() {
-                self.composer_dock_bounds.size.height + px(12.)
+                self.dock_height() + px(12.)
             } else {
                 px(20.)
             })
@@ -270,12 +348,34 @@ impl Workspace {
                             .text_color(rgb(p.muted))
                             .child(description),
                     )
+                    .when_some(
+                        (key == "state-connection")
+                            .then(|| self.backend_failure())
+                            .flatten()
+                            .map(str::to_owned),
+                        |d, reason| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "backend-failure".into())
+                                    .w_full()
+                                    .rounded(px(p.control_radius))
+                                    .bg(rgb(p.surface))
+                                    .p_3()
+                                    .text_size(px(scale::META))
+                                    .line_height(gpui::relative(1.5))
+                                    .text_color(rgb(p.error))
+                                    .child(reason),
+                            )
+                        },
+                    )
                     .when(
                         self.view.shell.power_paused && self.view.shell.can_resume_power_pause,
                         |d| d.child(self.wake_button(cx)),
                     )
                     .when(
-                        conversation_error || workspace_error || requested_unavailable,
+                        conversation_error
+                            || workspace_error
+                            || requested == Some("state-requested-session"),
                         |d| {
                             d.child(
                                 self.primary_button("retry-empty", "Try again", true)

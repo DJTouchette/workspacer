@@ -133,8 +133,14 @@ impl ClaudeStatus {
     ) -> bool {
         let now = now_ms();
         match frame_status(value, protocol) {
-            Some(StatusFrame::Receipt { uuid, state }) => {
-                store.update_provider_status(session_id, |s| s.record_receipt(&uuid, &state, now));
+            Some(StatusFrame::Receipt {
+                uuid,
+                state,
+                mid_turn,
+            }) => {
+                store.update_provider_status(session_id, |s| {
+                    s.record_receipt(&uuid, &state, now, mid_turn)
+                });
             }
             Some(StatusFrame::Init { servers, fast_mode }) => {
                 store.update_provider_status(session_id, |s| {
@@ -153,9 +159,16 @@ impl ClaudeStatus {
                     s.set_fast_mode(&state, reason.as_deref())
                 });
             }
-            Some(StatusFrame::TurnEnded { fast_mode }) => {
+            Some(StatusFrame::TurnEnded {
+                fast_mode,
+                resume_refused,
+            }) => {
                 store.update_provider_status(session_id, |s| {
                     let mut changed = !s.active_hooks.is_empty();
+                    // Set before the driver rests the session on this frame:
+                    // no reader sees a finished turn in between.
+                    changed |= resume_refused && !s.resume_refused;
+                    s.resume_refused |= resume_refused;
                     s.active_hooks.clear();
                     if let Some((state, reason)) = &fast_mode {
                         changed |= s.set_fast_mode(state, reason.as_deref());
@@ -292,6 +305,7 @@ enum StatusFrame {
     Receipt {
         uuid: String,
         state: String,
+        mid_turn: bool,
     },
     Init {
         servers: Option<Vec<McpServer>>,
@@ -304,6 +318,7 @@ enum StatusFrame {
     /// A main-thread `result`, with its `fast_mode_state` if it carried one.
     TurnEnded {
         fast_mode: Option<(String, Option<String>)>,
+        resume_refused: bool,
     },
     HookStarted(ActiveHook),
     HookFinished {
@@ -344,6 +359,7 @@ fn frame_status(value: &Value, protocol: &CliProtocol) -> Option<StatusFrame> {
             protocol.sent_by_us(uuid).then(|| StatusFrame::Receipt {
                 uuid: uuid.to_owned(),
                 state: state.to_owned(),
+                mid_turn: protocol.sent_mid_turn(uuid),
             })
         }
         "system" => match text(value, "subtype")? {
@@ -372,6 +388,7 @@ fn frame_status(value: &Value, protocol: &CliProtocol) -> Option<StatusFrame> {
         "result" if value.get("parent_tool_use_id").is_none_or(Value::is_null) => {
             Some(StatusFrame::TurnEnded {
                 fast_mode: fast_mode_of(value),
+                resume_refused: resume_refused(value),
             })
         }
         "control_response" => {
@@ -390,6 +407,24 @@ fn frame_status(value: &Value, protocol: &CliProtocol) -> Option<StatusFrame> {
         }
         _ => None,
     }
+}
+
+/// Whether a `result` is the CLI refusing `--resume`: it holds no
+/// conversation under that id (never written, or deleted). Only its own
+/// `startup_failure_reason`, or the `errors` of a CLI without one, say so,
+/// never a reply that has the words.
+fn resume_refused(result: &Value) -> bool {
+    if text(result, "startup_failure_reason") == Some("resume_target_not_found") {
+        return true;
+    }
+    result.get("is_error").and_then(Value::as_bool) == Some(true)
+        && result
+            .get("errors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|e| e.starts_with("No conversation found"))
 }
 
 /// The notice a failed hook earns: `outcome: "error"` only (a cancelled hook
@@ -503,11 +538,7 @@ pub(super) fn hook_events_args(version: Option<(u32, u32, u32)>, argv: &[String]
 /// The status a fresh driver life starts from: nothing from a previous life's
 /// hooks is still running.
 pub(super) fn reset(store: &SessionStore, session_id: &str) {
-    store.update_provider_status(session_id, |s: &mut ProviderStatus| {
-        let had = !s.active_hooks.is_empty();
-        s.end();
-        had
-    });
+    store.update_provider_status(session_id, |s: &mut ProviderStatus| s.end());
 }
 
 #[cfg(test)]
@@ -519,7 +550,7 @@ mod tests {
         let caps: Vec<Value> = caps.iter().map(|c| json!(c)).collect();
         protocol.observe_init(&json!({ "claude_code_version": "2.1.299", "capabilities": caps }));
         for uuid in sent {
-            protocol.remember_sent((*uuid).to_owned());
+            protocol.remember_sent((*uuid).to_owned(), false);
         }
         protocol
     }
@@ -532,7 +563,8 @@ mod tests {
             frame_status(&frame("u1", "started"), &protocol),
             Some(StatusFrame::Receipt {
                 uuid: "u1".into(),
-                state: "started".into()
+                state: "started".into(),
+                mid_turn: false,
             })
         );
         assert_eq!(frame_status(&frame("cli-own", "queued"), &protocol), None);
@@ -558,12 +590,16 @@ mod tests {
         let odd = json!({"type":"result","fast_mode_state":"turbo"});
         assert_eq!(
             frame_status(&odd, &protocol),
-            Some(StatusFrame::TurnEnded { fast_mode: None })
+            Some(StatusFrame::TurnEnded {
+                fast_mode: None,
+                resume_refused: false
+            })
         );
         let result = json!({"type":"result","fast_mode_state":"cooldown"});
         assert_eq!(
             frame_status(&result, &protocol),
             Some(StatusFrame::TurnEnded {
+                resume_refused: false,
                 fast_mode: Some(("cooldown".into(), None))
             })
         );
@@ -1063,5 +1099,42 @@ done
         let row = store.get("s1").unwrap();
         assert!(row.provider_status.active_hooks.is_empty());
         assert_eq!(row.provider_status.fast_mode.as_deref(), Some("off"));
+    }
+
+    /// The CLI answers a `--resume` it holds no conversation for with an
+    /// error `result` and exits. The row says so from that frame, before the
+    /// driver rests it, and until its next life; a reply or another error
+    /// that has the words says nothing.
+    #[test]
+    fn a_refused_resume_is_named_until_the_next_life() {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("s1", "/tmp", "claude");
+        let protocol = CliProtocol::default();
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let mut status = ClaudeStatus::default();
+        let words = "No conversation found with session ID: s1";
+        let refused = || store.get("s1").unwrap().provider_status.resume_refused;
+        for other in [
+            json!({"type":"result","subtype":"success","is_error":false,"result":words}),
+            json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                "errors":[format!("tool failed: {words}")]}),
+        ] {
+            status.observe(&other, &store, &conv, "s1", &protocol, &out_tx);
+            assert!(!refused(), "{other}");
+        }
+        for refusal in [
+            json!({"type":"result","subtype":"error_during_execution",
+                "is_error":true,"errors":[words]}),
+            json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                "errors":["reworded"],"startup_failure_reason":"resume_target_not_found"}),
+        ] {
+            assert!(!status.observe(&refusal, &store, &conv, "s1", &protocol, &out_tx));
+            assert!(refused(), "{refusal}");
+            store.terminate_managed("s1");
+            assert!(refused(), "its exit takes nothing back");
+            let next = store.register_managed("s1", "/tmp", "claude");
+            assert!(!next.provider_status.resume_refused);
+        }
     }
 }

@@ -176,7 +176,7 @@
     "agents.windowsSandboxSetup": "sessionId selects a live Codex session on a Windows host; mode is the enum elevated|unelevated passed to Codex's own windowsSandbox/setupStart with the session's own cwd. Codex owns what setup does (its own ACL/user provisioning, with the OS's own elevation prompt for elevated); the caller supplies no path, argv or policy value, and other hosts refuse it",
     "pr.detect": "cwd is an ambient host path: pull_requests::cwd requires it absolute, canonicalizes it once with paths::canonicalize and requires a directory before git runs only fixed read-only commands there (remote, remote get-url, symbolic-ref). The same authenticated ambient path authority as git.status; nothing is written",
     "pr.forBranch": "cwd is canonicalized exactly as for pr.detect before git runs only fixed read-only commands; the detected remote then selects one read-only GitHub/Azure DevOps query for the branch's open pull request, with the user's own CLI credentials sent only to that remote's host. The same ambient path authority as git.status; nothing is written",
-    "pr.get": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the provider API on that host is read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. Read-only",
+    "pr.get": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the provider API on that host is read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. On Azure DevOps the project's policy evaluations and the last commit's statuses are read too, by ids the provider returned. Read-only at the provider; the hub refreshes the stored details of sessions already linked to that pull request and republishes their snapshots",
     "pr.threads": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the pull request's comment threads are read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. Read-only",
     "pr.search": "cwd is canonicalized as for pr.detect and git runs fixed read-only commands in it to find the repository; query is reduced by PrQuery::parse to a number or title words with no provider search qualifiers, limit is 1-50; the provider API on the repository's own host is read as the signed-in user with the user's own gh/az CLI credentials for that host alone. Read-only",
     "tickets.mine": "limit is a bounded integer (1-100); the JQL is hub-built or the user's own configured tickets.jira.jql; Jira is read as the signed-in user over the configured https site or the user's acli sign-in with hub-chosen argv. Read-only",
@@ -211,7 +211,8 @@
     "sessions.restoreCheckpoint": "puts a session's work tree back to how it was before one of its own recorded turns (or undoes such a restore), for any provider, with sessions.rewindFiles as its authority. The caller names the session and a turn number or a digits-only restore id: which files and what content come from the session's own git snapshots. preview (default) only reports. Applying is refused while the session works, takes a safety snapshot first, and never touches ignored files, submodules, .git, paths below a symbolic link or nested repository, or anything outside the work tree",
     "sessions.references": "reads the session's attached tickets, pull requests and links from the hub's own session-references.json, the same `references` value sessions.snapshot rows already carry. sessionId is one session-id segment; a remote session is refused. No path, network or process access",
     "sessions.attachReference": "a hub-owned session-state mutation like sessions.rename: one (kind, key, url, title, source) entry is validated and stored in the hub's own session-references.json, then the session's snapshot is republished. kind and source are closed enums, key and title bounded one-line inert text, url an http(s) URL without credentials that is stored and shown, never fetched by this call. An agent never rewrites or removes what the user attached. A pull request URL attached to a local session with no linked pull request is also linked through sessions.linkPullRequest's own checks",
-    "sessions.detachReference": "removes one (kind, key) entry from the session's attached references in the hub's own session-references.json and republishes its snapshot; kind is a closed enum and key inert text compared case-insensitively. An agent cannot remove what the user attached"
+    "sessions.detachReference": "removes one (kind, key) entry from the session's attached references in the hub's own session-references.json and republishes its snapshot; kind is a closed enum and key inert text compared case-insensitively. An agent cannot remove what the user attached",
+    "launch.prewarm": "launch.spawn's own authorization decision, taken early: the same sanitized params reach the same spawn_owned resolution for resuming a paused Claude stream session, without a message, and the plan is started held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (worktree, template, workflow step, launch integration, fork, remote origin and the assistant are refused before any admission), and off unless sessions.prewarmResume is on. {cancel: true, resumeSessionId?} only discards the held pre-warm"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -1183,6 +1184,60 @@
         "kind": "regex",
         "reason": "plain words of at most 100 characters, never a pattern: one URL-encoded query value to Jira Cloud's project search, or a lowercase substring compared with Jira Server's own project list; never a path, argv or JQL"
       }
+    },
+    "launch.prewarm": {
+      "launchIntegrationId": {
+        "kind": "id",
+        "reason": "selects an installed, consented launch integration. Bus owner identity is required; native prepares locally and headless callbacks are bound to that same pending spawn and plugin id. Untrusted boot documents cannot plant it"
+      },
+      "launchIntegrationGranted": {
+        "kind": "permission",
+        "reason": "hub-only stamp: sanitizeSpawnParams deletes incoming copies and adds true only for an authenticated local owner selecting an integration. Both providers refuse unstamped selections; headless preparation independently requires the active owner spawn callback"
+      },
+      "dispatchOwnerSessionId": {
+        "kind": "id",
+        "reason": "private facade stamp from the session credential; bus strips non-host copies"
+      },
+      "retrySourceSessionId": {
+        "kind": "id",
+        "reason": "private respawn_with stamp, excluded from spawn_agent schema; bus strips non-host copies and desktop validates known source owner/project"
+      },
+      "cwd": {
+        "kind": "path",
+        "reason": "the working directory of a process the caller is already authorized to start; holding agents.spawn is the gate, and confining it needs the spawn paths to learn root containment first (TestSpawnStaysDeliberatelyUnscoped)"
+      },
+      "mcpItemIds": {
+        "kind": "id",
+        "reason": "selects Library MCP entries merged beside the automatic authenticated Workspacer facade. Holding agents.spawn is the trust boundary; Workspacer no longer applies a second per-session grant"
+      },
+      "profileId": {
+        "kind": "id",
+        "reason": "selects a stored provider profile whose config root and provider arguments flow to the launched harness. Holding agents.spawn is the trust boundary; legacy profile grant stamps are ignored"
+      },
+      "skipPermissions": {
+        "kind": "permission",
+        "reason": "provider permission configuration forwarded by an authenticated agents.spawn caller; no separate Workspacer grant or clamp"
+      },
+      "permissionMode": {
+        "kind": "permission",
+        "reason": "provider-native permission mode forwarded by an authenticated agents.spawn caller; no separate Workspacer grant or clamp"
+      },
+      "executionTarget": {
+        "kind": "id",
+        "reason": "explicit paired route handled on local desktop after authenticated manager and workflow admission; unknown targets refuse without fallback"
+      },
+      "remoteCwd": {
+        "kind": "path",
+        "reason": "remote filesystem choice checked by remote discovery and admission, never opened or granted on the desktop"
+      },
+      "remoteOrigin": {
+        "kind": "id",
+        "reason": "router-stamped remote-dispatch provenance: a protocol number and an opaque per-dispatch id, and nothing else. It is not caller-settable at all — internal/bus sanitizeSpawnParams DELETES the key from every non-federated caller, so on the dispatching machine nobody can pre-seed the id its own router is about to mint, and on the executing machine no local client can manufacture a dispatch whose callbacks would be addressed at another machine's manager. It grants nothing: the federation link token remains the ceiling on everything the spawn may do, and the id's only effect is that the worker's host-composed progress/blocked/finished bullets are published back over the link the origin opened instead of dropped"
+      },
+      "effort": {
+        "kind": "shell",
+        "reason": "a reasoning-effort level handed to the daemon at spawn (codex model_reasoning_effort, claude's /effort); it selects among the provider's own levels and never becomes argv the caller composes"
+      }
     }
   },
   "dangerousNames": {
@@ -1322,6 +1377,9 @@
     },
     "tickets.create": {
       "fields": "A map of Jira field id to text or a list of words. forms::fill refuses an id the type's create screen does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids Jira listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
+    },
+    "launch.prewarm": {
+      "$": "The launch.spawn payload, as agents.spawn's: transformed into a provider launch plan by agent_spawn::spawn_owned (Role::Prewarm), which refuses templates, so templateParams never render. cancel and resumeSessionId on the discard form only select which held pre-warm is discarded."
     }
   },
   "sourceParameterDecisions": {
@@ -1423,6 +1481,16 @@
       "images.path": {
         "kind": "path",
         "reason": "Selected-object path: each entry must be an upload this host's files.upload wrote. claudemon::session::images::confine canonicalizes the parent and requires it to equal the private upload directory, requires the hub-composed m-<millis>-<8 hex>.<png|jpg|jpeg|gif|webp> basename and a regular non-symlink file; anything else refuses the whole send. The daemon re-confines, sniffs and size-caps (8 images, 3.75 MiB each) before a provider sees the bytes."
+      }
+    },
+    "launch.prewarm": {
+      "references.url": {
+        "kind": "url",
+        "reason": "the launch.spawn field, checked by the same session_references::admit_launch: only http(s) without credentials is accepted, and a pull request URL refuses the pre-warm. spawn_owned returns a pre-warm before references are attached, so it is neither stored nor requested; the launch.spawn that follows carries and stores its own"
+      },
+      "projectCwd": {
+        "kind": "inert",
+        "reason": "Wire input is explicitly removed by agent_spawn::spawn_owned before any project claims are composed; project identity is derived by the host from admitted cwd and workflow state."
       }
     }
   },

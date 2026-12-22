@@ -197,6 +197,66 @@ fn host_identity_judges_state_loss_by_the_directory_before_this_start() {
     let error = load_or_create_host_token_after(root.path(), false, &before).unwrap_err();
     assert!(error.to_string().contains("STATE LOSS"), "{error:#}");
 }
+
+/// The desktop app's data folder: a configuration written before the first
+/// start (by hand, an installer, a test harness) is no evidence that an
+/// identity ever existed, so the first start mints one. A server keeps
+/// counting it, since its bootstrap re-seeds config on every boot. Any file
+/// a start that had an identity leaves behind still refuses on both, and the
+/// refusal names what it found and the ways forward.
+#[test]
+fn a_preseeded_config_alone_is_a_lost_identity_only_off_the_desktop() {
+    use workspacer_hub::{cli::load_or_create_desktop_host_token_after, state_loss::Snapshot};
+    let seeded = || {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.yaml"),
+            "claude:\n  defaultModel: haiku\n",
+        )
+        .unwrap();
+        std::fs::write(root.path().join("config.yaml.lock"), "").unwrap();
+        root
+    };
+    let root = seeded();
+    let before = Snapshot::take(root.path());
+    let error = load_or_create_host_token_after(root.path(), false, &before)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("STATE LOSS"), "{error}");
+    assert!(error.contains("config.yaml"), "names the evidence: {error}");
+    assert!(
+        error.contains("--allow-new-token"),
+        "serve's own flag: {error}"
+    );
+    let root = seeded();
+    let before = Snapshot::take(root.path());
+    let token = load_or_create_desktop_host_token_after(root.path(), false, &before).unwrap();
+    assert!(!token.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("remote-token"))
+            .unwrap()
+            .trim(),
+        token
+    );
+    // The same folder later restored without its token: refused.
+    for evidence in ["tokens.json", "hub-port", "vapid.json", "peers.json"] {
+        let root = seeded();
+        std::fs::write(root.path().join(evidence), "[]").unwrap();
+        let before = Snapshot::take(root.path());
+        let error = load_or_create_desktop_host_token_after(root.path(), false, &before)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("STATE LOSS"), "{error}");
+        assert!(error.contains(evidence), "names the evidence: {error}");
+        assert!(!error.contains("config.yaml"), "{error}");
+        // The app takes no flags: only its environment's escape is named.
+        assert!(!error.contains("--allow-new-token"), "{error}");
+        assert!(!error.contains("--token"), "{error}");
+        assert!(error.contains("WORKSPACER_ALLOW_NEW_TOKEN=1"), "{error}");
+        assert!(!root.path().join("remote-token").exists());
+        load_or_create_desktop_host_token_after(root.path(), true, &before).unwrap();
+    }
+}
 #[tokio::test]
 async fn token_commands_redact_lists_and_reject_session_facade_authority() {
     let root = tempfile::tempdir().unwrap();
@@ -384,6 +444,12 @@ fn standalone_smoke(parent_pipe: bool) {
     let hook_port = hook.local_addr().unwrap().port();
     drop(api);
     drop(hook);
+    let settings = home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let left_behind = json!({"theme":"dark","hooks":{"Stop":[{"hooks":[
+        {"type":"command","command":"curl -s -X POST http://127.0.0.1:7890/hook -H \"content-type: application/json\" -d @- # claudemon-hook"}]}]}})
+    .to_string();
+    std::fs::write(&settings, &left_behind).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
     command.arg("serve");
     if parent_pipe {
@@ -419,6 +485,7 @@ fn standalone_smoke(parent_pipe: bool) {
             .stdin(Stdio::piped())
             .env_remove("HUB_TOKEN")
             .env_remove("WORKSPACER_ALLOW_NEW_TOKEN")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("APPDATA", &xdg)
@@ -442,8 +509,22 @@ fn standalone_smoke(parent_pipe: bool) {
     let banner: Value =
         serde_json::from_str(&banner).expect("launcher stdout should contain only JSON banner");
     assert_eq!(banner["service"], "workspacer-rust");
-    // Serve only strips legacy claudemon hooks; it never creates the file.
-    assert!(!home.join(".claude/settings.json").exists());
+    // Serve strips the hooks an earlier version left, unless told not to. The
+    // start does not wait for it.
+    if parent_pipe {
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), left_behind);
+    } else {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let settings = std::fs::read_to_string(&settings).unwrap();
+            if !settings.contains("claudemon-hook") {
+                assert!(settings.contains("dark"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{settings}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     assert!(banner["busUrl"].as_str().unwrap().starts_with("ws://"));
     assert_eq!(
         std::fs::read_to_string(config.join("remote-token"))
@@ -727,6 +808,7 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
                 "https://environment.fixture:8443/path",
             )
             .env("WORKSPACER_PARENT_PID", std::process::id().to_string())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("APPDATA", root.path().join("xdg"))
@@ -1242,6 +1324,7 @@ fn standalone_parent_death_stops_hub_even_while_its_stdin_writer_remains_open() 
             .arg("--home-dir")
             .arg(&home)
             .env("WORKSPACER_PARENT_PID", parent.0.id().to_string())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("APPDATA", root.path().join("appdata"))
@@ -1365,6 +1448,7 @@ fn launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll
         .env(KEY, root.path())
         .env("HUB_TOKEN", "ambient-fixture")
         .env("WORKSPACER_USAGE_POLL_ON_BOOT", "1")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .env("XDG_DATA_HOME", root.path().join("data"))
@@ -1407,6 +1491,7 @@ fn launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll
         .arg(&lost)
         .env("WORKSPACER_ALLOW_NEW_TOKEN", "1")
         .env_remove("HUB_TOKEN")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .output()
@@ -1529,12 +1614,16 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
         "isolated_plugin_build_fixture",
         "--nocapture"
     ]);
+    // Renamed into place: the watcher must never build a half-written manifest
+    // or count one edit as two.
     let write = |name: &str| {
+        let staged = root.path().join("plugin.json.new");
         std::fs::write(
-            source.join("plugin.json"),
+            &staged,
             json!({"id":"fixture.dev","name":name,"apiVersion":"1","install":install}).to_string(),
         )
-        .unwrap()
+        .unwrap();
+        std::fs::rename(staged, source.join("plugin.json")).unwrap();
     };
     write("Initial");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"))
@@ -1558,6 +1647,7 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
         .arg(&home)
         .env("WKS_CLI_PLUGIN_BUILD_FIXTURE", root.path())
         .env("WORKSPACER_PARENT_PID", std::process::id().to_string())
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("APPDATA", root.path().join("appdata"))
@@ -1596,17 +1686,20 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["id"], "fixture.dev");
     write("Updated by successful build");
+    // The hub lists the new plugin before the watcher's reload returns, and
+    // an edit made until then is taken as part of that reload.
     tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let list = client.call("plugins.list", json!({})).await.unwrap();
-            if list[0]["name"] == "Updated by successful build" {
-                break;
+        while let Some(line) = stderr.next_line().await.unwrap() {
+            if line.starts_with("reloaded ") {
+                return;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        panic!("the successful build was not reloaded")
     })
     .await
     .unwrap();
+    let list = client.call("plugins.list", json!({})).await.unwrap();
+    assert_eq!(list[0]["name"], "Updated by successful build");
     assert_eq!(
         std::fs::read_to_string(root.path().join("builds.txt")).unwrap(),
         "build\n"

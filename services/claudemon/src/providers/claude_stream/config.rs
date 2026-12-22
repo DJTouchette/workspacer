@@ -63,7 +63,7 @@ pub struct CliProtocol {
     pub(super) capabilities: Vec<String>,
     /// Most recent user-message uuids we sent, oldest first, bounded by
     /// [`SENT_UUIDS_KEPT`].
-    pub(super) sent: VecDeque<String>,
+    pub(super) sent: VecDeque<SentMessage>,
     /// Whether a `system/init` has been seen at all. Until then nothing is
     /// known about the CLI — not even whether a turn is running — so no
     /// optional field is sent and nothing is interrupted (see [`user_frame`]).
@@ -82,6 +82,13 @@ pub(super) const PRIORITY_NOW_MIN_VERSION: (u32, u32, u32) = (2, 1, 286);
 
 /// How many sent uuids an interrupt receipt can be matched against.
 pub(super) const SENT_UUIDS_KEPT: usize = 64;
+
+/// A user message we wrote to the CLI.
+#[derive(Debug)]
+pub(super) struct SentMessage {
+    uuid: String,
+    mid_turn: bool,
+}
 
 impl CliProtocol {
     pub(in crate::providers) fn observe_init(&mut self, init: &Value) {
@@ -124,14 +131,22 @@ impl CliProtocol {
 
     /// Whether `uuid` names a message we sent (within [`SENT_UUIDS_KEPT`]).
     pub(in crate::providers) fn sent_by_us(&self, uuid: &str) -> bool {
-        self.sent.iter().any(|s| s == uuid)
+        self.sent.iter().any(|s| s.uuid == uuid)
     }
 
-    pub(in crate::providers) fn remember_sent(&mut self, uuid: String) {
+    /// Whether that message was written while a turn was already running.
+    pub(in crate::providers) fn sent_mid_turn(&self, uuid: &str) -> bool {
+        self.sent.iter().any(|s| s.uuid == uuid && s.mid_turn)
+    }
+
+    /// Note a message as it is written; `mid_turn` is whether a turn was
+    /// running just before it (never for one that starts or resumes a
+    /// session).
+    pub(in crate::providers) fn remember_sent(&mut self, uuid: String, mid_turn: bool) {
         if self.sent.len() == SENT_UUIDS_KEPT {
             self.sent.pop_front();
         }
-        self.sent.push_back(uuid);
+        self.sent.push_back(SentMessage { uuid, mid_turn });
     }
 
     /// The uuids in an interrupt receipt list that are messages WE sent; the
@@ -142,7 +157,7 @@ impl CliProtocol {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|u| self.sent.iter().any(|s| s == u))
+            .filter(|u| self.sent_by_us(u))
             .map(str::to_owned)
             .collect()
     }
@@ -493,14 +508,14 @@ mod tests {
     #[test]
     fn interrupt_receipts_match_only_our_own_uuids() {
         let mut protocol = CliProtocol::default();
-        protocol.remember_sent("ours".into());
+        protocol.remember_sent("ours".into(), false);
         assert_eq!(
             protocol.ours(Some(&json!(["scheduled-trigger", "ours"]))),
             vec!["ours".to_string()]
         );
         assert!(protocol.ours(None).is_empty());
         for n in 0..SENT_UUIDS_KEPT {
-            protocol.remember_sent(format!("u{n}"));
+            protocol.remember_sent(format!("u{n}"), false);
         }
         assert!(
             protocol.ours(Some(&json!(["ours"]))).is_empty(),

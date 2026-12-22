@@ -152,7 +152,47 @@ pub struct Session {
     pub references: Vec<crate::sessions::session_references::SessionReference>,
 }
 
+/// What a session has spent so far, as its row reports it: tokens, tool
+/// calls, cost (in micro-dollars) and its last model request. Each grows
+/// only with a turn; a session's mode, label or activity stamp can move
+/// without one (its own start moves them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnMark([Option<u64>; 5]);
+
+impl TurnMark {
+    /// Whether `now` shows a turn run since `self` was taken. A figure
+    /// unreported then counts only for a session that started fresh: a
+    /// resumed one reports what it had spent before (`fresh` false), and
+    /// that figure is learned into `self` instead.
+    pub fn turned(&mut self, now: TurnMark, fresh: bool) -> bool {
+        let mut turned = false;
+        for (then, now) in self.0.iter_mut().zip(now.0) {
+            match (*then, now) {
+                (Some(then), Some(now)) => turned |= now > then,
+                (None, Some(now)) if fresh => turned |= now > 0,
+                (None, Some(_)) => *then = now,
+                _ => {}
+            }
+        }
+        turned
+    }
+}
+
 impl Session {
+    /// See [`TurnMark`].
+    pub fn turn_mark(&self) -> TurnMark {
+        let t = &self.telemetry;
+        TurnMark([
+            t.tokens,
+            t.output_tokens,
+            t.tool_calls,
+            t.cost_usd.map(|usd| (usd * 1e6) as u64),
+            self.prompt_cache
+                .as_ref()
+                .and_then(|cache| u64::try_from(cache.last_request_at).ok()),
+        ])
+    }
+
     /// The provider's wire id (`claude`, `codex`, ...).
     pub fn provider_id(&self) -> &str {
         self.provider.as_str()
@@ -368,6 +408,17 @@ impl Session {
         !self.stopped() && (self.starting_flag || self.reading() == ModeReading::Starting)
     }
 
+    /// A row reports it running, in a mode the engine gives only a live
+    /// session. Starting is not one: this client shows that itself once a
+    /// resume is taken ([`crate::wire::dto::session::SessionPatch::resume_taken`]).
+    pub fn reported_up(&self) -> bool {
+        !self.stopped()
+            && !matches!(
+                self.reading(),
+                ModeReading::Unreported | ModeReading::Starting
+            )
+    }
+
     /// Mid-turn, or waiting on the user's decision: a message sent now is
     /// read inside the running turn (steered) rather than starting one, and
     /// the hub's queue holds anything that should wait for the turn to end.
@@ -419,7 +470,10 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
     } else if old.mid_turn() && new.at_prompt() {
         Some("Work completed")
     } else {
-        None
+        crate::workspace::pull_requests::attention_transition(
+            old.pull_request.as_ref()?,
+            new.pull_request.as_ref()?,
+        )
     }
 }
 
@@ -463,9 +517,13 @@ mod tests {
         assert_eq!(method, "sessions.sendMessage");
         assert_eq!(
             params,
-            serde_json::json!({"sessionId":"a","text":"look","images":[{"path":"/u/m-1-abcdef01.png"}]})
+            serde_json::json!({"sessionId":"a","text":"look","resumePaused":true,"images":[{"path":"/u/m-1-abcdef01.png"}]})
         );
         assert_eq!(send(true).wire("a").1["delivery"], "now");
+        // Every message the user sends may resume a session the app paused.
+        for typed in [Action::Send("go".into()), Action::SendNow("go".into())] {
+            assert_eq!(typed.wire("a").1["resumePaused"], true);
+        }
         assert_eq!(send(true).draft_text(), Some("look"));
         let session = |provider: &str, transport: &str| Session {
             provider: provider.into(),

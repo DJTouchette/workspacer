@@ -90,6 +90,7 @@
     "agents.dispatchPrepare",
     "agents.dispatchReplay",
     "launch.fork",
+    "launch.prewarm",
     "fleet.notifyWhen",
     "sessions.orphans",
     "sessions.reparent",
@@ -475,6 +476,10 @@
     "projects.linksChanged": "projectLinks.changed"
   },
   "currentAdditions": {
+    "launch.prewarm": {
+      "authority": "launch.spawn",
+      "reason": "Rust resume pre-warm: launch.spawn's own sanitized params and admission for resuming a paused Claude stream session, without a message; it resolves the same plan and starts the same CLI early, held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (no worktree, template, workflow step, launch integration, fork, remote or the assistant), and off unless sessions.prewarmResume is on. {cancel: true} only discards the pre-warm. It grants nothing launch.spawn would not."
+    },
     "fs.compareWrite": {
       "authority": "fs.write",
       "reason": "Rust host conditional file write: the same authenticated ambient host-path authority as fs.write. Canonical absolute path selects the file; contents and expected are inert text, force only bypasses the content comparison. None grants provider, process, permission or caller-identity authority."
@@ -497,7 +502,7 @@
     },
     "pr.get": {
       "authority": "git.status",
-      "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user and only the repository's own pull requests are returned. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
+      "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user and only the repository's own pull requests are returned. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written remotely; locally only the hub's own stored details of sessions already linked to that pull request are refreshed."
     },
     "pr.threads": {
       "authority": "git.status",

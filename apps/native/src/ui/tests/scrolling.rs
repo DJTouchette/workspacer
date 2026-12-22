@@ -541,3 +541,439 @@ fn a_negative_row_offset_then_scrolling_down_does_not_abort(cx: &mut TestAppCont
         "scrolled down from {before}: {after:?}"
     );
 }
+
+/// Opening a conversation paints its messages once, where they stay. The
+/// loading frame's composer carries its status tab ("Loading conversation…"),
+/// which makes the dock taller; the first frame with messages has none. The
+/// tail space under the messages is laid out against the dock as it is in
+/// that frame, not as last measured, so nothing moves a frame later.
+#[gpui::test]
+fn opening_a_conversation_does_not_shift_it_after_the_first_paint(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    view.conversation.loading = true;
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let loading = workspace.read_with(&visual, |this, _| this.dock_height());
+    let items: Vec<Item> = (0..40)
+        .map(|i| Item {
+            kind: if i % 2 == 0 {
+                "user_message"
+            } else {
+                "assistant_text"
+            }
+            .into(),
+            text: format!("Message {i}\n\nA paragraph."),
+            ..Default::default()
+        })
+        .collect();
+    view.conversation.loading = false;
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 40,
+        first_seq: 1,
+        items,
+    });
+    // The first frame with messages, built before the dock is measured again.
+    let first = visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.view = Arc::new(view.clone());
+            let _ = this.render_conversation(false, false, window, cx);
+            this.dock_height()
+        })
+    });
+    assert!(first < loading, "the status tab's room is gone at once");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let (settled, measured) = workspace.read_with(&visual, |this, _| {
+        (this.dock_height(), this.composer_dock_bounds.size.height)
+    });
+    assert_eq!(first, settled, "the tail space never moves after it paints");
+    assert_eq!(settled, measured);
+}
+
+/// A send on a long thread shows its bubble at once, under the last message
+/// and above the composer, even when the reader had scrolled up: the
+/// transcript's rows have not changed (the hub has not echoed it yet), so
+/// nothing else moves the list.
+#[gpui::test]
+fn a_send_on_a_long_thread_lands_its_bubble_in_view(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, _| window.activate_window());
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 60,
+        first_seq: 1,
+        items: (0..60)
+            .map(|i| Item {
+                kind: "assistant_text".into(),
+                text: format!("Message {i}\n\nSome content."),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    let pending = |number: u64, text: &str| wks_native::controller::PendingMessage {
+        number,
+        session: "a".into(),
+        text: text.into(),
+        steered: false,
+        now: false,
+        queued: false,
+        accepted: false,
+        uuid: None,
+        before: None,
+        launch: true,
+        up: false,
+        after_roster: None,
+        listed: false,
+        resumed: true,
+        doubt: None,
+        unconfirmed: false,
+        taken_at: None,
+        shown_at: std::time::Instant::now(),
+    };
+    let send = |visual: &mut gpui::VisualTestContext, number: u64| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut next = (*this.view).clone();
+                next.sessions
+                    .pending_messages
+                    .push(pending(number, "A message\nwith\nseveral\nlines\nof\ntext"));
+                this.update_view(Arc::new(next), window, cx);
+            })
+        });
+        // One frame: the bubble is in view on the frame the send is drawn.
+        visual.run_until_parked();
+    };
+    let in_view = |visual: &mut gpui::VisualTestContext| {
+        let bubble = visual
+            .debug_bounds("pending-message")
+            .expect("bubble drawn");
+        workspace.read_with(visual, |this, _| {
+            assert!(
+                bubble.bottom() <= this.composer_dock_bounds.top(),
+                "bubble {bubble:?} under the composer {:?}",
+                this.composer_dock_bounds
+            );
+            assert!(bubble.top() >= this.list.viewport_bounds().top());
+            assert!(this.follow);
+        });
+    };
+    send(&mut visual, 1);
+    in_view(&mut visual);
+    // Reading history, a new send still brings the reader to it.
+    visual.simulate_keystrokes("ctrl-u");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(!this.follow));
+    send(&mut visual, 2);
+    in_view(&mut visual);
+}
+
+/// A bubble's status changing (sent, taken, queued) re-measures the last
+/// row, and keeps the tail only as the transcript's own follow does: in
+/// the active window, on the conversation. Away from it, nothing moves the
+/// list under the reader.
+#[gpui::test]
+fn a_bubbles_status_change_scrolls_only_on_the_conversation(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, _| window.activate_window());
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 60,
+        first_seq: 1,
+        items: (0..60)
+            .map(|i| Item {
+                kind: "assistant_text".into(),
+                text: format!("Message {i}\n\nSome content."),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    view.sessions
+        .pending_messages
+        .push(wks_native::controller::PendingMessage {
+            number: 1,
+            session: "a".into(),
+            text: "A message".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: false,
+            uuid: None,
+            before: None,
+            launch: false,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: false,
+            doubt: None,
+            unconfirmed: false,
+            taken_at: None,
+            shown_at: std::time::Instant::now(),
+        });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    // Elsewhere (another screen), still following, the list left at its top.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, _| {
+            this.screen = Screen::History;
+            this.follow = true;
+            this.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        })
+    });
+    // The hub takes the message: "Sending…" becomes "Sent".
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = (*this.view).clone();
+            next.sessions.pending_messages[0].accepted = true;
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.list.logical_scroll_top().item_ix,
+            0,
+            "nothing moved the list off screen"
+        );
+    });
+}
+
+/// A new thread's first message waits in the dock until the hub's first
+/// rows come, then belongs to the transcript. The frame that moves it lays
+/// the transcript's tail space out against the dock without it, so the
+/// message is placed once and does not drop by its own height a frame later.
+#[gpui::test]
+fn a_new_threads_first_message_does_not_move_when_its_rows_come(cx: &mut TestAppContext) {
+    for echoed in [true, false] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        let mut view = state("a");
+        view.sessions
+            .pending_messages
+            .push(wks_native::controller::PendingMessage {
+                number: 1,
+                session: "a".into(),
+                text: "Write a long first message\nover\nseveral\nlines".into(),
+                steered: false,
+                now: false,
+                queued: false,
+                accepted: true,
+                uuid: None,
+                before: None,
+                launch: true,
+                up: false,
+                after_roster: None,
+                listed: false,
+                resumed: false,
+                doubt: None,
+                unconfirmed: false,
+                taken_at: None,
+                shown_at: std::time::Instant::now(),
+            });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(view.clone()), window, cx)
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("state-thread-starting").is_some());
+        let docked = workspace.read_with(&visual, |this, _| this.dock_height());
+        let mut items = vec![Item {
+            kind: "user_message".into(),
+            text: "Write a long first message\nover\nseveral\nlines".into(),
+            ..Default::default()
+        }];
+        if echoed {
+            // The echo retires the bubble.
+            view.sessions.pending_messages.clear();
+        } else {
+            // A row before the echo: the bubble follows it in the list.
+            items[0].kind = "assistant_text".into();
+            items[0].text = "Looking at the repository first.".into();
+        }
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items,
+        });
+        let first = visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.view = Arc::new(view.clone());
+                let _ = this.render_conversation(false, false, window, cx);
+                this.dock_height()
+            })
+        });
+        assert!(
+            first < docked,
+            "echoed={echoed}: the bubble's room is gone at once"
+        );
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(view.clone()), window, cx)
+            })
+        });
+        visual.run_until_parked();
+        let (settled, measured) = workspace.read_with(&visual, |this, _| {
+            (this.dock_height(), this.composer_dock_bounds.size.height)
+        });
+        assert_eq!(
+            first, settled,
+            "echoed={echoed}: the tail space never moves"
+        );
+        assert_eq!(settled, measured);
+    }
+}
+
+/// The dock's always-present pending section adds no gap of its own: a
+/// diff preview below it sits where the dock's cards start when nothing is
+/// docked, and one gap below the docked messages (inside their measured
+/// room, so it leaves with them) when something is.
+#[gpui::test]
+fn the_empty_pending_section_adds_no_gap(cx: &mut TestAppContext) {
+    for docked in [false, true] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        let mut view = state("a");
+        let diff = &mut view.workspace.card_diff;
+        diff.number = 1;
+        diff.loading = true;
+        diff.request = Some(wks_native::requests::WorkspaceRequest::CardDiff {
+            session: "a".into(),
+            path: "src/lib.rs".into(),
+        });
+        if docked {
+            view.sessions
+                .pending_messages
+                .push(wks_native::controller::PendingMessage {
+                    number: 1,
+                    session: "a".into(),
+                    text: "First".into(),
+                    steered: false,
+                    now: false,
+                    queued: false,
+                    accepted: true,
+                    uuid: None,
+                    before: None,
+                    launch: true,
+                    up: false,
+                    after_roster: None,
+                    listed: false,
+                    resumed: false,
+                    doubt: None,
+                    unconfirmed: false,
+                    taken_at: None,
+                    shown_at: std::time::Instant::now(),
+                });
+        }
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        let section = visual.debug_bounds("dock-pending").unwrap();
+        let close = visual.debug_bounds("close-card-diff").unwrap();
+        assert_eq!(
+            close.top(),
+            section.bottom(),
+            "docked={docked}: nothing between the section and the preview"
+        );
+        let room = workspace.read_with(&visual, |this, _| this.dock_pending_room);
+        assert_eq!(room, section.size.height);
+        if docked {
+            assert!(room > px(8.), "the bubble and the gap under it");
+        } else {
+            assert_eq!(room, px(0.));
+        }
+    }
+}
+
+/// A docked first message taller than the dock's cards may be is clipped
+/// by their cap: the dock shrinks by only what of it showed when it leaves,
+/// and the transcript's tail space is laid out for that at once, not for
+/// its whole height (which would drop the tail space below the composer
+/// and jump back a frame later).
+#[gpui::test]
+fn a_clipped_docked_message_leaves_only_its_shown_room(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    let text = (0..200)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    view.sessions
+        .pending_messages
+        .push(wks_native::controller::PendingMessage {
+            number: 1,
+            session: "a".into(),
+            text: text.clone(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: false,
+            doubt: None,
+            unconfirmed: false,
+            taken_at: None,
+            shown_at: std::time::Instant::now(),
+        });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(
+            this.dock_pending_room > this.dock_pending_visible() + px(1.),
+            "the message is clipped"
+        );
+    });
+    view.sessions.pending_messages.clear();
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 1,
+        first_seq: 1,
+        items: vec![Item {
+            kind: "user_message".into(),
+            text,
+            ..Default::default()
+        }],
+    });
+    let first = visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.view = Arc::new(view.clone());
+            let _ = this.render_conversation(false, false, window, cx);
+            this.dock_height()
+        })
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let (settled, measured) = workspace.read_with(&visual, |this, _| {
+        (this.dock_height(), this.composer_dock_bounds.size.height)
+    });
+    assert_eq!(settled, measured);
+    assert!(settled > px(0.));
+    assert_eq!(first, settled, "the tail space never moves");
+}

@@ -8,6 +8,7 @@
 //! it) and, for a live Codex session, also names the Codex thread.
 use super::Sessions;
 use super::handlers::{Target, session};
+use crate::protocol::Event;
 use crate::runtime::params::{lenient, present};
 use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, anyhow, bail};
@@ -218,17 +219,14 @@ impl Sessions {
             bail!("name must be one line of at most {MAX_NAME} bytes");
         }
         let row = self.rows.read().unwrap().get(id).cloned();
-        let Some(row) = row else {
-            bail!("unknown session");
-        };
-        let lifecycle = self
-            .lifecycle
-            .as_ref()
-            .filter(|l| l.contains(id))
-            .ok_or_else(|| anyhow!("this session has no Workspacer launch record to name"))?;
+        let recorded = self.lifecycle.as_ref().filter(|l| l.contains(id));
+        let lifecycle = rename_target(row.is_some(), recorded)?;
         lifecycle.note_label(id, name).await?;
-        let codex =
-            SessionRow::new(&row).provider() == Provider::Codex && !SessionRow::new(&row).ended();
+        // Only a live Codex session has a thread to name, and a live
+        // session is always in the projection.
+        let codex = row.as_ref().is_some_and(|row| {
+            SessionRow::new(row).provider() == Provider::Codex && !SessionRow::new(row).ended()
+        });
         let thread = if codex {
             match self
                 .request(
@@ -248,6 +246,11 @@ impl Sessions {
         let row = self.rows.read().unwrap().get(id).cloned();
         if let Some(row) = row {
             self.publish(row).await?;
+        } else if let Some(row) = self.retained_row(id) {
+            // Listed from history: nothing else would tell its new name.
+            self.hub
+                .publish_wait(Event::new("sessions.snapshot", "brain", row))
+                .await?;
         }
         let mut reply = json!({"ok":true,"label":name});
         match thread {
@@ -290,9 +293,38 @@ impl Sessions {
     }
 }
 
+/// What `sessions.rename` names: the session's launch record. A stopped
+/// session the projection no longer holds (the engine evicted it, or never
+/// loaded it this run) is still listed from history and still has its
+/// record, so it is named all the same; only a session with neither is
+/// unknown.
+fn rename_target<L>(resident: bool, recorded: Option<L>) -> Result<L> {
+    match recorded {
+        Some(lifecycle) => Ok(lifecycle),
+        None if resident => bail!("this session has no Workspacer launch record to name"),
+        None => bail!("unknown session"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stopped session missing from the projection is named by its
+    /// launch record; only one with neither row nor record is unknown.
+    #[test]
+    fn a_session_out_of_the_projection_is_named_by_its_launch_record() {
+        assert_eq!(rename_target(false, Some("record")).unwrap(), "record");
+        assert_eq!(rename_target(true, Some("record")).unwrap(), "record");
+        assert_eq!(
+            rename_target::<&str>(true, None).unwrap_err().to_string(),
+            "this session has no Workspacer launch record to name"
+        );
+        assert_eq!(
+            rename_target::<&str>(false, None).unwrap_err().to_string(),
+            "unknown session"
+        );
+    }
 
     #[test]
     fn review_targets_are_rebuilt_from_their_own_fields() {

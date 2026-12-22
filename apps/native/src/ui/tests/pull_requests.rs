@@ -3,9 +3,16 @@
 //! reply, resolve and "Send to agent".
 use super::*;
 use serde_json::json;
-use wks_native::workspace::requests::PrAction;
+use wks_native::workspace::{pull_requests::Target, requests::PrAction};
 
 const URL: &str = "https://github.com/o/r/pull/12";
+
+fn target() -> Target {
+    Target {
+        url: URL.into(),
+        provider: "github".into(),
+    }
+}
 
 /// Session "a", linked to `URL` when `linked`.
 fn session_view(linked: bool) -> View {
@@ -57,6 +64,24 @@ fn threads() -> serde_json::Value {
     ]})
 }
 
+/// Session "a"'s pull request with `more` in its row.
+fn standing_view(more: serde_json::Value) -> View {
+    let mut view = session_view(true);
+    let mut link = json!({"url": URL, "provider": "github", "repo": "o/r", "number": 12,
+        "title": "Link sessions to pull requests", "state": "open", "author": "dj",
+        "sourceBranch": "feature/pr", "targetBranch": "main", "source": "agent"});
+    for (key, value) in more.as_object().unwrap() {
+        link[key] = value.clone();
+    }
+    Arc::make_mut(&mut view.sessions.roster)[0]
+        .merge(&json!({"compacting": false, "pullRequest": link}));
+    view
+}
+
+fn checks(state: &str, failed: u64) -> serde_json::Value {
+    json!({"commit": "abc", "state": state, "total": 3, "pending": 0, "failed": failed})
+}
+
 fn open_page(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -78,7 +103,9 @@ fn a_linked_session_shows_its_pull_request_in_the_title(cx: &mut TestAppContext)
     tap(&mut visual, "title-pr");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [ContextRequest::Workspace(WorkspaceRequest::PrThreads { url })] if url == URL
+        [ContextRequest::Workspace(WorkspaceRequest::PrDetails(a)),
+            ContextRequest::Workspace(WorkspaceRequest::PrThreads(b))]
+            if *a == target() && *b == target()
     ));
     assert!(visual.debug_bounds("pr-header").is_some());
     assert!(
@@ -97,7 +124,7 @@ fn threads_resolve_reply_and_go_to_the_agent(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        ContextRequest::Workspace(WorkspaceRequest::PrThreads { url: URL.into() }),
+        ContextRequest::Workspace(WorkspaceRequest::PrThreads(target())),
         50,
         threads(),
     );
@@ -118,8 +145,8 @@ fn threads_resolve_reply_and_go_to_the_agent(cx: &mut TestAppContext) {
     tap(&mut visual, "pr-thread-T1-resolve");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [ContextRequest::Workspace(WorkspaceRequest::PrAction(PrAction::Resolve { url, thread, resolved: true }))]
-            if url == URL && thread == "T1"
+        [ContextRequest::Workspace(WorkspaceRequest::PrAction(PrAction::Resolve { pr, thread, resolved: true }))]
+            if *pr == target() && thread == "T1"
     ));
     tap(&mut visual, "pr-thread-T1-reply");
     visual.simulate_input("Renamed in the next push");
@@ -188,8 +215,21 @@ fn an_unlinked_session_is_offered_its_branch_pull_request(cx: &mut TestAppContex
     assert!(
         matches!(
             sent.as_slice(),
-            [ContextRequest::Workspace(WorkspaceRequest::PrLink { session, url: Some(url) }), ContextRequest::Workspace(WorkspaceRequest::PrThreads { .. })]
-                if session == "a" && url == URL
+            [ContextRequest::Workspace(WorkspaceRequest::PrLink { session, pr: Some(pr) })]
+                if session == "a" && *pr == target()
+        ),
+        "{sent:?}"
+    );
+    // The page reads it once the session's row says it is linked.
+    show(&workspace, &mut visual, session_view(true));
+    let sent = requests(&mut commands);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                ContextRequest::Workspace(WorkspaceRequest::PrDetails(_)),
+                ContextRequest::Workspace(WorkspaceRequest::PrThreads(_))
+            ]
         ),
         "{sent:?}"
     );
@@ -225,12 +265,160 @@ fn a_pasted_url_links_on_enter(cx: &mut TestAppContext) {
     assert!(
         matches!(
             sent.as_slice(),
-            [ContextRequest::Workspace(WorkspaceRequest::PrLink { session, url: Some(url) }), ContextRequest::Workspace(WorkspaceRequest::PrThreads { .. })]
-                if session == "a" && url == URL
+            [ContextRequest::Workspace(WorkspaceRequest::PrLink { session, pr: Some(pr) })]
+                if session == "a" && pr.url == URL && pr.provider.is_empty()
         ),
         "{sent:?}"
     );
     workspace.read_with(&visual, |this, cx| {
         assert!(this.pr.url.read(cx).value().is_empty(), "the field clears")
     });
+}
+
+/// CI, reviews, mergeability and the description come from `pr.get`; a
+/// failed check opens its run, and Refresh reads the state again too.
+#[gpui::test]
+fn the_page_shows_reviews_checks_and_the_description(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let row = json!({"reviewDecision": "changes-requested", "mergeable": "conflicts",
+        "checks": checks("failing", 1)});
+    show(&workspace, &mut visual, standing_view(row));
+    open_page(&workspace, &mut visual);
+    assert!(visual.debug_bounds("pr-standing").is_some());
+    assert!(visual.debug_bounds("pr-reviews").is_none(), "not read yet");
+    effects(&mut commands);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrDetails(target())),
+        50,
+        json!({"url": URL, "provider": "github", "number": 12, "state": "open",
+            "body": "One line.\n".repeat(30), "reviewDecision": "changes-requested",
+            "mergeable": "conflicts",
+            "checks": {"commit": "abc", "state": "failing", "total": 3, "pending": 0,
+                "failed": 1, "failing": [{"name": "build", "url": "https://ci.test/7"}]},
+            "reviews": [
+                {"id": "R1", "author": "rev", "verdict": "changes-requested", "body": "Split it"},
+                {"id": "R2", "author": "sam", "verdict": "commented"},
+                {"id": "R3", "author": "sam", "verdict": "approved"}]}),
+    );
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("pr-review-1").is_some());
+    assert!(
+        visual.debug_bounds("pr-review-2").is_none(),
+        "a review without a word or verdict is left out"
+    );
+    assert!(
+        visual.debug_bounds("pr-description-body").is_none(),
+        "a long description starts closed"
+    );
+    tap(&mut visual, "pr-description-toggle");
+    assert!(visual.debug_bounds("pr-description-body").is_some());
+    tap(&mut visual, "pr-check-0");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://ci.test/7"));
+    effects(&mut commands);
+    tap(&mut visual, "pr-refresh");
+    assert!(matches!(
+        requests(&mut commands).as_slice(),
+        [
+            ContextRequest::Workspace(WorkspaceRequest::PrDetails(_)),
+            ContextRequest::Workspace(WorkspaceRequest::PrThreads(_))
+        ]
+    ));
+}
+
+/// The hub's watch reads the state on its own: the open page follows it.
+#[gpui::test]
+fn the_open_page_reads_again_when_the_row_changes(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1000.)));
+    let pending = || json!({"checks": checks("pending", 0)});
+    show(&workspace, &mut visual, standing_view(pending()));
+    open_page(&workspace, &mut visual);
+    effects(&mut commands);
+    show(&workspace, &mut visual, standing_view(pending()));
+    assert!(requests(&mut commands).is_empty(), "nothing changed");
+    show(
+        &workspace,
+        &mut visual,
+        standing_view(json!({"checks": checks("failing", 1)})),
+    );
+    assert!(matches!(
+        requests(&mut commands).as_slice(),
+        [ContextRequest::Workspace(WorkspaceRequest::PrDetails(_))]
+    ));
+}
+
+#[gpui::test]
+fn the_title_chip_names_what_the_pull_request_needs(cx: &mut TestAppContext) {
+    let (workspace, visual, _commands, _updates) = fixture(cx);
+    let p = workspace.read_with(&visual, |this, _| this.palette());
+    let chip = |more: serde_json::Value| {
+        let view = standing_view(more);
+        let link = view.sessions.roster[0].pull_request.clone().unwrap();
+        crate::ui::workspace::pull_request::chip_text(&link, p)
+    };
+    assert_eq!(chip(json!({})), ("#12 · Open".into(), p.success));
+    assert_eq!(chip(json!({"unresolved": 2})).0, "#12 · 2");
+    assert_eq!(
+        chip(json!({"reviewDecision": "approved"})).0,
+        "#12 · Approved"
+    );
+    let failing = json!({"checks": checks("failing", 1), "unresolved": 2,
+        "reviewDecision": "changes-requested"});
+    assert_eq!(chip(failing), ("#12 · CI failed · 2".into(), p.error));
+    let changes = json!({"reviewDecision": "changes-requested", "mergeable": "conflicts"});
+    assert_eq!(chip(changes), ("#12 · Changes requested".into(), p.warning));
+    let merged = json!({"state": "merged", "checks": checks("failing", 1), "unresolved": 2});
+    assert_eq!(chip(merged), ("#12 · Merged".into(), p.accent));
+}
+
+/// Settings → Workspace → Pull requests writes the hub's two switches.
+#[gpui::test]
+fn pull_request_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
+    use wks_native::requests::{RequestState, ShellRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(2400.)));
+    let mut view = state("a");
+    view.put_request(RequestState {
+        number: 1,
+        request: ShellRequest::HubSettings { set: None }.into(),
+        loading: false,
+        error: None,
+        value: Arc::new(wks_native::shell::hub_settings::hub_settings(&json!({
+            "pullRequests": {"notifyAgent": false}
+        }))),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(view), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Workspace, cx);
+        })
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    for (switch, pointer, value) in [
+        ("pr-auto-link-switch", "/pullRequests/autoLink", false),
+        ("pr-notify-agent-switch", "/pullRequests/notifyAgent", true),
+    ] {
+        effects(&mut commands);
+        let bounds = visual.debug_bounds(switch).unwrap();
+        let at = gpui::point(bounds.left() + px(12.), bounds.center().y);
+        visual.simulate_click(at, gpui::Modifiers::default());
+        visual.run_until_parked();
+        let sent = requests(&mut commands);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ContextRequest::Shell(ShellRequest::HubSettings { set: Some(change) })]
+                    if change.pointer == pointer && change.value == value
+            ),
+            "{sent:?}"
+        );
+    }
 }

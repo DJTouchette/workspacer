@@ -4,6 +4,7 @@ pub mod handoff;
 pub mod launch_controller;
 pub mod model_catalog;
 pub mod new_session;
+pub mod prewarm;
 pub mod provider_cli;
 pub mod requests;
 pub mod state;
@@ -431,7 +432,58 @@ pub fn parse_models(provider: &Provider, value: Value) -> Result<Vec<ModelChoice
     for model in &mut models {
         model.windows.sort_unstable();
     }
+    // Claude's Provider default is the hub's configured model
+    // (`claude.defaultModel`), when it names one: that row is the default.
+    if let Some(default) = claude
+        .then(|| value["defaultModel"].as_str())
+        .flatten()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        let default = default.strip_suffix("[1m]").unwrap_or(default);
+        for model in &mut models {
+            model.is_default = model.id == default;
+        }
+    }
     Ok(models)
+}
+
+/// The model a launch of `request` runs, as the hub's spawn plan decides
+/// it: the one its launch profile pins (only a Claude launch naming a
+/// profile, as [`new_session::NewSession::params`] sends one), else the one
+/// it names, else (Provider default) the catalog's default for Claude, when
+/// the catalog is Claude's and says. Another provider with none named runs
+/// whatever its CLI defaults to, which nothing here knows: empty, as when
+/// nothing says.
+pub fn launch_model(
+    request: &new_session::NewSession,
+    catalog: &Catalog,
+    profiles: Option<&crate::shell::launch_profiles::Profiles>,
+) -> String {
+    let pinned = request
+        .profile_id
+        .as_deref()
+        .filter(|_| request.provider == Provider::Claude && request.resume_session_id.is_none())
+        .and_then(|id| profiles?.get(id)?.pinned_model());
+    if let Some(pinned) = pinned {
+        return pinned.to_owned();
+    }
+    let named = request.model.trim();
+    if !named.is_empty() {
+        return named.to_owned();
+    }
+    if request.provider != Provider::Claude
+        || catalog.key.provider != request.provider
+        || catalog.key.agent != request.acp_agent
+    {
+        return String::new();
+    }
+    catalog
+        .models
+        .iter()
+        .find(|m| m.is_default)
+        .map(|m| m.id.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -558,6 +610,78 @@ mod tests {
         ] {
             assert!(!uncertain_outcome(error), "{error}");
         }
+    }
+
+    /// Claude's Provider default is the hub's configured model: its row is
+    /// the default, and a launch that names no model shows it.
+    #[test]
+    fn claudes_configured_default_is_the_launchs_model() {
+        let models = parse_models(
+            &Provider::Claude,
+            json!({"defaultModel":"haiku","aliases":[{"model":"opus"},{"model":"haiku"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.is_default).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let catalog = Catalog {
+            key: CatalogKey {
+                provider: Provider::Claude,
+                ..CatalogKey::default()
+            },
+            models,
+            ..Default::default()
+        };
+        let mut request = new_session::NewSession {
+            provider: Provider::Claude,
+            ..Default::default()
+        };
+        assert_eq!(launch_model(&request, &catalog, None), "haiku");
+        request.model = "opus".into();
+        assert_eq!(launch_model(&request, &catalog, None), "opus");
+        // Another provider's catalog says nothing of this launch.
+        let codex = new_session::NewSession {
+            provider: "codex".into(),
+            ..Default::default()
+        };
+        assert_eq!(launch_model(&codex, &catalog, None), "");
+        // Nor does another provider's own catalog: its CLI's default is
+        // not this client's to name.
+        let codex_catalog = Catalog {
+            key: CatalogKey {
+                provider: "codex".into(),
+                ..CatalogKey::default()
+            },
+            models: catalog.models.clone(),
+            ..Default::default()
+        };
+        assert_eq!(launch_model(&codex, &codex_catalog, None), "");
+
+        // A launch profile's pin outranks the model asked for, as the
+        // hub's spawn plan has it, in both spellings, the last one named.
+        let profile = |args: &[&str]| crate::shell::launch_profiles::Profile {
+            id: "p".into(),
+            extra_args: args.iter().map(|a| a.to_string()).collect(),
+            ..Default::default()
+        };
+        let profiles = |args: &[&str]| {
+            crate::shell::launch_profiles::Profiles(vec![profile(args)], Default::default())
+        };
+        request.profile_id = Some("p".into());
+        let pinned = profiles(&["--model", "sonnet"]);
+        assert_eq!(launch_model(&request, &catalog, Some(&pinned)), "sonnet");
+        let pinned = profiles(&["--model=sonnet", "--verbose", "--model", "fast"]);
+        assert_eq!(launch_model(&request, &catalog, Some(&pinned)), "fast");
+        // No pin, a flag where its value should be, or no such profile.
+        for args in [&["--verbose"][..], &["--model", "--verbose"][..]] {
+            let none = profiles(args);
+            assert_eq!(launch_model(&request, &catalog, Some(&none)), "opus");
+        }
+        assert_eq!(launch_model(&request, &catalog, None), "opus");
+        // Only a launch that sends its profile: not a resume.
+        request.resume_session_id = Some("a".into());
+        assert_eq!(launch_model(&request, &catalog, Some(&pinned)), "opus");
     }
 
     #[test]

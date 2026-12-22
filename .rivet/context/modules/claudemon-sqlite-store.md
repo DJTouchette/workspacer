@@ -50,7 +50,10 @@ has reached disk or that missed persistence events are retried.
   identity and context-window columns together, including a null window.
   Absent selection facts leave the existing selection untouched.
 - A new non-null transcript path replaces the stored path.
-- First non-null config_root sticks; empty string is the known default root,
+- First non-null config_root sticks. The default account is stored as its folder
+  (`root_to_store`) and read back as `""` by an engine with the same default;
+  rows from before that hold `""` and mean whatever the reading engine's is. In
+  memory and on the wire the empty string is the known default root,
   while null means no account attribution.
 
 These are hook-upsert rules, not a claim that separate model-selection updates
@@ -106,11 +109,21 @@ drives, so stream and managed sessions are persisted too. The recorder writes on
 mode changes and at most every 30s otherwise, creates rows only for sessions
 seen in an agent mode (terminal shells stay out), and re-sweeps after broadcast
 lag. Extra nullable columns (`provider, transport, title, first_prompt,
-user_prompt_count, transcript_copy, ended_at`) were added without bumping
+user_prompt_count, transcript_copy, ended_at, stop_reason`) were added without bumping
 `user_version`, so the v8 rollback promise still holds. An index on
 `(last_event_at, id)` serves `GET /history`, which pages newest-first with a
 `"<last_event_at>:<id>"` cursor. `GET /sessions/:id` answers an evicted id from
 its history row.
+
+`stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
+row still says whether its next message resumes it. It is written with a stop
+and cleared by a resume or an end, and holds only for the engine run that
+stopped the session: `Db::forget_stop_reasons` clears all of them at start, and
+hydration restores none. A row from before the column, or stopped by an earlier
+run, reads `null`, which the hub treats as not idle-stopped (the user's own
+message still resumes it as paused by the closing app).
+`POST /sessions/:id/signal` with SIGTERM or SIGKILL on an idle-stopped session,
+in memory or not, clears it: that session has ended.
 
 Transcript copies live in `<db dir>/transcripts/<provider>/<id>.<ext>` (Claude
 and Codex). They are taken on stop and every 5 minutes while resident if size
@@ -119,6 +132,22 @@ a resume, a missing provider original is restored from the copy, never
 overwriting (`create_new`), and only into Claude's projects roots or Codex's
 `sessions` directory. Conversation, transcript and handoff reads fall back to
 the copy.
+
+Stream Claude sessions have no hooks: their driver counts prompts, main-thread
+tool calls and the first prompt (`raise_use`), and the recorder max-merges them.
+A row whose `transport` is NULL reads as `pty` with `transport_assumed: true`;
+the guess is never written back, and no resume or respawn (hub, Lookout,
+`respawn_with`, TUI) takes it for the session's own: the config decides. v0.171.0
+did write the guess back, so rows it saved say `pty` like a real terminal
+session's; they cannot be told apart and still reopen in a terminal.
+
+`session/evidence.rs` decides whether a stopped Claude session was never used:
+nothing counted or recorded, and no transcript under any known root. A config
+root that is missing, or a folder that cannot be read, proves nothing, and the
+session stays listed and resumable. The answer is `never_written` on the row
+(`neverWritten` on the hub), settled at stop, at boot (2 s limit) and hourly by
+the sweep. Listing never touches the disk; an evicted row's
+`GET /sessions/{id}` uses a listing of the folders kept for a minute.
 
 ## Migration and rollback contract
 

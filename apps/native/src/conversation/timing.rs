@@ -112,6 +112,32 @@ impl TurnClock {
         })
     }
 
+    /// Take in the saved history, read after this clock was already in
+    /// use: its turns go in around the ones seen since, which win for a
+    /// turn both hold. Says whether anything was added.
+    pub fn adopt_history(&mut self, saved: VecDeque<CompletedTurn>) -> bool {
+        let before = self.completed.len();
+        for turn in saved {
+            if !self
+                .completed
+                .iter()
+                .any(|held| held.started_ms == turn.started_ms)
+            {
+                self.completed.push_back(turn);
+            }
+        }
+        if self.completed.len() == before {
+            return false;
+        }
+        self.completed
+            .make_contiguous()
+            .sort_by_key(|turn| turn.started_ms);
+        while self.completed.len() > 64 {
+            self.completed.pop_front();
+        }
+        true
+    }
+
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let mut completed = Self::load(path)?.completed;
         for turn in &self.completed {
@@ -267,6 +293,53 @@ impl TurnClock {
     }
 }
 
+/// Finished turns waiting to be written to their history files, in the
+/// order they ended. Written by a background task as they arrive, and by
+/// [`Self::flush`] on the way out of the app: a queued save is taken off
+/// only by whoever holds the writing lock, so a flush returns with every
+/// save queued before it on disk, including one a writer had begun.
+#[derive(Clone, Default)]
+pub struct SaveQueue(std::sync::Arc<SaveQueueState>);
+
+#[derive(Default)]
+struct SaveQueueState {
+    pending: std::sync::Mutex<VecDeque<(PathBuf, TurnClock)>>,
+    writing: std::sync::Mutex<()>,
+}
+
+impl SaveQueue {
+    pub fn push(&self, path: PathBuf, clock: TurnClock) {
+        self.0
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back((path, clock));
+    }
+
+    /// Write every queued save, oldest first. Blocks on a write under way.
+    /// Every save is attempted; the first failure is what comes back.
+    pub fn flush(&self) -> anyhow::Result<()> {
+        let _writing = self.0.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut outcome = Ok(());
+        loop {
+            let next = self
+                .0
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front();
+            let Some((path, clock)) = next else {
+                return outcome;
+            };
+            if let Err(error) = clock.save(&path)
+                && outcome.is_ok()
+            {
+                outcome = Err(error);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +365,33 @@ mod tests {
             ],
         });
         t
+    }
+
+    #[test]
+    fn a_history_read_late_goes_in_around_the_turns_seen_since() {
+        let turn = |started_ms, ended_ms| CompletedTurn {
+            started_ms,
+            ended_ms,
+            stopped: false,
+        };
+        let mut clock = TurnClock::default();
+        clock.completed.push_back(turn(300, 450));
+        assert!(clock.adopt_history([turn(100, 150), turn(300, 999), turn(200, 250)].into()));
+        let held = clock
+            .completed
+            .iter()
+            .map(|t| (t.started_ms, t.ended_ms))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            held,
+            [(100, 150), (200, 250), (300, 450)],
+            "in order, and the turn seen since keeps its own end"
+        );
+        assert!(!clock.adopt_history([turn(100, 150)].into()), "nothing new");
+        assert!(!clock.adopt_history(VecDeque::new()));
+        assert!(clock.adopt_history((1000..1100).map(|n| turn(n, n + 1)).collect()));
+        assert_eq!(clock.completed.len(), 64);
+        assert_eq!(clock.completed.back().unwrap().started_ms, 1099);
     }
 
     #[test]
@@ -426,5 +526,43 @@ mod tests {
         session.mode = Some("idle".into());
         clock.update(&session, Some(&t), true, base + 200_000);
         assert!(clock.latest_completion().is_none());
+    }
+    #[test]
+    fn queued_saves_are_written_in_order_and_a_flush_leaves_none_behind() {
+        let dir = std::env::temp_dir().join(format!("native-save-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("a.json");
+        let clock = |ended_ms| {
+            let mut clock = TurnClock::default();
+            clock.completed.push_back(CompletedTurn {
+                started_ms: 100,
+                ended_ms,
+                stopped: false,
+            });
+            clock
+        };
+        let queue = SaveQueue::default();
+        queue.push(path.clone(), clock(150));
+        queue.push(path.clone(), clock(170));
+        queue.push(dir.join("b.json"), clock(900));
+        queue.push(path.clone(), clock(190));
+        assert!(!path.exists(), "nothing is written by queueing");
+        queue.clone().flush().unwrap();
+        let saved = TurnClock::load(&path).unwrap().completed;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            saved[0].ended_ms, 190,
+            "the last save queued is the last written"
+        );
+        assert!(dir.join("b.json").exists());
+        assert!(queue.0.pending.lock().unwrap().is_empty());
+
+        // One that cannot be written does not stop the ones behind it.
+        std::fs::write(dir.join("blocked"), b"").unwrap();
+        queue.push(dir.join("blocked").join("c.json"), clock(1));
+        queue.push(path.clone(), clock(210));
+        assert!(queue.flush().is_err());
+        assert_eq!(TurnClock::load(&path).unwrap().completed[0].ended_ms, 210);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

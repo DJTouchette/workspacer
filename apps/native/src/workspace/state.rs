@@ -10,7 +10,7 @@ use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
 use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
 use crate::workspace::pull_requests::{
-    BranchLookup, Detected, Opened, Proposal, ProviderClis, Threads,
+    BranchLookup, Details, Detected, Opened, Proposal, ProviderClis, Threads,
 };
 use crate::workspace::ticket_writes;
 use crate::workspace::tickets::{AttachmentContent, SavedAttachment, Ticket, TicketList, Trackers};
@@ -30,6 +30,8 @@ pub struct WorkspaceState {
     pub links: Slot<project_links::Snapshot, WorkspaceRequest>,
     /// A pull request's review threads; its request names the URL.
     pub pr_threads: Slot<Threads, WorkspaceRequest>,
+    /// A pull request's reviews, CI and description; its request names it.
+    pub pr_details: Slot<Details, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
     pub pr_action: Slot<Threads, WorkspaceRequest>,
     /// `git.status` for Review; its request names the folder.
@@ -124,6 +126,7 @@ crate::typed_slots!(WorkspaceState {
     "project-group-remove" => group_remove,
     "project-links" => links,
     "pr-threads" => pr_threads,
+    "pr-details" => pr_details,
     "pr-action" => pr_action,
     "changes" => changes,
     "diff" => diff,

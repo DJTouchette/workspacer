@@ -710,6 +710,7 @@ pub(super) async fn run_session(
                         vec![ConversationItem::UserMessage {
                             text: text.clone(),
                             uuid: Some(uuid.clone()),
+                            receipt_uuid: None,
                             timestamp: None,
                         }],
                     );

@@ -513,7 +513,9 @@ impl Workspace {
         if show_feature {
             let tone = notice_tone(&feature);
             let dismiss = Some(feature.clone());
-            let action = self.diagnose_notice("diagnose-feature", &feature, tone, cx);
+            let action = self
+                .notice_opens(&feature, cx)
+                .or_else(|| self.diagnose_notice("diagnose-feature", &feature, tone, cx));
             let row = self.island_notice(
                 "feature",
                 feature.clone(),
@@ -843,7 +845,7 @@ impl Workspace {
             // arbitrary host error cover the transcript and composer.
             .max_h(
                 (window.viewport_size().height
-                    - self.composer_dock_bounds.size.height
+                    - self.dock_height()
                     // pt_3 + pb_5 use two rems at the user's font size.
                     - px(40.) - window.rem_size() * 2.
                     - if unzoom(window.viewport_size().height) < 300. { gpui::px(0.) } else { gpui::px(24.) })

@@ -9,6 +9,7 @@ use crate::controller::*;
 use crate::kernel::{Provider, SessionId, SessionMode, Transport, methods};
 use crate::launch::state::SpawnReceipt;
 use crate::launch::{Catalog, CatalogKey, LaunchProvider, absolute_directory, parse_models};
+use crate::requests::{ContextRequest, Policy};
 use crate::sessions::session::Session;
 use crate::wire::dto::launch::Spawned;
 use crate::wire::dto::session::SessionPatch;
@@ -20,6 +21,50 @@ pub(crate) struct HandoffSpawn {
     /// A provider switch: the takeover message went with the launch, and
     /// the source's agent ends once the successor is up.
     pub(crate) switch: bool,
+}
+
+/// A resume shown before the hub answered: the stopped row reading
+/// Starting and the user's message as an unechoed bubble.
+pub(crate) struct ResumeShown {
+    /// The launch's number, which its bubble carries too.
+    pub(crate) number: u64,
+    pub(crate) session: SessionId,
+    /// The row as it was: a refusal puts it back while the row still reads
+    /// Starting (a snapshot that moved it on meanwhile is newer).
+    pub(crate) before: Session,
+}
+
+/// A new session shown before the hub answered: a Starting row under the
+/// id this client proposed (`launch.spawn {sessionId}`), selected, with the
+/// first message as an unechoed bubble. Nothing is read or subscribed for
+/// it until the receipt says the session exists.
+pub(crate) struct LaunchShown {
+    /// The launch's number, which its bubble carries too.
+    pub(crate) number: u64,
+    pub(crate) session: SessionId,
+    /// What was open before, to go back to if the launch is refused.
+    pub(crate) previous: Option<SessionId>,
+    /// How many ids have been proposed for this launch.
+    pub(crate) proposals: u8,
+}
+
+/// A fresh id (a session's, or a message's) in the one form a hub accepts
+/// from a client: a version 4 UUID, lowercase and hyphenated. `None` without
+/// randomness (what it was for then goes out with none, as it always did).
+pub(crate) fn mint_uuid() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).ok()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = |part: &[u8]| part.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        hex(&bytes[..4]),
+        hex(&bytes[4..6]),
+        hex(&bytes[6..8]),
+        hex(&bytes[8..10]),
+        hex(&bytes[10..])
+    ))
 }
 
 impl ControllerLoop {
@@ -226,7 +271,7 @@ impl ControllerLoop {
         }));
     }
 
-    pub(crate) fn create(&mut self, request: NewSession) {
+    pub(crate) async fn create(&mut self, request: NewSession) {
         if self.view.launch.creating {
             return;
         }
@@ -252,16 +297,437 @@ impl ControllerLoop {
                     unsent_message: None,
                 });
             }
-            Ok(params) => {
+            Ok(mut params) => {
+                // A resume answers what was said of the session before it
+                // (a send refused as ended, say): that notice is done.
+                if request.resume_session_id.is_some() {
+                    self.view.shell.notice.clear();
+                }
                 self.view.launch.creating = true;
-                let backend = self.backend.clone();
-                self.push_in_flight(Box::pin(async move {
-                    let result = backend.spawn(params).await;
-                    Completion::Spawn(number, request, None, result)
-                }));
+                self.view.launch.resuming =
+                    request.resume_session_id.as_deref().map(SessionId::from);
+                // A resume of the session held warm adopts it at the hub.
+                self.prewarm_launched(request.resume_session_id.as_deref());
+                if let Some(id) = request.resume_session_id.as_deref() {
+                    self.resume_out(number, &id.into(), request.message.trim());
+                    if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
+                        params["messageUuid"] = json!(uuid);
+                    }
+                }
+                self.show_resume(number, &request);
+                if let Some(id) = self.show_launch(number, &request).await {
+                    params["sessionId"] = json!(id.as_str());
+                }
+                self.spawn(number, request, params);
             }
         }
         self.dirty = true;
+        // Whatever this showed (a refusal, or a resume under way) answers
+        // the user's own action.
+        self.urgent = true;
+    }
+
+    fn spawn(&mut self, number: u64, request: NewSession, params: Value) {
+        let backend = self.backend.clone();
+        self.push_in_flight(Box::pin(async move {
+            let result = backend.spawn(params).await;
+            Completion::Spawn(number, request, None, result)
+        }));
+    }
+
+    /// Show a new session before the hub answers: this client proposes its
+    /// id, so the thread can open at once with a Starting row and the first
+    /// message as the user's own bubble. `spawned` confirms it, moves it to
+    /// the id the hub used instead, or takes it back.
+    ///
+    /// Never for a resume (it keeps its id), nor for a launch that carries
+    /// on from another session: that one may be forwarded to the machine
+    /// the session is on, which mints its own id.
+    async fn show_launch(&mut self, number: u64, request: &NewSession) -> Option<SessionId> {
+        if request.resume_session_id.is_some()
+            || request
+                .continues_from
+                .as_deref()
+                .is_some_and(|source| !source.trim().is_empty())
+        {
+            return None;
+        }
+        let id = SessionId::from(mint_uuid()?.as_str());
+        // Only what the hub reports at work while this one is shown counts.
+        self.seen_at_work.clear();
+        self.launch_shown = Some(LaunchShown {
+            number,
+            session: id.clone(),
+            previous: self.view.sessions.selected.clone(),
+            proposals: 1,
+        });
+        self.place_launch(&id, number, request);
+        self.open_launch(&id).await;
+        Some(id)
+    }
+
+    /// The Starting row and first-message bubble of a launch shown early.
+    fn place_launch(&mut self, id: &SessionId, number: u64, request: &NewSession) {
+        let row = SessionPatch {
+            session_id: Some(id.clone()),
+            cwd: Some(request.cwd.trim().into()),
+            label: Some(request.label.trim().to_owned()),
+            transport: Some(Transport::Stream),
+            mode: Some(SessionMode::Unknown),
+            starting: Some(true),
+            provider: Some(request.provider.clone()),
+            // What it will run, Provider default included, so the row does
+            // not read as the bare provider until the hub names its model.
+            model: Some(crate::launch::launch_model(
+                request,
+                &self.view.launch.catalog,
+                self.view.shell.claude_profiles.value.as_deref(),
+            )),
+            ..Default::default()
+        };
+        self.upsert_patch(&row);
+        // A roster read that does not list it yet must not drop it.
+        self.keep_created_row(row);
+        let text = request.message.trim();
+        let pending = &mut self.view.sessions.pending_messages;
+        pending.retain(|p| !(p.launch && p.number == number));
+        if !text.is_empty() && pending.iter().filter(|p| !p.unconfirmed).count() < 32 {
+            pending.push(crate::sessions::state::PendingMessage {
+                number,
+                session: id.clone(),
+                text: text.to_owned(),
+                steered: false,
+                now: false,
+                queued: false,
+                accepted: false,
+                uuid: None,
+                before: None,
+                launch: true,
+                up: false,
+                after_roster: None,
+                listed: false,
+                resumed: false,
+                doubt: None,
+                unconfirmed: false,
+                taken_at: None,
+                shown_at: std::time::Instant::now(),
+            });
+        }
+    }
+
+    /// Open a launch shown early: selected, with nothing to load.
+    async fn open_launch(&mut self, id: &SessionId) {
+        self.view.launch.shown = Some(id.clone());
+        self.view.launch.shown_number = self.launch_shown.as_ref().map_or(0, |shown| shown.number);
+        self.select(Some(id.clone())).await;
+        self.view.conversation.loading = false;
+    }
+
+    /// Whether `id` is a launch shown ahead of its receipt: the hub may not
+    /// know the session yet, so nothing is read or subscribed for it.
+    pub(crate) fn launching(&self, id: &SessionId) -> bool {
+        self.launch_shown
+            .as_ref()
+            .is_some_and(|shown| &shown.session == id)
+    }
+
+    /// Settle a request about a launch shown ahead of its receipt without
+    /// sending it: a change the user asked for (`asked`) as refused, a read
+    /// as still starting (made later by [`Self::replay_starting_reads`]).
+    /// A slot whose own write or queued request is still on its way keeps
+    /// it: the refusal would hide that one's answer (it settles by number),
+    /// so it is said in the notice instead.
+    pub(crate) fn settle_starting(&mut self, request: ContextRequest, asked: bool) {
+        let key = request.key();
+        let busy = self.view.slot(key).is_some_and(|slot| {
+            slot.status().is_some_and(|status| status.loading)
+                && slot
+                    .request()
+                    .is_some_and(|before| before.never_superseded() || before.queued())
+        });
+        self.dirty = true;
+        if busy {
+            if asked {
+                self.view.shell.notice = STILL_STARTING.into();
+            } else {
+                // Not shown in the slot, but still made once the session is
+                // real and that write has settled, unless the slot is asked
+                // something else meanwhile.
+                let behind = self
+                    .view
+                    .slot(key)
+                    .and_then(|slot| slot.status())
+                    .map(|s| s.number);
+                self.starting_reads.insert(key, (request, behind));
+            }
+            return;
+        }
+        // A read on its way for another session gives way, as it would to
+        // any newer read of its slot.
+        if let Some(abort) = self.request_aborts.remove(key) {
+            abort.abort();
+        }
+        self.action_number += 1;
+        let number = self.action_number;
+        let error = if asked {
+            STILL_STARTING
+        } else {
+            self.starting_reads.insert(key, (request.clone(), None));
+            STILL_STARTING_READ
+        };
+        if let Some(slot) = self.view.slot_mut(key) {
+            slot.finish(number, request, &Value::Null, Some(error.into()));
+        }
+    }
+
+    /// The launch shown early has its answer. Confirmed under the id shown
+    /// (`confirmed`), the reads asked meanwhile are made now; otherwise
+    /// they are about no session, and their slots let go of the "still
+    /// starting" they hold. A slot that has since been asked something
+    /// else keeps that; one the receipt's switch emptied is read again.
+    /// A read that cannot be made now (this hub does not offer it, the
+    /// connection dropped) lets go of the slot too: it never stays "still
+    /// starting". One whose slot was busy with a write when it was asked
+    /// is made once that write settles (now, if it has), unless the slot
+    /// has been asked something else since.
+    fn replay_starting_reads(&mut self, shown: &SessionId, confirmed: bool) {
+        for (key, (read, behind)) in std::mem::take(&mut self.starting_reads) {
+            if let Some(write) = behind {
+                let status = self.view.slot(key).and_then(|slot| slot.status());
+                let Some(status) = status.filter(|status| status.number == write) else {
+                    continue;
+                };
+                if !confirmed || !read.sessions().contains(&shown.as_str()) {
+                    continue;
+                }
+                if status.loading {
+                    self.after_write.insert(key, (read, write));
+                } else {
+                    self.request(read);
+                }
+                continue;
+            }
+            let starting = |this: &Self| {
+                this.view
+                    .slot(key)
+                    .and_then(|slot| slot.status())
+                    .is_some_and(|status| status.error == Some(STILL_STARTING_READ))
+            };
+            let current = starting(self)
+                || self
+                    .view
+                    .slot(key)
+                    .is_some_and(|slot| slot.status().is_none());
+            if !current {
+                continue;
+            }
+            if confirmed && read.sessions().contains(&shown.as_str()) {
+                self.request(read);
+            }
+            if starting(self)
+                && let Some(slot) = self.view.slot_mut(key)
+            {
+                slot.clear();
+            }
+        }
+    }
+
+    /// Take back a launch shown early: its row and bubble go, and what was
+    /// open before it is open again.
+    async fn unshow_launch(&mut self, shown: &LaunchShown) {
+        self.view.launch.shown = None;
+        // What was seen at work while it was shown named no launch.
+        self.seen_at_work.clear();
+        self.replay_starting_reads(&shown.session, false);
+        self.sessions.remove(&shown.session);
+        self.fleet_dirty = true;
+        self.view
+            .sessions
+            .pending_messages
+            .retain(|p| p.session != shown.session);
+        self.created_rows
+            .retain(|row| row.id() != Some(&shown.session));
+        if self.view.sessions.selected.as_ref() == Some(&shown.session) {
+            let back = shown
+                .previous
+                .clone()
+                .filter(|id| self.sessions.contains_key(id));
+            self.select(back).await;
+        }
+    }
+
+    /// The hub refused the id proposed for a launch, not the launch: send it
+    /// again under another id, or (a hub that takes no proposals) with none,
+    /// as launches always went. Says whether it was sent again.
+    async fn repropose(
+        &mut self,
+        shown: LaunchShown,
+        request: &NewSession,
+        error: &anyhow::Error,
+    ) -> Option<LaunchShown> {
+        let refusal = error.to_string();
+        if !refusal.contains("sessionId") || !self.view.shell.connected {
+            return Some(shown);
+        }
+        let Ok(mut params) = request.params() else {
+            return Some(shown);
+        };
+        let number = shown.number;
+        self.unshow_launch(&shown).await;
+        let again = (refusal.contains("already in use") && shown.proposals < 3)
+            .then(mint_uuid)
+            .flatten();
+        if let Some(id) = again {
+            let id = SessionId::from(id.as_str());
+            params["sessionId"] = json!(id.as_str());
+            self.launch_shown = Some(LaunchShown {
+                number,
+                session: id.clone(),
+                previous: shown.previous,
+                proposals: shown.proposals + 1,
+            });
+            self.place_launch(&id, number, request);
+            self.open_launch(&id).await;
+        }
+        self.view.launch.creating = true;
+        self.spawn(number, request.clone(), params);
+        None
+    }
+
+    /// Show a resume of the open conversation as under way before the hub
+    /// answers: its stopped row reads Starting, and its message waits under
+    /// the transcript as the user's own bubble. `spawned` confirms or takes
+    /// both back. A resume of a session that is not the one on screen has no
+    /// transcript to anchor a bubble to, and shows only on its receipt.
+    fn show_resume(&mut self, number: u64, request: &NewSession) {
+        let Some(id) = request.resume_session_id.as_deref().map(SessionId::from) else {
+            return;
+        };
+        if self.view.sessions.selected.as_ref() != Some(&id)
+            || self.view.sessions.child.is_some()
+            || self.view.conversation.loading
+        {
+            return;
+        }
+        let Some(before) = self.sessions.get(&id).filter(|s| s.stopped()).cloned() else {
+            return;
+        };
+        self.upsert_patch(&SessionPatch {
+            session_id: Some(id.clone()),
+            mode: Some(SessionMode::Unknown),
+            starting: Some(true),
+            ..Default::default()
+        });
+        // One launch at a time speaks for a session: an earlier launch's
+        // bubble still waiting here would take this message's echo.
+        self.view
+            .sessions
+            .pending_messages
+            .retain(|p| !(p.launch && p.session == id));
+        let text = request.message.trim();
+        if !text.is_empty() && self.view.sessions.waiting_messages() < 32 {
+            let rows = &self.view.conversation.transcript.rows;
+            let before = rows
+                .iter()
+                .rposition(|r| r.role == "You")
+                .and_then(|ix| crate::conversation::reading::Anchor::at(rows, ix));
+            self.view
+                .sessions
+                .pending_messages
+                .push(crate::sessions::state::PendingMessage {
+                    number,
+                    session: id.clone(),
+                    text: text.to_owned(),
+                    steered: false,
+                    now: false,
+                    queued: false,
+                    accepted: false,
+                    uuid: None,
+                    before,
+                    launch: true,
+                    up: false,
+                    after_roster: None,
+                    listed: false,
+                    resumed: true,
+                    doubt: None,
+                    unconfirmed: false,
+                    taken_at: None,
+                    shown_at: std::time::Instant::now(),
+                });
+        }
+        self.resume_shown = Some(ResumeShown {
+            number,
+            session: id,
+            before,
+        });
+    }
+
+    /// A send that resumed its stopped session is that launch's first message
+    /// from here on: its bubble and the session read Starting until the first
+    /// turn, as when this client resumes it.
+    pub(crate) fn send_resumed(&mut self, number: u64, session: &SessionId, text: &str) {
+        let pending = &mut self.view.sessions.pending_messages;
+        if let Some(shown) = pending.iter_mut().find(|p| p.number == number) {
+            shown.launch = true;
+            self.settle_launch_message(number, Some((session, text)), true);
+        }
+    }
+
+    /// Settle what a launch showed of its first message: delivered with the
+    /// launch, it waits as an accepted bubble for the transcript's echo
+    /// (shown now for a new session, whose id only the receipt names);
+    /// undelivered or refused, the bubble goes and the text returns as a
+    /// draft or stays in the form.
+    /// `resumed`: the launch resumed a stopped session.
+    fn settle_launch_message(
+        &mut self,
+        number: u64,
+        delivered: Option<(&SessionId, &str)>,
+        resumed: bool,
+    ) {
+        let roster_reads = self.fleet_reads;
+        let pending = &mut self.view.sessions.pending_messages;
+        match delivered {
+            None => pending.retain(|p| !(p.launch && p.number == number)),
+            Some((id, text)) => {
+                let taken = crate::sessions::session_controller::LaunchTaken::now(
+                    self.view.sessions.unseen_set(),
+                    id.as_str(),
+                );
+                self.launch_taken.insert(number, taken);
+                let pending = &mut self.view.sessions.pending_messages;
+                // As in `show_resume`: an earlier launch's bubble for this
+                // session would take this message's echo.
+                pending.retain(|p| !(p.launch && p.session == *id && p.number != number));
+                if let Some(shown) = pending.iter_mut().find(|p| p.launch && p.number == number) {
+                    shown.accepted = true;
+                    shown.after_roster = Some(roster_reads);
+                    shown.taken_at = Some(std::time::Instant::now());
+                    shown.resumed = resumed;
+                } else if pending.iter().filter(|p| !p.unconfirmed).count() < 32 {
+                    pending.push(crate::sessions::state::PendingMessage {
+                        number,
+                        session: id.clone(),
+                        text: text.to_owned(),
+                        steered: false,
+                        now: false,
+                        queued: false,
+                        accepted: true,
+                        uuid: None,
+                        before: None,
+                        launch: true,
+                        up: false,
+                        after_roster: Some(roster_reads),
+                        listed: false,
+                        resumed,
+                        doubt: None,
+                        unconfirmed: false,
+                        taken_at: Some(std::time::Instant::now()),
+                        shown_at: std::time::Instant::now(),
+                    });
+                }
+            }
+        }
     }
 
     /// Start a handoff: the brief first, then (in `complete`) the successor.
@@ -478,6 +944,28 @@ impl ControllerLoop {
         result: Result<Value>,
     ) -> bool {
         self.view.launch.creating = false;
+        self.view.launch.resuming = None;
+        // The window that launched is waiting on this receipt.
+        self.urgent = true;
+        let resume_shown = self.resume_shown.take().filter(|r| r.number == number);
+        // From here the session is the hub's to name: reads and
+        // subscriptions for it go ahead.
+        let mut launch_shown = self.launch_shown.take().filter(|l| l.number == number);
+        if let Err(error) = &result
+            && let Some(shown) = launch_shown.take()
+        {
+            match self.repropose(shown, &request, error).await {
+                // Sent again: this launch is still out.
+                None => {
+                    self.dirty = true;
+                    return true;
+                }
+                Some(shown) => launch_shown = Some(shown),
+            }
+        }
+        self.view.launch.shown = None;
+        // What the hub reported at work while the launch was out.
+        let seen_at_work = std::mem::take(&mut self.seen_at_work);
         let result = result.and_then(|value| {
             let spawned = Spawned::parse(&value);
             let id = spawned.session().cloned().ok_or_else(|| {
@@ -516,6 +1004,56 @@ impl ControllerLoop {
                     model: Some(request.model.clone()),
                     ..Default::default()
                 };
+                if let Some(shown) = &launch_shown {
+                    if shown.session != id {
+                        // The hub (or the machine it handed the launch to)
+                        // named the session itself: what was shown under the
+                        // proposed id is this session's, and moves to it.
+                        self.sessions.remove(&shown.session);
+                        // Nor is that id kept as a row just made: no read
+                        // will ever list it.
+                        self.created_rows
+                            .retain(|row| row.id() != Some(&shown.session));
+                        self.fleet_dirty = true;
+                        // A reading of this session at work that came before
+                        // the receipt (so named no bubble) was its first turn.
+                        let turned = seen_at_work.contains(&id)
+                            || self
+                                .sessions
+                                .get(&id)
+                                .is_some_and(crate::sessions::session_controller::at_work);
+                        for pending in &mut self.view.sessions.pending_messages {
+                            if pending.session == shown.session {
+                                pending.session = id.clone();
+                                if pending.launch && turned {
+                                    self.launch_turned.insert(pending.number);
+                                }
+                            }
+                        }
+                    }
+                    // What the receipt knows that the row shown did not: the
+                    // worktree the agent runs in. Nothing else of the row is
+                    // touched: a snapshot may already have moved it on, and
+                    // the receipt's own mode is only "not known yet". Nor is
+                    // its folder without a worktree: the form's is no news,
+                    // and the hub's (from a snapshot) may already be there.
+                    let worktree = spawned
+                        .worktree
+                        .as_ref()
+                        .and_then(|w| w.execution_cwd())
+                        .is_some();
+                    if self
+                        .sessions
+                        .get(&id)
+                        .is_some_and(|row| worktree || row.cwd.is_empty())
+                    {
+                        self.upsert_patch(&SessionPatch {
+                            session_id: Some(id.clone()),
+                            cwd: Some(cwd.as_str().into()),
+                            ..Default::default()
+                        });
+                    }
+                }
                 // Preserve the acknowledged identity across an older fleet read.
                 if !self.sessions.contains_key(&id) {
                     self.upsert_patch(&row);
@@ -523,26 +1061,60 @@ impl ControllerLoop {
                     // A resume of the same id: the held row still
                     // says it ended. The hub accepted the restart, so
                     // it reads Starting until the next snapshot.
-                    self.upsert_patch(&SessionPatch {
-                        session_id: Some(id.clone()),
-                        mode: Some(SessionMode::Unknown),
-                        starting: Some(true),
-                        ..Default::default()
-                    });
+                    self.upsert_patch(&SessionPatch::resume_taken(id.clone()));
                 }
-                self.created_row = Some(row);
+                self.keep_created_row(row);
+                // One the hub took without its message has nothing to follow:
+                // the words are back already.
+                self.resume_answered(
+                    number,
+                    (unsent_message.is_none()).then(|| (&id, spawned.message_uuid.clone())),
+                );
+                // The first message of the user's own launch shows as theirs
+                // until the transcript echoes it. A handoff's takeover
+                // message is the app's, and a resume that was not on screen
+                // has older user rows a bubble could be mistaken for.
+                let fresh = request.resume_session_id.is_none();
+                let message = request.message.trim();
+                if handoff.is_none() && !message.is_empty() {
+                    self.settle_launch_message(
+                        number,
+                        (unsent_message.is_none() && (fresh || resume_shown.is_some()))
+                            .then_some((&id, message)),
+                        !fresh,
+                    );
+                }
                 self.select(Some(id.clone())).await;
+                // What was asked about the session while it was only shown.
+                if let Some(shown) = &launch_shown {
+                    self.replay_starting_reads(&shown.session, shown.session == id);
+                }
+                if fresh && self.view.conversation.transcript.rows.is_empty() {
+                    // A session that has only just started has nothing to
+                    // load: no loader between the form and its first rows.
+                    self.view.conversation.loading = false;
+                }
+                // A resume created nothing: it shows as the session picking
+                // back up, with no toast.
                 let created = spawned
                     .worktree
                     .as_ref()
                     .map(|w| w.notice())
-                    .unwrap_or_else(|| "Session created".into());
+                    .unwrap_or_else(|| {
+                        if fresh {
+                            "Session created".into()
+                        } else {
+                            "Session resumed".into()
+                        }
+                    });
                 self.view.shell.notice = if unsent_message.is_some() {
                     format!(
                         "{created}. Initial message delivery was not confirmed; check the conversation before sending the retained draft."
                     )
-                } else {
+                } else if fresh || spawned.worktree.is_some() {
                     created
+                } else {
+                    String::new()
                 };
                 self.view.launch.spawn_receipt = Some(SpawnReceipt {
                     number,
@@ -578,29 +1150,65 @@ impl ControllerLoop {
                         );
                     }
                 }
-                self.fetch_fleet();
+                self.fetch_fleet_fresh();
             }
             // A failed handoff launch is the handoff's to report; the
             // New Agent form never shows another flow's error.
-            Err(error) => match handoff {
-                Some(handoff) => self.finish_handoff(
-                    number,
-                    (&handoff.source, &request.provider),
-                    None,
-                    Some(handoff.brief),
-                    Some(error.to_string()),
-                ),
-                None => {
-                    self.view.launch.spawn_receipt = Some(SpawnReceipt {
-                        number,
-                        session: None,
-                        error: Some(error.to_string()),
-                        unsent_message: None,
-                    });
+            Err(error) => {
+                // Take back what a launch or a resume showed ahead of this
+                // answer.
+                if let Some(shown) = &launch_shown {
+                    self.unshow_launch(shown).await;
                 }
-            },
+                self.settle_launch_message(number, None, false);
+                self.resume_answered(number, None);
+                if let Some(resume) = resume_shown {
+                    // The row still reads Starting (as shown here, or by a
+                    // snapshot the hub sent before it refused): it goes back
+                    // to what it was. One a snapshot has since moved on is
+                    // left alone. Either way the hub is asked what is true.
+                    if self
+                        .sessions
+                        .get(&resume.session)
+                        .is_some_and(Session::starting)
+                    {
+                        self.sessions.insert(resume.session, resume.before);
+                        self.fleet_dirty = true;
+                    }
+                    // A read asked before the refusal may still say
+                    // Starting: it is read again once that one lands.
+                    self.fetch_fleet_fresh();
+                }
+                self.launch_failed(number, request, handoff, error);
+            }
         }
         true
+    }
+
+    fn launch_failed(
+        &mut self,
+        number: u64,
+        request: NewSession,
+        handoff: Option<HandoffSpawn>,
+        error: anyhow::Error,
+    ) {
+        match handoff {
+            Some(handoff) => self.finish_handoff(
+                number,
+                (&handoff.source, &request.provider),
+                None,
+                Some(handoff.brief),
+                Some(error.to_string()),
+            ),
+            None => {
+                self.view.launch.spawn_receipt = Some(SpawnReceipt {
+                    number,
+                    session: None,
+                    error: Some(error.to_string()),
+                    unsent_message: None,
+                });
+            }
+        }
     }
 
     pub(crate) fn installed_read(&mut self, result: Result<Value>) -> bool {

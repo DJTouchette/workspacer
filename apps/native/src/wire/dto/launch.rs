@@ -19,6 +19,9 @@ pub struct Spawned {
     session_id: Option<SessionId>,
     #[serde(default, deserialize_with = "exactly_true")]
     pub message_queued: bool,
+    /// The id the first message carries, when its provider keeps one.
+    #[serde(default, deserialize_with = "lenient")]
+    pub message_uuid: Option<String>,
     /// Present when an isolated worktree was asked for.
     #[serde(default, deserialize_with = "lenient")]
     pub worktree: Option<SpawnedWorktree>,

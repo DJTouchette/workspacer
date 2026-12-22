@@ -434,6 +434,8 @@ impl Workspace {
             self.projects.notice.clear();
         }
         window.focus(&self.focus);
+        // Another screen lets a pre-warm go.
+        self.sync_prewarm();
         cx.notify();
     }
 

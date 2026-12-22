@@ -314,6 +314,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         // No local PTY can exist for a remote session whatever its transport
         // is at home, and "stream" is exactly the TUI's transcript-only path.
         transport: Transport::Stream,
+        transport_assumed: false,
         mode,
         pending,
         // Rich rows spell it `totalToolCalls`; a sparse brain row keeps
@@ -327,6 +328,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         // A peer-local path is meaningless here (and the runs overlay reads
         // the local disk off it) — never carry it across the seam.
         transcript_path: None,
+        launch_failed: None,
         usage,
         requested_selection,
         resolved_context_window,
@@ -444,6 +446,7 @@ pub async fn fetch_remote_conversation(
     let _ = tx.send(AppMsg::Transcript {
         session_id: session_id.into(),
         snapshot: Box::new(v),
+        limit: None,
     });
 }
 

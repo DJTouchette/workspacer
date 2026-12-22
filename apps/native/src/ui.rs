@@ -261,6 +261,21 @@ type RowsSignature = (
 /// selected session's completed turns.
 /// How long the window may sit in the background before the app counts as
 /// away and lets a sleep-on-idle host sleep.
+/// Said when a message would resume a session while another launch is on
+/// its way: one launch at a time, and the draft stays to send once it is.
+const LAUNCH_BUSY: &str =
+    "Another session is starting; send this once it is up. Your message is still here.";
+/// The same, when the launch on its way resumes this very session (asked
+/// from another window): it is coming up already.
+const RESUME_BUSY: &str =
+    "This session is already resuming; send this once it is up. Your message is still here.";
+
+/// A finished turn's seen mark: its session, and the mark's time.
+type SeenMark = (String, i64);
+
+/// How often one finished-turn mark the hub refused is asked again.
+const MAX_SEEN_RETRIES: u32 = 3;
+
 const AWAY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
@@ -749,6 +764,10 @@ pub struct Workspace {
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
+    /// A failed `sessionSeen.mark` already handled (its request number),
+    /// and how often the mark it was for has been asked again
+    /// ([`Self::retry_failed_seen`]).
+    seen_failed: (u64, Option<(SeenMark, u32)>),
     projects_scroll: gpui::UniformListScrollHandle,
     /// Armed while the window is in the background: when it fires, the app
     /// counts as away (see [`AWAY_AFTER`]). Dropping it cancels it.
@@ -773,6 +792,18 @@ pub struct Workspace {
     view: Arc<View>,
     composer: Entity<InputState>,
     composer_dock_bounds: gpui::Bounds<gpui::Pixels>,
+    /// The room the composer's status tab took in the dock when it was
+    /// last measured, and the room it takes in the frame being built: see
+    /// [`Self::dock_height`].
+    dock_notch_room: gpui::Pixels,
+    frame_notch_room: gpui::Pixels,
+    /// The same for a new thread's unechoed first messages, which wait in
+    /// the dock until the transcript has rows and then follow them.
+    dock_pending_room: gpui::Pixels,
+    frame_pending_room: gpui::Pixels,
+    /// The dock's cards region, whose scroll range is how much of its
+    /// content (the pending section included) its height cap clips.
+    dock_cards_scroll: gpui::ScrollHandle,
     /// The dock's composer layer, measured: the cards above it get the rest
     /// of the dock's share of the window.
     composer_layer_height: gpui::Pixels,
@@ -868,16 +899,41 @@ pub struct Workspace {
     local_notice: String,
     /// A paused session resumed from its composer, awaiting its receipt.
     resuming: Option<String>,
+    /// The conversation the user last picked, until its content arrives
+    /// (`perf::OPEN`).
+    open_wait: (
+        Option<wks_native::kernel::SessionId>,
+        wks_native::shell::perf::Wait,
+    ),
+    /// This window's own launch opened its conversation ahead of the
+    /// receipt (the controller showed the session under a proposed id): a
+    /// refusal goes back to the New Agent form.
+    launch_opened: bool,
+    /// A launch shown ahead of its receipt, until this window has seen its
+    /// answer: the id what was typed for it (and a terminal asked for on
+    /// it) is held under, which may since have been taken off screen.
+    launch_held: Option<(wks_native::kernel::SessionId, u64)>,
+    /// This window's launch or resume, until its receipt (`perf::SPAWN`).
+    spawn_wait: wks_native::shell::perf::Wait,
     follow: bool,
     demo: bool,
     requested_session: Option<String>,
     selection_requested: bool,
     _updates: Task<()>,
+    /// Completed-turn histories to write, each a clock's own copy: one
+    /// background writer takes them in order, so the window never waits on
+    /// the disk and two saves of a file never cross.
+    timing_saves: timing::SaveQueue,
+    timing_wake: async_channel::Sender<()>,
+    _timing_writer: Task<()>,
     /// Hands terminal output to its views as it arrives, at most once a
     /// frame, without a view republish.
     _terminal_wake: Task<()>,
     #[cfg(feature = "ui-tests")]
     rendered_rows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<usize>>>,
+    /// How many opens this window recorded into `perf::OPEN`.
+    #[cfg(feature = "ui-tests")]
+    opens_timed: u64,
 }
 
 impl Workspace {
@@ -927,14 +983,42 @@ impl Workspace {
             },
         )];
         // The `#` menu follows what is typed.
-        focus_watch.push(cx.subscribe(
+        focus_watch.push(cx.subscribe_in(
             &composer,
-            |this, _, event: &gpui_component::input::InputEvent, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    this.follow_ref_token(cx);
+            window,
+            |this, _, event: &gpui_component::input::InputEvent, window, cx| {
+                match event {
+                    gpui_component::input::InputEvent::Change => {
+                        this.follow_ref_token(cx);
+                        this.follow_sent_draft(cx);
+                        // Typing into a paused session's composer that
+                        // stayed focused through the pause asks too.
+                        this.prewarm_on_typing(window, cx);
+                    }
+                    // Focusing a paused session's composer pre-warms it.
+                    gpui_component::input::InputEvent::Focus => {
+                        this.extras.prewarm_asked = this
+                            .view
+                            .sessions
+                            .selected
+                            .as_ref()
+                            .map(|id| id.to_string());
+                        this.sync_prewarm();
+                    }
+                    _ => {}
                 }
             },
         ));
+        focus_watch.push(
+            cx.observe_in(&composer, window, |this, composer, window, cx| {
+                // Runs after a change's own event, so that one still reads
+                // where it began.
+                let selection = composer.update(cx, |input, cx| {
+                    gpui::EntityInputHandler::selected_text_range(input, true, window, cx)
+                });
+                this.extras.composer_from = selection.map_or(0, |s| s.range.start.min(s.range.end));
+            }),
+        );
         focus_watch.push(cx.subscribe(
             &search,
             |this, _, event: &gpui_component::input::InputEvent, cx| {
@@ -1025,6 +1109,28 @@ impl Workspace {
                 }
             }
         });
+        let timing_saves = timing::SaveQueue::default();
+        let (timing_wake, timing_woken) = async_channel::bounded::<()>(1);
+        let timing_queue = timing_saves.clone();
+        let timing_writer = cx.spawn(async move |this, cx| {
+            while timing_woken.recv().await.is_ok() {
+                let queue = timing_queue.clone();
+                let saved = cx
+                    .background_executor()
+                    .spawn(async move { queue.flush() })
+                    .await;
+                if let Err(error) = saved
+                    && this
+                        .update(cx, |this, cx| {
+                            this.local_notice = format!("Could not save completed timing: {error}");
+                            cx.notify();
+                        })
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
         // Follows the feed of the latest view, so a view published with a
         // feed of its own cannot leave this waiting on one nobody fills.
         let mut feeds = controller.views.clone();
@@ -1083,7 +1189,14 @@ impl Workspace {
                 }
             });
         }));
+        // The background writer does not outlive the app: a turn that ended
+        // in the last view before quitting is written here, on the way out.
+        focus_watch.push(cx.on_app_quit(|this, _| {
+            this.flush_turn_saves();
+            std::future::ready(())
+        }));
         focus_watch.push(cx.on_release(|this, cx| {
+            this.flush_turn_saves();
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
             this.close_terminal_popout(cx);
@@ -1157,6 +1270,7 @@ impl Workspace {
             lookout: Default::default(),
             first_tidy: Default::default(),
             seen_sent: None,
+            seen_failed: (0, None),
             projects_scroll: gpui::UniformListScrollHandle::new(),
             away_timer: None,
             away_sent: false,
@@ -1171,6 +1285,11 @@ impl Workspace {
             view: Arc::new(View::default()),
             composer,
             composer_dock_bounds: Default::default(),
+            dock_notch_room: Default::default(),
+            frame_notch_room: Default::default(),
+            dock_pending_room: Default::default(),
+            frame_pending_room: Default::default(),
+            dock_cards_scroll: gpui::ScrollHandle::new(),
             composer_layer_height: Default::default(),
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
@@ -1226,14 +1345,23 @@ impl Workspace {
             receipts: ReceiptLog::default(),
             local_notice: String::new(),
             resuming: None,
+            open_wait: Default::default(),
+            launch_opened: false,
+            launch_held: None,
+            spawn_wait: Default::default(),
             follow: true,
             demo,
             requested_session: None,
             selection_requested: false,
             _updates: updates,
+            timing_saves,
+            timing_wake,
+            _timing_writer: timing_writer,
             _terminal_wake: terminal_wake,
             #[cfg(feature = "ui-tests")]
             rendered_rows: Default::default(),
+            #[cfg(feature = "ui-tests")]
+            opens_timed: 0,
         }
     }
 
@@ -1315,13 +1443,132 @@ impl Workspace {
         };
     }
 
+    /// What was typed in the conversation of a launch the hub refused goes
+    /// back to the New Agent form, after the first message it still holds.
+    fn return_launch_draft(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = typed.trim_end();
+        if typed.trim().is_empty() {
+            return;
+        }
+        let prompt = self.prompt.read(cx).value().to_string();
+        let prompt = if prompt.trim().is_empty() {
+            typed.to_owned()
+        } else {
+            format!("{}\n{typed}", prompt.trim_end())
+        };
+        self.prompt
+            .update(cx, |input, cx| input.set_value(prompt, window, cx));
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
 
-    fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_view(&mut self, mut view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_refused(&mut view);
         self.has_connected |= view.shell.connected;
+        // A launch shown ahead of its receipt was confirmed, under the id
+        // it was shown with or one the hub named instead. Nothing was read
+        // for it while the hub might not know it; it is real now, so
+        // everything a switch to a session reads is read as for a switch.
+        // What was typed in its composer meanwhile is that session's draft,
+        // and a terminal asked for meanwhile is that session's terminal:
+        // both are held under the id shown and follow the launch wherever
+        // it goes, whatever is selected by then. To an id proposed again,
+        // or the id the hub chose; while it is out again with no id, they
+        // wait under the one shown last; a refused launch hands what was
+        // typed back to the form, after its first message.
+        let mut launch_landed = false;
+        let fresh_receipt = view
+            .launch
+            .spawn_receipt
+            .as_ref()
+            .filter(|receipt| receipt.number > self.last_spawn_receipt);
+        if let Some((from, number)) = self.launch_held.clone() {
+            // The same launch (its id proposed again) keeps its number; one
+            // coalesced into the same view as this launch's receipt has
+            // the next.
+            let shown = view
+                .launch
+                .shown
+                .as_ref()
+                .filter(|_| view.launch.shown_number == number);
+            let settled_unseen = view.launch.shown.is_some() || !view.launch.creating;
+            let to = match fresh_receipt.filter(|receipt| receipt.number == number) {
+                Some(receipt) if receipt.error.is_none() => receipt.session.clone().map(Some),
+                Some(_) => Some(None),
+                None => match shown {
+                    Some(again) if *again != from => Some(Some(again.clone())),
+                    Some(_) => None,
+                    // Settled in a view this window did not see the receipt
+                    // of (another launch is out now, or none is): under the
+                    // id shown, if that is still listed.
+                    None if view.sessions.selected.as_ref() == Some(&from)
+                        || settled_unseen && view.sessions.roster.iter().any(|s| s.id == from) =>
+                    {
+                        Some(Some(from.clone()))
+                    }
+                    // Settled with no id to follow (its receipt was
+                    // overwritten, and the hub named it otherwise): what was
+                    // typed goes back to the form.
+                    None if settled_unseen => Some(None),
+                    // Out again with no id proposed: wait for its receipt.
+                    None => None,
+                },
+            };
+            if let Some(to) = to {
+                let open = self.view.sessions.selected.as_ref() == Some(&from);
+                let held = self.drafts.remove(from.as_str());
+                let typed = if open {
+                    self.composer.read(cx).value().to_string()
+                } else {
+                    held.unwrap_or_default()
+                };
+                let again = to.as_ref().is_some_and(|id| shown == Some(id));
+                match &to {
+                    Some(id) => {
+                        if typed.trim().is_empty() {
+                            self.drafts.remove(id.as_str());
+                        } else {
+                            self.drafts.insert(id.to_string(), typed);
+                        }
+                        launch_landed = !again;
+                    }
+                    None => self.return_launch_draft(&typed, window, cx),
+                }
+                if self.terminal.deferred.as_ref() == Some(&from) {
+                    self.terminal.deferred = to.clone();
+                }
+                // The composer shows the draft wherever it went; nothing
+                // is saved under the id that was shown.
+                if open {
+                    Arc::make_mut(&mut self.view).sessions.selected = None;
+                }
+                self.launch_held = to.filter(|_| again).map(|id| (id, number));
+            }
+        }
+        if self.launch_held.is_none() {
+            self.launch_held = view
+                .launch
+                .shown
+                .clone()
+                .map(|id| (id, view.launch.shown_number));
+        }
+        // This window's own launch opens its conversation as soon as the
+        // controller shows the session, not at the receipt. Once: a user
+        // who goes back to the form meanwhile stays there.
+        if self.spawn_pending
+            && self.new_session
+            && !self.launch_opened
+            && view.launch.shown.is_some()
+            && view.sessions.selected == view.launch.shown
+        {
+            self.new_session = false;
+            self.screen = Screen::Conversation;
+            self.launch_opened = true;
+        }
         self.receipts.advance(&view);
+        self.note_rename_receipts(cx);
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
@@ -1335,22 +1582,60 @@ impl Workspace {
             && receipt.number > self.last_spawn_receipt
         {
             self.last_spawn_receipt = receipt.number;
+            let mut resume_restored = false;
             // A composer resume reports here, on the conversation it resumes,
             // not in the New Agent form; the draft is only cleared once it took.
             if let Some(resumed) = self.resuming.take() {
+                let out = self.extras.resume_out.take();
+                let sent = &out.map(|out| out.1).unwrap_or_default();
+                // The hub took the resume but not its message: the draft
+                // comes back the way a refusal returns it, ahead of anything
+                // typed since, rather than replacing that.
+                resume_restored =
+                    receipt.error.is_none() && receipt.unsent_message.is_some() && !sent.is_empty();
                 match &receipt.error {
-                    Some(error) => self.extras.notice = format!("{}{error}", kept::RESUME_FAILED),
+                    // The provider has no conversation to resume: the
+                    // session reads Ended, and the draft comes back.
+                    Some(error) if kept::says_no_conversation(error) => {
+                        self.no_conversation_found(&resumed, sent, window, cx);
+                    }
+                    Some(error) => {
+                        self.extras.notice = format!("{}{error}", kept::RESUME_FAILED);
+                        self.restore_sent_draft(&resumed, sent, window, cx);
+                    }
                     None => {
                         if self.extras.notice.starts_with(kept::RESUME_FAILED) {
                             self.extras.notice.clear();
                         }
-                        self.drafts.remove(&resumed);
-                        self.extras.quotes.remove(&resumed);
-                        if self.view.is_selected(&resumed) {
-                            self.composer
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        if resume_restored {
+                            self.restore_sent_draft(&resumed, sent, window, cx);
+                        } else {
+                            // Held until the session shows the resume took: a
+                            // provider that finds nothing to resume says so
+                            // only once its CLI has started (`settle_resumes`).
+                            self.let_sent_draft_go(&resumed, sent, window, cx);
+                            let sent = sent.clone().cleared();
+                            self.extras.resumed.insert(receipt.number, sent);
                         }
                     }
+                }
+            } else if self.spawn_pending
+                && let Some((session, sent)) = self.extras.resume_out.take()
+            {
+                // A resume from the form (Session details › Resume session…):
+                // settled the same way, its message the form's prompt. A
+                // refused one leaves the prompt on the form.
+                match &receipt.error {
+                    Some(error) if kept::says_no_conversation(error) => {
+                        self.mark_no_conversation(&session);
+                    }
+                    Some(_) => {}
+                    // Also one with no first message: its CLI may find no
+                    // conversation just the same.
+                    None if receipt.unsent_message.is_none() => {
+                        self.extras.resumed.insert(receipt.number, sent);
+                    }
+                    None => {}
                 }
             }
             // Receipts reach every window on the connection. Only the window
@@ -1359,7 +1644,19 @@ impl Workspace {
             // ride along on another window's success.
             let launched = std::mem::take(&mut self.launched_cwd);
             let own_launch = std::mem::replace(&mut self.spawn_pending, false);
+            // Only the window that asked was waiting.
+            self.spawn_wait.finish(&wks_native::shell::perf::SPAWN);
             self.spawn_error = receipt.error.clone().unwrap_or_default();
+            // A refused launch that had opened its conversation is back on
+            // the form it was sent from, which still holds what was typed.
+            if std::mem::take(&mut self.launch_opened) && own_launch && receipt.error.is_some() {
+                self.new_session = true;
+            }
+            // A refused launch is back on its form, where the first message
+            // was hidden while it showed as a bubble: typing goes on there.
+            if own_launch && receipt.error.is_some() && self.new_session {
+                self.prompt.update(cx, |input, cx| input.focus(window, cx));
+            }
             // A new failure is read from its first line, not where the last
             // one was left scrolled.
             self.launch_error_scroll.set_offset(gpui::Point::default());
@@ -1381,7 +1678,14 @@ impl Workspace {
                 }
                 self.new_session = false;
                 self.screen = Screen::Conversation;
-                if let Some(message) = &receipt.unsent_message {
+                if let Some(message) = receipt.unsent_message.as_ref().filter(|_| !resume_restored)
+                {
+                    // Ahead of anything typed since in the conversation the
+                    // launch opened early, as a refused resume returns it.
+                    let message = match self.drafts.get(id.as_str()).filter(|_| launch_landed) {
+                        Some(typed) => format!("{message}\n{typed}"),
+                        None => message.clone(),
+                    };
                     self.drafts.insert(id.to_string(), message.clone());
                     if self.view.is_selected(id.as_str()) {
                         self.composer
@@ -1450,8 +1754,14 @@ impl Workspace {
                 .and_then(|id| self.drafts.get(id.as_str()))
                 .cloned()
                 .unwrap_or_default();
-            self.composer
-                .update(cx, |input, cx| input.set_value(draft, window, cx));
+            // Unchanged (a launch that landed with what was typed in its
+            // composer), it is left as it is: the caret stays put.
+            if self.composer.read(cx).value().as_ref() != draft.as_str() {
+                // The caret was in the other session's text.
+                self.extras.composer_from = 0;
+                self.composer
+                    .update(cx, |input, cx| input.set_value(draft, window, cx));
+            }
             self.list.reset(view.conversation.transcript.rows.len());
             self.chat.restored = false;
             self.chat.wanted.clear();
@@ -1496,6 +1806,46 @@ impl Workspace {
                     item_ix: new.len(),
                     offset_in_item: px(0.),
                 });
+            }
+            // Sends the hub has not echoed are drawn under the last row, so
+            // the rows above have not changed and nothing else moves the
+            // list: a new one would grow the last row below the composer
+            // until its echo landed. A send is the reader's own act, so it
+            // lands on the latest message even from history; a change of
+            // status re-measures the last row and keeps the tail if followed.
+            let unechoed = |v: &View| {
+                v.sessions
+                    .pending_messages
+                    .iter()
+                    .filter(|p| Some(&p.session) == v.sessions.selected.as_ref())
+                    .map(|p| (p.number, conversation::transcript::pending_status(p)))
+                    .collect::<Vec<_>>()
+            };
+            let (before, after) = (unechoed(&self.view), unechoed(&view));
+            if before != after && !new.is_empty() && view.sessions.child.is_none() {
+                let sent = after
+                    .iter()
+                    .any(|(n, _)| !before.iter().any(|(m, _)| m == n));
+                if !changed {
+                    self.list.splice(new.len() - 1..new.len(), 1);
+                }
+                if sent {
+                    self.follow = true;
+                    self.chat.restored = true;
+                }
+                // The user's own send lands on it wherever they were; a
+                // status change keeps the tail only as the follow above
+                // does: in the active window, on the conversation.
+                if sent
+                    || (self.follow
+                        && window.is_window_active()
+                        && self.screen == Screen::Conversation)
+                {
+                    self.list.scroll_to(ListOffset {
+                        item_ix: new.len(),
+                        offset_in_item: px(0.),
+                    });
+                }
             }
         }
         let fresh = self.receipts.fresh.clone();
@@ -1546,10 +1896,8 @@ impl Workspace {
                 clock.interrupt();
             }
             if receipt.error.is_none()
-                && let Some(sent) = receipt.action.draft_text().or(match &receipt.action {
-                    Action::Answer(sent, _) => Some(sent.as_str()),
-                    _ => None,
-                })
+                // A send settles its own draft (`sync_attachments`).
+                && let Action::Answer(sent, _) = &receipt.action
             {
                 if view.is_selected(receipt.session.as_str()) {
                     if self.composer.read(cx).value().as_ref() == sent
@@ -1610,23 +1958,11 @@ impl Workspace {
             {
                 self.turn_clocks.remove(&old);
             }
-            let clock = self
-                .settings_path
-                .as_ref()
-                .map(|path| {
-                    TurnClock::load(&timing::history_path(
-                        path,
-                        &self.project_scope,
-                        id.as_str(),
-                    ))
-                })
-                .transpose()
-                .unwrap_or_else(|error| {
-                    eprintln!("Could not load native timing history: {error}");
-                    None
-                })
-                .unwrap_or_default();
-            self.turn_clocks.insert(id.to_string(), clock);
+            // The clock starts empty and its saved history joins it when
+            // read: opening a conversation never waits on the disk.
+            self.turn_clocks
+                .insert(id.to_string(), TurnClock::default());
+            self.load_turn_history(id.as_str(), cx);
         }
         for session in view.sessions.roster.iter() {
             if let Some(clock) = self.turn_clocks.get_mut(session.id.as_str()) {
@@ -1639,47 +1975,40 @@ impl Workspace {
                 clock.update(session, transcript, view.shell.connected, now);
                 if previous_end != clock.completed.back().map(|turn| turn.ended_ms)
                     && let Some(path) = &self.settings_path
-                    && let Err(error) = clock.save(&timing::history_path(
-                        path,
-                        &self.project_scope,
-                        session.id.as_str(),
-                    ))
                 {
-                    self.local_notice = format!("Could not save completed timing: {error}");
+                    // Written by the background writer; a failure comes
+                    // back as a notice.
+                    self.timing_saves.push(
+                        timing::history_path(path, &self.project_scope, session.id.as_str()),
+                        clock.clone(),
+                    );
+                    // Full means the writer is already due to wake.
+                    let _ = self.timing_wake.try_send(());
                 }
             }
         }
-        let turns = view
-            .sessions
-            .selected
-            .as_ref()
-            .and_then(|id| self.turn_clocks.get(id.as_str()))
-            .map(|clock| {
-                (
-                    clock.completed.len(),
-                    clock.completed.back().map(|t| t.ended_ms),
-                )
-            });
-        let labels_key = (rows_signature(&view), turns);
-        if self.duration_labels_key.as_ref() != Some(&labels_key) {
-            self.duration_labels_key = Some(labels_key);
-            self.duration_labels = view
-                .sessions
-                .selected
-                .as_ref()
-                .filter(|_| view.sessions.child.is_none())
-                .and_then(|id| self.turn_clocks.get(id.as_str()))
-                .map(|clock| clock.message_labels(&view.conversation.transcript))
-                .unwrap_or_default();
-        }
+        self.sync_duration_labels(&view);
         self.sync_projects(&view);
         self.view = view;
+        // A mark sent on a connection that went down may never have reached
+        // the hub: whatever is looked at now is marked again.
+        if reconnected {
+            self.seen_sent = None;
+            self.seen_failed.1 = None;
+        }
+        self.retry_failed_seen();
+        // First: a turn of the session looked at is seen before anything
+        // below reads what needs you.
+        self.mark_viewed_seen(window, cx);
+        self.note_conversation_read();
+        self.settle_resumes(window, cx);
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);
         self.open_pending_details(window, cx);
         self.sync_earlier(cx);
         self.sync_linked(window, cx);
+        // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
         self.resume_summary_handoff(window, cx);
         self.lift_child_clears(cx);
@@ -1689,6 +2018,29 @@ impl Workspace {
         self.sync_review(window, cx);
         self.hand_off_update(window, cx);
         self.land_on_latest();
+        if self.open_wait.1.pending() {
+            let settled = !self.view.conversation.loading
+                && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref();
+            // Only content ends the wait. A connection that dropped, or a
+            // read that failed, settles the view with nothing to show: that
+            // is not an open, and is not timed as one.
+            if !self.view.shell.connected
+                || (settled
+                    && self
+                        .view
+                        .shell
+                        .notice
+                        .starts_with("Conversation unavailable:"))
+            {
+                self.open_wait.1.cancel();
+            } else if settled {
+                self.open_wait.1.finish(&wks_native::shell::perf::OPEN);
+                #[cfg(feature = "ui-tests")]
+                {
+                    self.opens_timed += 1;
+                }
+            }
+        }
         if self.new_session || matches!(self.screen, Screen::Model | Screen::Handoff) {
             self.sync_models(window, cx);
             if reconnected {
@@ -1713,7 +2065,106 @@ impl Workspace {
         }
         self.apply_ui_requests(window, cx);
         self.hold_viewer_focus(window, cx);
+        self.sync_prewarm();
         cx.notify();
+    }
+
+    /// The "Took 1m 12s" labels under the selected conversation's replies,
+    /// rebuilt only when its rows or its completed turns changed.
+    fn sync_duration_labels(&mut self, view: &View) {
+        let turns = view
+            .sessions
+            .selected
+            .as_ref()
+            .and_then(|id| self.turn_clocks.get(id.as_str()))
+            .map(|clock| {
+                (
+                    clock.completed.len(),
+                    clock.completed.back().map(|t| t.ended_ms),
+                )
+            });
+        let labels_key = (rows_signature(view), turns);
+        if self.duration_labels_key.as_ref() != Some(&labels_key) {
+            self.duration_labels_key = Some(labels_key);
+            self.duration_labels = view
+                .sessions
+                .selected
+                .as_ref()
+                .filter(|_| view.sessions.child.is_none())
+                .and_then(|id| self.turn_clocks.get(id.as_str()))
+                .map(|clock| clock.message_labels(&view.conversation.transcript))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Read `session`'s saved turn history off the UI thread and fold it
+    /// into its clock when it arrives (unless the clock was dropped since).
+    /// Write the finished turns still queued for the background writer,
+    /// now: the window (or the app) is going away.
+    fn flush_turn_saves(&self) {
+        if let Err(error) = self.timing_saves.flush() {
+            eprintln!("Could not save completed timing: {error}");
+        }
+    }
+
+    fn load_turn_history(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings_path else {
+            return;
+        };
+        let path = timing::history_path(settings, &self.project_scope, session);
+        let session = session.to_owned();
+        let read = cx
+            .background_executor()
+            .spawn(async move { TurnClock::load(&path) });
+        cx.spawn(async move |this, cx| {
+            let saved = match read.await {
+                Ok(saved) => saved.completed,
+                Err(error) => {
+                    eprintln!("Could not load native timing history: {error}");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .turn_clocks
+                    .get_mut(&session)
+                    .is_some_and(|clock| clock.adopt_history(saved))
+                {
+                    let view = this.view.clone();
+                    this.sync_duration_labels(&view);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The hub refused the finished-turn mark this window sent: it is no
+    /// longer taken as sent, so the turn reads Finished again until
+    /// [`Self::mark_viewed_seen`] asks once more, at most
+    /// [`MAX_SEEN_RETRIES`] times for one mark (a hub that keeps refusing
+    /// is not asked on every update).
+    fn retry_failed_seen(&mut self) {
+        let slot = &self.view.sessions.mark_seen;
+        if slot.failure().is_none() || slot.number == self.seen_failed.0 {
+            return;
+        }
+        self.seen_failed.0 = slot.number;
+        let Some(wks_native::requests::SessionsRequest::MarkSeen { session }) = &slot.request
+        else {
+            return;
+        };
+        let Some(sent) = self.seen_sent.clone().filter(|(id, _)| id == session) else {
+            return;
+        };
+        let tries = match &self.seen_failed.1 {
+            Some((mark, tries)) if *mark == sent => tries + 1,
+            _ => 1,
+        };
+        self.seen_failed.1 = Some((sent, tries));
+        if tries <= MAX_SEEN_RETRIES {
+            self.seen_sent = None;
+        }
     }
 
     /// The open conversation on a focused window is being looked at: clear
@@ -1802,10 +2253,28 @@ impl Workspace {
             Command::Select(id) => Some(id.clone()),
             _ => None,
         };
+        let opened = match &command {
+            Command::Select(id) => Some(id.clone()),
+            Command::OpenRecent(session) => Some(session.id.clone()),
+            _ => None,
+        };
+        let picked = selection.is_some();
         match self.controller.command(command) {
             Ok(()) => {
                 if let Some(id) = selection {
                     self.navigation_selected = Some(id.clone());
+                }
+                // Picking the conversation already open waits on nothing,
+                // and neither does a pick the controller will not act on
+                // (it ignores a session it has no row for).
+                let listed = |id: &wks_native::kernel::SessionId| {
+                    !picked || self.view.sessions.roster.iter().any(|s| &s.id == id)
+                };
+                if let Some(id) =
+                    opened.filter(|id| !self.view.is_selected(id.as_str()) && listed(id))
+                {
+                    self.open_wait.1.begin();
+                    self.open_wait.0 = Some(id);
                 }
                 self.local_notice.clear();
             }
@@ -1866,7 +2335,8 @@ impl Workspace {
                         .sessions
                         .pending_messages
                         .iter()
-                        .any(|p| p.session == s.id)
+                        // One not confirmed waits on nothing running.
+                        .any(|p| p.session == s.id && !p.unconfirmed)
             })
     }
 
@@ -1893,6 +2363,11 @@ impl Workspace {
             }
             return;
         }
+        // A launch shown ahead of its receipt has no agent yet: the draft
+        // stays in the composer until there is one to send it to.
+        if self.view.launching_selected() {
+            return;
+        }
         if self.screen != Screen::Conversation
             || self
                 .navigation_selected
@@ -1913,6 +2388,11 @@ impl Workspace {
         {
             return;
         }
+        // Its resume is still on the way to the hub (the row already reads
+        // Starting): the next message waits for the agent to be up.
+        if self.resuming.as_deref() == Some(id.as_str()) {
+            return;
+        }
         // A session the app's closing paused picks back up from here: the
         // message resumes it rather than being refused as sent to an ended one.
         if let Some(session) = self
@@ -1920,13 +2400,51 @@ impl Workspace {
             .filter(|s| self.resumable(s))
             .cloned()
         {
-            if kind != Submit::Queue && self.resuming.is_none() && !self.view.launch.creating {
+            // One launch at a time: while another (a resume, or a new
+            // session starting) is on its way, this one is not sent, and
+            // the user is told why; the draft stays where it is.
+            if kind != Submit::Queue && (self.resuming.is_some() || self.view.launch.creating) {
+                self.extras.notice = if self.view.launch.resuming.as_ref() == Some(&id) {
+                    RESUME_BUSY
+                } else {
+                    LAUNCH_BUSY
+                }
+                .into();
+                cx.notify();
+            } else if kind != Submit::Queue {
                 // A resume carries text alone: images go as path markers.
                 let text = self.attachment_text_with(id.as_str(), &draft, &[]);
-                self.drafts.insert(id.to_string(), draft);
-                self.resume_with(&session, text, cx);
+                let sent = self.outgoing(id.as_str(), draft.clone(), text).cleared();
+                self.resume_with(&session, sent, cx);
+                if self.resuming.as_deref() == Some(id.as_str()) {
+                    // The message shows as the user's bubble from here on;
+                    // a refusal puts the draft back.
+                    self.drafts.remove(id.as_str());
+                    self.composer
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                } else {
+                    self.drafts.insert(id.to_string(), draft);
+                }
                 self.user_sent_to(id.as_str(), cx);
             }
+            return;
+        }
+        // Stopped with nothing to resume: say why, and keep the draft.
+        // Any other stopped session's message goes to the hub, which routes
+        // it, resumes a session stopped for idleness, or refuses it as ended
+        // (then a plain resumable session resumes from here:
+        // `resume_after_refusal`). A refused send keeps its draft.
+        if self
+            .selected_session()
+            .is_some_and(|s| self.nothing_to_resume(s))
+        {
+            self.extras.notice = kept::NOTHING_TO_RESUME.into();
+            cx.notify();
+            return;
+        }
+        // The hub resumes a paused manager or Lookout conversation itself,
+        // or the one that took its place.
+        if kind == Submit::Queue && self.selected_session().is_some_and(|s| self.hub_resumes(s)) {
             return;
         }
         let images = self.attachment_images(id.as_str());
@@ -1943,30 +2461,9 @@ impl Workspace {
             _ if now => Action::SendNow(text),
             Submit::Send | Submit::Now => Action::Send(text),
         };
-        let attachments = self
-            .extras
-            .attachments
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        let quotes = self
-            .extras
-            .quotes
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        let picked_refs = self
-            .refs
-            .picked
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        self.extras.sent_drafts.insert(id.to_string(), draft);
-        self.extras.sent_quotes.insert(id.to_string(), quotes);
-        self.extras
-            .sent_attachments
-            .insert(id.to_string(), attachments);
-        self.refs.sent.insert(id.to_string(), picked_refs);
+        let message = action.draft_text().unwrap_or_default().to_owned();
+        let sent = self.outgoing(id.as_str(), draft, message);
+        self.extras.sent_drafts.insert(id.to_string(), sent);
         self.act(action, cx);
         // Writing to a lineage set aside or marked done brings it back.
         self.user_sent_to(id.as_str(), cx);
@@ -2154,13 +2651,24 @@ impl Workspace {
             return;
         }
         let cwd = request.cwd.clone();
+        // A resume from here is settled like the composer's, its prompt the
+        // draft it took (`settle_resumes`).
+        let resume = request.resume_session_id.clone().map(|id| {
+            let message = request.message.clone();
+            let sent = sessions::sent::SentDraft::new(message.clone(), message);
+            (id, sent.cleared())
+        });
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
         {
             Ok(()) => {
+                if resume.is_some() {
+                    self.extras.resume_out = resume;
+                }
                 self.spawn_pending = true;
                 self.launched_cwd = cwd;
+                self.spawn_wait.begin();
             }
             Err(error) => self.spawn_error = error.to_string(),
         }

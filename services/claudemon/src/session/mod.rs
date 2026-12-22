@@ -5,6 +5,7 @@ pub mod claude_models;
 pub mod claude_subagents;
 pub mod codex_controls;
 pub mod conversation;
+pub mod evidence;
 pub mod handoff;
 pub mod images;
 pub(crate) mod inventory;

@@ -285,7 +285,92 @@ pub fn triage_conflict(error: &str) -> bool {
     error.contains("sessionTriage: version conflict")
 }
 
+impl TriageChange {
+    /// The sessions this change names.
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::Pin { session }
+            | Self::Unpin { session }
+            | Self::Later { session, .. }
+            | Self::Done { session }
+            | Self::Restore { session } => vec![session.as_str()],
+            Self::Reorder { sessions, .. } => sessions.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+impl Request {
+    /// This request with `session` left out: the rest of a write that names
+    /// several sessions, `None` for one that is about that session alone
+    /// (or would name no session at all without it).
+    pub(crate) fn without_session(self, session: &str) -> Option<Self> {
+        let rest = |sessions: Vec<String>| -> Option<Vec<String>> {
+            let rest: Vec<String> = sessions.into_iter().filter(|id| id != session).collect();
+            (!rest.is_empty()).then_some(rest)
+        };
+        match self {
+            Self::DoneMany { sessions } => {
+                rest(sessions).map(|sessions| Self::DoneMany { sessions })
+            }
+            Self::RestoreMany { sessions } => {
+                rest(sessions).map(|sessions| Self::RestoreMany { sessions })
+            }
+            Self::UndoCleanup { sessions } => {
+                rest(sessions).map(|sessions| Self::UndoCleanup { sessions })
+            }
+            Self::ChangeTriage {
+                change:
+                    TriageChange::Reorder {
+                        sessions,
+                        if_version,
+                    },
+            } => rest(sessions).map(|sessions| Self::ChangeTriage {
+                change: TriageChange::Reorder {
+                    sessions,
+                    if_version,
+                },
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl Policy for Request {
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::ForgetSession { session }
+            | Self::MarkSeen { session }
+            | Self::SetArchive { session, .. }
+            | Self::EndSession { session }
+            | Self::RewindFiles { session, .. }
+            | Self::Checkpoints { session }
+            | Self::TurnDiff { session, .. }
+            | Self::RestoreCheckpoint { session, .. }
+            | Self::TaskOutput { session, .. }
+            | Self::TaskStop { session, .. }
+            | Self::Upload { session, .. } => vec![session.as_str()],
+            Self::DoneMany { sessions }
+            | Self::RestoreMany { sessions }
+            | Self::UndoCleanup { sessions } => sessions.iter().map(String::as_str).collect(),
+            Self::ChangeTriage { change } => change.sessions(),
+            Self::Recent
+            | Self::HistoryPage { .. }
+            | Self::Search { .. }
+            | Self::Archive
+            | Self::OpenSessions
+            | Self::Unseen
+            | Self::Triage
+            | Self::Lookout
+            | Self::OpenLookout { .. }
+            | Self::CloseLookout
+            | Self::CleanupSessions { .. }
+            | Self::SnoozeCleanup
+            | Self::Previews { .. }
+            | Self::Titles { .. }
+            | Self::TerminalShell { .. } => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::Recent => "recent",

@@ -44,6 +44,20 @@ pub enum Request {
 }
 
 impl Policy for Request {
+    /// Hub settings, diagnosis and updates: none names a session.
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::ChildAccess { .. }
+            | Self::JobAccess { .. }
+            | Self::ExternalMcp { .. }
+            | Self::HubSettings { .. }
+            | Self::ClaudeProfiles { .. }
+            | Self::Diagnose(_)
+            | Self::Updates
+            | Self::DownloadUpdate { .. } => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::ChildAccess { .. } => "child-access",
