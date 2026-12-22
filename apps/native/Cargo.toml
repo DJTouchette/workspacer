@@ -26,7 +26,8 @@ workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 anyhow = "1"
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# Bundled roots, plus the system's for a private CA (a company proxy).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 notify-rust = "4"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "jpeg", "gif", "webp", "ico"] }
 chrono = "0.4"

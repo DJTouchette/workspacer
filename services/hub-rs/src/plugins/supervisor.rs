@@ -515,6 +515,9 @@ mod tests {
                     Err(error) => panic!("health fixture accept: {error}"),
                 }
             };
+            // On Windows an accepted socket inherits the listener's
+            // non-blocking mode, and a read before the request arrives fails.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();

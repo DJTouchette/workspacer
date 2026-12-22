@@ -82,6 +82,8 @@ struct ActiveTurn {
     resolved_start: bool,
     interrupted: bool,
     uncertain: bool,
+    /// The session's `previous_turn_ended_at` when this turn was first seen.
+    previous_end: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -182,11 +184,21 @@ impl TurnClock {
             return;
         }
         if session.working() || session.blocked() {
+            // A queued message begins the next turn as soon as one ends, so
+            // the session may never be seen at rest: the engine says when.
+            if let Some(ended) = session.previous_turn_ended_at
+                && let Some(active) = &self.active
+                && active.previous_end != Some(ended)
+            {
+                let ended = ended.min(now).max(active.started_ms);
+                self.finish(ended, false);
+            }
             let active = self.active.get_or_insert(ActiveTurn {
                 started_ms: now,
                 resolved_start: false,
                 interrupted: false,
                 uncertain: false,
+                previous_end: session.previous_turn_ended_at,
             });
             if !active.resolved_start
                 && let Some(transcript) = transcript
@@ -224,21 +236,26 @@ impl TurnClock {
                 active.resolved_start = timestamp.is_some();
             }
         } else if session.stopped() || session.at_rest() {
-            if let Some(active) = self.active.take() {
-                self.uncertain_completion = active.uncertain;
-                if !active.uncertain {
-                    self.completed.push_back(CompletedTurn {
-                        started_ms: active.started_ms,
-                        ended_ms: now.max(active.started_ms),
-                        stopped: active.interrupted || session.stopped(),
-                    });
-                    while self.completed.len() > 64 {
-                        self.completed.pop_front();
-                    }
+            self.finish(now, session.stopped());
+        }
+    }
+
+    /// The session came to rest at `at`, ending the active turn if there is one.
+    fn finish(&mut self, at: i64, stopped: bool) {
+        if let Some(active) = self.active.take() {
+            self.uncertain_completion = active.uncertain;
+            if !active.uncertain {
+                self.completed.push_back(CompletedTurn {
+                    started_ms: active.started_ms,
+                    ended_ms: at.max(active.started_ms),
+                    stopped: active.interrupted || stopped,
+                });
+                while self.completed.len() > 64 {
+                    self.completed.pop_front();
                 }
             }
-            self.last_idle_ms = Some(now);
         }
+        self.last_idle_ms = Some(at);
     }
 
     pub fn interrupt(&mut self) {
@@ -452,6 +469,46 @@ mod tests {
         assert_eq!(clock.latest_completion().as_deref(), Some("Took 1m 13s"));
         assert!(clock.elapsed_label(base + 200_000).is_none());
         assert_eq!(clock.message_labels(&t).len(), 1);
+    }
+
+    #[test]
+    fn a_queued_message_sent_as_a_turn_ends_is_timed_on_its_own() {
+        let base = parse_timestamp("2026-09-27T12:00:00Z").unwrap();
+        let mut t = transcript();
+        let mut clock = TurnClock::default();
+        let mut session = Session {
+            mode: Some("responding".into()),
+            previous_turn_ended_at: Some(base - 500_000),
+            ..Default::default()
+        };
+        clock.update(&session, Some(&t), true, base + 20_000);
+        // Never seen at rest: the next snapshot is already the next turn.
+        let item = |kind: &str, at: &str| Item {
+            kind: kind.into(),
+            text: "Next".into(),
+            timestamp: Some(at.into()),
+            ..Default::default()
+        };
+        t.delta(
+            crate::conversation::transcript::Delta {
+                seq: 4,
+                items: vec![
+                    item("user_message", "2026-09-27T12:01:13.200Z"),
+                    item("assistant_text", "2026-09-27T12:01:15Z"),
+                ],
+                ..Default::default()
+            },
+            false,
+        );
+        session.previous_turn_ended_at = Some(base + 73_000);
+        clock.update(&session, Some(&t), true, base + 73_500);
+        assert_eq!(clock.latest_completion().as_deref(), Some("Took 1m 13s"));
+        assert_eq!(clock.elapsed_label(base + 74_200).as_deref(), Some("1s"));
+        session.mode = Some("input".into());
+        clock.update(&session, Some(&t), true, base + 75_200);
+        assert_eq!(clock.latest_completion().as_deref(), Some("Took 2s"));
+        assert_eq!(clock.completed.len(), 2);
+        assert_eq!(clock.message_labels(&t).len(), 2);
     }
 
     #[test]
