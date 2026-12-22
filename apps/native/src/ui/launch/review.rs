@@ -15,9 +15,8 @@ const LABEL: usize = 100;
 
 /// What the hub keeps from running, and what remains.
 const KEPT: &str = "Opened at its latest commit in a separate folder. Project setup, git hooks, and the agent settings, hooks and MCP servers in the pull request are not run or loaded.";
-const REMAINS: &str = "This is somebody else's code. The agent reads it, and anything you let it run there (tests, builds, scripts) runs as you. Your own global hooks and settings still apply. The agent may still read instruction files such as CLAUDE.md in the pull request.";
-const FULL_ACCESS: &str =
-    "Full access lets the agent run anything in this pull request without asking you.";
+const REMAINS: &str = "This is somebody else's code. The agent reads it, and anything you let it run there, such as tests or build scripts, runs as you. Your own global hooks and settings still apply. The agent may still read instruction files such as CLAUDE.md in the pull request.";
+const FULL_ACCESS: &str = "Full access lets the agent run anything here without asking you.";
 
 /// What the open form was filled in with.
 pub(in crate::ui) struct ReviewStart {
@@ -133,65 +132,71 @@ impl Workspace {
         let warning = self
             .review_refusal()
             .or((self.permission == Permission::FullAccess).then_some(FULL_ACCESS));
+        // A row, so the card's height is measured at the width it gets: under
+        // a maximum width the text below would be measured too wide.
         Some(
-            chrome::card(p)
-                .debug_selector(|| "launch-review".into())
-                .w_full()
-                .max_w(px(PANEL_WIDTH))
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            crate::ui::workspace::pull_request::icon()
-                                .size(px(icon_size::MD))
-                                .flex_shrink_0()
-                                .text_color(rgb(p.muted)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(chrome::scale::BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(start.name.clone()),
-                        )
-                        .child(
-                            self.icon_button(
-                                "launch-review-remove",
-                                "Don't review this pull request",
-                                IconName::Close,
-                                !busy,
+            div().w_full().flex().justify_center().child(
+                chrome::card(p)
+                    .debug_selector(|| "launch-review".into())
+                    .w(px(PANEL_WIDTH))
+                    .min_w_0()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                crate::ui::workspace::pull_request::icon()
+                                    .size(px(icon_size::MD))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(p.muted)),
                             )
-                            .debug_selector(|| "launch-review-remove".into())
-                            .when(!busy, |d| {
-                                d.on_click(cx.listener(|this, _, window, cx| {
-                                    this.drop_review_start(window, cx);
-                                    cx.notify();
-                                }))
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(chrome::scale::META))
-                        .text_color(rgb(p.muted))
-                        .child(KEPT),
-                )
-                .child(
-                    chrome::notice_line(REMAINS, chrome::Tone::Info, p)
-                        .debug_selector(|| "launch-review-remains".into()),
-                )
-                .children(warning.map(|text| {
-                    chrome::notice_line(text, chrome::Tone::Warning, p)
-                        .debug_selector(|| "launch-review-warning".into())
-                })),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(chrome::scale::BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(start.name.clone()),
+                            )
+                            .child(
+                                self.icon_button(
+                                    "launch-review-remove",
+                                    "Don't review this pull request",
+                                    IconName::Close,
+                                    !busy,
+                                )
+                                .debug_selector(|| "launch-review-remove".into())
+                                .when(!busy, |d| {
+                                    d.on_click(cx.listener(|this, _, window, cx| {
+                                        this.drop_review_start(window, cx);
+                                        cx.notify();
+                                    }))
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(chrome::scale::META))
+                            .text_color(rgb(p.muted))
+                            .child(KEPT),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(chrome::scale::META))
+                            .debug_selector(|| "launch-review-remains".into())
+                            .child(REMAINS),
+                    )
+                    .children(warning.map(|text| {
+                        chrome::notice_line(text, chrome::Tone::Warning, p)
+                            .debug_selector(|| "launch-review-warning".into())
+                    })),
+            ),
         )
     }
 }

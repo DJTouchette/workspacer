@@ -14,7 +14,7 @@ use wks_native::{
     sessions::history::age,
     workspace::{
         pr_review::{Item, Submit, Submitted, Verdict, may_have_arrived, short_commit},
-        pull_requests::{Details, Link, Target},
+        pull_requests::{Decision, Details, Link, Target},
     },
 };
 
@@ -242,7 +242,11 @@ impl Workspace {
         let standing = pull_request::standing(link, p)
             .into_iter()
             // A list says what is wrong or done, not that all is well.
-            .filter(|(label, ..)| *label != "Merge" || link.conflicts == Some(true));
+            .filter(|(label, ..)| match *label {
+                "Merge" => link.conflicts == Some(true),
+                "Reviews" => link.decision != Some(Decision::ReviewRequired),
+                _ => true,
+            });
         chrome::interactive_control(div().id((list, ix)), p, true)
             .debug_selector(move || format!("{list}-{ix}"))
             .px_3()
