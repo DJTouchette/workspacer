@@ -208,7 +208,7 @@ check('and nothing reconnects until Wake', sockets.length === before && pendingD
 mock.timers.reset();
 
 // 6. No credential in a URL; an old stored token waits for the hub's answer.
-check('every handshake dials the bare bus URL (the cookie authenticates)', sockets.every((s) => s.url === 'wss://hub.example/bus'), sockets.map((s) => s.url).join(' '));
+check('every handshake dials the bus with no credential in the URL (the cookie authenticates)', sockets.every((s) => s.url === 'wss://hub.example/bus?rows=fleet&z=deflate'), sockets.map((s) => s.url).join(' '));
 check('an older page\'s stored token is not dropped before the hub answers', store.get('hubToken') === 't0k');
 store.delete('hubToken'); // section 8 covers trading it
 
@@ -315,5 +315,46 @@ mock.timers.reset();
 check('an open socket ends waking', sleepy.bus.waking === false && sleepy.bus.connected === true);
 }
 
+// 10. A deflated frame is read like a text one, and a text frame that arrives
+//     while it is still inflating does not overtake it.
+{
+globalThis.location = { search: '', hash: '', pathname: '/m-next/', protocol: 'https:', host: 'packed.example' };
+const { deflateRawSync } = await import('node:zlib');
+const packed = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?packed');
+const got = [];
+packed.on('event', (e) => got.push(e.n));
+packed.connect();
+const sock = sockets[sockets.length - 1];
+sock.open();
+const pack = (f) => { const b = deflateRawSync(JSON.stringify(f)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
+const ev = (n) => ({ op: 'event', event: { n } });
+sock.frame(ev(1));
+sock.onmessage({ data: pack(ev(2)) });
+sock.frame(ev(3));
+sock.onmessage({ data: pack(ev(4)) });
+for (let i = 0; i < 200 && got.length < 4; i++) await new Promise((r) => setTimeout(r, 5));
+check('deflated and text frames are read in the order sent', got.join() === '1,2,3,4', got.join());
+const say = console.error;
+console.error = () => {}; // the client logs the bad frame
+sock.onmessage({ data: new Uint8Array([255, 255, 255, 1]).buffer });
+for (let i = 0; i < 200 && sock.readyState !== 3; i++) await new Promise((r) => setTimeout(r, 5));
+check('a frame that cannot be inflated reconnects instead of leaving a hole', sock.readyState === 3 && sockets[sockets.length - 1] !== sock);
+console.error = say;
+// Paired and nothing to redeem: the socket is dialled without waiting for
+// /auth/pair; an unpaired browser still ends at the gate, dialling nothing.
+store.delete('hubToken');
+let answer;
+globalThis.fetch = () => new Promise((r) => { answer = r; });
+const eager = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?eager');
+const n = sockets.length;
+const starting = eager.start();
+check('a start dials at once', sockets.length === n + 1);
+answer({ ok: true, status: 200, json: async () => ({ paired: false }) });
+await starting;
+check('and stops when the hub says this browser is not paired', eager.bus.token === '' && sockets[n].readyState === 3 && sockets.length === n + 1);
+packed.bus.machinePaused = eager.bus.machinePaused = true;
+}
+
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold, sleep-on-idle detach and waking');
+process.exit(0); // section 10 runs on real timers; its clients would keep redialling

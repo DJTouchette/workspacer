@@ -94,7 +94,7 @@
       return;
     }
     msg(`This browser is paired with ${state.scope} access. The full remote needs operator access; the phone client works with yours.`);
-    const link = document.createElement('a'); link.href = '/m'; link.textContent = ' Open the phone client.';
+    const link = document.createElement('a'); link.href = '/m-next/'; link.textContent = ' Open the phone client.';
     $('msg').append(link);
   }
 

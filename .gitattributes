@@ -23,3 +23,5 @@
 /services/hub-rs/assets/persisted-ts/*.json text eol=lf
 # The update helper test reads the script with LF line breaks.
 /apps/native/src/shell/update_helper.ps1 text eol=lf
+# Bundled from their sources by scripts/check-mobile-next-assets.mjs --write.
+/services/hub-rs/assets/web/m-next/app.bundle.* text eol=lf linguist-generated -diff

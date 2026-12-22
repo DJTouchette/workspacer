@@ -2340,3 +2340,42 @@ async fn unreadable_rules_hold_every_deletion_and_a_confirm_must_match_its_previ
     assert!(fx.read("c.txt").is_none());
     assert_eq!(fx.read(".gitignore").unwrap(), "ignored/\n*.log\n*.o\n");
 }
+
+/// `add -A` is skipped when nothing differs from the index. What a turn
+/// already staged, and a submodule it only moved to another commit, must
+/// still be in its snapshot.
+#[tokio::test]
+async fn staged_work_and_a_moved_submodule_alone_are_still_recorded() {
+    let fx = Fixture::new();
+    let inner = fx.top.join("vendor/lib");
+    std::fs::create_dir_all(&inner).unwrap();
+    git_in(&inner, &["init", "-q", "--template="]);
+    git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    fx.git(&["add", "vendor/lib"]);
+    fx.git(&["commit", "-q", "-m", "embed"]);
+    let id = "sess-only";
+    let (store, _conv) = session(&fx.top, id);
+    let moved = turn(&store, id, || {
+        git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    })
+    .await;
+    let staged = turn(&store, id, || {
+        fx.write("a.txt", "staged\n");
+        fx.git(&["add", "-A"]);
+    })
+    .await;
+    for (number, path) in [(moved, "vendor/lib"), (staged, "a.txt")] {
+        let diff = store
+            .checkpoints()
+            .turn_diff(&store, None, id, number)
+            .await
+            .unwrap();
+        let files: Vec<_> = diff["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(files, [path], "{diff:#}");
+    }
+}

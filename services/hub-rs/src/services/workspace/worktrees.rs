@@ -18,6 +18,9 @@ pub mod artifact_cleanup;
 #[path = "worktrees/artifact_cleanup_scheduler.rs"]
 pub mod artifact_cleanup_scheduler;
 
+/// A session has no other place to run, so a big checkout gets its time.
+const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(180);
+
 struct Output {
     ok: bool,
     stdout: String,
@@ -43,6 +46,9 @@ async fn git_with(
     args: &[&str],
     timeout: Duration,
 ) -> Result<Output> {
+    capture(&mut git_command(cwd, config, args), timeout).await
+}
+fn git_command(cwd: &Path, config: &[String], args: &[&str]) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd).arg("--no-replace-objects");
     for key in GIT_NO_EXEC {
@@ -53,7 +59,7 @@ async fn git_with(
     }
     // Allocation must not execute repository hooks during checkout.
     command.args(["-c", "core.hooksPath=/dev/null"]).args(args);
-    capture(&mut command, timeout).await
+    command
 }
 async fn git_text(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = git(cwd, args).await?;
@@ -66,11 +72,13 @@ pub async fn info(cwd: &Path) -> Value {
     if !cwd.is_absolute() || std::fs::read_dir(cwd).is_err() {
         return json!({"isRepo":false,"directory":"invalid"});
     }
-    match git(cwd, &["rev-parse", "--show-toplevel"]).await {
+    let (top, branch) = tokio::join!(
+        git(cwd, &["rev-parse", "--show-toplevel"]),
+        git_text(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+    );
+    match top {
         Ok(top) if top.ok && !top.stdout.trim().is_empty() => {
-            let mut branch = git_text(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
-                .await
-                .unwrap_or_default();
+            let mut branch = branch.unwrap_or_default();
             if branch == "HEAD" {
                 branch = git_text(cwd, &["rev-parse", "--short", "HEAD"])
                     .await
@@ -97,14 +105,15 @@ async fn linked(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     if !marker.is_file() || marker.file_type().is_symlink() {
         bail!("invalid linked-worktree Git marker");
     }
-    let own = std::fs::canonicalize(git_text(cwd, &["rev-parse", "--absolute-git-dir"]).await?)?;
-    let common = std::fs::canonicalize(
+    let (own, common) = tokio::try_join!(
+        git_text(cwd, &["rev-parse", "--absolute-git-dir"]),
         git_text(
             cwd,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
-        .await?,
     )?;
+    let own = std::fs::canonicalize(own)?;
+    let common = std::fs::canonicalize(common)?;
     Ok((own != common).then_some((own, common)))
 }
 /// The commit at a pull request's head, by where it is fetched from.
@@ -142,8 +151,8 @@ pub struct Created {
 pub struct Worktrees {
     home: PathBuf,
     config: Arc<Config>,
-    // Holds a candidate through checkout and metadata registration. Returned
-    // admission reservations then fence cleanup until daemon registration.
+    // Holds a candidate until git has registered it. Returned admission
+    // reservations then fence cleanup until daemon registration.
     operations: tokio::sync::Mutex<()>,
     /// Runs between the steps of making a worktree of somebody else's code.
     #[cfg(test)]
@@ -223,7 +232,7 @@ impl Worktrees {
     }
     /// `review`: check out this commit instead of the project's own.
     async fn create_from(&self, params: Value, review: Option<&str>) -> Result<Created> {
-        let _operation = self.operations.lock().await;
+        let operation = self.operations.lock().await;
         let cwd = paths::canonicalize(Path::new(
             params["repoCwd"]
                 .as_str()
@@ -308,7 +317,10 @@ impl Worktrees {
                     reservation: Some(reservation),
                 });
             }
-            let result = git(&project, &["worktree", "add", "-b", &branch, &path]).await?;
+            // Registered first, filled after: the files of a large repository
+            // take seconds, and other allocations need not wait for them.
+            let argv = ["worktree", "add", "--no-checkout", "-b", &branch, &path];
+            let result = git(&project, &argv).await?;
             if !result.ok {
                 if result.stderr.to_lowercase().contains("already exists") {
                     continue;
@@ -319,9 +331,31 @@ impl Worktrees {
                 });
             }
             let (own, reservation) = reserve(&destination).await?;
-            // The path now has the daemon-shared reservation. Slow setup hooks
-            // need not serialize allocations in other repositories/worktrees.
-            drop(_operation);
+            // The path now exists and has the daemon-shared reservation. Slow
+            // checkouts and setup hooks need not serialize allocations in
+            // other repositories/worktrees. A linked source's lease refuses
+            // rather than waits, so its allocations still take turns until
+            // the files are there.
+            let turn = source_lease.is_some().then_some(operation);
+            // What `worktree add` runs itself for the checkout.
+            let argv = ["reset", "--quiet", "--hard", "--no-recurse-submodules"];
+            let failure = match git_with(&destination, &[], &argv, CHECKOUT_TIMEOUT).await {
+                Ok(filled) if filled.ok => None,
+                Ok(filled) => Some(filled.stderr.trim().to_owned()),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(mut error) = failure {
+                drop(reservation);
+                if let Err(left) = discard(&project, &[], &path, &branch).await {
+                    tracing::warn!(%left, path, branch, "a failed worktree was not removed");
+                    error = format!("{error} (and {path} could not be removed: {left})");
+                }
+                return Ok(Created {
+                    result: json!({"ok":false,"error":error}),
+                    reservation: None,
+                });
+            }
+            drop(turn);
             let mut allocation = allocation(&destination, &root)?;
             atomic_json(
                 &own.join(artifact_cleanup::WORKTREE_ALLOCATION),
@@ -434,9 +468,8 @@ impl Worktrees {
         self.step(Step::Marked, destination)?;
         // Read again here: git config can depend on the worktree.
         let guard = super::git::foreign_code_guard(destination).await?;
-        // A review has no other place to run, so a big checkout gets its time.
         let argv = ["reset", "--quiet", "--hard", commit];
-        let filled = git_with(destination, &guard, &argv, Duration::from_secs(180)).await?;
+        let filled = git_with(destination, &guard, &argv, CHECKOUT_TIMEOUT).await?;
         if !filled.ok {
             bail!("{}", filled.stderr.trim());
         }
@@ -733,8 +766,46 @@ pub async fn discover_dependencies(source: &Path) -> Result<Vec<PathBuf>> {
         .filter(|p| source.join(p).is_dir())
         .collect())
 }
+/// Which of `paths` git ignores in `cwd`: one `check-ignore` for all of them,
+/// since a monorepo has a `node_modules` per package. When git refuses the
+/// list over one path, each is asked about by itself.
+async fn ignored(cwd: &Path, paths: impl Iterator<Item = &str>) -> BTreeSet<String> {
+    let paths: Vec<_> = paths.collect();
+    if paths.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut command = git_command(cwd, &[], &["check-ignore", "-z", "--stdin"]);
+    let answer = crate::services::platform::owned_process::capture_input(
+        &mut command,
+        paths.join("\0").as_bytes(),
+        16 * 1024 * 1024,
+        1024 * 1024,
+        Duration::from_secs(15),
+    )
+    .await;
+    // Exit 1: none of them is ignored.
+    if let Ok(answer) = &answer
+        && matches!(answer.status.code(), Some(0 | 1))
+    {
+        return String::from_utf8_lossy(&answer.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    let mut ignored = BTreeSet::new();
+    for path in paths {
+        if git(cwd, &["check-ignore", "-q", path])
+            .await
+            .is_ok_and(|r| r.ok)
+        {
+            ignored.insert(path.to_owned());
+        }
+    }
+    ignored
+}
 pub async fn link_dependencies(source: &Path, destination: &Path) -> Result<Vec<PathBuf>> {
-    let mut linked = Vec::new();
+    let mut made = Vec::new();
     for relative in discover_dependencies(source).await? {
         let path = destination.join(&relative);
         if std::fs::symlink_metadata(&path).is_ok() || !path.parent().is_some_and(Path::is_dir) {
@@ -744,22 +815,28 @@ pub async fn link_dependencies(source: &Path, destination: &Path) -> Result<Vec<
         let result = std::os::unix::fs::symlink(source.join(&relative), &path);
         #[cfg(windows)]
         let result = junction::create(source.join(&relative), &path);
-        if result.is_err() {
-            continue;
+        if result.is_ok() {
+            made.push((relative, path));
         }
-        if git(
-            destination,
-            &["check-ignore", "-q", relative.to_str().unwrap()],
-        )
-        .await
-        .is_ok_and(|r| r.ok)
-        {
+    }
+    // Asked with the links in place: `node_modules/` in a .gitignore does not
+    // cover a link.
+    let ignored = ignored(
+        destination,
+        made.iter().filter_map(|(relative, _)| relative.to_str()),
+    )
+    .await;
+    let mut linked = Vec::new();
+    for (relative, path) in made {
+        if relative.to_str().is_some_and(|r| ignored.contains(r)) {
             linked.push(relative);
         } else {
             #[cfg(unix)]
             let _ = std::fs::remove_file(path);
+            // `junction::delete` would leave an empty folder behind. This
+            // removes the junction itself, never what it points to.
             #[cfg(windows)]
-            let _ = junction::delete(path);
+            let _ = std::fs::remove_dir(path);
         }
     }
     Ok(linked)

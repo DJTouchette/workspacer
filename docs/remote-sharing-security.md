@@ -90,8 +90,8 @@ way, sharing means:
 - **Requires a credential on `/bus`** and on the sensitive routes: a bearer
   header for native and command-line clients, a device session cookie for
   browsers (below).
-- **Serves the client pages**: `/m` (the mobile-first client, the default phone
-  entry) and `/remote` (lightweight client). (The full React renderer it once
+- **Serves the client pages**: `/m-next/` (the phone client, which pairing links
+  open), the older `/m` and `/remote` (lightweight client). (The full React renderer it once
   served at `/app/` was deleted with the Electron app.)
 
 ### How clients authenticate
@@ -108,7 +108,7 @@ used to put the token in the URL. It now uses a cookie instead:
 
 1. The owner creates a **pairing link** (Settings → Remote, `remote.pairingCode`,
    or `workspacer token pair --scope triage --url https://<node>`). The link is
-   `https://<node>/m#pair=<code>`: the code sits in the URL **fragment**, which
+   `https://<node>/m-next/#pair=<code>`: the code sits in the URL **fragment**, which
    browsers never send to a server, a proxy or an access log.
 2. The page reads the code, removes it from the address bar and history with
    `history.replaceState`, and POSTs it once to `/auth/pair`.
@@ -239,8 +239,8 @@ cost of the mistake is every credential and transcript in cleartext.
   with `0o600` permissions, created once and reused. The native app, TUI and
   CLI present it as a bearer header.
 - **It no longer goes in links.** Pairing links carry a one-time code. The
-  `serve` banner prints the bare `/m` and `/remote` addresses and two
-  single-use, full-control pairing links (`/m#pair=…`, `/remote#pair=…`), each
+  `serve` banner prints the bare `/m-next/` and `/remote` addresses and two
+  single-use, full-control pairing links (`/m-next/#pair=…`, `/remote#pair=…`), each
   working once within ten minutes. Even a fragment lands in browser history
   (and history sync) before a page can strip it, so the host token is in no
   printed URL. The banner still prints the token itself on its own line, for

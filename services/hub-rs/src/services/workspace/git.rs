@@ -840,17 +840,20 @@ async fn repository(cwd: &Option<ProjectPath>) -> Result<(PathBuf, PathBuf)> {
 /// `git.status`.
 async fn status(params: Repo) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
-    let result = run(
-        &root,
-        &args(&[
-            "status",
-            "--porcelain",
-            "-z",
-            "--branch",
-            "--untracked-files=all",
-        ]),
-    )
-    .await?;
+    let argv = args(&[
+        "status",
+        "--porcelain",
+        "-z",
+        "--branch",
+        "--untracked-files=all",
+    ]);
+    // HEAD's commit: a client that keys work on the branch's tip (Review's
+    // pull request draft) notices a new commit even when the file list and
+    // the ahead count look the same. None before the first commit.
+    let (result, head) = tokio::try_join!(
+        run(&root, &argv),
+        read(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+    )?;
     if !result.ok {
         return Err(read_error(&result, "git status failed"));
     }
@@ -864,12 +867,7 @@ async fn status(params: Repo) -> Result<Value> {
     };
     let (upstream, ahead, behind) = branch_header(header);
     let branch = header_branch(header);
-    // HEAD's commit: a client that keys work on the branch's tip (Review's
-    // pull request draft) notices a new commit even when the file list and
-    // the ahead count look the same. None before the first commit.
-    let head = read(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .await?
-        .filter(|hash| !hash.is_empty());
+    let head = head.filter(|hash| !hash.is_empty());
     Ok(
         json!({"branch":branch,"files":porcelain(body),"upstream":upstream,"ahead":ahead,"behind":behind,"root":root,"head":head}),
     )

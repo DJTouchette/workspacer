@@ -23,7 +23,7 @@ pub(super) fn banner(
     } else {
         ("http", "ws")
     };
-    let mobile_page = format!("{http}://{address}/m");
+    let mobile_page = format!("{http}://{address}/m-next/");
     let remote_page = format!("{http}://{address}/remote");
     // The host token never goes in a URL, not even a fragment: browsers keep
     // fragments in history (and sync it) before a page can strip them. The
@@ -135,7 +135,7 @@ mod tests {
             assert_eq!(url.query(), None, "{key}");
             assert_eq!(url.fragment(), Some(format!("pair={code}").as_str()));
         }
-        assert_eq!(value["mobilePageUrl"], "http://[::1]:7895/m");
+        assert_eq!(value["mobilePageUrl"], "http://[::1]:7895/m-next/");
         assert_eq!(value["remotePageUrl"], "http://[::1]:7895/remote");
         let encoded = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("t", token)
@@ -150,12 +150,12 @@ mod tests {
         assert!(value.get("tlsFingerprint").is_none());
         // No pairing store (or a hub without a token): bare pages, no field.
         let bare = banner(&plan, address, plan.mcp, token, false, None, None);
-        assert_eq!(bare["mobileUrl"], "http://[::1]:7895/m");
+        assert_eq!(bare["mobileUrl"], "http://[::1]:7895/m-next/");
         assert!(bare.get("pairingExpires").is_none());
         let secure = banner(&plan, address, plan.mcp, token, false, Some("AB:CD"), None);
         assert_eq!(secure["hubUrl"], "https://[::1]:7895");
         assert_eq!(secure["busUrl"], "wss://[::1]:7895/bus");
-        assert_eq!(secure["mobileUrl"], "https://[::1]:7895/m");
+        assert_eq!(secure["mobileUrl"], "https://[::1]:7895/m-next/");
         assert_eq!(secure["tlsFingerprint"], "AB:CD");
         let mut out = vec![];
         print_banner(&value, &mut out).unwrap();
