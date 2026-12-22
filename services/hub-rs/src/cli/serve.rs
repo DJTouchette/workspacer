@@ -714,8 +714,10 @@ async fn watch_plugin(
             _=interval.tick()=>{
                 if !changes.observe(super::dev_watch::stamp(source)?){continue}
                 if build&& let Err(error)=build_dev(source,runtime.clone()).await{writeln!(err,"plugin build failed; keeping current sidecar: {error:#}")?;continue}
-                if let Err(error)=reload(base,token,source).await{writeln!(err,"plugin reload failed: {error:#}")?;}else{writeln!(err,"reloaded {}",source.display())?;}
+                let reloaded=reload(base,token,source).await;
+                // Before the report: an edit made after it is a new change.
                 changes.reset(super::dev_watch::stamp(source)?);
+                if let Err(error)=reloaded{writeln!(err,"plugin reload failed: {error:#}")?;}else{writeln!(err,"reloaded {}",source.display())?;}
             }
         }
     }

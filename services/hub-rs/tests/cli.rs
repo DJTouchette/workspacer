@@ -1614,12 +1614,16 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
         "isolated_plugin_build_fixture",
         "--nocapture"
     ]);
+    // Renamed into place: the watcher must never build a half-written manifest
+    // or count one edit as two.
     let write = |name: &str| {
+        let staged = root.path().join("plugin.json.new");
         std::fs::write(
-            source.join("plugin.json"),
+            &staged,
             json!({"id":"fixture.dev","name":name,"apiVersion":"1","install":install}).to_string(),
         )
-        .unwrap()
+        .unwrap();
+        std::fs::rename(staged, source.join("plugin.json")).unwrap();
     };
     write("Initial");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"))
@@ -1682,17 +1686,20 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["id"], "fixture.dev");
     write("Updated by successful build");
+    // The hub lists the new plugin before the watcher's reload returns, and
+    // an edit made until then is taken as part of that reload.
     tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let list = client.call("plugins.list", json!({})).await.unwrap();
-            if list[0]["name"] == "Updated by successful build" {
-                break;
+        while let Some(line) = stderr.next_line().await.unwrap() {
+            if line.starts_with("reloaded ") {
+                return;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        panic!("the successful build was not reloaded")
     })
     .await
     .unwrap();
+    let list = client.call("plugins.list", json!({})).await.unwrap();
+    assert_eq!(list[0]["name"], "Updated by successful build");
     assert_eq!(
         std::fs::read_to_string(root.path().join("builds.txt")).unwrap(),
         "build\n"
