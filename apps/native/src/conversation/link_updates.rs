@@ -267,8 +267,8 @@ mod tests {
             "../../../../contracts/link-update-message-cases.json"
         ))
         .unwrap();
-        let written = ["messages", "tickets", "decisions"]
-            .map(|block| contract[block].as_array().unwrap());
+        let written =
+            ["messages", "tickets", "decisions"].map(|block| contract[block].as_array().unwrap());
         for case in written.into_iter().flatten() {
             let text = case["expected"].as_str().unwrap();
             let whole = link_update(text).unwrap();
