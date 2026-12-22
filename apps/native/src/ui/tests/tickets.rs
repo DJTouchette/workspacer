@@ -163,6 +163,61 @@ fn my_tickets_open_into_details_and_go_to_the_agent(cx: &mut TestAppContext) {
     assert_eq!(screen, Screen::Conversation);
 }
 
+/// A ticket's page says whether the selected session's agent hears about it,
+/// when it is attached there, and mutes it.
+#[gpui::test]
+fn an_attached_tickets_page_mutes_its_updates(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let show = |visual: &mut VisualTestContext, attached: &str| {
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster)[0].merge(&json!({"references": [
+            {"kind": "ticket", "key": attached, "source": "user", "updates": "on"}]}));
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+    };
+    show(&mut visual, "PROJ-9");
+    open_page(&workspace, &mut visual, &mut commands);
+    let open = |visual: &mut VisualTestContext, number| {
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+            number - 1,
+            tracker(true),
+        );
+        visual
+            .update(|_, cx| workspace.update(cx, |this, cx| this.open_ticket("PROJ-7".into(), cx)));
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::Ticket {
+                key: "PROJ-7".into(),
+            }),
+            number,
+            ticket(),
+        );
+        refresh(visual);
+    };
+    open(&mut visual, 12);
+    assert!(visual.debug_bounds("ticket-header").is_some());
+    assert!(visual.debug_bounds("ticket-attached").is_none());
+    show(&mut visual, "PROJ-7");
+    open(&mut visual, 14);
+    assert!(visual.debug_bounds("ticket-attached").is_some());
+    effects(&mut commands);
+    click(&mut visual, "ticket-updates");
+    let sent = requests(&mut commands);
+    assert!(
+        matches!(sent.as_slice(),
+            [WorkspaceRequest::SetReferenceNotify { session, key, notify: false }]
+                if session == "a" && key == "PROJ-7"),
+        "{sent:?}"
+    );
+}
+
 /// Session "a" in `/repo`, with the tracker signed in.
 fn ready_session(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
     let mut view = state("a");

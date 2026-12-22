@@ -734,6 +734,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Workspace,
+            "ticket-updates",
+            "Ticket updates",
+            "How agents hear about the Jira tickets you attach to their sessions. Mute one ticket in Session details. Saved in the hub's shared settings; only the hub's owner can change it.",
+            "jira ticket updates notify agent comments status description mute watch",
+            Layout::Block,
+            self.render_ticket_update_settings(cx),
+        ));
+        entries.push(Entry::new(
+            S::Workspace,
             "pull-requests",
             "Pull requests",
             "How the hub follows the GitHub and Azure DevOps pull requests sessions work on. Saved in the hub's shared settings; only the hub's owner can change it.",

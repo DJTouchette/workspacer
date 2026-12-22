@@ -545,6 +545,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(self.render_attached_ticket(&summary.key, cx))
             .child(
                 div()
                     .flex()
@@ -582,6 +583,42 @@ impl Workspace {
                             }),
                     ),
             )
+    }
+
+    /// For a ticket attached to the selected session: whether its agent
+    /// hears what others change on it, and the button that changes it.
+    fn render_attached_ticket(&self, key: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette();
+        let session = self.selected_session()?;
+        let controls = self.render_reference_updates(
+            session.id.as_str(),
+            self.attached_ticket(key)?,
+            "ticket-updates".into(),
+            cx,
+        )?;
+        let failed = self
+            .view
+            .status("reference-notify")
+            .and_then(|s| s.error.map(str::to_owned));
+        Some(
+            div()
+                .debug_selector(|| "ticket-attached".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(chrome::scale::META))
+                        .text_color(rgb(p.muted))
+                        .child(format!("Attached to “{}” ·", session.title()))
+                        .child(controls),
+                )
+                .children(failed.map(|e| chrome::notice_line(e, chrome::Tone::Error, p))),
+        )
     }
 
     fn render_ticket_relations(&self, ticket: &Ticket, cx: &mut Context<Self>) -> Div {

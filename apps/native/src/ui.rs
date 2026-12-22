@@ -141,6 +141,7 @@ bundled_icons!(
     "lucide/server.svg",
     "lucide/text-quote.svg",
     "lucide/ticket.svg",
+    "lucide/bell-off.svg",
     "lucide/paperclip.svg",
     "lucide/hourglass.svg",
 );

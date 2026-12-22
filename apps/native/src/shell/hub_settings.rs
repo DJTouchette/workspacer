@@ -139,6 +139,7 @@ pub fn hub_settings(config: &Value) -> Value {
         // Both on unless exactly false, like the hub's `Settings`.
         "pullRequestAutoLink": config["pullRequests"]["autoLink"] != false,
         "pullRequestNotifyAgent": config["pullRequests"]["notifyAgent"] != false,
+        "ticketNotifyAgent": config["tickets"]["notifyAgent"] != false,
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -190,6 +191,9 @@ pub struct HubSettings {
     pub pull_request_auto_link: bool,
     /// `pullRequests.notifyAgent`: tell the agent what is new on it.
     pub pull_request_notify_agent: bool,
+    /// `tickets.notifyAgent`: tell the agent what others change on the
+    /// tickets attached to its session.
+    pub ticket_notify_agent: bool,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -288,6 +292,7 @@ mod tests {
                 "lookoutSummaries": true,
                 "pullRequestAutoLink": true,
                 "pullRequestNotifyAgent": true,
+                "ticketNotifyAgent": true,
                 "lookoutCwd": "",
                 "lookoutFreshAfterIdleHours": 8,
                 "diagnose": {"provider": "", "claudeModel": ""},
@@ -345,6 +350,7 @@ mod tests {
                 "checkProviderOnStartup": false, "lookout": {"summaries": false}},
             "usage": {"pollOnBoot": false},
             "pullRequests": {"notifyAgent": false},
+            "tickets": {"notifyAgent": false},
         }));
         assert_eq!(set["keepWarm"]["providers"], json!(["claude", "codex"]));
         assert_eq!(set["keepWarm"]["intervalHours"], json!(3.0));
@@ -356,6 +362,7 @@ mod tests {
         assert_eq!(set["lookoutSummaries"], false);
         assert_eq!(set["pullRequestAutoLink"], true);
         assert_eq!(set["pullRequestNotifyAgent"], false);
+        assert_eq!(set["ticketNotifyAgent"], false);
         // Pre-warm is off unless exactly true.
         assert_eq!(set["prewarmResume"], false);
         for (value, on) in [

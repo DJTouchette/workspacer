@@ -10,7 +10,7 @@ use gpui_component::input::InputEvent;
 use wks_native::{
     kernel::methods,
     requests::WorkspaceRequest,
-    sessions::session_references::{Attach, Kind, SessionReference},
+    sessions::session_references::{Attach, Kind, MAX_NOTIFYING, SessionReference, Updates},
 };
 
 pub(in crate::ui) struct SessionRefsUi {
@@ -91,6 +91,79 @@ impl Workspace {
         );
     }
 
+    /// The selected session's reference to the ticket `key`.
+    pub(in crate::ui) fn attached_ticket(&self, key: &str) -> Option<&SessionReference> {
+        self.selected_session()?
+            .references
+            .iter()
+            .find(|r| r.kind == Kind::Ticket && r.key.eq_ignore_ascii_case(key))
+    }
+
+    /// Whether the session's agent hears about `reference`, and the button
+    /// that changes it. `None` for what the hub does not watch. `id` tells
+    /// the page's controls apart.
+    pub(in crate::ui) fn render_reference_updates(
+        &self,
+        session: &str,
+        reference: &SessionReference,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let updates = reference.updates?;
+        let p = self.palette();
+        let muted = updates == Updates::Muted;
+        let allowed = self.view.may_call(methods::SESSIONS_SET_REFERENCE_NOTIFY);
+        let enabled = self.view.shell.connected && !self.view.loading("reference-notify");
+        let (session, key) = (session.to_owned(), reference.key.clone());
+        let state = id.clone();
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .debug_selector(move || format!("{state}-state"))
+                        .text_size(px(chrome::scale::META))
+                        .text_color(rgb(if updates == Updates::Limit {
+                            p.warning
+                        } else {
+                            p.muted
+                        }))
+                        .child(match updates {
+                            Updates::On => "Agent gets updates",
+                            Updates::Muted => "Updates muted",
+                            Updates::Limit => "Not updated: over the limit",
+                        }),
+                )
+                .when(allowed, |d| {
+                    let (label, icon) = if muted {
+                        ("Unmute", Icon::new(IconName::Bell))
+                    } else {
+                        ("Mute", Icon::empty().path("lucide/bell-off.svg"))
+                    };
+                    let selector = id.clone();
+                    d.child(
+                        self.quiet_button(SharedString::from(id), label, icon, enabled)
+                            .debug_selector(move || selector.clone())
+                            .when(enabled, |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request(
+                                        WorkspaceRequest::SetReferenceNotify {
+                                            session: session.clone(),
+                                            key: key.clone(),
+                                            notify: muted,
+                                        },
+                                        cx,
+                                    )
+                                }))
+                            }),
+                    )
+                }),
+        )
+    }
+
     /// Session page: the tickets, pull requests and links attached to the
     /// session. Shown when it has any, or when this connection may attach.
     pub(in crate::ui) fn render_references_card(
@@ -106,7 +179,7 @@ impl Workspace {
         let p = self.palette();
         let connected = self.view.shell.connected;
         let busy = self.view.loading("reference-attach");
-        let error = ["reference-attach", "reference-detach"]
+        let error = ["reference-attach", "reference-detach", "reference-notify"]
             .into_iter()
             .find_map(|key| self.view.status(key)?.error.map(str::to_owned));
         let rows =
@@ -152,6 +225,12 @@ impl Workspace {
                                 (None, false) => String::new(),
                             }),
                     )
+                    .children(self.render_reference_updates(
+                        s.id.as_str(),
+                        reference,
+                        format!("reference-updates-{ix}"),
+                        cx,
+                    ))
                     .when_some(open, |d, url| {
                         d.child(
                             self.quiet_button(
@@ -183,6 +262,10 @@ impl Workspace {
                     })
             });
         let empty = s.references.is_empty();
+        let over = s
+            .references
+            .iter()
+            .any(|r| r.updates == Some(Updates::Limit));
         Some(
             chrome::card(p)
                 .debug_selector(|| "references-card".into())
@@ -208,6 +291,20 @@ impl Workspace {
                     )
                 })
                 .children(rows)
+                .when(over, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "reference-updates-limit".into())
+                            .pb_3()
+                            .child(chrome::notice_line(
+                                format!(
+                                    "The agent gets updates for the first {MAX_NOTIFYING} tickets that are not muted. Mute one to let the next one in."
+                                ),
+                                chrome::Tone::Info,
+                                p,
+                            )),
+                    )
+                })
                 .when(attach, |d| {
                     let enabled = connected && !busy;
                     d.child(
@@ -269,7 +366,8 @@ pub(in crate::ui) fn attach_choice(choice: &wks_native::workspace::references::C
 }
 
 /// The title bar's chip for what a session is about: its first ticket (or
-/// other reference) and how many more. `None` when nothing is attached.
+/// other reference), how many more, and whether that ticket's updates are
+/// muted. `None` when nothing is attached.
 pub(in crate::ui) fn chip_text(references: &[SessionReference]) -> Option<String> {
     let first = references
         .iter()
@@ -280,10 +378,33 @@ pub(in crate::ui) fn chip_text(references: &[SessionReference]) -> Option<String
         .filter(|r| r.kind != Kind::PullRequest)
         .count()
         - 1;
-    Some(match more {
-        0 => first.short(),
-        n => format!("{} +{n}", first.short()),
-    })
+    let mut text = first.short();
+    if more > 0 {
+        text = format!("{text} +{more}");
+    }
+    if first.updates == Some(Updates::Muted) {
+        text.push_str(" · muted");
+    }
+    Some(text)
+}
+
+/// The chip's tooltip: one line for each reference, with whether the agent
+/// hears about it.
+pub(in crate::ui) fn chip_tip(references: &[SessionReference]) -> String {
+    references
+        .iter()
+        .map(|r| {
+            let mut line = r.short();
+            if let Some(title) = &r.title {
+                line = format!("{line} {title}");
+            }
+            match r.updates {
+                Some(updates) => format!("{line} ({})", updates.label()),
+                None => line,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -303,5 +424,19 @@ mod tests {
         assert_eq!(chip_text(&refs[..1]), None);
         assert_eq!(chip_text(&[]), None);
         assert_eq!(chip_text(&refs[1..2]).as_deref(), Some("docs.example.com"));
+    }
+
+    #[test]
+    fn the_chip_says_when_updates_are_muted() {
+        let refs = SessionReference::parse_list(&json!([
+            {"kind":"ticket","key":"PROJ-7","title":"Fix login","updates":"muted"},
+            {"kind":"ticket","key":"PROJ-8","updates":"on"},
+        ]));
+        assert_eq!(chip_text(&refs).as_deref(), Some("PROJ-7 +1 · muted"));
+        assert_eq!(chip_text(&refs[1..]).as_deref(), Some("PROJ-8"));
+        assert_eq!(
+            chip_tip(&refs),
+            "PROJ-7 Fix login (updates muted)\nPROJ-8 (agent gets updates)"
+        );
     }
 }

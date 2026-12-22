@@ -1388,17 +1388,7 @@ impl Workspace {
             );
         }
         if let Some(text) = super::session_refs::chip_text(&session.references) {
-            let tip = SharedString::from(
-                session
-                    .references
-                    .iter()
-                    .map(|r| match &r.title {
-                        Some(title) => format!("{} {title}", r.short()),
-                        None => r.short(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            let tip = SharedString::from(super::session_refs::chip_tip(&session.references));
             chips.push(
                 chip("title-refs", text, p.muted)
                     .cursor_pointer()

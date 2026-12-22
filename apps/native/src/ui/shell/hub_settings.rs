@@ -703,6 +703,27 @@ impl Workspace {
             .children(self.hub_note(&["/pullRequests"], None))
     }
 
+    /// Whether agents hear about the tickets attached to their sessions
+    /// (`tickets.notifyAgent`).
+    pub(in crate::ui) fn render_ticket_update_settings(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(switch_row(
+                self.hub_switch(
+                    "settings-ticket-notify-agent",
+                    |s| s.ticket_notify_agent,
+                    "/tickets/notifyAgent",
+                    "Tell the agent about ticket updates",
+                    cx,
+                ),
+                "Tell the agent about new comments, status changes and description edits",
+                "ticket-notify-agent-switch",
+            ))
+            .children(self.hub_note(&["/tickets/notifyAgent"], None))
+    }
+
     /// Copy the hub's saved `tickets.jira` settings into the Settings inputs
     /// whenever the hub's value changes.
     pub(in crate::ui) fn sync_jira_settings(

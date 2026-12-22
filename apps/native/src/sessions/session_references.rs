@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 /// References one session may carry (the hub's bound).
 pub const MAX: usize = 50;
+/// Tickets of one session whose changes its agent is told (the hub's bound).
+pub const MAX_NOTIFYING: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -45,6 +47,36 @@ impl Kind {
     }
 }
 
+/// Whether the agent hears what others change on a Jira ticket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Updates {
+    On,
+    /// By the user, or because the agent attached it itself.
+    Muted,
+    /// Wanted, but [`MAX_NOTIFYING`] tickets before it already report.
+    Limit,
+}
+
+impl Updates {
+    fn parse(wire: &str) -> Option<Self> {
+        Some(match wire {
+            "on" => Self::On,
+            "muted" => Self::Muted,
+            "limit" => Self::Limit,
+            _ => return None,
+        })
+    }
+
+    /// One short phrase for a row or a tooltip.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::On => "agent gets updates",
+            Self::Muted => "updates muted",
+            Self::Limit => "no updates: over the limit",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionReference {
     pub kind: Kind,
@@ -54,6 +86,8 @@ pub struct SessionReference {
     pub title: Option<String>,
     /// The agent attached it (it may also remove it); else a person did.
     pub by_agent: bool,
+    /// `None` for what the hub does not watch: anything but a Jira ticket.
+    pub updates: Option<Updates>,
 }
 
 fn text(value: &Value, key: &str, limit: usize) -> Option<String> {
@@ -69,6 +103,7 @@ impl SessionReference {
             url: text(value, "url", 2048),
             title: text(value, "title", 300),
             by_agent: value["source"] == "agent",
+            updates: value["updates"].as_str().and_then(Updates::parse),
         })
     }
 
@@ -154,7 +189,7 @@ mod tests {
     #[test]
     fn rows_parse_and_bad_entries_are_dropped() {
         let list = SessionReference::parse_list(&json!([
-            {"kind":"ticket","key":"PROJ-7","title":"Fix login","source":"user","addedAt":1},
+            {"kind":"ticket","key":"PROJ-7","title":"Fix login","source":"user","addedAt":1,"updates":"on"},
             {"kind":"pullRequest","key":"o/r#9","url":"https://github.com/o/r/pull/9","source":"agent"},
             {"kind":"link","key":"https://docs.example.com/a","url":"https://docs.example.com/a"},
             {"kind":"bogus","key":"x"},
@@ -163,6 +198,8 @@ mod tests {
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].title.as_deref(), Some("Fix login"));
         assert!(!list[0].by_agent && list[1].by_agent);
+        assert_eq!(list[0].updates, Some(Updates::On));
+        assert_eq!(list[1].updates, None);
         assert_eq!(list[1].short(), "o/r#9");
         assert_eq!(list[2].short(), "docs.example.com");
         assert!(SessionReference::parse_list(&json!(null)).is_empty());

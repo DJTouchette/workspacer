@@ -86,6 +86,55 @@ fn session_details_lists_removes_and_attaches_references(cx: &mut TestAppContext
     });
 }
 
+/// Each ticket says whether the agent hears about it, and turns that on or
+/// off; a link has nothing to turn off.
+#[gpui::test]
+fn a_tickets_updates_are_muted_and_unmuted_from_its_row(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let ticket = |key: &str, updates: &str| json!({"kind": "ticket", "key": key, "source": "user", "updates": updates});
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[0].merge(&json!({"references": [
+        ticket("PROJ-7", "on"), ticket("PROJ-8", "muted"), ticket("PROJ-9", "limit"),
+        {"kind": "link", "key": "https://docs.example.com/spec"},
+    ]}));
+    let show = |visual: &mut VisualTestContext, view: View| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(view), window, cx);
+                this.open_feature(Screen::Session, window, cx);
+            })
+        });
+        visual.run_until_parked();
+        refresh(visual);
+    };
+    // A shared device sees the state without the button.
+    let mut device = view.clone();
+    device.shell.methods = Some(Arc::new(vec!["sessions.attachReference".into()]));
+    show(&mut visual, device);
+    assert!(visual.debug_bounds("reference-updates-0-state").is_some());
+    assert!(visual.debug_bounds("reference-updates-0").is_none());
+    show(&mut visual, view);
+    assert!(visual.debug_bounds("reference-updates-limit").is_some());
+    assert!(visual.debug_bounds("reference-updates-0-state").is_some());
+    assert!(visual.debug_bounds("reference-updates-3").is_none());
+    effects(&mut commands);
+    for (button, ticket, on) in [
+        ("reference-updates-0", "PROJ-7", false),
+        ("reference-updates-1", "PROJ-8", true),
+        ("reference-updates-2", "PROJ-9", false),
+    ] {
+        click(&mut visual, button);
+        let sent = requests(&mut commands);
+        assert!(
+            matches!(sent.as_slice(),
+                [WorkspaceRequest::SetReferenceNotify { session, key, notify }]
+                    if session == "a" && key == ticket && *notify == on),
+            "{sent:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_sent_message_attaches_the_tickets_picked_into_it(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);

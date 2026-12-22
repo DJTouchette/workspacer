@@ -28,3 +28,6 @@ repository's `icons/` directory.
 `hourglass.svg` (the chat's usage-limit card, where a provider's "you've hit
 your limit" reply renders) comes from the official Lucide repository's `icons/`
 directory.
+
+`bell-off.svg` (Mute, on a ticket attached to a session) comes from
+`lucide-react` 0.460's icon nodes.

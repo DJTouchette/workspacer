@@ -116,6 +116,7 @@ pub struct WorkspaceState {
     /// `references` through the next snapshot.
     pub reference_attach: Slot<Done, WorkspaceRequest>,
     pub reference_detach: Slot<Done, WorkspaceRequest>,
+    pub reference_notify: Slot<Done, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -167,6 +168,7 @@ crate::typed_slots!(WorkspaceState {
     "pr-link" => pr_link,
     "reference-attach" => reference_attach,
     "reference-detach" => reference_detach,
+    "reference-notify" => reference_notify,
 });
 
 impl WorkspaceState {

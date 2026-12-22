@@ -95,6 +95,7 @@ impl Reply for HubSettings {
                 .unwrap_or(crate::shell::hub_settings::DEFAULT_LOOKOUT_IDLE_HOURS),
             pull_request_auto_link: reply["pullRequestAutoLink"] == true,
             pull_request_notify_agent: reply["pullRequestNotifyAgent"] == true,
+            ticket_notify_agent: reply["ticketNotifyAgent"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

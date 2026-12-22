@@ -1,6 +1,6 @@
 //! What the hub told this session about something it is linked to (a pull
-//! request's new comments, reviews, CI and end), as a card in the fleet wakes' shape. It arrives
-//! as a plain user turn, so without this it reads as if the user had typed it.
+//! request's new comments, reviews, CI and end; a ticket's comments, edits and
+//! moves), as a card in the fleet wakes' shape. It arrives as a plain user turn, so without this it reads as if the user had typed it.
 use super::fleet_card::{EventHeader, event_shell};
 use super::*;
 use wks_native::conversation::link_updates::{LinkSource, LinkUpdate};
@@ -24,6 +24,12 @@ fn face(source: LinkSource) -> Face {
             open: "Open pull request",
             rest: "This message was shortened. The rest are on the pull request.",
         },
+        LinkSource::Ticket => Face {
+            overline: "Workspacer · ticket update",
+            icon: crate::ui::workspace::tickets::icon(),
+            open: "Open ticket",
+            rest: "This message was shortened. The rest is on the ticket.",
+        },
     }
 }
 
@@ -31,8 +37,8 @@ fn face(source: LinkSource) -> Face {
 fn event_color(kind: &str, p: Palette) -> u32 {
     match kind {
         "ci-failed" => p.error,
-        "changes-requested" | "closed" => p.warning,
-        "approved" | "ci-recovered" => p.success,
+        "changes-requested" | "closed" | "ticket-reopened" => p.warning,
+        "approved" | "ci-recovered" | "ticket-done" => p.success,
         "merged" => p.accent,
         _ => p.text,
     }

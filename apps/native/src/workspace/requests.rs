@@ -238,6 +238,13 @@ pub enum Request {
         kind: crate::sessions::session_references::Kind,
         key: String,
     },
+    /// Tell the session's agent about changes on an attached ticket, or stop
+    /// (`sessions.setReferenceNotify`). Never superseded.
+    SetReferenceNotify {
+        session: String,
+        key: String,
+        notify: bool,
+    },
     /// Reply, comment or resolve; answers with the refreshed threads.
     PrAction(PrAction),
     /// A proposed title and description for the branch checked out in
@@ -375,6 +382,7 @@ impl Policy for Request {
             Self::PrLink { session, .. }
             | Self::AttachReference { session, .. }
             | Self::DetachReference { session, .. }
+            | Self::SetReferenceNotify { session, .. }
             | Self::TurnChanges { session, .. }
             | Self::CardDiff { session, .. }
             | Self::FilePreview { session, .. }
@@ -441,6 +449,7 @@ impl Policy for Request {
             Self::PrLink { .. } => "pr-link",
             Self::AttachReference { .. } => "reference-attach",
             Self::DetachReference { .. } => "reference-detach",
+            Self::SetReferenceNotify { .. } => "reference-notify",
             Self::PrAction(_) => "pr-action",
             Self::PrDraft { .. } => "pr-draft",
             Self::ReviewPrBranch { .. } => "review-pr-branch",
@@ -483,6 +492,7 @@ impl Policy for Request {
                 | Self::PrLink { .. }
                 | Self::AttachReference { .. }
                 | Self::DetachReference { .. }
+                | Self::SetReferenceNotify { .. }
                 | Self::PrAction(_)
                 | Self::PrCreate(_)
                 | Self::Git(_)
@@ -503,6 +513,7 @@ impl Policy for Request {
             Self::PrLink { pr: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
             Self::AttachReference { .. } => Some(methods::SESSIONS_ATTACH_REFERENCE),
             Self::DetachReference { .. } => Some(methods::SESSIONS_DETACH_REFERENCE),
+            Self::SetReferenceNotify { .. } => Some(methods::SESSIONS_SET_REFERENCE_NOTIFY),
             Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
             Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
@@ -704,6 +715,20 @@ impl Request {
                     )
                     .await?;
                 Ack::parse(&value).check("The hub did not remove it")?;
+                Ok(value)
+            }
+            Self::SetReferenceNotify {
+                session,
+                key,
+                notify,
+            } => {
+                let value = backend
+                    .call(
+                        methods::SESSIONS_SET_REFERENCE_NOTIFY,
+                        json!({"sessionId":session,"key":key,"notify":notify}),
+                    )
+                    .await?;
+                Ack::parse(&value).check("The hub did not change it")?;
                 Ok(value)
             }
             Self::PrAction(action) => {

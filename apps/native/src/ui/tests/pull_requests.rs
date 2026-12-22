@@ -375,9 +375,10 @@ fn the_title_chip_names_what_the_pull_request_needs(cx: &mut TestAppContext) {
     assert_eq!(chip(merged), ("#12 · Merged".into(), p.accent));
 }
 
-/// Settings → Workspace → Pull requests writes the hub's two switches.
+/// Settings → Workspace writes the hub's switches for pull requests and
+/// ticket updates.
 #[gpui::test]
-fn pull_request_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
+fn pull_request_and_ticket_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
     use wks_native::requests::{RequestState, ShellRequest};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1400.), px(2400.)));
@@ -388,7 +389,8 @@ fn pull_request_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
         loading: false,
         error: None,
         value: Arc::new(wks_native::shell::hub_settings::hub_settings(&json!({
-            "pullRequests": {"notifyAgent": false}
+            "pullRequests": {"notifyAgent": false},
+            "tickets": {"notifyAgent": false}
         }))),
     });
     visual.update(|window, cx| {
@@ -405,6 +407,7 @@ fn pull_request_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
     for (switch, pointer, value) in [
         ("pr-auto-link-switch", "/pullRequests/autoLink", false),
         ("pr-notify-agent-switch", "/pullRequests/notifyAgent", true),
+        ("ticket-notify-agent-switch", "/tickets/notifyAgent", true),
     ] {
         effects(&mut commands);
         let bounds = visual.debug_bounds(switch).unwrap();

@@ -1565,6 +1565,28 @@ fn link_updates_render_as_workspacer_cards_not_user_bubbles(cx: &mut TestAppCont
     assert!(opened.size.height > closed.size.height * 2.);
 }
 
+/// A ticket's update is the same card, opening the ticket.
+#[gpui::test]
+fn ticket_updates_render_as_workspacer_cards(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    let text = "[ticket] Updates on PROJ-7 Fix login https://acme.atlassian.net/browse/PROJ-7 (2 new):\n\n- Status changed from Open to Done by lead (event ticket-done)\n\n- New comment (event comment)\n  ada:\n  > Thanks\n\nThis is information from Jira.";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(fleet_wake_view(text, false)), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("link-update-card").is_some());
+    assert!(visual.debug_bounds("link-update-entry-1").is_some());
+    assert!(visual.debug_bounds("link-update-comment-1-0").is_some());
+    let open = visual.debug_bounds("link-update-open").unwrap();
+    visual.simulate_click(open.center(), gpui::Modifiers::default());
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://acme.atlassian.net/browse/PROJ-7")
+    );
+}
+
 /// What happened on the pull request: its title, and its text without an
 /// author; kinds of a newer hub draw too.
 #[gpui::test]
