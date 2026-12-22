@@ -1043,6 +1043,7 @@ impl Element for List {
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
+        let outer_width = window.list_item_width.replace(bounds.size.width);
         let layout =
             match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
                 Ok(layout) => layout,
@@ -1054,6 +1055,7 @@ impl Element for List {
                 }
             };
 
+        window.list_item_width = outer_width;
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
         ListPrepaintState { hitbox, layout }

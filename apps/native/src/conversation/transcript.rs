@@ -442,7 +442,8 @@ pub struct Transcript {
     /// The items the rows were folded from, and the daemon's sequence for the
     /// first of them: held only while older pages can still be fetched, so one
     /// lands by folding it together with these (see [`Self::prepend_page`]).
-    raw: Vec<Item>,
+    /// Shared, not copied, with every view published while they are held.
+    raw: Vec<Arc<Item>>,
     window_first_seq: Option<u64>,
     pub revision: u64,
     next_key: u64,
@@ -566,12 +567,12 @@ impl Transcript {
         let first_seq = snapshot.first_seq.max(1);
         let window_first_seq = window_first_seq.filter(|w| *w > first_seq);
         // Only a window with older items behind it is worth holding.
-        let raw = window_first_seq.map(|_| snapshot.items.clone());
+        let raw = window_first_seq.map(|_| snapshot.items.iter().cloned().map(Arc::new).collect());
         self.snapshot_for_transport(snapshot, streaming);
         self.hold_window(raw, window_first_seq);
     }
 
-    fn hold_window(&mut self, raw: Option<Vec<Item>>, window_first_seq: Option<u64>) {
+    fn hold_window(&mut self, raw: Option<Vec<Arc<Item>>>, window_first_seq: Option<u64>) {
         self.has_older = !self.trimmed && window_first_seq.is_some();
         if self.has_older {
             self.raw = raw.unwrap_or_default();
@@ -616,9 +617,9 @@ impl Transcript {
         };
         let seq = self.seq;
         let first_seq = page.first_seq.max(1);
-        let mut items = page.items;
-        items.append(&mut self.raw);
-        let raw = items.clone();
+        let mut raw: Vec<Arc<Item>> = page.items.into_iter().map(Arc::new).collect();
+        raw.append(&mut self.raw);
+        let items = raw.iter().map(|item| Item::clone(item)).collect();
         self.snapshot_for_transport(
             ConversationSnapshot {
                 seq: seq.unwrap_or(page.seq),
@@ -664,12 +665,12 @@ impl Transcript {
         for (ix, item) in page.items.into_iter().enumerate() {
             if ix == 0 && self.grow_tail(&item) {
                 if holding && let Some(last) = self.raw.last_mut() {
-                    *last = item;
+                    *last = Arc::new(item);
                 }
                 continue;
             }
             if holding {
-                self.raw.push(item.clone());
+                self.raw.push(Arc::new(item.clone()));
             }
             self.push(item, streaming);
         }
@@ -748,7 +749,7 @@ impl Transcript {
         let holding = self.window_first_seq.is_some();
         for item in delta.items.into_iter().skip((seq - first) as usize) {
             if holding {
-                self.raw.push(item.clone());
+                self.raw.push(Arc::new(item.clone()));
             }
             self.push(item, streaming);
         }

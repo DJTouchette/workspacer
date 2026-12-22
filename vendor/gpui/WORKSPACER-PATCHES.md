@@ -139,3 +139,13 @@ readable. When the first window's `MapNotify` and `Expose` were taken in that
 way, nothing was drawn: the window stayed black until the pointer moved over
 it. No test covers this (it needs an X server); launch on Xvfb several times
 and capture the window without sending input.
+
+`Window::list_item_width()` (`src/window.rs`, set by `List::prepaint` in
+`src/elements/list.rs`, 2026-12-22): the exact width the enclosing list is
+laying its items out at, or `None` outside one. gpui-component's `LazyBlock`
+uses it to tell, before layout, whether a remembered height still holds.
+
+Benchmarks only (2026-12-22): with `WKS_BENCH_REAL_TEXT` set, the test
+platform shapes text with `CosmicTextSystem` (Linux) instead of
+`NoopTextSystem`, so `make bench-native-long-chat` measures real shaping and
+wrapping. Tests do not set it.
