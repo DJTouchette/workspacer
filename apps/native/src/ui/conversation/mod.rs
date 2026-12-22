@@ -552,6 +552,10 @@ impl Workspace {
             .max_h(self.dock_cards_budget(selected, compact, window))
             .overflow_y_scroll()
             .track_scroll(&self.dock_cards_scroll)
+            // The region stops the mouse, not each card: a card that did
+            // would keep the wheel from scrolling the ones below into view.
+            // What scrolls inside a card stops it, so only that moves.
+            .occlude()
             .pt(px(if compact { 8. } else { 12. }))
             .pb(px(match (composer_docked, compact) {
                 (false, _) => 0.,
@@ -673,12 +677,15 @@ impl Workspace {
         window: &Window,
     ) -> gpui::Pixels {
         let height = window.viewport_size().height;
-        // A pending question set takes more of the dock: it is what the agent
-        // is waiting on, and its own list scrolls inside the card.
-        let questions_pending =
-            self.view.sessions.child.is_none() && selected.is_some_and(|s| s.questions.is_some());
+        // A pending decision takes more of the dock: it is what the agent is
+        // waiting on. A question set's own list scrolls inside its card; an
+        // approval read in full still leaves the queue below it in view.
+        let decision_pending = self.view.sessions.child.is_none()
+            && selected.is_some_and(|s| {
+                s.questions.is_some() || (s.approval.is_some() && self.extras.approval_details)
+            });
         let dock_share = height
-            * match (questions_pending, compact) {
+            * match (decision_pending, compact) {
                 (true, _) => 0.7,
                 (false, true) => 0.45,
                 (false, false) => 0.55,
@@ -722,7 +729,7 @@ impl Workspace {
         let always = approval.always.clone();
         div()
             .debug_selector(|| "approval-card".into())
-            .occlude()
+            .block_mouse_except_scroll()
             .w_full()
             .p(px(if compact { 8. } else { 12. }))
             .rounded(px(p.panel_radius))
@@ -789,6 +796,7 @@ impl Workspace {
                         .id("approval-details")
                         .max_h(px(if compact { 52. } else { 120. }))
                         .overflow_y_scroll()
+                        .occlude()
                         .p_3()
                         .rounded(px(p.control_radius))
                         .bg(rgb(p.code_block))
@@ -899,7 +907,7 @@ impl Workspace {
         let note_card = card.clone();
         div()
             .debug_selector(|| "plan-card".into())
-            .occlude()
+            .block_mouse_except_scroll()
             .w_full()
             .p(px(if compact { 8. } else { 12. }))
             .rounded(px(p.panel_radius))
@@ -925,6 +933,7 @@ impl Workspace {
                     .debug_selector(|| "plan-body".into())
                     .max_h(px(if compact { 140. } else { 320. }))
                     .overflow_y_scroll()
+                    .occlude()
                     .px_3()
                     .py_2()
                     .rounded(px(p.control_radius))
@@ -982,7 +991,7 @@ impl Workspace {
         let card = || {
             div()
                 .debug_selector(|| "limit-card".into())
-                .occlude()
+                .block_mouse_except_scroll()
                 .w_full()
                 .p(px(if compact { 8. } else { 12. }))
                 .rounded(px(p.panel_radius))

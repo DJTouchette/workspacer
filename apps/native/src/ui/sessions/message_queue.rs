@@ -377,7 +377,7 @@ impl Workspace {
             });
         let mut card = div()
             .debug_selector(|| "queue-panel".into())
-            .occlude()
+            .block_mouse_except_scroll()
             .w_full()
             .p(px(if compact { 8. } else { 10. }))
             .rounded(px(p.panel_radius))
@@ -760,6 +760,7 @@ impl Workspace {
                             .id(SharedString::from(format!("queue-full-{id}")))
                             .max_h(px(160.))
                             .overflow_y_scroll()
+                            .occlude()
                             .child(transcript::literal(
                                 format!("queue-literal-{id}"),
                                 &entry.text,
