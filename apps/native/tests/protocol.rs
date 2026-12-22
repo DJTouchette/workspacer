@@ -2116,6 +2116,57 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
 }
 
 #[tokio::test]
+async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(json!({"seq":1,"first_seq":1,"items":[]})).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("whats your name".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    send.result(json!({"ok":true})).await;
+    // The conversation echoes what the agent received: digest first.
+    let delivered = format!(
+        "{}\n```lookout-digest\n- Update the CLI [d2ac] in demo: finished\n```\n\nwhats your name",
+        workspacer_kernel::hub_blocks::DIGEST_HEADING
+    );
+    let items = json!([
+        {"kind":"user_message","text":delivered},
+        {"kind":"assistant_text","text":"I'm Juno, your assistant."}
+    ]);
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(json!({"seq":3,"first_seq":1,"items":items}))
+        .await;
+    let settled = view(&controller, |v| {
+        v.conversation.transcript.seq == Some(3) && v.sessions.pending_messages.is_empty()
+    })
+    .await;
+    let rows: Vec<_> = settled
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|r| (r.role.as_str(), r.text.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("You", "whats your name"),
+            ("Assistant", "I'm Juno, your assistant.")
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_send_holds_only_its_own_session_until_answered() {
     // A send may wait as long as a launch (the assistant starting a fresh
     // conversation): it never holds the whole app, only a second send of

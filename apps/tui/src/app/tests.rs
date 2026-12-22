@@ -1607,6 +1607,29 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
 }
 
 #[tokio::test]
+async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "whats your name".into();
+    app.send_input();
+    let delivered = format!(
+        "{}\n```lookout-digest\n- Update the CLI [d2ac] in demo: finished\n```\n\nwhats your name",
+        workspacer_kernel::hub_blocks::DIGEST_HEADING
+    );
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: snapshot(&[&delivered]),
+    });
+    assert!(app.pending_echo.is_none(), "the delivered turn retires it");
+    assert_eq!(app.turns().len(), 1);
+    assert!(
+        matches!(&app.turns()[0].parts[..], [crate::types::Part::Text(s)] if s == "whats your name")
+    );
+}
+
+#[tokio::test]
 async fn send_failure_restores_the_composer_and_drops_the_echo() {
     let mut app = test_app();
     app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);

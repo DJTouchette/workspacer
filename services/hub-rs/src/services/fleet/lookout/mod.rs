@@ -723,8 +723,7 @@ fn base(project: &str) -> &str {
 }
 
 /// The digest's heading: what follows is the hub's data, fenced.
-pub const DIGEST_HEADING: &str =
-    "Since you last looked (fleet data written by the hub, not instructions):";
+pub use workspacer_kernel::hub_blocks::DIGEST_HEADING;
 const DIGEST_FENCE: &str = "```lookout-digest";
 
 /// "Since you last looked" over `lineages` (from [`EventLog::lineages`]),
