@@ -223,12 +223,30 @@ async fn done_many_and_restore_many_are_one_change_each() {
         row("asks", None, "input"),
         asking,
     ];
-    // The observer subscribes after `ready()`: publish until triage knows
-    // the rows. The probe names only the last row, whose lineage waits on the
-    // user, so it is always skipped and never changes the document: once it
-    // is skipped as `needsYou` (not `unknown`), every row before it is known
-    // too. (Probing with the real ids could apply a partial set when the
-    // observer has learned only some of them, as it did on Windows.)
+    // Put triage where a subscription landing mid-pass leaves it: only the last
+    // row known.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            handle
+                .publish_wait(snapshot(rows[4].clone()))
+                .await
+                .unwrap();
+            let probe = client
+                .call("sessionTriage.doneMany", json!({"sessionIds":["asks-w"]}))
+                .await
+                .unwrap();
+            if probe["skipped"][0]["reason"] == "needsYou" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("triage learned the last row");
+    // The observer subscribes after `ready()`, possibly between two rows of one
+    // pass, so knowing the last row says nothing of the earlier ones: publish
+    // until every row is known. Nothing is set aside yet, so `restoreMany`
+    // never changes the document.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             for row in &rows {
@@ -236,14 +254,16 @@ async fn done_many_and_restore_many_are_one_change_each() {
             }
             let probe = client
                 .call(
-                    "sessionTriage.doneMany",
-                    json!({"sessionIds":["asks-w"],"ifVersion":0}),
+                    "sessionTriage.restoreMany",
+                    json!({"sessionIds":["a","a-w","b","asks","asks-w"],"ifVersion":0}),
                 )
                 .await
                 .unwrap();
             assert_eq!(probe["version"], 0, "{probe}");
             assert_eq!(probe["applied"], json!([]), "{probe}");
-            if probe["skipped"][0]["reason"] == "needsYou" {
+            let skipped = probe["skipped"].as_array().unwrap();
+            assert_eq!(skipped.len(), 5, "{probe}");
+            if skipped.iter().all(|s| s["reason"] != "unknown") {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

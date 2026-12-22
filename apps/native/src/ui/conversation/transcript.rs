@@ -5,6 +5,7 @@ use crate::ui::workspace::file_viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wks_native::{
+    conversation::link_updates::link_update,
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
     conversation::transcript::Row,
     requests::SessionsRequest,
@@ -536,6 +537,21 @@ impl Workspace {
         {
             let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
             let card = self.render_fleet_card(&key, fleet, row.copy_text(), window, cx);
+            return div()
+                .w_full()
+                .py_1()
+                .flex()
+                .flex_col()
+                .child(card)
+                .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
+        }
+        // So does what the hub says about a linked pull request.
+        if row.role == "You"
+            && !continued
+            && let Some(update) = link_update(&row.text)
+        {
+            let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
+            let card = self.render_link_update_card(&key, update, row.copy_text(), window, cx);
             return div()
                 .w_full()
                 .py_1()
