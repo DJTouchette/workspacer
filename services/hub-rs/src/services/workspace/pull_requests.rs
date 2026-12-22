@@ -70,8 +70,12 @@ pub(crate) trait GitProvider: Send + Sync {
         query: &PrQuery,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<PullRequest>>> + Send;
-    /// A new top-level comment on the pull request.
-    fn comment(&self, pr: &PrRef, body: &str) -> impl Future<Output = Result<Comment>> + Send;
+    /// A new top-level comment on the pull request, and the thread it is in.
+    fn comment(
+        &self,
+        pr: &PrRef,
+        body: &str,
+    ) -> impl Future<Output = Result<(String, Comment)>> + Send;
     fn set_resolved(
         &self,
         pr: &PrRef,
@@ -242,9 +246,6 @@ pub(crate) struct Service {
     credentials: Arc<Credentials>,
     config: Option<Arc<crate::services::shell::config::Config>>,
     pub(crate) links: Arc<links::Links>,
-    /// Comments this hub posted (from the app or an agent): never news to
-    /// the agent that is watching the pull request.
-    posted: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Writes `pr.draft {generate: true}` descriptions (the shell's provider
     /// utilities), when this hub has a model to ask.
     pub(crate) writer: Option<Arc<dyn create::DraftWriter>>,
@@ -275,7 +276,6 @@ impl Service {
             credentials,
             config: Some(config),
             links,
-            posted: Default::default(),
             writer,
             opened_linker: Default::default(),
         }
@@ -306,7 +306,6 @@ impl Service {
             credentials,
             config: None,
             links,
-            posted: Default::default(),
             writer: None,
             opened_linker: Default::default(),
         }
@@ -321,13 +320,19 @@ impl Service {
         }
     }
 
-    pub(crate) fn posted_by_us(&self, comment: &str) -> bool {
-        self.posted.lock().unwrap().contains(comment)
+    /// Whether this hub posted the comment (from the app or an agent): never
+    /// news to the agent that is watching the pull request.
+    pub(crate) fn posted_by_us(&self, pr: &PrRef, thread: &str, comment: &str) -> bool {
+        self.links.posted(&pr.global_comment_key(thread, comment))
     }
 
-    fn remember_posted(&self, comment: &Comment) {
-        if !comment.id.is_empty() {
-            self.posted.lock().unwrap().insert(comment.id.clone());
+    fn remember_posted(&self, pr: &PrRef, thread: &str, comment: &Comment) {
+        if comment.id.is_empty() {
+            return;
+        }
+        let key = pr.global_comment_key(thread, &comment.id);
+        if let Err(error) = self.links.remember_posted(key) {
+            tracing::warn!(%error, "a posted comment's id was not persisted");
         }
     }
 
@@ -441,13 +446,13 @@ impl Service {
 
     pub(crate) async fn reply(&self, pr: &PrRef, thread: &str, body: &str) -> Result<Comment> {
         let comment = with_provider!(self, pr.repo.kind, |p| p.reply(pr, thread, body).await)?;
-        self.remember_posted(&comment);
+        self.remember_posted(pr, thread, &comment);
         Ok(comment)
     }
 
     pub(crate) async fn comment(&self, pr: &PrRef, body: &str) -> Result<Comment> {
-        let comment = with_provider!(self, pr.repo.kind, |p| p.comment(pr, body).await)?;
-        self.remember_posted(&comment);
+        let (thread, comment) = with_provider!(self, pr.repo.kind, |p| p.comment(pr, body).await)?;
+        self.remember_posted(pr, &thread, &comment);
         Ok(comment)
     }
 
@@ -818,4 +823,4 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

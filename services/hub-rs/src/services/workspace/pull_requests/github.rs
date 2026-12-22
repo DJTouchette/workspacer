@@ -140,7 +140,7 @@ impl GitProvider for GitHub {
 
     async fn reply(&self, pr: &PrRef, thread: &str, body: &str) -> Result<Comment> {
         if thread == CONVERSATION {
-            return self.comment(pr, body).await;
+            return Ok(self.comment(pr, body).await?.1);
         }
         let data = self
             .query(
@@ -205,7 +205,7 @@ impl GitProvider for GitHub {
         Ok(found)
     }
 
-    async fn comment(&self, pr: &PrRef, body: &str) -> Result<Comment> {
+    async fn comment(&self, pr: &PrRef, body: &str) -> Result<(String, Comment)> {
         let subject = self.node_id(pr).await?;
         let data = self
             .query(
@@ -214,7 +214,10 @@ impl GitProvider for GitHub {
                 json!({"subject": subject, "body": body}),
             )
             .await?;
-        Ok(comment(&data["addComment"]["commentEdge"]["node"]))
+        Ok((
+            CONVERSATION.into(),
+            comment(&data["addComment"]["commentEdge"]["node"]),
+        ))
     }
 
     async fn set_resolved(&self, pr: &PrRef, thread: &str, resolved: bool) -> Result<()> {
