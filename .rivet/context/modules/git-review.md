@@ -172,3 +172,38 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
   readers (native, `/m` and `/remote`).
 - The switches are `pullRequests.autoLink` and `pullRequests.notifyAgent` in
   config.yaml (Settings, Workspace, Pull requests in native); both default on.
+
+## Reviewing other people's pull requests
+
+- `pr.inbox` (`pull_requests/inbox.rs`) derives repositories from the remotes
+  of the hub's configured projects plus the folders the client names, asks
+  each provider host once, and reports a failure per source, never for the
+  whole answer. Nothing polls it.
+- `pr.submitReview` (`pull_requests/review.rs`) is owner only: an
+  authenticated host connection, trusted, operator scope, no plugin. A session
+  token is operator scope too, so scope alone never decides. Jobs run as the
+  host, so `jobs.rs::refuse_personal` refuses the method when a job is saved
+  and again when it runs. The head is read right before posting and the
+  commit is pinned in the request; a lost answer is `uncertain` and nothing
+  retries. There is no MCP tool.
+- `launch.spawn {reviewPullRequest:{url,provider?}}` checks out the head
+  (`refs/pull/N/head`; the source branch, or the fork's, on Azure DevOps)
+  under a dedicated ref and a `wks/` branch. The link with the role `review`
+  is stored before the agent starts and taken back only when it certainly did
+  not start.
+- A review worktree is marked `"review": true` in
+  `<gitdir>/workspacer-allocation.json`, outside the checkout, where the pull
+  request cannot write it. An unreadable marker counts as a review.
+  `spawn_plan::isolate` reads it for EVERY launch in such a folder: children,
+  resumes, forks and pre-warms (`launch.prewarm` builds its plan after
+  `isolate`). A new launch path must go through it as well.
+- Isolation: Claude gets `--setting-sources user` and a strict MCP config.
+  Codex gets the folder as untrusted plus `project_doc_max_bytes=0`. Both get
+  git with hooks, filters and fsmonitor off through `GIT_CONFIG_PARAMETERS`.
+  Other providers are refused, because nothing verified keeps them from
+  loading the checkout's configuration. Claude may still read `CLAUDE.md`.
+- claudemon takes no turn checkpoints in a review worktree: `git add` there
+  could run filters.
+- The watch tells a reviewer only about new commits and the end. `needs()` in
+  native is empty for a review link, so a failing check of somebody else's
+  never alerts the user.

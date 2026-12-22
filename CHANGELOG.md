@@ -41,6 +41,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Native Pull requests page (`g r`): pull requests waiting for your review and
+  your own open ones, across your projects' GitHub and Azure DevOps
+  repositories. Open one without a session, and submit your review (comment,
+  approve or request changes) for the commit you looked at. Only the hub's
+  owner can submit one, and it is sent once.
+- "Review with an agent" on a pull request opens the New session form for a
+  review in a worktree at the pull request's latest commit, forks included.
+  Project setup, git hooks, and the agent settings, hooks and MCP servers in
+  the pull request are not run or loaded. See `docs/pull-requests.md`.
 - Change Jira tickets from the native app: a Markdown comment box, a status
   menu with the moves the ticket's workflow offers, and New ticket (also in
   the command palette). Start work can move the ticket to its in-progress
