@@ -41,6 +41,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- An agent is told what other people change on the Jira tickets you attach to
+  its session: comments, status changes and description edits, as a Workspacer
+  card. Mute a ticket in Session details or on its page; one the agent attached
+  itself starts muted, and only the hub's owner can unmute it. A session gets
+  updates for up to five tickets. Settings, Workspace, Ticket updates turns
+  them off everywhere (`tickets.notifyAgent`).
 - Change Jira tickets from the native app: a Markdown comment box, a status
   menu with the moves the ticket's workflow offers, and New ticket (also in
   the command palette). Start work can move the ticket to its in-progress

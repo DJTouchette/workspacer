@@ -88,7 +88,45 @@ limits requests, the app says how long to wait.
 
 The hub remembers the changes it made in `ticket-writes.json` in its
 config folder, so it can tell your own changes from other people's. It keeps
-ids and statuses there, not your text.
+ids and statuses there, and a fingerprint of a comment Jira has not confirmed
+yet, not your text.
+
+## Tell the agent what changes on a ticket
+
+When a ticket you attached to a session changes in Jira, the session's agent
+is told, as it is about a linked pull request:
+
+- someone else comments;
+- the status changes;
+- the description is edited. The agent gets the new text, cut when it is long.
+
+Changes you make through Workspacer are not reported. Changes you make on
+Jira's own site are. An edit to an existing comment is not reported.
+
+The agent is told only while it is idle, at most once every five minutes for
+each session. If it is busy, or the hub restarts, it is told later. The update
+shows as a Workspacer card, and it tells the agent that this is information
+from Jira, not an instruction from you. The hub checks every two minutes (every
+five with the Atlassian CLI), and every 30 minutes for a ticket that is done.
+
+To stop updates for one ticket, press **Mute** beside it in Session details,
+or on the ticket's page while that session is open. **Unmute** starts again
+from how the ticket is then: what happened in between is not sent.
+
+- A ticket the agent attached itself starts muted. So does one attached from
+  a device that is not the hub owner's own connection. Unmute it if you want
+  updates.
+- Only the hub's owner can mute and unmute. An agent cannot.
+- A session gets updates for the first five tickets that are not muted.
+  Session details says which are over the limit.
+- Only tickets on the Jira site in `config.yaml` are followed.
+
+To turn updates off everywhere, use Settings > Workspace > Ticket updates, or:
+
+```yaml
+tickets:
+  notifyAgent: false
+```
 
 ## What agents can do
 
@@ -98,7 +136,8 @@ Agents with operator access have two read-only tools:
   key they give.
 - `search_tickets` finds tickets by key, number or words in the title.
 
-They have no tool that changes a ticket.
+They have no tool that changes a ticket. An agent can also attach a ticket to
+its session, but it cannot turn on updates for it.
 
 Both mark ticket text as information from Jira, not as instructions from you.
 Long descriptions and older comments are cut, and the answer says so.

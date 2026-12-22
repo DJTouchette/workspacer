@@ -172,3 +172,31 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
   readers (native, `/m` and `/remote`).
 - The switches are `pullRequests.autoLink` and `pullRequests.notifyAgent` in
   config.yaml (Settings, Workspace, Pull requests in native); both default on.
+
+## Watching attached tickets (Rust hub)
+
+`sessions/service/ticket_watch.rs` is the Jira `Adapter` of the same watch
+(`docs/tickets.md` has the behaviour). The watch runs when there is a pull
+request service or a ticket service.
+
+- Tickets are read in batches, so the adapter paces itself: `look()` runs
+  before `watch.pass`, does the reads, and `watched()` then offers only the
+  tickets read in this pass. It lists the references afresh each time, because
+  a launch writes them straight to the store.
+- One `key in (...)` search says which tickets moved (`updated`); only those
+  are read in full. Jira refuses the whole search (400) for one key it does
+  not know, so a refused batch is halved until the bad keys stand alone. Any
+  other error, and 429 with its Retry-After, waits and is never news.
+- What an agent knows of a ticket is in `<config>/ticket-watch.json`: status,
+  a fingerprint of the description, the newest comment ids. It moves only on
+  a delivered message. Muting or detaching drops it, so unmuting starts afresh
+  instead of sending everything missed.
+- "Ours" is `tickets/ledger.rs`. A write is recorded as expected before it is
+  sent (its text as a fingerprint), so neither a read that races Jira's answer
+  nor a write whose answer was lost comes back as news.
+- Whether a ticket reports is `Reference::notify`: unset means the user's do
+  and the agent's do not. Clients read `updates` (`on`, `muted`, `limit`).
+  `sessions.setReferenceNotify` is the owner's alone. A session token has
+  operator scope and may attach with `source: "user"`, so an attach (or a
+  launch) from any caller but the owner starts muted; otherwise detaching and
+  attaching again would unmute.
