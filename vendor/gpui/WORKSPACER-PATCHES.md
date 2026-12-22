@@ -107,3 +107,13 @@ Test support only (2026-12-22): `NoopTextSystem::layout_line`
 line's text. DirectWrite slices by those lengths and aborts the app when they
 pass the end, while the other platforms ignore the excess, so UI tests on any
 platform now catch it.
+
+`Window::list_item_width()` (`src/window.rs`, set by `List::prepaint` in
+`src/elements/list.rs`, 2026-12-22): the exact width the enclosing list is
+laying its items out at, or `None` outside one. gpui-component's `LazyBlock`
+uses it to tell, before layout, whether a remembered height still holds.
+
+Benchmarks only (2026-12-22): with `WKS_BENCH_REAL_TEXT` set, the test
+platform shapes text with `CosmicTextSystem` (Linux) instead of
+`NoopTextSystem`, so `make bench-native-long-chat` measures real shaping and
+wrapping. Tests do not set it.

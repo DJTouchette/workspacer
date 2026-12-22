@@ -39,6 +39,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   before this release ignores a file that holds it (it keeps its last good
   schedule, none on a fresh start), so after a downgrade remove those rows
   or their `createdBy` to run the file's jobs again.
+- Native app: long chats draw faster. Only the visible part of a long message
+  is laid out, so a long reply no longer slows down as it streams in, a chat
+  continued in another provider no longer redraws everything said before the
+  switch on every frame, and scrolling back does not format messages again.
 
 ### Added
 - An agent is told what other people change on the Jira tickets you attach to

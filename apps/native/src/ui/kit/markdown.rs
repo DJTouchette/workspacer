@@ -94,7 +94,7 @@ impl Workspace {
         {
             return text.clone();
         }
-        if held.len() >= 2048 {
+        if held.len() >= 256 {
             held.clear();
         }
         let text = SharedString::from(source.to_owned());

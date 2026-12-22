@@ -104,7 +104,8 @@ impl PartialEq for TextViewStyle {
             && self.unordered_list_marker == other.unordered_list_marker
             && self.prose == other.prose
             && self.heading_base_font_size == other.heading_base_font_size
-            && self.highlight_theme == other.highlight_theme
+            && (Arc::ptr_eq(&self.highlight_theme, &other.highlight_theme)
+                || self.highlight_theme == other.highlight_theme)
             && self.inline_code_family == other.inline_code_family
             // Identity is excluded like `on_link_click`; turning it on or off reparses.
             && self.linkify.is_some() == other.linkify.is_some()

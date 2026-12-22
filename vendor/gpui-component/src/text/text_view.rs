@@ -1,5 +1,8 @@
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -17,7 +20,7 @@ use smol::stream::StreamExt;
 use crate::highlighter::HighlightTheme;
 use crate::scroll::ScrollableElement;
 use crate::text::node::CodeBlock;
-use crate::{ActiveTheme, StyledExt, v_flex};
+use crate::{ActiveTheme, BlockHeights, LazyBlock, StyledExt, v_flex};
 use crate::{
     global_state::GlobalState,
     input::{self},
@@ -46,6 +49,11 @@ struct TextViewElement {
 
 impl RenderOnce for TextViewElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.list_state.is_none()
+            && let Some(blocks) = lazy_blocks(&self.state, window, cx)
+        {
+            return blocks;
+        }
         self.state.update(cx, |state, cx| {
             v_flex()
                 .size_full()
@@ -64,8 +72,52 @@ impl RenderOnce for TextViewElement {
                     ),
                     None => this,
                 })
+                .into_any_element()
         })
     }
+}
+
+/// A view shorter than this is drawn whole: it all shows, or nearly.
+const LAZY_FROM: Pixels = px(400.);
+
+/// The view's blocks as a column of [`LazyBlock`]s, for a view that is one
+/// item of a `gpui::list` (Workspacer patch): those off screen are not built.
+/// `None` elsewhere. While text is selected every block is built, since
+/// each one works out its own part of the selection as it paints.
+fn lazy_blocks(
+    state: &Entity<TextViewState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let read = state.read(cx);
+    let Some(Ok(content)) = &read.parsed_result else {
+        return None;
+    };
+    let count = content.root_node.blocks().len();
+    if count == 0 || !read.heights.begin(count, window, cx) {
+        return None;
+    }
+    let lazy = read.bounds.size.height > LAZY_FROM && !read.is_selecting && !read.has_selection();
+    let heights = read.heights.clone();
+    let blocks = (0..count).map(|ix| {
+        let state = state.clone();
+        LazyBlock::new(ix, heights.clone(), lazy, move |window, cx| {
+            state.update(cx, |state, cx| match &state.parsed_result {
+                Some(Ok(content)) => {
+                    content
+                        .root_node
+                        .render_root_block(ix, &content.node_cx, window, cx)
+                }
+                _ => div().into_any_element(),
+            })
+        })
+    });
+    Some(
+        v_flex()
+            .size_full()
+            .child(div().id("div").children(blocks))
+            .into_any_element(),
+    )
 }
 
 /// Application handle to a [`TextView`]'s parsed blocks and, in
@@ -149,6 +201,101 @@ impl TextViewHandle {
     }
 }
 
+thread_local! {
+    static PARSED_DRAWING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many texts this thread has parsed while drawing, which holds up the
+/// frame, rather than in the background. For tests (Workspacer patch).
+pub fn parsed_while_drawing() -> usize {
+    PARSED_DRAWING.get()
+}
+
+/// Views kept after they leave the window (Workspacer patch), oldest first.
+/// GPUI drops an element's state the first frame it is not drawn, so a chat
+/// row that scrolled off, or a conversation switched away from, had its text
+/// parsed and highlighted again, on the UI thread, when it came back.
+#[derive(Clone, Default)]
+struct Retained(Rc<RefCell<VecDeque<Kept>>>);
+impl gpui::Global for Retained {}
+
+struct Kept {
+    key: (TextViewType, ElementId),
+    bytes: usize,
+    state: Entity<TextViewState>,
+}
+
+/// How many views, and how much source text, are kept. A parsed code block
+/// takes many times its text, so the text is bounded well below what a
+/// conversation holds.
+const MAX_RETAINED: usize = 64;
+const MAX_RETAINED_BYTES: usize = 512 * 1024;
+
+/// A view's state while it is drawn; dropped, it becomes a [`Kept`] one.
+struct Shown {
+    key: (TextViewType, ElementId),
+    bytes: Cell<usize>,
+    state: Entity<TextViewState>,
+    retained: Retained,
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        let mut kept = self.retained.0.borrow_mut();
+        kept.push_back(Kept {
+            key: self.key.clone(),
+            bytes: self.bytes.get(),
+            state: self.state.clone(),
+        });
+        let mut bytes = kept.iter().map(|k| k.bytes).sum::<usize>();
+        while kept.len() > MAX_RETAINED || bytes > MAX_RETAINED_BYTES {
+            bytes -= kept.pop_front().map_or(0, |k| k.bytes);
+        }
+    }
+}
+
+/// The state of view `id`: the one it was drawn with last frame, else one
+/// kept from when it was last drawn if that was parsed from this very text,
+/// else a new one.
+fn retained_state(
+    type_: TextViewType,
+    id: &ElementId,
+    text: &SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TextViewState> {
+    let retained = cx.default_global::<Retained>().clone();
+    let key = SharedString::from(format!("{id}/state"));
+    let shown = window.use_keyed_state(key, cx, |_, cx| {
+        let key = (type_, id.clone());
+        let found = {
+            let mut kept = retained.0.borrow_mut();
+            let ix = kept.iter().rposition(|k| k.key == key);
+            ix.and_then(|ix| kept.remove(ix))
+        };
+        let state = found
+            .map(|kept| kept.state)
+            .filter(|state| {
+                let state = state.read(cx);
+                // A scrollable document starts again from its top.
+                !state.scrollable
+                    && state.parsed_text == *text
+                    && matches!(state.parsed_result, Some(Ok(_)))
+            })
+            .unwrap_or_else(|| cx.new(TextViewState::new));
+        state.update(cx, |state, _| state.clear_selection());
+        Shown {
+            key,
+            bytes: Cell::new(0),
+            state,
+            retained: retained.clone(),
+        }
+    });
+    let shown = shown.read(cx);
+    shown.bytes.set(text.len());
+    shown.state.clone()
+}
+
 /// Type for code block actions generator function.
 pub(crate) type CodeBlockActionsFn =
     dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
@@ -175,6 +322,8 @@ pub struct TextView {
     init_state: Option<InitState>,
     raw: SharedString,
     state: Entity<TextViewState>,
+    /// The style given, when the state was already parsed with one.
+    new_style: Option<TextViewStyle>,
     style: StyleRefinement,
     selectable: bool,
     scrollable: bool,
@@ -189,13 +338,16 @@ pub(crate) struct ParsedContent {
 }
 
 /// The type of the text view.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextViewType {
     /// Markdown view
     Markdown,
     /// HTML view
     Html,
 }
+
+/// The text a parse was of, and what it came to.
+type Parsed = (SharedString, Result<ParsedContent, SharedString>);
 
 enum Update {
     Text(SharedString),
@@ -211,8 +363,13 @@ struct UpdateFuture {
     /// A reparse is scheduled. Further updates ride along instead of pushing
     /// it back, so text streamed faster than `delay` still repaints.
     armed: bool,
+    /// How long the last parse took.
+    took: Duration,
     rx: Pin<Box<smol::channel::Receiver<Update>>>,
-    tx_result: smol::channel::Sender<Result<ParsedContent, SharedString>>,
+    tx_result: smol::channel::Sender<Parsed>,
+    /// The least time between two parses; a parse that took longer than a
+    /// quarter of it waits four times what it took, so a long reply that
+    /// streams costs a bounded share of a core.
     delay: Duration,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
@@ -225,7 +382,7 @@ impl UpdateFuture {
         text: SharedString,
         highlight_theme: Arc<HighlightTheme>,
         rx: smol::channel::Receiver<Update>,
-        tx_result: smol::channel::Sender<Result<ParsedContent, SharedString>>,
+        tx_result: smol::channel::Sender<Parsed>,
         delay: Duration,
         code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     ) -> Self {
@@ -236,6 +393,7 @@ impl UpdateFuture {
             current_text: text,
             timer: Timer::never(),
             armed: false,
+            took: Duration::ZERO,
             rx: Box::pin(rx),
             tx_result,
             delay,
@@ -268,7 +426,7 @@ impl Future for UpdateFuture {
                     // Throttle, not debounce: re-arming on every update starved
                     // a streaming reply until the provider paused.
                     if changed && !self.armed {
-                        let delay = self.delay;
+                        let delay = self.delay.max(self.took * 4);
                         self.timer.set_after(delay);
                         self.armed = true;
                     }
@@ -281,6 +439,7 @@ impl Future for UpdateFuture {
             match self.timer.poll_next(cx) {
                 Poll::Ready(Some(_)) => {
                     self.armed = false;
+                    let started = std::time::Instant::now();
                     let res = parse_content(
                         self.type_,
                         &self.current_text,
@@ -288,7 +447,9 @@ impl Future for UpdateFuture {
                         &self.highlight_theme,
                         &self.code_block_actions.clone(),
                     );
-                    _ = self.tx_result.try_send(res);
+                    self.took = started.elapsed();
+                    let text = self.current_text.clone();
+                    _ = self.tx_result.try_send((text, res));
                     continue;
                 }
                 Poll::Ready(None) | Poll::Pending => return Poll::Pending,
@@ -315,7 +476,14 @@ pub(crate) struct TextViewState {
     tx: Option<smol::channel::Sender<Update>>,
     /// The text last sent through `tx`: an unchanged render sends nothing.
     sent: Option<SharedString>,
+    /// The style last sent through `tx`, likewise.
+    sent_style: Option<TextViewStyle>,
+    /// What `parsed_result` was parsed from.
+    parsed_text: SharedString,
     parsed_result: Option<Result<ParsedContent, SharedString>>,
+    /// The heights of the root's blocks as last laid out.
+    heights: BlockHeights,
+    scrollable: bool,
     focus_handle: Option<FocusHandle>,
     /// The bounds of the text view
     bounds: Bounds<Pixels>,
@@ -334,7 +502,11 @@ impl TextViewState {
             parent_entity: None,
             tx: None,
             sent: None,
+            sent_style: None,
+            parsed_text: SharedString::default(),
             parsed_result: None,
+            heights: BlockHeights::default(),
+            scrollable: false,
             focus_handle: Some(focus_handle),
             bounds: Bounds::default(),
             selection_positions: (None, None),
@@ -346,6 +518,46 @@ impl TextViewState {
 }
 
 impl TextViewState {
+    /// Take in a parse. Blocks before the first that changed keep their
+    /// heights: a streaming reply re-measures only its end.
+    fn parsed(&mut self, (text, parsed): Parsed) {
+        let kept = match (&self.parsed_result, &parsed) {
+            (Some(Ok(old)), Ok(new)) if old.node_cx == new.node_cx => {
+                let (old, new) = (old.root_node.blocks(), new.root_node.blocks());
+                let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+                // The last block has no gap under it.
+                match old.len() == new.len() {
+                    true => same,
+                    false => same.min(old.len().min(new.len()).saturating_sub(1)),
+                }
+            }
+            _ => 0,
+        };
+        self.heights.keep(kept);
+        self.parsed_text = text;
+        self.parsed_result = Some(parsed);
+    }
+
+    /// Hand `text` to the parser, unless it was the last thing handed.
+    fn send_text(&mut self, text: &SharedString) {
+        if let Some(tx) = &self.tx
+            && self.sent.as_ref() != Some(text)
+            && tx.try_send(Update::Text(text.clone())).is_ok()
+        {
+            self.sent = Some(text.clone());
+        }
+    }
+
+    /// Hand `style` to the parser, unless it was the last thing handed.
+    fn send_style(&mut self, style: TextViewStyle) {
+        if let Some(tx) = &self.tx
+            && self.sent_style.as_ref() != Some(&style)
+            && tx.try_send(Update::Style(Box::new(style.clone()))).is_ok()
+        {
+            self.sent_style = Some(style);
+        }
+    }
+
     /// Save bounds and unselect if bounds changed.
     fn update_bounds(&mut self, bounds: Bounds<Pixels>) {
         if self.bounds.size != bounds.size {
@@ -508,10 +720,7 @@ impl TextView {
         let id: ElementId = id.into();
         let markdown = markdown.into();
         let highlight_theme = cx.theme().highlight_theme.clone();
-        let state =
-            window.use_keyed_state(SharedString::from(format!("{}/state", id)), cx, |_, cx| {
-                TextViewState::new(cx)
-            });
+        let state = retained_state(TextViewType::Markdown, &id, &markdown, window, cx);
         let init_state = Self::create_init_state(
             TextViewType::Markdown,
             &markdown,
@@ -519,23 +728,14 @@ impl TextView {
             &state,
             cx,
         );
-        let read = state.read(cx);
-        let tx = read
-            .tx
-            .clone()
-            .filter(|_| read.sent.as_ref() != Some(&markdown));
-        if let Some(tx) = tx {
-            if tx.try_send(Update::Text(markdown.clone())).is_ok() {
-                let sent = markdown.clone();
-                state.update(cx, |state, _| state.sent = Some(sent));
-            }
-        }
+        state.update(cx, |state, _| state.send_text(&markdown));
         Self {
             id,
             init_state: Some(init_state),
             raw: markdown.clone(),
             style: StyleRefinement::default(),
             state,
+            new_style: None,
             selectable: false,
             scrollable: false,
             code_block_actions: None,
@@ -553,20 +753,16 @@ impl TextView {
         let id: ElementId = id.into();
         let html = html.into();
         let highlight_theme = cx.theme().highlight_theme.clone();
-        let state =
-            window.use_keyed_state(SharedString::from(format!("{}/state", id)), cx, |_, cx| {
-                TextViewState::new(cx)
-            });
+        let state = retained_state(TextViewType::Html, &id, &html, window, cx);
         let init_state =
             Self::create_init_state(TextViewType::Html, &html, &highlight_theme, &state, cx);
-        if let Some(tx) = &state.read(cx).tx {
-            let _ = tx.try_send(Update::Text(html.clone()));
-        }
+        state.update(cx, |state, _| state.send_text(&html));
         Self {
             id,
             init_state: Some(init_state),
             style: StyleRefinement::default(),
             state,
+            new_style: None,
             raw: html,
             selectable: false,
             scrollable: false,
@@ -595,9 +791,8 @@ impl TextView {
         if let Some(init_state) = &mut self.init_state {
             match init_state {
                 InitState::Initializing { style: s, .. } => **s = style,
-                InitState::Initialized { tx } => {
-                    let _ = tx.try_send(Update::Style(Box::new(style)));
-                }
+                // Sent as it is laid out, if it changed.
+                InitState::Initialized { .. } => self.new_style = Some(style),
             }
         }
         self
@@ -692,6 +887,13 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let (scrollable, new_style) = (self.scrollable, self.new_style.take());
+        self.state.update(cx, |state, _| {
+            state.scrollable = scrollable;
+            if let Some(style) = new_style {
+                state.send_style(style);
+            }
+        });
         if let Some(InitState::Initializing {
             type_,
             text,
@@ -704,7 +906,8 @@ impl Element for TextView {
             let code_block_actions = self.code_block_actions.clone();
             let (tx, rx) = smol::channel::unbounded::<Update>();
             let (tx_result, rx_result) =
-                smol::channel::unbounded::<Result<ParsedContent, SharedString>>();
+                smol::channel::unbounded::<Parsed>();
+            PARSED_DRAWING.set(PARSED_DRAWING.get() + 1);
             let parsed_result = parse_content(
                 type_,
                 &text,
@@ -715,8 +918,11 @@ impl Element for TextView {
 
             self.state.update(cx, {
                 let tx = tx.clone();
+                let (text, style) = (text.clone(), style.clone());
                 |state, _| {
-                    state.parsed_result = Some(parsed_result);
+                    state.parsed((text.clone(), parsed_result));
+                    state.sent = Some(text);
+                    state.sent_style = Some(style);
                     state.tx = Some(tx);
                 }
             });
@@ -727,7 +933,7 @@ impl Element for TextView {
                     while let Ok(parsed_result) = rx_result.recv().await {
                         if let Some(state) = state.upgrade() {
                             _ = state.update(cx, |state, cx| {
-                                state.parsed_result = Some(parsed_result);
+                                state.parsed(parsed_result);
                                 if let Some(parent_entity) = state.parent_entity {
                                     let app = &mut **cx;
                                     app.notify(parent_entity);

@@ -24,7 +24,7 @@ KERNEL    := crates/workspacer-kernel
         build-cli test test-hub test-tui test-claudemon test-kernel \
         claudemon-routes docs-drift package package-native clean \
         dev-native run-native build-native test-native \
-        dev-native-local run-native-local build-native-local bench-native-switch \
+        dev-native-local run-native-local build-native-local bench-native-switch bench-native-long-chat \
         package-native-linux package-native-appimage package-native-macos package-native-windows check-version \
         landing-shots landing-plugin-md
 
@@ -144,6 +144,13 @@ PROFILE ?= dev
 bench-native-switch:
 	cd $(NATIVE) && cargo run --locked --profile $(PROFILE) --bin native-harness -- bench-switch
 	cd $(NATIVE) && WKS_NATIVE_BENCH_SWITCH=10 cargo test --locked --profile $(PROFILE) --features ui-tests --bin wks-native bench_switch_frames -- --nocapture
+
+## bench-native-long-chat: opening, scrolling, streaming into and paging a long
+##                         chat. PROFILE=release for an optimized build. Real
+##                         text shaping on Linux, no GPU.
+bench-native-long-chat:
+	cd $(NATIVE) && cargo run --locked --profile $(PROFILE) --bin native-harness -- bench-long-chat --items 3000
+	cd $(NATIVE) && WKS_BENCH_REAL_TEXT=1 WKS_NATIVE_BENCH_LONG_CHAT=250 cargo test --locked --profile $(PROFILE) --features ui-tests --bin wks-native bench_long_chat -- --nocapture
 
 ## install: build the native app and install it for the current user
 ##          (Linux: ~/.local, or PREFIX=...; removable with wks-native-uninstall).
