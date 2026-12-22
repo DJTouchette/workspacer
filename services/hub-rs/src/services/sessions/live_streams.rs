@@ -556,6 +556,19 @@ mod tests {
         .await
         .unwrap();
     }
+    /// End `id`'s ready, as a hidden interval does. Call it after changing
+    /// what the source answers: the demand starts over under a new
+    /// generation, so an answer the loop asked for before the change, and
+    /// still holds, is dropped instead of announced.
+    fn end_ready(service: &LiveStreams, id: &str) {
+        let mut state = service.state.lock().unwrap();
+        state.next += 1;
+        let generation = state.next;
+        let demand = state.wanted.get_mut(id).unwrap();
+        demand.generation = generation;
+        demand.active = false;
+        demand.ready_queued = false;
+    }
     async fn next(events: &mut broadcast::Receiver<Event>) -> Event {
         tokio::time::timeout(Duration::from_secs(3), events.recv())
             .await
@@ -775,12 +788,7 @@ mod tests {
         // pass (stamped with the engine's answer): the same sequence.
         source.seqs.lock().unwrap().insert("s2".into(), 10);
         source.epochs.lock().unwrap().insert("s2".into(), EPOCH + 1);
-        {
-            let mut state = service.state.lock().unwrap();
-            let demand = state.wanted.get_mut("s2").unwrap();
-            demand.active = false;
-            demand.ready_queued = false;
-        }
+        end_ready(&service, "s2");
         let _ = source.delta.send(ConversationDelta {
             session_id: "s2".into(),
             seq: 12,
@@ -1030,12 +1038,7 @@ mod tests {
         // A hidden interval ended that ready; the log is then rebuilt, and
         // the engine answers for the rebuilt log from here on.
         source.epochs.lock().unwrap().insert("s1".into(), EPOCH + 7);
-        {
-            let mut state = service.state.lock().unwrap();
-            let demand = state.wanted.get_mut("s1").unwrap();
-            demand.active = false;
-            demand.ready_queued = false;
-        }
+        end_ready(&service, "s1");
         let rebuilt = |text: &str| ConversationItem::AssistantText {
             text: text.into(),
             timestamp: None,
@@ -1159,6 +1162,8 @@ mod tests {
         until(|| source.delta.receiver_count() == 1).await;
         source.delta.send(delta("s1", 1, "hidden")).unwrap();
         source.delta.send(delta("unknown", 1, "unknown")).unwrap();
+        // Both were taken while the layout still hid them.
+        until(|| source.delta.is_empty()).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(80), events.recv())
                 .await
