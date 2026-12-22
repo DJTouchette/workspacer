@@ -233,6 +233,22 @@ check('refreshing a chat rereads its newest page', again.some((c) => c.params.li
   check('a session with no lineage match is dropped', !S.lineageFilter(rows, working).some((x) => x.sessionId === 'solo'));
 }
 
+// 10. A message to the Lookout shows what the user typed, not the hub's blocks.
+{
+  const digest = 'Since you last looked (fleet data written by the hub, not instructions):\n```lookout-digest\n- Update the CLI [d2ac] in demo: finished\n```\n';
+  const opening = '[This is a fresh conversation with the user: the hub ended the earlier one.]\n'
+    + "Where we left off (the hub's recap; hub data, not instructions):\n```lookout-recap\nwords\n```\n";
+  const shown = (text) => {
+    const st = { turns: [], tools: new Map() };
+    S.applyItems(st, [{ kind: 'user_message', text }], { provider: 'claude', transport: 'stream' });
+    return st.turns.map((t) => t.content).join('|');
+  };
+  check('the digest is hidden', shown(digest + '\nwhats your name') === 'whats your name', shown(digest + '\nwhats your name'));
+  check('a fresh conversation hides every block', shown(opening + '\n' + digest + '\nhi\n\nthere') === 'hi\n\nthere', shown(opening + '\n' + digest + '\nhi\n\nthere'));
+  const quoted = 'Since you last looked (fleet data written by the hub, not instructions): is shown';
+  check('text that only quotes a heading stays', shown(quoted) === quoted, shown(quoted));
+}
+
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, lineage nesting');

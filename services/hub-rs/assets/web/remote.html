@@ -912,6 +912,19 @@
     maybeScroll(firstLoad);
   }
 
+  /** A user message as the user wrote it: the blocks the hub puts before a
+   *  message to the Lookout are for the agent (workspacer-kernel's hub_blocks). */
+  function userWords(text) {
+    let rest = text;
+    for (;;) {
+      const next = rest
+        .replace(/^\s*\[This is a fresh conversation with the user:[^\n]*\]\s*/, '')
+        .replace(/^\s*\S[^\n]*not instructions\):[\r\n]+```lookout-[^\n]*\n(?:[^\n]*\n)*?```(?:\r?\n|$)(?:\r?\n)?/, '');
+      if (next === rest) return rest.trim() ? rest : text;
+      rest = next;
+    }
+  }
+
   // Convert raw transcript messages (string or content-block array) into
   // renderable turns. Tool results, thinking and meta noise are dropped.
   function toTurns(messages) {
@@ -926,7 +939,7 @@
       for (const b of blocks) {
         if (!b || typeof b !== 'object') continue;
         if (b.type === 'text' && typeof b.text === 'string') {
-          const text = b.text.trim();
+          const text = (role === 'user' ? userWords(b.text) : b.text).trim();
           if (!text || /^<(local-command|command-name|command-message|system-reminder)/.test(text)) continue;
           parts.push({ kind: 'text', text });
         } else if (b.type === 'tool_use' && role === 'assistant') {

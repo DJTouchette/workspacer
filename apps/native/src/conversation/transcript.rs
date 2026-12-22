@@ -152,7 +152,12 @@ impl Switch {
 impl Item {
     pub fn display(self) -> Option<(&'static str, String)> {
         Some(match self.kind.as_str() {
-            "user_message" => ("You", self.text),
+            // What the hub put before the user's words is for the agent: the
+            // row (and the pending bubble it settles) is what was typed.
+            "user_message" => (
+                "You",
+                workspacer_kernel::hub_blocks::user_words(&self.text).to_owned(),
+            ),
             // The model's shown reasoning: its own role, never merged into
             // the reply, and folded by `item_id` as it streams.
             "reasoning" => ("Thinking", self.text),
