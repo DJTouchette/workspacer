@@ -948,6 +948,10 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             ] {
                 let asset = client
                     .get(format!("http://127.0.0.1:{port}{route}"))
+                    // The first request gzips the file, which an unoptimized
+                    // hub on a busy machine can take longer over than the
+                    // readiness probe's 300 ms.
+                    .timeout(Duration::from_secs(10))
                     .send()
                     .unwrap();
                 assert_eq!(asset.status(), reqwest::StatusCode::OK, "{route}");
