@@ -1021,8 +1021,12 @@ async fn third_sanitizer_is_shared_by_local_and_qualified_dispatch_before_the_ho
 #[tokio::test]
 async fn the_hubs_own_connection_never_speaks_for_the_user() {
     let mut options = Options::default();
+    // Every hub answers this one itself.
+    let built_in = workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS;
     for method in crate::auth::PERSONAL_METHODS {
-        options = options.handler(*method, |_, _| async { Ok(json!("called")) });
+        if *method != built_in {
+            options = options.handler(*method, |_, _| async { Ok(json!("called")) });
+        }
     }
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
@@ -1032,7 +1036,13 @@ async fn the_hubs_own_connection_never_speaks_for_the_user() {
         .await
         .unwrap();
     for method in crate::auth::PERSONAL_METHODS {
-        assert_eq!(user.call(method, json!({})).await.unwrap(), "called");
+        let answer = user.call(method, json!({})).await;
+        if *method == built_in {
+            let error = answer.unwrap_err().to_string();
+            assert!(!error.contains("only the user's"), "{error}");
+        } else {
+            assert_eq!(answer.unwrap(), "called");
+        }
         for name in [method.to_string(), format!("hub:peer/{method}")] {
             let error = own.call(&name, json!({})).await.unwrap_err().to_string();
             assert!(error.contains("only the user's to call"), "{name}: {error}");
