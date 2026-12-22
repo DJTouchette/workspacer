@@ -198,6 +198,8 @@
   .termrow button.on { border-color: var(--accent); color: var(--accent);
                        background: rgba(110,168,254,.12); }
   .termrow .spacer { flex: 1 1 auto; }
+  #ticket-line { padding: 8px 14px; font-size: 13px; border-bottom: 1px solid rgba(128,128,128,.35); }
+  #ticket-line a { color: inherit; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -207,6 +209,7 @@
   <h1 id="title">workspacer remote</h1>
   <span id="status">connecting…</span>
 </header>
+<div id="ticket-line" role="status" hidden></div>
 <main id="main"></main>
 <div class="toast" id="toast"></div>
 
@@ -1090,6 +1093,17 @@
     document.body.classList.toggle('disconnected', !on);
   }
 
+  // Ticket changes agents propose are decided elsewhere: say that one waits,
+  // and where. The count is all this page reads.
+  async function loadTicketLine() {
+    const el = document.getElementById('ticket-line');
+    let s = null;
+    try { s = await call('tickets.proposalStatus', {}); } catch { /* an older hub, or offline */ }
+    const n = (s && Number(s.waiting)) || 0;
+    el.hidden = !n;
+    if (n) el.innerHTML = `${n} ticket change${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} for a decision. ${s.mayDecide ? '<a href="/m-next/#/tickets">Decide</a>' : 'Decide in the desktop app.'}`;
+  }
+
   function connect() {
     if (!token) return gate();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
@@ -1101,8 +1115,9 @@
       backoff = 500; authFailures = 0;
       lastActivity = Date.now();
       setConnected(true);
-      ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed'] }));
+      ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed', 'tickets.proposalsChanged'] }));
       refresh();
+      loadTicketLine();
       // Changes made while away have no replay: re-read the shared state.
       loadShared();
       if (!cfg) loadConfig();
@@ -1134,6 +1149,7 @@
           writePty(evt.data);
           return;
         }
+        if (evt.type === 'tickets.proposalsChanged') { loadTicketLine(); return; }
         if (evt.type === 'sessionArchive.changed' || evt.type === 'sessionOpen.changed') {
           const key = evt.type === 'sessionArchive.changed' ? 'archived' : 'open';
           if (key === 'archived') archived = adopt(archived, evt.data, key);

@@ -5,10 +5,11 @@
 //   #/                    Sessions        #/new[?cwd=]   New agent
 //   #/s/<id>              Chat            #/history      Session history
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
+//   #/tickets[/<id>]      Ticket changes agents propose
 import { bus, connect, authenticate, on as onBus } from './bus.js';
 import { onChange, changed, drafts } from './store.js';
 import { apply as applyTheme } from './theme.js';
-import { registerSW, onOpenAgent, onShellUpdate } from './push.js';
+import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate } from './push.js';
 import { closeSheet } from './ui.js';
 import * as sessionsView from './views/sessions.js';
 import * as chatView from './views/chat.js';
@@ -17,6 +18,7 @@ import * as newView from './views/newagent.js';
 import * as historyView from './views/history.js';
 import * as projectsView from './views/projects.js';
 import * as jobsView from './views/jobs.js';
+import * as ticketsView from './views/tickets.js';
 import * as settingsView from './views/settings.js';
 import * as briefsView from './views/briefs.js';
 import { tokenGate, machineGate } from './views/gate.js';
@@ -65,6 +67,7 @@ function route() {
   else if (head === 'history') view = historyView.mount(app, ctx);
   else if (head === 'projects') view = projectsView.mount(app, ctx);
   else if (head === 'jobs') view = jobsView.mount(app, ctx);
+  else if (head === 'tickets') view = ticketsView.mount(app, ctx, id || '');
   else if (head === 'settings') view = settingsView.mount(app, ctx);
   else if (head === 'briefs') view = briefsView.mount(app, ctx);
   else view = sessionsView.mount(app, ctx);
@@ -92,16 +95,25 @@ onBus('hello', () => changed());
 
 // A notification tap (or /m-next/?agent=<id>) names a session to open.
 const qs = new URLSearchParams(location.search);
+// One about a proposed ticket change (?ticket=<id>) opens that instead.
 let pendingAgent = qs.get('agent') || '';
+let pendingTicket = qs.get('ticket') || '';
 function openPending() {
+  if (pendingTicket && bus.token) {
+    const id = pendingTicket; pendingTicket = pendingAgent = '';
+    ctx.go('#/tickets/' + encodeURIComponent(id));
+    return;
+  }
   if (!pendingAgent || !bus.token) return;
   const id = pendingAgent; pendingAgent = '';
   ctx.go('#/s/' + encodeURIComponent(id));
 }
 onOpenAgent((id) => { pendingAgent = id; openPending(); });
-if (pendingAgent) {
-  // Drop ?agent= so a reload does not reopen it.
+onOpenTicket((id) => { pendingTicket = id; openPending(); });
+if (pendingAgent || pendingTicket) {
+  // Drop ?agent= and ?ticket= so a reload does not reopen it.
   qs.delete('agent');
+  qs.delete('ticket');
   history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + location.hash);
 }
 

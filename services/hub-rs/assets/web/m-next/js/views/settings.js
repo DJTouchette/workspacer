@@ -12,6 +12,7 @@ import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import * as push from '../push.js';
+import * as tickets from '../tickets.js';
 
 export function mount(root, ctx) {
   root.innerHTML = `<div class="screen page-screen">
@@ -146,6 +147,7 @@ export function mount(root, ctx) {
         <button class="gi" data-after${push.prefOn('finished') ? '' : ' disabled'}><span class="ico">${ic('clock', 's16')}</span><span class="tx">Only when a turn ran</span><span class="v">${esc(after.label)} ${ic('chevron-right', 's14')}</span></button>
         <div class="gi"><span class="ico">${ic('circle-stop', 's16')}</span><span class="tx">Session ends</span>${toggle(push.prefOn('ended'), 'data-pref="ended"', 'Session ends')}</div>
         <div class="gi"><span class="ico">${ic('loader-circle', 's16')}</span><span class="tx">Still working<span class="s">A ping at 10 and 30 minutes</span></span>${toggle(push.prefOn('checkpoints'), 'data-pref="checkpoints"', 'Still working')}</div>
+        ${tickets.mayDecide() ? `<div class="gi"><span class="ico">${ic('ticket', 's16')}</span><span class="tx">Ticket changes<span class="s">When an agent proposes one: who and which ticket, not the text</span></span>${toggle(push.prefOn('tickets'), 'data-pref="tickets"', 'Ticket changes')}</div>` : ''}
         <div class="gi"><span class="ico">${ic('message-square-plus', 's16')}</span><span class="tx">Show message contents</span>${toggle(push.prefOn('preview'), 'data-pref="preview"', 'Show message contents')}</div>
         ${perm === 'granted' && can('push.test') ? `<button class="gi" data-test><span class="ico">${ic('megaphone', 's16')}</span><span class="tx">Send a test notification</span></button>` : ''}
       </div>
@@ -159,6 +161,7 @@ export function mount(root, ctx) {
         ${bus.machineCanStop ? `<button class="gi danger" data-stop-machine><span class="ico">${ic('power', 's16')}</span><span class="tx">Stop this server<span class="s">Ends running work and disconnects everyone</span></span></button>` : ''}
         <button class="gi" data-go="#/projects"><span class="ico">${ic('folder', 's16')}</span><span class="tx">Projects</span><span class="v">${ic('chevron-right', 's14')}</span></button>
         ${can('jobs.list') ? `<button class="gi" data-go="#/jobs"><span class="ico">${ic('calendar', 's16')}</span><span class="tx">Jobs<span class="s">${props ? `${props} proposed job${props === 1 ? '' : 's'} waiting for approval` : 'Scheduled work on this hub'}</span></span><span class="v">${props ? '<span class="dot t-warning"></span>' : ''}${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${tickets.status ? `<button class="gi" data-go="#/tickets"><span class="ico">${ic('ticket', 's16')}</span><span class="tx">Ticket changes<span class="s">${tickets.waiting() ? `${tickets.waiting()} waiting for a decision` : 'What agents want to change in Jira'}</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         ${can('fs.read') && isOperator() ? `<button class="gi" data-go="#/briefs"><span class="ico">${ic('file-text', 's16')}</span><span class="tx">Briefs<span class="s">Each project’s living brief, read-only</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="gi" data-go="#/history"><span class="ico">${ic('history', 's16')}</span><span class="tx">Session history</span><span class="v">${ic('chevron-right', 's14')}</span></button>
       </div>
@@ -212,7 +215,7 @@ export function mount(root, ctx) {
     } else if (b.hasAttribute('data-test')) notice(await push.testPush());
     else if (b.hasAttribute('data-hub')) {
       if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); }
-      else { notice('Refreshing…'); refresh().then(() => notice('Up to date')); }
+      else { notice('Refreshing…'); tickets.loadTickets(); refresh().then(() => notice('Up to date')); }
     }
     else if (b.hasAttribute('data-idle')) { try { alert(await machineIdleText()); } catch (err) { notice(errText(err), 'error'); } }
     else if (b.hasAttribute('data-stop-machine')) stopMachine();

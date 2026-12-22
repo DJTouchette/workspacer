@@ -689,6 +689,8 @@
     padding:11px 18px; border-radius:12px; opacity:0; pointer-events:none; transition:opacity .18s, transform .18s;
     z-index:40; max-width:84vw; text-align:center; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  #ticket-line { padding: 8px 14px; font-size: 13px; border-bottom: 1px solid rgba(128,128,128,.35); }
+  #ticket-line a { color: inherit; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -710,6 +712,7 @@
     <div id="segments" hidden></div>
   </header>
 
+  <div id="ticket-line" role="status" hidden></div>
   <main id="main"></main>
 
   <div id="composer">
@@ -5196,6 +5199,17 @@
     if (!sock) return;
     try { sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null; sock.close(); } catch {}
   }
+  // Ticket changes agents propose are decided elsewhere: say that one waits,
+  // and where. The count is all this page reads.
+  async function loadTicketLine() {
+    const el = document.getElementById('ticket-line');
+    let s = null;
+    try { s = await call('tickets.proposalStatus', {}); } catch { /* an older hub, or offline */ }
+    const n = (s && Number(s.waiting)) || 0;
+    el.hidden = !n;
+    if (n) el.innerHTML = `${n} ticket change${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} for a decision. ${s.mayDecide ? '<a href="/m-next/#/tickets">Decide</a>' : 'Decide in the desktop app.'}`;
+  }
+
   function connect() {
     if (machinePaused) return;
     if (!token) { connected = false; renderChrome(); render(); return; }
@@ -5226,7 +5240,7 @@
       clearTimeout(watchdog);
       backoff = 500; attempt = 0; authMisses = 0; lastActivity = Date.now(); connected = true;
       reportInteraction(true);
-      sock.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'] }));
+      sock.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed', 'tickets.proposalsChanged'] }));
       // Everything else waits for `hello` — see onDiscover. Firing the optional
       // lookups here would run their can() guards before we know our scope,
       // when can() answers true for everything, so a view/triage token would
@@ -5271,6 +5285,7 @@
         scope = { name: f.scope || '', methods: Array.isArray(f.methods) ? f.methods : [], fullAccess: f.spawnFullAccess === true };
         switchUnsupported = false;   // a new connection may have a new provider
         onDiscover();
+        loadTicketLine();
         renderChrome();
       } else if (f.op === 'result') { const c = calls.get(f.id); if (c) { calls.delete(f.id); c.resolve(f.result); } }
       else if (f.op === 'error' && f.id) { const c = calls.get(f.id); if (c) { calls.delete(f.id); c.reject(new Error(f.error || 'error')); } }
@@ -5291,6 +5306,7 @@
           }
           upsert(snap);
         }
+        else if (t === 'tickets.proposalsChanged' && !peer) loadTicketLine();
         // Peer link down → tombstone that hub's sessions (cards stay, actions
         // go); back up → clear and reseed its fleet wholesale.
         else if (t === 'hub.peer.disconnected') {

@@ -75,6 +75,10 @@ pub(super) const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/web/m-next/js/themes.js"),
     ),
     (
+        "js/tickets.js",
+        include_bytes!("../../assets/web/m-next/js/tickets.js"),
+    ),
+    (
         "js/ui.js",
         include_bytes!("../../assets/web/m-next/js/ui.js"),
     ),
@@ -133,6 +137,10 @@ pub(super) const ASSETS: &[(&str, &[u8])] = &[
     (
         "js/views/tasks.js",
         include_bytes!("../../assets/web/m-next/js/views/tasks.js"),
+    ),
+    (
+        "js/views/tickets.js",
+        include_bytes!("../../assets/web/m-next/js/views/tickets.js"),
     ),
     (
         "js/views/transcript.js",

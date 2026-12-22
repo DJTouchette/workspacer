@@ -2,6 +2,7 @@
 // reveal + features.rs Session details). Also the sheets it opens: model,
 // effort and access pickers, "Continue with…" / "Start fresh from a
 // summary" (native handoff.rs), Changes and a file's diff.
+import { loadTickets } from '../tickets.js';
 import { call, can, isOperator, bus } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
@@ -101,7 +102,7 @@ export function openMenu(s, { go }) {
     const cur = sessions.get(id) || s;
     if (b.hasAttribute('data-x')) { close(); return; }
     if (b.hasAttribute('data-tasks')) { close(); openTasks(cur, { go }); return; }
-    if (b.hasAttribute('data-refresh')) { close(); refreshConversation(id); refresh(); return; }
+    if (b.hasAttribute('data-refresh')) { close(); refreshConversation(id); refresh(); loadTickets(); return; }
     if (b.hasAttribute('data-children')) { close(); openChildren(cur, go); return; }
     if (b.hasAttribute('data-changes')) { close(); openChanges(cur); return; }
     if (b.hasAttribute('data-interrupt')) { close(); act.interrupt(id); return; }

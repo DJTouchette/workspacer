@@ -526,3 +526,29 @@ body.kb .footerbar { padding-bottom: 10px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-property: opacity, background-color, color !important; animation-duration: 0s !important; }
 }
+
+/* ── ticket changes ──────────────────────────────────────────────────── */
+.tk .ah.t-error, .tk .ah.t-success, .tk .ah.t-muted, .tk .ah.t-accent { color: inherit; }
+.tk .ah .ibtn { flex-shrink: 0; }
+.tk .ah .ibtn:not(.r):last-child { margin-left: 0; }
+.tk-body { display: flex; flex-direction: column; gap: 10px; }
+.tk-h { font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.tk-f { display: flex; flex-direction: column; gap: 4px; }
+.tk-l { font-size: 12px; font-weight: 500; color: var(--wks-muted); overflow-wrap: anywhere; }
+.tk-why { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-data { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid var(--wks-border); border-radius: 10px; background: var(--wks-code-block); color: var(--wks-text); user-select: text; -webkit-user-select: text; }
+.tk-move { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 15px; overflow-wrap: anywhere; }
+.tk-out { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.tk-link { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; font-size: 13px; color: var(--wks-accent); text-decoration: none; align-self: flex-start; }
+.tk-wait { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; font-size: 14px; color: var(--wks-muted); }
+.btn.held { opacity: .5; }
+.dock .tk .tk-body { max-height: 34vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.tk-line { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; margin: -8px 0; text-align: left; }
+textarea.input { height: auto; padding: 10px 14px; line-height: 1.4; resize: none; }
+.tk-more { align-self: flex-start; min-height: 32px; font-size: 13px; font-weight: 600; color: var(--wks-accent); }
+.tk-more[hidden] { display: none; }
+.tk-line .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-line .go { color: var(--wks-accent); font-weight: 600; flex-shrink: 0; }
+.tk-banner { display: flex; align-items: center; gap: 10px; margin: 0 16px 8px; padding: 0 12px; min-height: 44px; border: 1px solid var(--wks-border); border-radius: 12px; background: var(--wks-base); font-size: 14px; font-weight: 500; text-align: left; }
+.tk-banner[hidden] { display: none; }
+.tk-banner span { flex: 1; min-width: 0; }

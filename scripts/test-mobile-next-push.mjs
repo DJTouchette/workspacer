@@ -276,6 +276,26 @@ for (const [file, scope, home] of [['sw.js', 'https://hub.example/', '/m'], ['m-
   check('/m tap focuses /m', m.focused === 1 && m.messages[0] && m.messages[0].sessionId === 'def');
 }
 
+// A proposed ticket change: its own place on the screen, no action button,
+// and a tap opens it in /m-next, whichever page the phone subscribed from.
+for (const [file, scope] of [['sw.js', 'https://hub.example/'], ['m-next/sw.js', 'https://hub.example/m-next/']]) {
+  const w = worker(file, scope);
+  await w.push({ title: 'repo wants to change a ticket', body: 'WEB-7: comment', sessionId: 's1', kind: 'ticket', proposalId: 'p1', at: 1 });
+  await w.push({ title: 'repo needs you', body: 'x', sessionId: 's1', kind: 'needs', at: 2 });
+  await w.push({ title: 'repo wants to change a ticket', body: 'WEB-8: move', sessionId: 's1', kind: 'ticket', proposalId: 'p2', at: 3 });
+  const p1 = w.shown.find((n) => n.tag === 'ticket-p1');
+  check(`${file}: a proposal keeps its own notification`, w.shown.length === 3 && p1 && p1.data.proposalId === 'p1');
+  check(`${file}: nothing is approved from a notification`, w.shown.every((n) => !n.options.actions));
+  await w.click(p1.data);
+  check(`${file}: a tap opens the proposal`, /(^|hub\.example)\/m-next\/\?ticket=p1$/.test(w.opened[0] || ''), JSON.stringify(w.opened));
+}
+{
+  const w = worker('m-next/sw.js', 'https://hub.example/m-next/');
+  const open = w.window('https://hub.example/m-next/#/');
+  await w.click({ sessionId: 's1', proposalId: 'p1' });
+  check('an open /m-next is told which proposal', open.focused === 1 && open.messages[0].type === 'open-ticket' && open.messages[0].proposalId === 'p1');
+}
+
 if (failures.length) {
   console.error('test-mobile-next-push: FAIL\n  ' + failures.join('\n  '));
   process.exit(1);
