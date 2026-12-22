@@ -103,6 +103,19 @@ impl SetModel {
         self.effort.as_deref().unwrap_or("").trim()
     }
 }
+/// The sessions `id` continues through `continuesFrom`, oldest first. A loop
+/// or an id that cannot name a session ends the walk.
+fn earlier_sessions(id: &str, continues: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut chain = vec![id.to_owned()];
+    while let Some(previous) = continues(&chain[chain.len() - 1])
+        .filter(|previous| segment(previous).is_ok() && !chain.contains(previous))
+    {
+        chain.push(previous);
+    }
+    chain.remove(0);
+    chain.reverse();
+    chain
+}
 fn failed(error: impl std::fmt::Display) -> Value {
     json!({"ok":false,"error":error.to_string()})
 }
@@ -566,13 +579,26 @@ impl Controls {
             }
         }
     }
+    /// What the daemon digests: the session and, when the conversation came
+    /// to it from other providers, the sessions it continues.
+    fn handoff_payload(&self, id: &str, no_persist: bool) -> Value {
+        let earlier = earlier_sessions(id, |id| {
+            let record = self.lifecycle.as_ref()?.record(id)?;
+            record.metadata["continuesFrom"].as_str().map(str::to_owned)
+        });
+        json!({"no_persist":no_persist,"earlier":earlier})
+    }
     /// `launch.handoffBrief`: the daemon's own digest of the session.
     async fn handoff_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
         Ok(
             match self
-                .request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
+                .request(
+                    "POST",
+                    format!("/sessions/{id}/handoff"),
+                    Some(self.handoff_payload(id, false)),
+                )
                 .await
             {
                 Ok(reply) => {
@@ -612,8 +638,12 @@ impl Controls {
                     .map(|value| value["ok"] != false)
             },
             || async move {
-                self.request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
-                    .await
+                self.request(
+                    "POST",
+                    format!("/sessions/{id}/handoff"),
+                    Some(self.handoff_payload(id, false)),
+                )
+                .await
             },
         )
         .await
@@ -625,7 +655,7 @@ impl Controls {
             .request(
                 "POST",
                 format!("/sessions/{id}/handoff"),
-                Some(json!({"no_persist":true})),
+                Some(self.handoff_payload(id, true)),
             )
             .await
         {
@@ -668,8 +698,12 @@ impl Controls {
                 }
             },
             || async move {
-                self.request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
-                    .await
+                self.request(
+                    "POST",
+                    format!("/sessions/{id}/handoff"),
+                    Some(self.handoff_payload(id, false)),
+                )
+                .await
             },
         )
         .await
@@ -1275,6 +1309,29 @@ mod tests {
             assert_eq!(recent(&malformed, |_, _| String::new()), json!([]), "{key}");
         }
         assert_eq!(recent(&json!({}), |_, _| String::new()), json!([]));
+    }
+    #[test]
+    fn earlier_sessions_walk_the_whole_switch_chain_oldest_first() {
+        let links = |pairs: &'static [(&str, &str)]| {
+            move |id: &str| {
+                pairs
+                    .iter()
+                    .find(|(from, _)| *from == id)
+                    .map(|(_, to)| to.to_string())
+            }
+        };
+        assert_eq!(
+            earlier_sessions("c", links(&[("c", "b"), ("b", "a")])),
+            ["a", "b"]
+        );
+        assert!(earlier_sessions("a", links(&[])).is_empty());
+        // A loop, an empty link and a path-shaped id each end the walk.
+        assert_eq!(
+            earlier_sessions("b", links(&[("b", "a"), ("a", "b")])),
+            ["a"]
+        );
+        assert!(earlier_sessions("a", links(&[("a", "")])).is_empty());
+        assert!(earlier_sessions("a", links(&[("a", "../x")])).is_empty());
     }
     #[tokio::test]
     async fn manual_hook_rows_keep_confirmed_controls_until_the_observed_life_ends() -> Result<()> {

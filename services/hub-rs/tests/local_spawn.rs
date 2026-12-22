@@ -631,7 +631,7 @@ async fn run(root: PathBuf) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let codex = client.call("launch.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false})).await.unwrap();
+    let codex = client.call("launch.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false,"continuesFrom":successor_id})).await.unwrap();
     let codex_id = codex["sessionId"].as_str().unwrap();
     until("codex-parent-idle", async || {
         client
@@ -651,6 +651,27 @@ async fn run(root: PathBuf) {
             .is_ok_and(|turns| turns.contains("fixture subagent parent"))
     })
     .await;
+    // This Codex session continues the Claude one: handing it on again carries
+    // the Claude part too, in the brief and in the transcript it names.
+    let switched = client
+        .call("launch.handoffBrief", json!({"sessionId":codex_id}))
+        .await
+        .unwrap();
+    assert_eq!(switched["ok"], true, "{switched}");
+    let brief_path = switched["path"].as_str().unwrap();
+    let transcript_path = brief_path.replace(".md", "-transcript.md");
+    let brief = std::fs::read_to_string(brief_path).unwrap();
+    assert!(brief.contains(&transcript_path), "{brief}");
+    let transcript = std::fs::read_to_string(&transcript_path).unwrap();
+    for text in [&brief, &transcript] {
+        assert!(
+            text.contains(&format!("`{successor_id}` (claude)")),
+            "{text}"
+        );
+        assert!(text.contains("fixture subagent parent"), "{text}");
+    }
+    let claude_part = transcript.split("(codex)").next().unwrap();
+    assert!(claude_part.contains("**User:**"), "{transcript}");
     let codex_turns = std::fs::read_to_string(root.join("codex-turns.jsonl")).unwrap();
     // The ordinary skills reach Codex's own app-server before any thread exists,
     // and the first turn's instructions name them (and their directory).

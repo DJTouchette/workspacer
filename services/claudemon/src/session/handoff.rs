@@ -13,8 +13,13 @@
 //! the final assistant message kept fattest — that's where "where we left
 //! off" lives. An agent-authored brief can layer on top later; this one always
 //! works, even for a session that's already dead.
+//!
+//! The brief is small on purpose (the successor reads all of it), so a
+//! persisted one names a transcript beside it: the retained conversation with
+//! every message in full. A conversation that already moved between providers
+//! is several sessions; [`Part`]s carry them all, oldest first.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 use serde_json::Value;
@@ -22,7 +27,8 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::conversation::ConversationItem;
-use super::state::{PlanStatus, SessionState};
+use super::state::{PlanStatus, PlanStep, SessionState};
+use workspacer_kernel::TAKEOVER_LEAD;
 
 /// Per-message caps (chars). The final assistant message gets the big one.
 const USER_SPINE_CAP: usize = 240;
@@ -88,13 +94,133 @@ fn tool_line(name: &str, input: &Value) -> String {
     }
 }
 
-/// Build the handoff brief. `state` enriches the header when the session is
-/// still known to the store; the conversation alone is enough otherwise.
+/// One session's share of the conversation being handed off.
+pub struct Part {
+    pub session_id: String,
+    pub provider: Option<String>,
+    pub items: Vec<ConversationItem>,
+    /// The daemon's bounded log let go of older items.
+    pub truncated: bool,
+}
+
+/// Drop each later part's takeover message: it tells that agent to read a
+/// brief of the part before it, which is here in full. It stays when that
+/// part could not be read, since its brief is then all that is left of it.
+pub fn strip_takeovers(parts: &mut [Part]) {
+    for ix in 1..parts.len() {
+        if parts[ix - 1].items.is_empty() {
+            continue;
+        }
+        let first = parts[ix]
+            .items
+            .iter()
+            .position(|i| matches!(i, ConversationItem::UserMessage { .. }));
+        if let Some(at) = first {
+            if matches!(&parts[ix].items[at], ConversationItem::UserMessage { text, .. }
+                if text.starts_with(TAKEOVER_LEAD))
+            {
+                parts[ix].items.remove(at);
+            }
+        }
+    }
+}
+
+/// Every retained message in full, with one line per tool call. Tool output,
+/// command output and reasoning are left out, as in the brief.
+pub fn build_transcript(parts: &[Part]) -> String {
+    let mut out = String::from(
+        "# Conversation transcript\n\nOldest first. Messages are complete; tool calls are one \
+         line each and their output is left out. A very long session keeps only its newest \
+         items.\n",
+    );
+    for part in parts {
+        out.push_str(&format!(
+            "\n## Session `{}` ({})\n\n",
+            part.session_id,
+            part.provider.as_deref().unwrap_or("unknown provider")
+        ));
+        if part.items.is_empty() {
+            out.push_str("_(this part of the conversation is no longer available)_\n");
+        } else if part.truncated {
+            out.push_str("_(older items of this session are no longer available)_\n\n");
+        }
+        for item in &part.items {
+            let block = match item {
+                ConversationItem::Plan { steps, .. } if !steps.is_empty() => plan_block(steps),
+                other => match exchange_block(other, usize::MAX) {
+                    Some(block) => block,
+                    None => continue,
+                },
+            };
+            out.push_str(&block);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn plan_block(steps: &[PlanStep]) -> String {
+    let lines = steps
+        .iter()
+        .map(|s| {
+            let mark = match s.status {
+                PlanStatus::Completed => "[x]",
+                PlanStatus::InProgress => "[~]",
+                PlanStatus::Pending => "[ ]",
+            };
+            format!("  {mark} {}", s.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("**Plan:**\n{lines}\n")
+}
+
+/// One item as both documents show it, its text clipped to `cap`; `None` for
+/// what a successor is not told. Plans are the caller's ([`plan_block`]).
+fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
+    Some(match item {
+        ConversationItem::UserMessage { text, .. } => {
+            format!("**User:**\n{}\n", clip(text, cap))
+        }
+        ConversationItem::AssistantText { text, .. }
+        | ConversationItem::AssistantQuestions { text, .. } => {
+            format!("**Agent:**\n{}\n", clip(text, cap))
+        }
+        ConversationItem::ToolUse { name, input, .. } => {
+            format!("- [tool] {}\n", tool_line(name, input))
+        }
+        ConversationItem::ToolResult { is_error: true, .. } => {
+            "- [tool result] ERROR\n".to_string()
+        }
+        ConversationItem::SlashCommand { name, args, .. } => match args {
+            Some(args) => format!("**User ran:** /{name} {}\n", clip(args, cap)),
+            None => format!("**User ran:** /{name}\n"),
+        },
+        // Successful results and local command output add bulk, not signal.
+        // Reasoning is the source model's private working, not the exchange;
+        // a compaction boundary or model switch is bookkeeping.
+        ConversationItem::ToolResult { .. }
+        | ConversationItem::CommandOutput { .. }
+        | ConversationItem::Usage { .. }
+        | ConversationItem::AssistantNotice { .. }
+        | ConversationItem::Reasoning { .. }
+        | ConversationItem::Compaction { .. }
+        | ConversationItem::ModelSwitch { .. }
+        | ConversationItem::Plan { .. } => return None,
+    })
+}
+
+/// Build the handoff brief for the last of `parts` (the others are the
+/// sessions it continues, oldest first). `state` enriches the header when the
+/// session is still known to the store; the conversation alone is enough
+/// otherwise. `transcript` is where [`build_transcript`]'s document is.
 pub fn build_brief(
     session_id: &str,
     state: Option<&SessionState>,
-    items: &[ConversationItem],
+    parts: &[Part],
+    transcript: Option<&Path>,
 ) -> String {
+    let items: Vec<&ConversationItem> = parts.iter().flat_map(|p| &p.items).collect();
     let now = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_default();
@@ -118,6 +244,32 @@ pub fn build_brief(
             out.push_str(&format!("- Source agent model: {model}\n"));
         }
         out.push_str(&format!("- Tool calls made: {}\n", s.tool_calls));
+    }
+    if parts.len() > 1 {
+        let earlier: Vec<String> = parts[..parts.len() - 1]
+            .iter()
+            .map(|p| {
+                let provider = p.provider.as_deref().unwrap_or("unknown provider");
+                let lost = if p.items.is_empty() {
+                    ", no longer available"
+                } else {
+                    ""
+                };
+                format!("`{}` ({provider}{lost})", p.session_id)
+            })
+            .collect();
+        out.push_str(&format!(
+            "- The conversation began in earlier sessions, included below: {}\n",
+            earlier.join(", ")
+        ));
+    }
+    if let Some(path) = transcript {
+        out.push_str(&format!(
+            "- Full conversation: `{}` — every message uncut. This brief shortens them; search \
+             or read that file whenever a request, decision or detail here is unclear or cut \
+             off. It can be long.\n",
+            path.display()
+        ));
     }
     out.push_str(&format!("- Brief generated: {now}\n"));
 
@@ -146,7 +298,7 @@ pub fn build_brief(
     // ── Files touched (edit-shaped tools first, then anything with a path) ──
     let mut edited: Vec<String> = Vec::new();
     let mut read_only: Vec<String> = Vec::new();
-    for item in items {
+    for item in &items {
         if let ConversationItem::ToolUse { name, input, .. } = item {
             if let Some(p) = tool_path(input) {
                 let lower = name.to_ascii_lowercase();
@@ -200,43 +352,6 @@ pub fn build_brief(
     let mut plan_seen = false;
     for item in items.iter().rev() {
         let block = match item {
-            ConversationItem::UserMessage { text, .. } => {
-                format!("**User:**\n{}\n", clip(text, RECENT_TEXT_CAP))
-            }
-            ConversationItem::AssistantText { text, .. }
-            | ConversationItem::AssistantQuestions { text, .. } => {
-                let cap = if last_assistant_seen {
-                    RECENT_TEXT_CAP
-                } else {
-                    FINAL_ASSISTANT_CAP
-                };
-                last_assistant_seen = true;
-                format!("**Agent:**\n{}\n", clip(text, cap))
-            }
-            ConversationItem::ToolUse { name, input, .. } => {
-                format!("- [tool] {}\n", tool_line(name, input))
-            }
-            ConversationItem::ToolResult { is_error, .. } => {
-                if *is_error {
-                    "- [tool result] ERROR\n".to_string()
-                } else {
-                    continue; // successful results add bulk, not signal
-                }
-            }
-            // Reasoning is the source model's private working, not the
-            // exchange; a compaction boundary or model switch is
-            // bookkeeping. None belongs in a successor's brief.
-            ConversationItem::Usage { .. }
-            | ConversationItem::AssistantNotice { .. }
-            | ConversationItem::Reasoning { .. }
-            | ConversationItem::Compaction { .. }
-            | ConversationItem::ModelSwitch { .. } => continue,
-            ConversationItem::SlashCommand { name, args, .. } => match args {
-                Some(args) => format!("**User ran:** /{name} {}\n", clip(args, RECENT_TEXT_CAP)),
-                None => format!("**User ran:** /{name}\n"),
-            },
-            // Local command output is console noise to a successor agent.
-            ConversationItem::CommandOutput { .. } => continue,
             ConversationItem::Plan { steps, .. } => {
                 // Reverse iteration → the first plan we hit is the latest; skip
                 // the superseded earlier ones.
@@ -244,19 +359,24 @@ pub fn build_brief(
                     continue;
                 }
                 plan_seen = true;
-                let lines = steps
-                    .iter()
-                    .map(|s| {
-                        let mark = match s.status {
-                            PlanStatus::Completed => "[x]",
-                            PlanStatus::InProgress => "[~]",
-                            PlanStatus::Pending => "[ ]",
-                        };
-                        format!("  {mark} {}", s.content)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("**Plan:**\n{lines}\n")
+                plan_block(steps)
+            }
+            other => {
+                let assistant = matches!(
+                    other,
+                    ConversationItem::AssistantText { .. }
+                        | ConversationItem::AssistantQuestions { .. }
+                );
+                let cap = if assistant && !last_assistant_seen {
+                    FINAL_ASSISTANT_CAP
+                } else {
+                    RECENT_TEXT_CAP
+                };
+                last_assistant_seen |= assistant;
+                match exchange_block(other, cap) {
+                    Some(block) => block,
+                    None => continue,
+                }
             }
         };
         if spent + block.len() > RECENT_BUDGET && !blocks.is_empty() {
@@ -293,11 +413,15 @@ pub fn handoffs_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Persist a brief; returns the absolute path. Filename is sortable and names
-/// the source session so stale briefs are self-explanatory.
-pub fn persist_brief(session_id: &str, markdown: &str) -> std::io::Result<PathBuf> {
-    let dir = handoffs_dir()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home directory"))?;
+/// Write the brief and, beside it, the transcript it names, into `dir`;
+/// returns the brief's markdown and path. Filenames are sortable and name the
+/// source session so stale briefs are self-explanatory.
+pub fn persist(
+    dir: &Path,
+    session_id: &str,
+    state: Option<&SessionState>,
+    parts: &[Part],
+) -> std::io::Result<(String, PathBuf)> {
     let ts = OffsetDateTime::now_utc()
         .format(
             &time::format_description::parse_borrowed::<2>(
@@ -307,9 +431,25 @@ pub fn persist_brief(session_id: &str, markdown: &str) -> std::io::Result<PathBu
         )
         .unwrap_or_default();
     let sid: String = session_id.chars().take(8).collect();
+    let transcript = dir.join(format!("{ts}-{sid}-transcript.md"));
+    write_private(&transcript, &build_transcript(parts))?;
+    let markdown = build_brief(session_id, state, parts, Some(&transcript));
     let path = dir.join(format!("{ts}-{sid}.md"));
-    std::fs::write(&path, markdown)?;
-    Ok(path)
+    write_private(&path, &markdown)?;
+    Ok((markdown, path))
+}
+
+/// Conversations can hold anything the user typed: only they may read these.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 #[cfg(test)]
@@ -337,6 +477,106 @@ mod tests {
             input,
             timestamp: None,
         }
+    }
+
+    fn part(id: &str, provider: &str, items: Vec<ConversationItem>) -> Part {
+        Part {
+            session_id: id.into(),
+            provider: Some(provider.into()),
+            items,
+            truncated: false,
+        }
+    }
+    /// The brief of a conversation that never changed provider.
+    fn build_brief(id: &str, state: Option<&SessionState>, items: &[ConversationItem]) -> String {
+        super::build_brief(id, state, &[part(id, "claude", items.to_vec())], None)
+    }
+
+    /// What the brief cuts, the transcript beside it carries whole.
+    #[test]
+    fn persisted_brief_names_a_transcript_with_every_message_uncut() {
+        let request = format!("{} and keep the old API", "detail ".repeat(400));
+        let mut items = vec![user(&request)];
+        for n in 0..60 {
+            items.push(agent(&format!("step {n}: {}", "x".repeat(1_000))));
+        }
+        items.push(ConversationItem::Reasoning {
+            item_id: "r".into(),
+            text: "PRIVATE-THOUGHT".into(),
+            timestamp: None,
+        });
+        items.push(ConversationItem::ToolResult {
+            tool_use_id: "t".into(),
+            content: "TOOL-OUTPUT".into(),
+            is_error: false,
+            timestamp: None,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut only = part("abc12345-xyz", "claude", items);
+        only.truncated = true;
+        let (brief, path) = persist(dir.path(), "abc12345-xyz", None, &[only]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), brief);
+        assert!(!brief.contains("keep the old API"), "cut from the brief");
+        assert!(!brief.contains("step 0:"));
+        let transcript = PathBuf::from(path.to_str().unwrap().replace(".md", "-transcript.md"));
+        assert!(brief.contains(transcript.to_str().unwrap()));
+        let text = std::fs::read_to_string(&transcript).unwrap();
+        assert!(text.contains("keep the old API") && !text.contains("[truncated]"));
+        assert!(text.contains("step 0:") && text.contains("step 59:"));
+        assert!(text.contains("older items of this session are no longer"));
+        assert!(!text.contains("PRIVATE-THOUGHT") && !text.contains("TOOL-OUTPUT"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&transcript).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    /// Claude → Codex → Claude: the third agent is told what the first was
+    /// asked, not only what happened since the last switch.
+    #[test]
+    fn a_second_switch_carries_the_first_providers_conversation() {
+        let takeover = format!("{TAKEOVER_LEAD} First read the handoff brief at /h/a.md");
+        let mut parts = vec![
+            part(
+                "a",
+                "claude",
+                vec![user("fix the login bug"), agent("found it")],
+            ),
+            part(
+                "b",
+                "codex",
+                vec![user(&takeover), agent("resuming"), user("ship it")],
+            ),
+        ];
+        strip_takeovers(&mut parts);
+        let brief = super::build_brief("b", None, &parts, None);
+        assert!(brief.contains("`a` (claude)") && !brief.contains(TAKEOVER_LEAD));
+        let at = |text: &str| {
+            brief
+                .rfind(text)
+                .unwrap_or_else(|| panic!("{text}: {brief}"))
+        };
+        assert!(at("fix the login bug") < at("found it") && at("found it") < at("ship it"));
+        let transcript = build_transcript(&parts);
+        assert!(transcript.contains("Session `a` (claude)"));
+        assert!(transcript.contains("Session `b` (codex)"));
+    }
+
+    /// An unreadable earlier part is said to be missing, and the takeover
+    /// message naming its brief is kept: that file is what is left of it.
+    #[test]
+    fn a_lost_earlier_part_keeps_the_takeover_that_names_its_brief() {
+        let takeover = format!("{TAKEOVER_LEAD} First read the handoff brief at /h/a.md");
+        let mut parts = vec![
+            part("a", "claude", vec![]),
+            part("b", "codex", vec![user(&takeover)]),
+        ];
+        strip_takeovers(&mut parts);
+        let brief = super::build_brief("b", None, &parts, None);
+        assert!(brief.contains("no longer available") && brief.contains("/h/a.md"));
+        assert!(build_transcript(&parts).contains("no longer available"));
     }
 
     #[test]

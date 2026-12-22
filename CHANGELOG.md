@@ -69,6 +69,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   {continuesFrom}`), and the old agent ends. The chat shows the earlier
   messages above a "Switched to Codex · GPT-6 Astra" divider, and the
   sidebar keeps one row.
+- A handoff brief names a transcript beside it with every retained message in
+  full, so an agent that takes over can look up what the brief shortens.
+  Handing on a conversation that already switched provider carries its earlier
+  parts too; before, only the part since the last switch went along.
 - A divider in the chat wherever a session's model, context window or
   thinking level changed ("Switched to Opus 5.5 · 1M · High thinking"),
   recorded by claudemon as a `model_switch` conversation item.

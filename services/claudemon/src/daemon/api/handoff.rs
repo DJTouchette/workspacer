@@ -1,6 +1,7 @@
 //! `/handoff`: a handoff brief built from the conversation.
 
 use super::*;
+use crate::session::handoff;
 use axum::{extract::Path, Json};
 use serde::Deserialize;
 use serde_json::json;
@@ -10,6 +11,30 @@ pub(super) struct HandoffPayload {
     /// Skip writing the brief under `~/.workspacer/handoffs/` (default writes).
     #[serde(default)]
     pub(super) no_persist: bool,
+    /// The sessions this one continues (a conversation that changed provider
+    /// before), oldest first: their conversations are handed off with it.
+    #[serde(default)]
+    pub(super) earlier: Vec<String>,
+}
+
+/// One session's conversation, empty when nothing of it is left.
+async fn part(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str) -> handoff::Part {
+    let source = retained_conversation(store, conv, db, id).await;
+    let (_, items) = source.snapshot(id).unwrap_or((0, Vec::new()));
+    let provider = match store.get(id) {
+        Some(state) => Some(state.provider.to_string()),
+        None => db
+            .history_row(id)
+            .ok()
+            .flatten()
+            .map(|row| row.provider().to_string()),
+    };
+    handoff::Part {
+        session_id: id.to_owned(),
+        provider,
+        truncated: source.history_truncated(id),
+        items,
+    }
 }
 
 /// Build a cross-provider handoff brief from the session's conversation —
@@ -26,13 +51,12 @@ pub(super) async fn post_handoff(
 ) -> impl IntoResponse {
     // `id` becomes part of the persisted brief's filename under
     // `~/.workspacer/handoffs/` — reject traversal-shaped ids up front.
-    if !valid_session_id(&id) {
+    if !valid_session_id(&id) || !payload.earlier.iter().all(|e| valid_session_id(e)) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
     // A paused/stopped session hands off from what its transcript retains.
-    let source = retained_conversation(&store, &conv, &db, &id).await;
-    let (_, items) = source.snapshot(&id).unwrap_or((0, Vec::new()));
-    if items.is_empty() {
+    let own = part(&store, &conv, &db, &id).await;
+    if own.items.is_empty() {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "no conversation recorded for that session" })),
@@ -40,12 +64,21 @@ pub(super) async fn post_handoff(
             .into_response();
     }
     let state = store.get(&id);
-    let markdown = crate::session::handoff::build_brief(&id, state.as_ref(), &items);
-    let path = if payload.no_persist {
-        None
+    let mut parts = Vec::with_capacity(payload.earlier.len() + 1);
+    for earlier in &payload.earlier {
+        parts.push(part(&store, &conv, &db, earlier).await);
+    }
+    parts.push(own);
+    handoff::strip_takeovers(&mut parts);
+    let (markdown, path) = if payload.no_persist {
+        let markdown = handoff::build_brief(&id, state.as_ref(), &parts, None);
+        (markdown, None)
     } else {
-        match crate::session::handoff::persist_brief(&id, &markdown) {
-            Ok(p) => Some(p.to_string_lossy().into_owned()),
+        let written = handoff::handoffs_dir()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home directory"))
+            .and_then(|dir| handoff::persist(&dir, &id, state.as_ref(), &parts));
+        match written {
+            Ok((markdown, path)) => (markdown, Some(path.to_string_lossy().into_owned())),
             Err(err) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -107,5 +140,40 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert!(v["markdown"].as_str().unwrap().contains("add a test"));
         assert_eq!(v["path"], Value::Null);
+    }
+
+    /// The sessions a conversation continued before this one come with it,
+    /// oldest first; one that cannot name a file is refused.
+    #[tokio::test]
+    async fn post_handoff_includes_the_sessions_this_one_continues() {
+        let state = test_state();
+        for (id, provider, text) in [
+            ("first", "claude", "rename the parser"),
+            ("second", "codex", "now add a test"),
+        ] {
+            state.store.register_managed(id, "/tmp/proj", provider);
+            state.conv.push(
+                id,
+                vec![ConversationItem::UserMessage {
+                    text: text.into(),
+                    uuid: None,
+                    timestamp: None,
+                }],
+            );
+        }
+        let ask = |earlier: Value| {
+            post_json(
+                "/sessions/second/handoff",
+                json!({ "no_persist": true, "earlier": earlier }),
+            )
+        };
+        let (status, body) = request(state.clone(), ask(json!(["first"]))).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        let brief = v["markdown"].as_str().unwrap();
+        assert!(brief.find("rename the parser") < brief.find("now add a test"));
+        assert!(brief.contains("`first` (claude)"), "{brief}");
+        let (status, _) = request(state, ask(json!(["../first"]))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

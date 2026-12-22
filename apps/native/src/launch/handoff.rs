@@ -140,8 +140,7 @@ pub fn carry_permission(target: &Provider, source_mode: &str) -> Permission {
 
 /// How every takeover message begins: what a client recognizes to show a
 /// provider switch's message as the divider instead.
-pub const TAKEOVER_LEAD: &str =
-    "You are taking over an in-progress session from another AI coding agent.";
+pub use workspacer_kernel::TAKEOVER_LEAD;
 
 /// The takeover message staged in the successor's composer. Keeps the
 /// desktop's wording (and its `handoff brief at ` phrase) so every client

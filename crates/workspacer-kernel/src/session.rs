@@ -128,6 +128,12 @@ impl SessionStatus {
     }
 }
 
+/// How every handoff's takeover message begins. Clients recognize a provider
+/// switch's message by it, and the daemon leaves that message out of the
+/// conversation it hands to the next agent.
+pub const TAKEOVER_LEAD: &str =
+    "You are taking over an in-progress session from another AI coding agent.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
