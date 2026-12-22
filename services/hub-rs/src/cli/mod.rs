@@ -257,7 +257,7 @@ pub enum TokenCommand {
         #[arg(long, default_value = "triage")]
         scope: String,
         /// The hub's HTTPS address (for example the `tailscale serve` URL);
-        /// with it, prints a ready-to-open `/m#pair=` link.
+        /// with it, prints a ready-to-open `/m-next/#pair=` link.
         #[arg(long)]
         url: Option<String>,
     },

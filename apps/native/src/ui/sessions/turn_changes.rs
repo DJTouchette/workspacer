@@ -322,13 +322,12 @@ impl Workspace {
     fn remeasure_for(&mut self, next: &View, cx: &mut Context<Self>) {
         let old = self.view.conversation.transcript.rows.len();
         let count = next.conversation.transcript.rows.len();
-        // A card that arrives while the list sits at its end keeps it there:
+        // A card that arrives while the chat follows its end keeps it there:
         // an anchor would leave the new card behind the composer. An open
         // card's answers grow below what is being read instead.
         let top = self.list.logical_scroll_top();
-        let at_end = top.item_ix >= old;
         let reveal = self.reveals_open_turn(top, next);
-        let anchor = if reveal || (at_end && self.turn_changes.open.is_none()) {
+        let anchor = if reveal || (self.follow && self.turn_changes.open.is_none()) {
             ListOffset {
                 item_ix: count,
                 offset_in_item: px(0.),

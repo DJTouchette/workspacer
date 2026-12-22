@@ -31,15 +31,22 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
     .unwrap();
     let ready = engine.ready().await.unwrap();
     let engine_client = engine.client();
+    let mut original = engine_client.subscribe_conversations().unwrap();
     let http = reqwest::Client::new();
     http.post(format!("http://{}/hook",ready.hook_addr)).json(&json!({"event":"SessionStart","session_id":"stream-fixture","cwd":dir.path(),"transcript_path":transcript})).send().await.unwrap().error_for_status().unwrap();
+    // The tailer opens the live log on its own clock, with one empty reset.
+    // Waiting for it fixes where the log stands when the topics are taken.
+    let opened = tokio::time::timeout(Duration::from_secs(5), original.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(opened.reset && opened.items.is_empty());
     let mut options = Options::default();
     options.engine = Some(engine_client.clone());
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
     let mut events = client.events();
-    let mut original = engine_client.subscribe_conversations().unwrap();
     let mut status_source = engine_client.subscribe_status_lines().unwrap();
     client
         .topics(
@@ -56,13 +63,11 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
         .unwrap()
         .unwrap();
     assert_eq!(handshake.topic, "sessions.conversation.stream-fixture");
-    // Ready says where the engine's live log stood: nothing tailed yet, so
-    // everything the transcript goes on to hold follows on this topic.
-    // There is no live log yet, and no read has replayed a file for it, so
-    // there is nothing for an `idle_epoch` to name: a reader reads again.
+    // Ready says where the engine's live log stood: opened and still empty,
+    // so everything the transcript goes on to hold follows on this topic.
     assert_eq!(
         handshake.data.unwrap(),
-        json!({"session_id":"stream-fixture","ready":true,"seq":0})
+        json!({"session_id":"stream-fixture","ready":true,"seq":0,"epoch":opened.epoch})
     );
     let mut file = std::fs::OpenOptions::new()
         .append(true)

@@ -2592,17 +2592,14 @@ impl Workspace {
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
             // Start where the user is looking: the filtered project, else the
-            // open conversation's folder, else the last choice.
-            let here = self.filter_folder().or_else(|| {
-                self.view
-                    .sessions
-                    .roster
-                    .iter()
-                    .find(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
-                    .map(|s| s.cwd.to_string())
-                    .filter(|cwd| !cwd.is_empty())
-            });
-            let path = here.unwrap_or_else(|| self.projects.cwd.clone());
+            // open conversation's project, else the last choice. A worktree
+            // is some other agent's checkout: its repository stands for it,
+            // and with that unknown the user chooses.
+            let path = self
+                .filter_folder()
+                .or_else(|| self.selected_project())
+                .or_else(|| self.repository_of(&self.projects.cwd))
+                .unwrap_or_default();
             if !self.seed_project(&path, cx) {
                 self.refresh_project_inspection(cx);
             }

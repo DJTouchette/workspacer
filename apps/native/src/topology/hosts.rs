@@ -197,10 +197,11 @@ impl Resources {
         format!("{} free", megabytes(self.disk_free_mb))
     }
 
-    /// `"1/4 sessions"`.
+    /// `"1/4 queue slots in use"`. Only sessions the work queue started take
+    /// a slot, so this is not how many sessions run on the host.
     pub fn agent_line(&self) -> String {
         format!(
-            "{} sessions",
+            "{} queue slots in use",
             fraction(self.agents_running, self.agent_slots)
         )
     }
@@ -1238,7 +1239,7 @@ mod tests {
         assert_eq!(r.io_line(), "IO PSI 0.4");
         assert_eq!(r.memory_free(), "12.0 GB free of 31.1 GB");
         assert_eq!(r.disk_free(), "78.1 GB free");
-        assert_eq!(r.agent_line(), "1/4 sessions");
+        assert_eq!(r.agent_line(), "1/4 queue slots in use");
         assert_eq!(r.shell_line(), "0/2 shell");
         assert_eq!(r.queued_line(), "3 queued");
         assert_eq!(r.free_agents(), Some(3));
@@ -1256,7 +1257,7 @@ mod tests {
         assert_eq!(r.memory_line(), "Memory PSI —");
         assert_eq!(r.io_line(), "IO PSI —");
         assert_eq!(r.memory_free(), "— free");
-        assert_eq!(r.agent_line(), "—/— sessions");
+        assert_eq!(r.agent_line(), "—/— queue slots in use");
         assert_eq!(r.queued_line(), "— queued");
         assert_eq!(r.free_agents(), None);
         assert_eq!(r.gate_label(), "Gate unknown");
@@ -1363,7 +1364,7 @@ mod tests {
             labels,
             ["This machine", "gpu-box", "laptop", "nas", "Best fit"]
         );
-        assert_eq!(options[0].detail, "1/4 sessions · gate closed");
+        assert_eq!(options[0].detail, "1/4 queue slots in use · gate closed");
         assert!(options[1].enabled);
         assert!(!options[2].enabled);
         assert_eq!(options[2].reasons, ["not connected"]);

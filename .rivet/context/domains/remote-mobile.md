@@ -47,7 +47,7 @@ connection.
 Browsers never hold a long-lived token any more (`server/session.rs`,
 `pairing.rs`):
 
-- A pairing link is `https://<node>/m#pair=<code>`: a single-use code, ten
+- A pairing link is `https://<node>/m-next/#pair=<code>`: a single-use code, ten
   minutes, stored hashed in `pairing-codes.json` beside `tokens.json`, minted
   by `remote.pairingCode {scope}` (owner only, defaults to triage) or
   `workspacer token pair`. The page strips the fragment with
@@ -208,25 +208,49 @@ all conversation fallback behavior. Audit execution evidence lives in
 `services/hub-rs/assets/web/m-next/` is the rewrite of `/m` that looks and
 talks like the native client. It is served beside `/m` (untouched) at
 `/m-next/` (`/m-next` 308s there so relative module URLs and the service
-worker scope root at `/m-next/`). It is plain ES modules + CSS with no build
-step, compiled into the hub through the generated `src/server/m_next_assets.rs`
+worker scope root at `/m-next/`). It is plain ES modules + CSS, bundled
+into two committed files and compiled into the hub through the generated `src/server/m_next_assets.rs`
 table; `web::m_next` serves it with ETags (a match is a bodyless 304; fonts are
 immutable), gzips text over 1 KiB when `Accept-Encoding` allows (with
 `Vary: accept-encoding`; ETags and gzip copies are computed once for the
 table), and sets a strict CSP on `index.html` (script-src 'self', so no inline
 scripts — `js/boot.js` applies the theme before paint). `/m`, `/remote` and the
-xterm files are still sent uncompressed without validators.
+xterm files go out the same way (`web::asset`).
+
+### Bytes on the bus (`server/wire.rs`)
+
+The WebSocket library has no permessage-deflate, so a client opts in from its
+`/bus` URL; a hub that does not know the parameters sends plain text, which
+every such client still reads:
+- `z=deflate`: frames of 1 KiB or more arrive as binary messages, a raw
+  deflate stream of the frame's JSON. `/m-next` asks when the browser has
+  `DecompressionStream('deflate-raw')`, and the native app asks of any hub that
+  is not on this machine. Inflating is asynchronous in a browser, so frames
+  behind a deflated one queue: never handle a later text frame first.
+- `rows=fleet`: `sessions.snapshot` events carry the `view: "fleet"` row. Live
+  events used to carry the whole row, capability inventory included, however
+  slim the list read was. The native app must not ask: it reads
+  `slashCommands`, `mcpServers` and the inventory's skills.
+
+`sessions.transcript` takes `view: "chat"` (no raw rows, tool results or long
+inputs) and `known` (`{same: true}` when the held copy is current); no shipped
+client asks yet. `/m` and `/remote` ask for none of this: they are to be
+deprecated in favour of `/m-next`. The hub reads and writes a socket side by side, so a large
+reply on a slow link does not hold back an approval sent meanwhile, and a write
+gets time in proportion to its size.
 
 Generated, drift-checked in `make check-hub-rust-assets`:
 - `tokens.css` + `js/themes.js` from `apps/native/src/shell/appearance.rs` (palettes)
   and `apps/native/src/ui/kit/syntax.rs` (code colours) by
   `scripts/gen-mobile-tokens.py`; `scripts/test-gen-mobile-tokens.py` proves the
   check fails when a native colour changes.
-- the asset table, the service worker's precache list/cache name (a content
-  hash) and `index.html`'s `modulepreload` links (every ES module, so a cold
-  load without the worker fetches the import graph in parallel rather than one
-  round trip per import depth) by `scripts/check-mobile-next-assets.mjs`, which also parses every module
-  and checks relative imports. Run it with `--write` after adding a file.
+- `app.bundle.js` and `app.bundle.css` (every module; both stylesheets), the
+  asset table and the service worker's precache list/cache name (a content
+  hash) by `scripts/check-mobile-next-assets.mjs`, which also parses every
+  module and checks relative imports. The hub serves the bundles, not the
+  sources, so run it with `--write` after ANY edit under `m-next/`; that needs
+  `bun`, the check only Node (each bundle's first line hashes its sources). On
+  a merge conflict in a generated file, take either side and rerun it.
 - `scripts/test-mobile-next-tickets.mjs` covers proposed ticket changes
   (`js/tickets.js`, `js/views/tickets.js`; docs/tickets.md). `can()` cannot tell
   whether this device may decide them (an operator hello says `*`), so the

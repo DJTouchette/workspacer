@@ -96,6 +96,9 @@ pub struct SessionSnapshot<'a> {
     pub compaction_count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resting_until: Option<i64>,
+    /// See [`SessionState::previous_turn_ended_at`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_turn_ended_at: Option<i64>,
     pub background_tasks: u32,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub background_task_list: &'a [BackgroundTask],
@@ -166,6 +169,7 @@ impl<'a> SessionSnapshot<'a> {
             last_compact_at: state.last_compact_at,
             compaction_count: state.compaction_count,
             resting_until: state.resting_until,
+            previous_turn_ended_at: state.previous_turn_ended_at,
             background_tasks: state.background_tasks,
             background_task_list: &state.background_task_list,
             goal: state.goal.as_ref(),
@@ -228,6 +232,7 @@ mod tests {
             "pending_card", // published as `pending`
             "pending_owner",
             "displaced_pending",
+            "rested_at",
             "first_prompt",
             "conversation_on_record",
             "looked_at",

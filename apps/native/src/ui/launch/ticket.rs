@@ -35,6 +35,9 @@ pub(in crate::ui) struct TicketStart {
     pub worktree: bool,
     /// The message as filled in, to tell the user's edits from it.
     brief: String,
+    /// The project chosen before this form asked for the ticket's: the
+    /// default again if the form is left without one.
+    pub(in crate::ui) last_project: String,
 }
 
 /// The project a ticket belongs to: `PROJ` for `PROJ-7`.
@@ -73,7 +76,7 @@ impl Workspace {
 
     /// Open the New session form for `ticket`: named after it, in a worktree
     /// of its own, with the ticket as the first message, in the folder last
-    /// used for its Jira project.
+    /// used for its Jira project. The first time, the user chooses it.
     pub(in crate::ui) fn start_ticket(
         &mut self,
         ticket: &Ticket,
@@ -83,6 +86,8 @@ impl Workspace {
         if !self.can_start_ticket() {
             return;
         }
+        let fresh = !self.new_session;
+        let last_project = self.projects.cwd.clone();
         self.show_new_session(window, cx);
         // A worktree and the ticket need a direct launch on this machine.
         self.extras.launch_host = HostChoice::Local;
@@ -108,14 +113,19 @@ impl Workspace {
             waiting: summary.category != Category::InProgress,
             mv: None,
             worktree: true,
+            last_project,
             brief,
         });
         let folder = self
             .settings
             .ticket_project(&self.project_scope, project_key(&summary.key))
-            .map(str::to_owned);
-        if let Some(folder) = folder {
-            self.select_project(&folder, window, cx);
+            .and_then(|folder| self.repository_of(folder));
+        match folder {
+            Some(folder) => self.select_project(&folder, window, cx),
+            // Nothing says where this Jira project's work happens. A folder
+            // already chosen in the open form is kept.
+            None if fresh => self.select_project("", window, cx),
+            None => {}
         }
         if summary.category != Category::InProgress {
             self.read_start_moves(summary.key.clone(), cx);
@@ -154,6 +164,9 @@ impl Workspace {
         let Some(start) = self.tickets.start.take() else {
             return;
         };
+        if self.projects.cwd.is_empty() {
+            self.projects.cwd = start.last_project;
+        }
         self.label
             .update(cx, |input, cx| input.set_value("", window, cx));
         if self.prompt.read(cx).value().as_ref() == start.brief {
@@ -177,10 +190,13 @@ impl Workspace {
             .start_move()
             .filter(|_| self.settings.ticket_start_moves)
             .map(|mv| (start.key.clone(), mv.clone()));
-        if wks_native::launch::absolute_directory(folder) {
+        // A worktree goes away with its session: remember the repository.
+        if wks_native::launch::absolute_directory(folder)
+            && let Some(folder) = self.repository_of(folder)
+        {
             let project = project_key(&start.key).to_owned();
             self.settings
-                .set_ticket_project(&self.project_scope, &project, folder);
+                .set_ticket_project(&self.project_scope, &project, &folder);
             self.save_settings(cx);
         }
         self.drop_ticket_start(window, cx);

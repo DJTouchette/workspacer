@@ -1,6 +1,6 @@
 use super::tail::{
     needs_tail_pass, order_for_pass, stopped_drain_finished, tail_catching_up, tail_one, tail_pass,
-    tail_subagents, MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
+    tail_subagents, Search, MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
 };
 use super::tasks::parse_created_task_id;
 use super::*;
@@ -2178,4 +2178,34 @@ async fn a_pass_counts_an_unread_transcript_as_behind_and_rotates_those_behind()
     assert_eq!(order(1), ["read", "streamed", "y", "z", "x"]);
     assert_eq!(order(2), ["read", "streamed", "z", "x", "y"]);
     assert_eq!(order(3), order(0));
+}
+
+/// Looking for a missing transcript through every project folder backs off
+/// while its session is idle, and comes back at once when it does something.
+#[test]
+fn the_search_for_a_missing_transcript_backs_off_only_while_the_session_is_idle() {
+    let mut state = SessionState::new("unwritten".into(), None);
+    let start = std::time::Instant::now();
+    let after = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+
+    let search = Search::first(&state, start);
+    assert!(!search.due(&state, after(1)));
+    assert!(search.due(&state, after(2)));
+    let search = search.again(&state, after(2));
+    assert!(!search.due(&state, after(5)));
+    assert!(search.due(&state, after(6)));
+
+    let mut search = search;
+    for _ in 0..8 {
+        search = search.again(&state, start);
+    }
+    assert!(!search.due(&state, after(29)));
+    assert!(search.due(&state, after(30)));
+
+    state.updated_at += time::Duration::seconds(1);
+    assert!(!search.due(&state, after(1)));
+    assert!(search.due(&state, after(2)));
+    // And the waits start over from there.
+    let search = search.again(&state, after(2));
+    assert!(search.due(&state, after(4)));
 }

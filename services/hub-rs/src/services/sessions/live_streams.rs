@@ -382,6 +382,9 @@ impl LiveStreams {
             .unwrap()
             .wanted
             .iter()
+            // One already announced needs nothing, and this runs on every
+            // fragment of every session: only the rest are looked up.
+            .filter(|(_, d)| !d.active && !d.ready_queued)
             .map(|(id, d)| (id.clone(), d.generation))
             .collect();
         for (id, generation) in wanted {

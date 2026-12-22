@@ -130,3 +130,12 @@ Test support only (2026-12-22): `NoopTextSystem::layout_line`
 line's text. DirectWrite slices by those lengths and aborts the app when they
 pass the end, while the other platforms ignore the excess, so UI tests on any
 platform now catch it.
+
+`src/platform/linux/x11/client.rs`, `X11Client::run`: X11 events already read
+into xcb's queue are handled before the event loop sleeps (2026-12-22). A
+request that waits for its reply (`map_window`, RandR, properties) also reads
+the events that arrived before it, and the loop only wakes when the socket is
+readable. When the first window's `MapNotify` and `Expose` were taken in that
+way, nothing was drawn: the window stayed black until the pointer moved over
+it. No test covers this (it needs an X server); launch on Xvfb several times
+and capture the window without sending input.

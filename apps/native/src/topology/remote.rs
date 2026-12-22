@@ -177,11 +177,11 @@ impl Remote {
     }
 }
 
-/// `https://<node>/m#pair=…`, or empty when the name is not a valid host.
+/// `https://<node>/m-next/#pair=…`, or empty when the name is not a valid host.
 /// The code rides in the fragment, which a browser never sends to a server,
 /// proxy or log; the page redeems it once and wipes it from the address bar.
 pub fn phone_url(magic_name: &str, code: &str) -> String {
-    let mut url = url::Url::parse("https://localhost/m").expect("static URL");
+    let mut url = url::Url::parse("https://localhost/m-next/").expect("static URL");
     if url.set_host(Some(magic_name)).is_err() {
         return String::new();
     }
@@ -325,14 +325,14 @@ mod tests {
         let code = serving.code.clone().unwrap();
         assert_eq!(
             serving.phone_url(&code).as_deref(),
-            Some("https://node.tailnet.ts.net/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX")
+            Some("https://node.tailnet.ts.net/m-next/#pair=ABCDEFGHIJKLMNOPQRSTUVWX")
         );
         let url = url::Url::parse(&serving.phone_url(&code).unwrap()).unwrap();
         assert_eq!(url.query(), None, "never in the query a server would log");
         assert_eq!(Remote::parse(&fixture(false)).phone_url(&code), None);
         assert_eq!(
             phone_url("node.ts.net", "a+b/c"),
-            "https://node.ts.net/m#pair=a%2Bb%2Fc"
+            "https://node.ts.net/m-next/#pair=a%2Bb%2Fc"
         );
         assert_eq!(phone_url("bad host/", "x"), "");
     }
@@ -402,7 +402,8 @@ mod tests {
     #[test]
     fn qr_codes_are_square() {
         let modules =
-            qr_modules("https://node.tailnet.ts.net/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX").unwrap();
+            qr_modules("https://node.tailnet.ts.net/m-next/#pair=ABCDEFGHIJKLMNOPQRSTUVWX")
+                .unwrap();
         assert!(modules.len() >= 21);
         assert!(modules.iter().all(|row| row.len() == modules.len()));
         assert!(modules.iter().flatten().any(|dark| *dark));
