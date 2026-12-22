@@ -26,6 +26,7 @@ workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 anyhow = "1"
 base64 = "0.22"
+flate2 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 notify-rust = "4"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "jpeg", "gif", "webp", "ico"] }
@@ -68,7 +69,6 @@ libc = "0.2"
 # Unpacking a verified Linux release archive for the in-app update
 # (src/shell/updates/stage.rs); the versions hub-rs already links.
 tar = "0.4"
-flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
