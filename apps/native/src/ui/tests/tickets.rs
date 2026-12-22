@@ -837,6 +837,10 @@ fn start_work_fills_in_the_form_and_launches_with_the_ticket(cx: &mut TestAppCon
         assert!(message.starts_with("Work on PROJ-7: Login fails on Safari"));
         assert!(message.contains("> 1. Open login"), "{message}");
         assert!(message.contains("get_ticket"), "it has comments: {message}");
+        assert!(
+            this.projects.picker_open && this.projects.cwd.is_empty(),
+            "the first ticket of a Jira project asks where to work"
+        );
     });
     assert!(
         creates(&mut commands).is_empty(),
@@ -916,6 +920,11 @@ fn a_started_ticket_leaves_no_trace_in_the_next_form(cx: &mut TestAppContext) {
     };
     let text = message(&mut visual);
     assert!(text.starts_with("My own words\n\nWork on PROJ-7"), "{text}");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select_project("/work/project", window, cx)
+        })
+    });
     inspected(&workspace, &mut visual, 20, "/work/project");
     // Off for this launch only; dropping the ticket sends none.
     tap(&mut visual, "launch-worktree");

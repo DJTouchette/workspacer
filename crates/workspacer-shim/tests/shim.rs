@@ -236,9 +236,11 @@ fn stop_takes_the_whole_process_group() {
 #[test]
 fn an_agent_that_exits_unattended_is_reported_to_the_next_engine() {
     let shim = start(60, &["sh", "-c", "echo bye; exit 3"]);
-    assert!(wait_until(Duration::from_secs(5), || !alive(
-        shim.child_pid
-    )));
+    // Until the shim says so: it reads the last output after the exit.
+    let log = shim.dir.join(workspacer_shim::LOG_FILE);
+    assert!(wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(&log).is_ok_and(|log| log.contains("exited: code"))
+    }));
     let mut client = Client::connect(&shim.socket, 0);
     let replay = client.replay();
     assert_eq!(replay, vec![(Stream::Stdout, b"bye\n".to_vec())]);
@@ -603,4 +605,230 @@ fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
         ),
         "{live:?}"
     );
+}
+
+/// Turns bracketed paste on, prints numbered lines of 100 bytes (99 on a
+/// pipe) up to `$1`, says so, and goes on as `cat`.
+const FLOOD: &str =
+    r#"stty -echo 2>/dev/null; printf '\033[?2004h'; seq -f %098.0f "$1"; echo FLOODED; exec cat"#;
+
+fn flood(flags: &[&str], env: &[(&str, &str)], lines: u32) -> Started {
+    let lines = lines.to_string();
+    start_env(60, flags, env, &["sh", "-c", FLOOD, "sh", &lines])
+}
+
+/// A connection's records with their offsets, checked to follow on from
+/// each other: `Client::replay` with the offsets.
+struct Replay {
+    end: u64,
+    records: Vec<(u64, Stream, Vec<u8>)>,
+}
+
+impl Replay {
+    fn read(client: &mut Client) -> Self {
+        let Some(FromShim::Welcome { end, .. }) = client.next() else {
+            panic!("no welcome");
+        };
+        let mut records: Vec<(u64, Stream, Vec<u8>)> = Vec::new();
+        loop {
+            match client.next().expect("replay ended early") {
+                FromShim::Out { s, at, d } => {
+                    if let Some((before, _, data)) = records.last() {
+                        assert_eq!(at, before + 5 + data.len() as u64);
+                    }
+                    records.push((at, s, decode_bytes(&d).unwrap()));
+                }
+                FromShim::Live { at, .. } => {
+                    if let Some((last, _, data)) = records.last() {
+                        assert_eq!(at, last + 5 + data.len() as u64);
+                    }
+                    return Self { end, records };
+                }
+                other => panic!("unexpected {other:?} during replay"),
+            }
+        }
+    }
+
+    fn output(&self) -> String {
+        let stdout = self.records.iter().filter(|(_, s, _)| *s == Stream::Stdout);
+        String::from_utf8(stdout.flat_map(|(_, _, d)| d.clone()).collect()).unwrap()
+    }
+}
+
+/// The numbers of the whole lines in `output`, which must count up by one.
+fn counted(output: &str) -> std::ops::RangeInclusive<u32> {
+    let start = output.find("\x1b[?2004h").map_or(0, |at| at + 8);
+    let numbers: Vec<u32> = output[start..]
+        .split("\r\n")
+        .filter(|line| line.len() == 98)
+        .map(|line| line.parse().unwrap())
+        .collect();
+    assert!(numbers.windows(2).all(|pair| pair[0] + 1 == pair[1]));
+    numbers[0]..=*numbers.last().unwrap()
+}
+
+fn journal_bytes(shim: &Started) -> Vec<u8> {
+    std::fs::read(shim.dir.join(workspacer_shim::JOURNAL_FILE)).unwrap()
+}
+
+/// Wait until all of the flood is in the journal and no trim is running.
+fn flooded(shim: &Started) -> bool {
+    wait_until(Duration::from_secs(60), || {
+        !shim.dir.join("journal.trim").is_file() && journal_bytes(shim).ends_with(b"FLOODED\r\n")
+    })
+}
+
+#[test]
+fn a_terminal_journal_is_cut_to_its_end_and_offsets_go_on() {
+    let lines = 250_000;
+    let shim = flood(&["--pty", "100x30"], &[], lines);
+    assert!(flooded(&shim));
+    // On its own the file is a journal like any other.
+    let bytes = journal_bytes(&shim);
+    let len = bytes.len() as u64;
+    assert!(len < 14 << 20, "{len} bytes after printing 25 MB");
+    let mut reader = workspacer_shim::journal::Reader::new(&bytes[..], 0, len);
+    while reader.next_record().unwrap().is_some() {}
+
+    let mut client = Client::connect(&shim.socket, 0);
+    let replay = Replay::read(&mut client);
+    assert!(replay.end > u64::from(lines) * 100, "offsets count it all");
+    let (first, _, lead) = &replay.records[0];
+    assert!(*first > 0);
+    assert_eq!(lead, b"\x1b[?2004h", "the paste mode is still known");
+    let output = replay.output();
+    assert!(output.len() >= 1 << 20);
+    assert_eq!(*counted(&output).end(), lines);
+    assert!(output.ends_with("FLOODED\r\n"));
+    drop(client);
+
+    // From an offset that is gone: everything there is. From one that is
+    // not, just what follows it, and no paste switch it has seen before.
+    for from in [1, first - 1, first + 1] {
+        let mut client = Client::connect(&shim.socket, from);
+        assert_eq!(Replay::read(&mut client).records, replay.records);
+    }
+    for index in [1, replay.records.len() / 2] {
+        let mut client = Client::connect(&shim.socket, replay.records[index].0);
+        assert_eq!(Replay::read(&mut client).records, replay.records[index..]);
+    }
+
+    let mut client = Client::connect(&shim.socket, replay.end);
+    assert!(Replay::read(&mut client).records.is_empty());
+    client.input("on\n");
+    client.read_stdout_until("on\r\n");
+    client.send(&ToShim::Stop { grace_ms: 100 });
+    assert!(wait_until(Duration::from_secs(10), || !shim.dir.exists()));
+}
+
+/// Engines come and go while the terminal prints: each gets one unbroken
+/// stretch of output, from its replay into what is live.
+#[test]
+fn an_engine_can_attach_while_a_terminal_floods() {
+    // More than it gets to print.
+    let shim = flood(&["--pty", "100x30"], &[], 99_999_999);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut starts = std::collections::BTreeSet::new();
+    // Until the journal was seen to start in four places: three trims.
+    while starts.len() < 4 {
+        assert!(Instant::now() < deadline, "replays from {starts:?}");
+        let mut client = Client::connect(&shim.socket, 0);
+        let mut replay = Replay::read(&mut client);
+        let Some(&(start, _, _)) = replay.records.first() else {
+            continue;
+        };
+        starts.insert(start);
+        for _ in 0..2000 {
+            let Some(FromShim::Out { s, at, d }) = client.next() else {
+                panic!("lost the shim");
+            };
+            let (before, _, data) = replay.records.last().unwrap();
+            assert_eq!(at, before + 5 + data.len() as u64);
+            replay.records.push((at, s, decode_bytes(&d).unwrap()));
+        }
+        let output = replay.output();
+        assert!(output.starts_with("\x1b[?2004h"));
+        counted(&output);
+    }
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    client.send(&ToShim::Stop { grace_ms: 0 });
+    assert!(wait_until(Duration::from_secs(10), || !shim.dir.exists()));
+}
+
+#[test]
+fn the_journal_of_an_agent_on_pipes_is_never_trimmed() {
+    let lines = 120_000;
+    let shim = flood(&[], &[], lines);
+    let mut client = Client::connect(&shim.socket, 0);
+    let replay = Replay::read(&mut client);
+    if !replay.output().ends_with("FLOODED\n") {
+        client.read_stdout_until("FLOODED\n");
+    }
+    drop(client);
+    let mut client = Client::connect(&shim.socket, 0);
+    let replay = Replay::read(&mut client);
+    assert_eq!(replay.records[0].0, 0);
+    assert_eq!(
+        replay.output().len() as u64,
+        u64::from(lines) * 99 + "\x1b[?2004hFLOODED\n".len() as u64
+    );
+    let file = std::fs::metadata(shim.dir.join(workspacer_shim::JOURNAL_FILE)).unwrap();
+    assert_eq!(file.len(), replay.end);
+    client.send(&ToShim::Stop { grace_ms: 100 });
+    assert!(wait_until(Duration::from_secs(10), || !shim.dir.exists()));
+}
+
+fn a_failed_trim_loses_nothing(shim: Started, lines: u32) {
+    assert!(flooded(&shim));
+    let log = std::fs::read_to_string(shim.dir.join(workspacer_shim::LOG_FILE)).unwrap();
+    let failures = log.matches("could not trim the journal").count();
+    assert!((1..4).contains(&failures), "{log}");
+    let mut client = Client::connect(&shim.socket, 0);
+    let replay = Replay::read(&mut client);
+    assert_eq!(replay.records[0].0, 0);
+    assert_eq!(counted(&replay.output()), 1..=lines);
+    client.input("on\n");
+    client.read_stdout_until("on\r\n");
+    drop(client);
+    let mut client = Client::connect(&shim.socket, 0);
+    assert!(Replay::read(&mut client).output().ends_with("on\r\n"));
+    client.send(&ToShim::Stop { grace_ms: 100 });
+}
+
+/// Relies on a debug-build hook, like the failed append above.
+#[cfg(debug_assertions)]
+#[test]
+fn a_trim_that_cannot_replace_the_journal_loses_nothing() {
+    let fail = [("WKS_SHIM_TEST_FAIL_TRIM", "1")];
+    let shim = flood(&["--pty", "100x30"], &fail, 120_000);
+    a_failed_trim_loses_nothing(shim, 120_000);
+}
+
+#[test]
+fn a_trim_that_cannot_write_loses_nothing() {
+    // Large enough to need a trim only once this has got in its way.
+    let shim = start_with(
+        60,
+        &["--pty", "100x30"],
+        &[
+            "sh",
+            "-c",
+            "read -r go; exec \"$@\"",
+            "sh",
+            "sh",
+            "-c",
+            FLOOD,
+            "sh",
+            "120000",
+        ],
+    );
+    std::fs::create_dir(shim.dir.join("journal.trim")).unwrap();
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    client.input("go\n");
+    drop(client);
+    assert!(flooded(&shim));
+    std::fs::remove_dir(shim.dir.join("journal.trim")).unwrap();
+    a_failed_trim_loses_nothing(shim, 120_000);
 }

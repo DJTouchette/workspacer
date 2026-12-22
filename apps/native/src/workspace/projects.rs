@@ -440,6 +440,66 @@ pub fn worktree_repo(path: &str, root: &str) -> Option<WorktreeRepo> {
     })
 }
 
+/// The project folder behind `path`: `path` itself unless it is a worktree
+/// checkout nobody saved as a project, then the repository it was made from.
+/// `None` when only the repository's name is known and no project has it.
+pub fn repository_of(path: &str, rows: &[KnownProject], root: &str) -> Option<String> {
+    let key = project_key(path);
+    let saved = |row: &&KnownProject| row.source != Source::Sessions;
+    if key.is_empty() {
+        return None;
+    }
+    if rows
+        .iter()
+        .filter(saved)
+        .any(|row| same_dir(row.path.as_str(), &key))
+    {
+        return Some(key);
+    }
+    match worktree_repo(&key, root) {
+        None => Some(key),
+        Some(WorktreeRepo::Dir(repo)) => Some(repo),
+        // The likeliest of several same-named checkouts, as `list` orders them.
+        Some(WorktreeRepo::Named { name, .. }) => rows
+            .iter()
+            .filter(|row| {
+                basename(row.path.as_str()) == name
+                    && worktree_repo(row.path.as_str(), root).is_none()
+            })
+            .max_by_key(|row| {
+                (
+                    row.source != Source::Sessions,
+                    row.favourite,
+                    row.last_opened,
+                    row.live_sessions,
+                    std::cmp::Reverse(row.path.clone()),
+                )
+            })
+            .map(|row| row.path.to_string()),
+    }
+}
+
+/// The project folder a session belongs to: a worktree checkout stands for
+/// the folder its nearest ancestor outside one runs in, else for its
+/// repository ([`repository_of`]).
+pub fn session_project(
+    sessions: &[Session],
+    at: usize,
+    rows: &[KnownProject],
+    root: &str,
+) -> Option<String> {
+    let cwd = sessions.get(at)?.cwd.as_str();
+    if worktree_repo(cwd, root).is_some()
+        && let Some(home) = crate::shell::navigation::ancestors(sessions, at)
+            .into_iter()
+            .map(|a| sessions[a].cwd.as_str())
+            .find(|cwd| !cwd.is_empty() && worktree_repo(cwd, root).is_none())
+    {
+        return Some(project_key(home));
+    }
+    repository_of(cwd, rows, root)
+}
+
 fn upsert(rows: &mut Vec<KnownProject>, path: &str, source: Source) -> usize {
     if let Some(ix) = rows
         .iter()
@@ -479,7 +539,8 @@ fn strings(value: &Value) -> impl Iterator<Item = &str> {
 /// registry and device bookmarks (most recently opened first), then
 /// directories only the fleet knows, then worktree checkouts. A session in a
 /// worktree counts toward the project its nearest non-worktree ancestor runs
-/// in, so workers do not each become a project of their own.
+/// in, else the project its repository is, so neither workers nor agents in
+/// worktrees of their own each become a project.
 pub fn list(
     registry: Option<&Registry>,
     sessions: &[Session],
@@ -531,22 +592,17 @@ pub fn list(
         upsert(&mut rows, path, Source::Device);
     }
     let worktree_root = registry.map_or("", |r| r.worktree_root.as_str());
-    let in_worktree = |cwd: &str| in_worktree_root(cwd, worktree_root);
-    for (at, session) in sessions.iter().enumerate() {
-        if session.cwd.is_empty() {
-            continue;
-        }
-        let home = if in_worktree(session.cwd.as_str()) {
-            crate::shell::navigation::ancestors(sessions, at)
-                .into_iter()
-                .map(|a| sessions[a].cwd.as_str())
-                .find(|cwd| !cwd.is_empty() && !in_worktree(cwd))
-                .unwrap_or(session.cwd.as_str())
-        } else {
-            session.cwd.as_str()
-        };
-        let ix = upsert(&mut rows, home, Source::Sessions);
-        if rows[ix].source == Source::Sessions && in_worktree(home) {
+    // Sessions outside worktrees first: their folders name repositories the
+    // checkouts can then be counted under.
+    let (trees, direct): (Vec<usize>, Vec<usize>) = (0..sessions.len())
+        .filter(|&at| !sessions[at].cwd.is_empty())
+        .partition(|&at| worktree_repo(sessions[at].cwd.as_str(), worktree_root).is_some());
+    for at in direct.into_iter().chain(trees) {
+        let session = &sessions[at];
+        let home = session_project(sessions, at, &rows, worktree_root)
+            .unwrap_or_else(|| session.cwd.to_string());
+        let ix = upsert(&mut rows, &home, Source::Sessions);
+        if rows[ix].source == Source::Sessions && in_worktree_root(&home, worktree_root) {
             rows[ix].worktree = true;
         }
         rows[ix].sessions += 1;
@@ -1027,8 +1083,10 @@ mod tests {
                 child("w1", &format!("{trees}/feat-a"), "lead"),
                 // A worker of a worker still lands on the lead's project.
                 child("w2", &format!("{trees}/feat-b"), "w1"),
-                // No non-worktree ancestor: its own row, flagged.
-                session("solo", &format!("{trees}/loose"), false),
+                // No ancestor: the repository's name says which project.
+                session("solo", &format!("{trees}/feat-c"), true),
+                // Nobody knows this repository: its own row, flagged.
+                session("lost", "/home/u/.workspacer/worktrees/gone/loose", false),
                 session("fleet", "/fleet/live", false),
             ],
             &[],
@@ -1036,9 +1094,13 @@ mod tests {
         let order: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(
             order,
-            ["/work/app", "/fleet/live", &format!("{trees}/loose")]
+            [
+                "/work/app",
+                "/fleet/live",
+                "/home/u/.workspacer/worktrees/gone/loose"
+            ]
         );
-        assert_eq!((rows[0].sessions, rows[0].live_sessions), (3, 3));
+        assert_eq!((rows[0].sessions, rows[0].live_sessions), (4, 3));
         assert!(!rows[0].worktree && !rows[1].worktree && rows[2].worktree);
         assert!(!rows[2].listed(""), "worktrees wait for a search");
         assert!(rows[2].listed("loose") && rows[1].listed(""));
@@ -1053,6 +1115,35 @@ mod tests {
         assert!(rows[0].worktree);
         assert!(!in_worktree_root("/trees", "/trees"));
         assert!(!in_worktree_root("/treesx/a", "/trees"));
+    }
+
+    #[test]
+    fn a_worktree_stands_for_its_repository() {
+        let trees = "/home/u/.workspacer/worktrees";
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&registry(&json!({
+                "projects": {
+                    "/old/app": {"lastOpened": 1},
+                    "/work/app": {"lastOpened": 2},
+                    "/home/u/.workspacer/worktrees/app/kept": {"lastOpened": 3},
+                }
+            })))),
+            &[session("s", "/src/lib", false)],
+            &[],
+        );
+        let of = |path: &str| repository_of(path, &rows, "");
+        assert_eq!(
+            of(&format!("{trees}/app/x")).as_deref(),
+            Some("/work/app"),
+            "the most recently opened of two"
+        );
+        assert_eq!(of(&format!("{trees}/lib/x")).as_deref(), Some("/src/lib"));
+        assert_eq!(of(&format!("{trees}/gone/x")), None);
+        assert_eq!(of("/r/web/.claude/worktrees/x").as_deref(), Some("/r/web"));
+        let kept = format!("{trees}/app/kept");
+        assert_eq!(of(&kept).as_deref(), Some(kept.as_str()), "saved by hand");
+        assert_eq!(of("/work/new/").as_deref(), Some("/work/new"));
+        assert_eq!(of(""), None);
     }
 
     #[test]

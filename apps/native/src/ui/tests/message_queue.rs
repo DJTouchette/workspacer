@@ -293,6 +293,61 @@ fn queue_panel_edits_reorders_removes_and_sends_through_the_hub(cx: &mut TestApp
     );
 }
 
+/// An approval with its details open fills the dock's share of a common
+/// window: the queued message is still in view, and in a shorter one a wheel
+/// over any card reaches it.
+#[gpui::test]
+fn a_queued_message_stays_reachable_under_an_open_approval(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = working();
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+    session.approval = Some(wks_native::wire::dto::session::approval(
+        &serde_json::json!({
+            "toolName": "Bash", "toolInput": {"command": "cargo test\n".repeat(40)}
+        }),
+    ));
+    session.queue.entries = vec![Entry {
+        id: "q1".into(),
+        text: "then update the changelog".into(),
+        created_at: Some(1),
+    }];
+    let view = Arc::new(view);
+    for (height, card) in [
+        (900., "queue-panel"),
+        (640., "approval-card"),
+        (700., "queue-panel"),
+    ] {
+        visual.simulate_resize(size(px(1440.), px(height)));
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.extras.approval_details = true;
+                this.dock_cards_scroll.set_offset(Default::default());
+                this.update_view(view.clone(), window, cx)
+            })
+        });
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        let cards = visual.debug_bounds("conversation-dock-cards").unwrap();
+        let queue = |visual: &mut VisualTestContext| visual.debug_bounds("queue-panel").unwrap();
+        let cut = queue(&mut visual).bottom() > cards.bottom();
+        assert_eq!(cut, height < 900., "{:?} in {cards:?}", queue(&mut visual));
+        if cut {
+            let over = visual.debug_bounds(card).unwrap().intersect(&cards);
+            assert!(over.size.height > px(12.), "{card} shows: {over:?}");
+            visual.simulate_event(gpui::ScrollWheelEvent {
+                position: gpui::point(over.center().x, over.top() + px(6.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+                ..Default::default()
+            });
+            visual.run_until_parked();
+            assert!(
+                queue(&mut visual).bottom() <= cards.bottom(),
+                "a wheel over the {card} at {height}"
+            );
+        }
+    }
+}
+
 fn type_edit(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
     let text = text.to_owned();
     visual.update(|window, cx| {

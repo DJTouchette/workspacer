@@ -2,7 +2,7 @@
 //!
 //! `test_agent echo`: prints `agent ready (tty: <bool>)`, then answers each
 //! stdin line: `exit <n>` exits with n, `spawn` starts a sleeping child and
-//! prints `child <pid>`, anything else comes back as `echo: <line>`.
+//! prints `child <pid>`, `flood <n>` prints n lines of 79 digits, anything else comes back as `echo: <line>`.
 //! `test_agent sleep`: sleeps for ten minutes.
 //! With `TEST_AGENT_CLAUDE=<dir>` it stands in for a Claude CLI instead,
 //! whatever its arguments: it answers `initialize`, and takes a moment to
@@ -46,6 +46,10 @@ fn echo() {
                 .expect("spawn a child");
             let _ = writeln!(out, "child {}", child.id());
             children.push(child);
+        } else if let Some(lines) = line.strip_prefix("flood ") {
+            for n in 0..lines.trim().parse().unwrap_or(0) {
+                let _ = writeln!(out, "{n:079}");
+            }
         } else {
             let _ = writeln!(out, "echo: {line}");
         }

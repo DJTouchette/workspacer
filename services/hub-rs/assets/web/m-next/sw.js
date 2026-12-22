@@ -16,47 +16,16 @@
 // so any asset change installs a fresh shell.
 
 // <generated-shell>
-const CACHE = 'wks-m-next-b61a19bf357f';
+const CACHE = 'wks-m-next-de5bfed62267';
 const SHELL = [
   "./",
-  "app.css",
-  "fonts/Inter-LICENSE.txt",
+  "app.bundle.css",
+  "app.bundle.js",
   "fonts/Inter-Variable.woff2",
-  "fonts/JetBrainsMono-LICENSE.txt",
   "fonts/JetBrainsMono-Variable.woff2",
   "icons.svg",
-  "js/actions.js",
   "js/boot.js",
-  "js/bus.js",
-  "js/card.js",
-  "js/fleet.js",
-  "js/main.js",
-  "js/markdown.js",
-  "js/projects.js",
-  "js/push.js",
-  "js/store.js",
-  "js/theme.js",
-  "js/themes.js",
-  "js/tickets.js",
-  "js/ui.js",
-  "js/util.js",
-  "js/views/briefs.js",
-  "js/views/chat.js",
-  "js/views/child.js",
-  "js/views/gate.js",
-  "js/views/history.js",
-  "js/views/island.js",
-  "js/views/jobs.js",
-  "js/views/newagent.js",
-  "js/views/nodes.js",
-  "js/views/projects.js",
-  "js/views/sessions.js",
-  "js/views/settings.js",
-  "js/views/tasks.js",
-  "js/views/tickets.js",
-  "js/views/transcript.js",
   "manifest.webmanifest",
-  "tokens.css",
 ];
 // </generated-shell>
 

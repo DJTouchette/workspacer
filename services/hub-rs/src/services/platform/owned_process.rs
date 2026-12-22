@@ -122,8 +122,27 @@ impl Owner {
     async fn wait(&mut self, child: &mut Child) -> Result<ExitStatus> {
         #[cfg(unix)]
         {
+            // SIGCHLD wakes this as soon as the child exits: git answers in a
+            // millisecond or two, and polling alone rounded every call up to
+            // the next 5 ms. Listen before the first look, so an exit in
+            // between is not missed. The timer stays for a signal that never
+            // comes (another handler, a full listener table).
+            let mut exits =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).ok();
             while !exited(self.pid)? {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                let signalled = async {
+                    let received = match &mut exits {
+                        Some(exits) => exits.recv().await,
+                        None => None,
+                    };
+                    if received.is_none() {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::select! {
+                    () = signalled => {}
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
             }
             self.kill()?;
         }

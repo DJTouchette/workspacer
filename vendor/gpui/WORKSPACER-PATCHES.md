@@ -102,8 +102,50 @@ seeks from the start. Pinned by
 `a_negative_row_offset_then_scrolling_down_does_not_abort` (apps/native UI
 tests; fails against upstream 0.2.2).
 
+Linux launch and idle cost (2026-12-22):
+
+- `src/platform/linux/text_system.rs`: installed fonts are scanned on their own
+  thread while the platform connects to the display and the GPU; the first use
+  of the text system waits for the rest. Upstream scanned them first (about
+  2,000 faces: 26 ms, or 300 ms with a cold disk cache). Scanning on several
+  threads was slower with a warm cache (they contend on `mmap`).
+- `src/platform/blade/blade_renderer.rs`: the render pipelines are built by the
+  first frame drawn, and again only when the surface's format or alpha mode
+  changes. Upstream built them with the window and on every transparency
+  change; a Wayland window opens transparent and turns opaque before it first
+  draws, so it compiled all of them twice.
+- `src/platform/linux/wayland/{window,client}.rs`, with
+  `PlatformWindow::on_wants_frame` (`src/platform.rs`, `src/window.rs`): the
+  frame loop stops when a frame would do nothing, and `resume_frames` restarts
+  it after the event loop pass that made one needed. Upstream asked for a frame
+  callback on every display refresh, waking an idle app and the compositor.
+  Pending surface state (an acked configure, an opaque region) counts as
+  needing a frame, since it is applied by the commit. X11 keeps its timer.
+
+These need a real compositor, so no unit test pins them: see
+`apps/native/VALIDATION.md`, 2026-12-22, for how they were measured.
+
 Test support only (2026-12-22): `NoopTextSystem::layout_line`
 (`src/platform.rs`) asserts that the font runs do not cover more than the
 line's text. DirectWrite slices by those lengths and aborts the app when they
 pass the end, while the other platforms ignore the excess, so UI tests on any
 platform now catch it.
+
+`src/platform/linux/x11/client.rs`, `X11Client::run`: X11 events already read
+into xcb's queue are handled before the event loop sleeps (2026-12-22). A
+request that waits for its reply (`map_window`, RandR, properties) also reads
+the events that arrived before it, and the loop only wakes when the socket is
+readable. When the first window's `MapNotify` and `Expose` were taken in that
+way, nothing was drawn: the window stayed black until the pointer moved over
+it. No test covers this (it needs an X server); launch on Xvfb several times
+and capture the window without sending input.
+
+`Window::list_item_width()` (`src/window.rs`, set by `List::prepaint` in
+`src/elements/list.rs`, 2026-12-22): the exact width the enclosing list is
+laying its items out at, or `None` outside one. gpui-component's `LazyBlock`
+uses it to tell, before layout, whether a remembered height still holds.
+
+Benchmarks only (2026-12-22): with `WKS_BENCH_REAL_TEXT` set, the test
+platform shapes text with `CosmicTextSystem` (Linux) instead of
+`NoopTextSystem`, so `make bench-native-long-chat` measures real shaping and
+wrapping. Tests do not set it.

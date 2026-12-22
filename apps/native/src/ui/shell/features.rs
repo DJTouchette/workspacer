@@ -72,6 +72,12 @@ pub(in crate::ui) struct Extras {
         wks_native::kernel::SessionId,
         Vec<wks_native::kernel::SessionId>,
     )>,
+    /// The earlier parts last drawn and the height each of their rows took:
+    /// they share one list item, which only draws the rows that show.
+    pub earlier_heights: (
+        std::sync::Weak<wks_native::conversation::state::EarlierParts>,
+        gpui_component::BlockHeights,
+    ),
     /// The limit card the user closed: (session, window, reset). A different
     /// window or reset shows it again.
     pub limit_dismissed: Option<(wks_native::kernel::SessionId, &'static str, Option<i64>)>,
@@ -386,6 +392,7 @@ impl Extras {
             }),
             deny_open: false,
             earlier_asked: None,
+            earlier_heights: Default::default(),
             limit_dismissed: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Session name")),
             commit_message: cx.new(|cx| {

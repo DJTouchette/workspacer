@@ -397,3 +397,69 @@ async fn a_fork_is_fetched_by_its_address_and_a_missing_head_leaves_nothing() {
     }
     assert_eq!(git(&fixture.project, &["for-each-ref"]), before);
 }
+
+fn plain_service(dir: &Path) -> Arc<Worktrees> {
+    let cfg = Arc::new(Config::open(dir.join("config.yaml")));
+    cfg.save(json!({"agents":{"worktreeRoot":dir.join("trees")}}), true)
+        .unwrap();
+    Worktrees::new(dir.join("home"), cfg)
+}
+
+/// A fleet asks for several worktrees of one repository at once, often under
+/// one name: each gets its own, with all of the files, and only the ignored
+/// dependency folders are linked.
+#[tokio::test]
+async fn worktrees_made_at_once_are_separate_and_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("repo");
+    repository(&project);
+    std::fs::write(project.join(".gitignore"), "apps/**/node_modules\n").unwrap();
+    git(&project, &["commit", "-qam", "ignore only below apps"]);
+    std::fs::create_dir_all(project.join("node_modules")).unwrap();
+    std::fs::create_dir_all(project.join("apps/node_modules")).unwrap();
+    std::fs::create_dir_all(project.join("apps/deep/node_modules")).unwrap();
+    let service = plain_service(dir.path());
+    let request = json!({"repoCwd":project,"name":"same"});
+    let made = tokio::join!(
+        service.create_reserved(request.clone()),
+        service.create_reserved(request.clone()),
+        service.create_reserved(request.clone()),
+    );
+    let mut paths = std::collections::BTreeSet::new();
+    for created in [made.0, made.1, made.2] {
+        let created = created.unwrap();
+        assert_eq!(created.result["ok"], true, "{}", created.result);
+        let tree = std::path::PathBuf::from(created.result["path"].as_str().unwrap());
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        assert!(tree.join("apps/deep/source/index.txt").is_file());
+        assert!(tree.join("apps/node_modules").is_dir());
+        assert!(tree.join("apps/deep/node_modules").is_dir());
+        assert!(std::fs::symlink_metadata(tree.join("node_modules")).is_err());
+        paths.insert(tree);
+    }
+    assert_eq!(paths.len(), 3);
+}
+
+/// A checkout that fails leaves neither the worktree nor its branch, so the
+/// next attempt gets the name.
+#[tokio::test]
+async fn a_failed_checkout_leaves_no_worktree_or_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("repo");
+    repository(&project);
+    std::fs::write(project.join(".gitattributes"), "*.txt filter=broken\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-qm", "filtered"]);
+    git(&project, &["config", "filter.broken.smudge", "exit 1"]);
+    git(&project, &["config", "filter.broken.required", "true"]);
+    let service = plain_service(dir.path());
+    let request = json!({"repoCwd":project,"name":"again"});
+    let failed = service.create_reserved(request.clone()).await.unwrap();
+    assert_eq!(failed.result["ok"], false, "{}", failed.result);
+    assert!(failed.reservation.is_none());
+    assert!(!dir.path().join("trees/repo/again").exists());
+    assert_eq!(git(&project, &["branch", "--list", "wks/*"]), "");
+    git(&project, &["config", "filter.broken.required", "false"]);
+    let created = service.create_reserved(request).await.unwrap();
+    assert_eq!(created.result["branch"], "wks/again", "{}", created.result);
+}

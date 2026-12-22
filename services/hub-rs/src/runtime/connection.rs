@@ -30,6 +30,14 @@ impl Connection {
         }
         self.handle.submit(Command::Frame(self.id, Box::new(frame)))
     }
+    /// The sending half, usable while [`Connection::recv_outgoing`] waits.
+    pub(crate) fn inbound(&self) -> Inbound {
+        Inbound {
+            id: self.id,
+            handle: self.handle.clone(),
+            closed: self.closed.clone(),
+        }
+    }
     pub async fn recv(&mut self) -> Option<Frame> {
         self.recv_outgoing().await.map(Outgoing::into_frame)
     }
@@ -85,12 +93,31 @@ impl Connection {
     }
 }
 
+/// Submits one connection's frames, apart from the handle that receives.
+pub(crate) struct Inbound {
+    id: u64,
+    handle: Handle,
+    closed: watch::Receiver<bool>,
+}
+impl Inbound {
+    pub(crate) fn send(&self, frame: Frame) -> Result<()> {
+        if *self.closed.borrow() {
+            bail!("connection closed; command was not submitted");
+        }
+        self.handle.submit(Command::Frame(self.id, Box::new(frame)))
+    }
+}
+
 /// One published event shared by every subscriber queue. Its JSON is built at
 /// most once, however many network peers forward it.
 #[derive(Debug)]
 pub(crate) struct SharedEvent {
     pub(super) event: Event,
     json: std::sync::OnceLock<Option<String>>,
+    /// The forms network clients opt into (`server::wire`), each built at
+    /// most once too: `[full rows, fleet rows]`.
+    pub(crate) fleet_json: std::sync::OnceLock<Option<String>>,
+    pub(crate) packed: [std::sync::OnceLock<Option<Vec<u8>>>; 2],
 }
 impl PartialEq for SharedEvent {
     fn eq(&self, other: &Self) -> bool {
@@ -102,7 +129,12 @@ impl SharedEvent {
         Arc::new(Self {
             event,
             json: std::sync::OnceLock::new(),
+            fleet_json: std::sync::OnceLock::new(),
+            packed: Default::default(),
         })
+    }
+    pub(crate) fn event(&self) -> &Event {
+        &self.event
     }
     pub(super) fn json(&self) -> Option<&str> {
         self.json

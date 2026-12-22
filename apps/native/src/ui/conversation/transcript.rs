@@ -1748,7 +1748,18 @@ impl Workspace {
             .flex_col();
         match &loaded {
             Some(parts) => {
+                // Hundreds of rows in one list item: each is built only
+                // while it shows, once its height is known.
+                if !std::ptr::eq(self.extras.earlier_heights.0.as_ptr(), Arc::as_ptr(parts)) {
+                    self.extras.earlier_heights = (Arc::downgrade(parts), Default::default());
+                }
+                let heights = self.extras.earlier_heights.1.clone();
+                let count = parts.parts.iter().map(|part| part.rows.len()).sum();
+                let lazy = heights.begin(count, window, cx);
+                let mut before = 0;
                 for (ix, part) in parts.parts.iter().enumerate() {
+                    let first = before;
+                    before += part.rows.len();
                     if ix > 0
                         && let Some(owner) = chain.iter().find(|s| s.id.as_str() == part.session)
                     {
@@ -1764,16 +1775,28 @@ impl Workspace {
                                 .child("Older messages of this part are in its History"),
                         );
                     }
-                    for row in &part.rows {
+                    for (row_ix, row) in part.rows.iter().enumerate() {
                         if ix > 0 && row.role == "You" && row.text.starts_with(TAKEOVER_LEAD) {
                             continue;
                         }
-                        column = column.child(
-                            div()
-                                .w_full()
-                                .py_1()
-                                .child(self.render_message(row, "earlier", false, window, cx)),
-                        );
+                        let (this, parts) = (cx.entity(), parts.clone());
+                        column = column.child(gpui_component::LazyBlock::new(
+                            first + row_ix,
+                            heights.clone(),
+                            lazy,
+                            move |window, cx| {
+                                let row = &parts.parts[ix].rows[row_ix];
+                                this.update(cx, |this, cx| {
+                                    div()
+                                        .w_full()
+                                        .py_1()
+                                        .child(
+                                            this.render_message(row, "earlier", false, window, cx),
+                                        )
+                                        .into_any_element()
+                                })
+                            },
+                        ));
                     }
                 }
             }

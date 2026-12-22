@@ -153,8 +153,8 @@ impl Client {
     /// The first whole stdout line containing `want`; what follows it stays
     /// pending.
     fn read_line_with(&mut self, want: &str) -> String {
+        let mut start = 0;
         loop {
-            let mut start = 0;
             while let Some(end) = self.pending[start..].find('\n').map(|at| start + at) {
                 let line = &self.pending[start..end];
                 if line.contains(want) {
@@ -343,6 +343,40 @@ fn a_terminal_agent_runs_on_a_terminal() {
     });
     client.input("hello\r");
     client.read_line_with("echo: hello");
+    client.send(&ToShim::Stop { grace_ms: 500 });
+    client.exit();
+    assert!(wait_until(Duration::from_secs(10), || !shim.dir.exists()));
+}
+
+/// A terminal's journal is cut back as it grows, and the shim still serves
+/// it. (Windows replaces no file that is open: this is where that shows.)
+#[test]
+fn a_terminal_journal_is_trimmed() {
+    let shim = start(600, &["--pty", "100x30"]);
+    let mut client = Client::connect(&shim.info, 0);
+    client.replay();
+    client.read_line_with("agent ready");
+    let mut trimmed = false;
+    for round in 0..8 {
+        client.input("flood 40000\r");
+        client.input(&format!("round {round}\r"));
+        client.read_line_with(&format!("echo: round {round}"));
+        drop(client);
+        client = Client::connect(&shim.info, 0);
+        assert!(matches!(client.next(), Some(FromShim::Welcome { .. })));
+        let first = client.next();
+        while !matches!(client.next(), Some(FromShim::Live { .. })) {}
+        if matches!(first, Some(FromShim::Out { at, .. }) if at > 0) {
+            trimmed = true;
+            break;
+        }
+    }
+    let log = std::fs::read_to_string(shim.dir.join(workspacer_shim::LOG_FILE));
+    assert!(trimmed, "{log:?}");
+    let journal = shim.dir.join(workspacer_shim::JOURNAL_FILE);
+    assert!(std::fs::metadata(journal).unwrap().len() < 16 << 20);
+    client.input("still here\r");
+    client.read_line_with("echo: still here");
     client.send(&ToShim::Stop { grace_ms: 500 });
     client.exit();
     assert!(wait_until(Duration::from_secs(10), || !shim.dir.exists()));

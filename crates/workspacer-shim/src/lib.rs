@@ -88,8 +88,11 @@ impl Stream {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToShim {
     /// First message on every connection. `from` is a journal offset the shim
-    /// previously reported (0 replays everything). A newer connection takes
-    /// over from an older one; the older one is closed.
+    /// previously reported (0 replays everything the journal still holds). A
+    /// terminal agent's journal is trimmed as it grows (see
+    /// [`journal::plan_trim`]): from an offset no longer there, the replay
+    /// starts at the oldest record left, whose `at` is past `from`. A newer
+    /// connection takes over from an older one; the older one is closed.
     Hello {
         proto: u32,
         from: u64,
@@ -122,7 +125,8 @@ pub enum ToShim {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum FromShim {
-    /// Answer to [`ToShim::Hello`]. `end` is the journal length at the time.
+    /// Answer to [`ToShim::Hello`]. `end` is the journal's end offset at the
+    /// time: everything ever appended, whether or not it was trimmed since.
     Welcome {
         proto: u32,
         shim_pid: u32,
@@ -210,9 +214,11 @@ pub fn to_line<T: Serialize>(message: &T) -> Vec<u8> {
 }
 
 /// The journal: a sequence of records, each `tag (1 byte) | length (u32 LE)
-/// | bytes`. A record's offset is the position of its tag byte.
+/// | bytes`. A record's offset is the position of its tag byte, in the journal
+/// as if nothing had been trimmed from its front ([`plan_trim`]).
 pub mod journal {
     use super::Stream;
+    use std::collections::VecDeque;
     use std::io::{self, Read};
 
     pub const HEADER: usize = 5;
@@ -281,6 +287,121 @@ pub mod journal {
             };
             self.offset += (HEADER + len) as u64;
             Ok(Some(record))
+        }
+    }
+
+    /// What to keep of a terminal agent's journal; see [`plan_trim`].
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Trim {
+        /// Offset of the oldest record to keep.
+        pub start: u64,
+        /// A whole record to put in front of it: the last bracketed-paste
+        /// switch the terminal made before `start`. Empty if it made none.
+        pub lead: Vec<u8>,
+    }
+
+    /// Choose where to cut the front off a terminal agent's journal, read
+    /// from its start by `reader`. What is kept is whole records holding at
+    /// least `keep` bytes of output, except that `keep_most` bytes of
+    /// journal are always enough (a journal can be mostly input).
+    ///
+    /// Only for terminals: an engine wants the end of their output and
+    /// whether bracketed paste is on, which gates message delivery and may
+    /// have been set once, at the start. Any other agent's journal is a
+    /// protocol record, of which every line counts.
+    pub fn plan_trim<R: Read>(
+        reader: &mut Reader<R>,
+        keep: u64,
+        keep_most: u64,
+    ) -> io::Result<Trim> {
+        let mut start = reader.offset();
+        // The records kept so far: where each ends, and its output bytes.
+        let mut kept: VecDeque<(u64, u64)> = VecDeque::new();
+        let mut output = 0;
+        // Switches made in the records kept so far, by the offset of the
+        // record each starts in, and the last one before them.
+        let mut switches: VecDeque<(u64, u8)> = VecDeque::new();
+        let mut before = None;
+        let mut paste = PasteSwitch::default();
+        while let Some(record) = reader.next_record()? {
+            let mut bytes = 0;
+            if record.stream == Stream::Stdout {
+                bytes = record.data.len() as u64;
+                paste.scan(record.offset, &record.data, &mut switches);
+            }
+            let end = reader.offset();
+            kept.push_back((end, bytes));
+            output += bytes;
+            while let Some(&(next, first)) = kept.front() {
+                if kept.len() == 1 || (output - first < keep && end - start <= keep_most) {
+                    break;
+                }
+                kept.pop_front();
+                output -= first;
+                start = next;
+            }
+            while let Some(&(at, switch)) = switches.front() {
+                if at >= start {
+                    break;
+                }
+                switches.pop_front();
+                before = Some(switch);
+            }
+        }
+        let mut lead = Vec::new();
+        if let Some(switch) = before {
+            lead.extend_from_slice(&header(Stream::Stdout, PASTE_SWITCH.len() + 1));
+            lead.extend_from_slice(PASTE_SWITCH);
+            lead.push(switch);
+        }
+        Ok(Trim { start, lead })
+    }
+
+    /// Bracketed paste on ends in `h`, off in `l`.
+    const PASTE_SWITCH: &[u8] = b"\x1b[?2004";
+
+    /// Finds [`PASTE_SWITCH`]es in output that arrives in pieces.
+    #[derive(Default)]
+    struct PasteSwitch {
+        /// How much of one the output so far ends in, and the offset of the
+        /// record that part starts in.
+        matched: usize,
+        started: u64,
+    }
+
+    impl PasteSwitch {
+        fn scan(&mut self, record: u64, data: &[u8], found: &mut VecDeque<(u64, u8)>) {
+            let mut at = 0;
+            // Colours fill output with escapes, but few question marks:
+            // without one only the last two bytes can be part of a switch.
+            // (A trim looks through megabytes while the terminal prints.)
+            if self.matched == 0 && !data.contains(&PASTE_SWITCH[2]) {
+                at = data.len().saturating_sub(2);
+            }
+            while at < data.len() {
+                if self.matched == 0 {
+                    match data[at..].iter().position(|&b| b == PASTE_SWITCH[0]) {
+                        Some(skip) => at += skip,
+                        None => return,
+                    }
+                }
+                let byte = data[at];
+                at += 1;
+                if self.matched == PASTE_SWITCH.len() && matches!(byte, b'h' | b'l') {
+                    found.push_back((self.started, byte));
+                    self.matched = 0;
+                } else if PASTE_SWITCH.get(self.matched) == Some(&byte) {
+                    if self.matched == 0 {
+                        self.started = record;
+                    }
+                    self.matched += 1;
+                } else if byte == PASTE_SWITCH[0] {
+                    // The only place an escape can start one over.
+                    (self.matched, self.started) = (1, record);
+                } else {
+                    self.matched = 0;
+                }
+            }
         }
     }
 }
@@ -382,5 +503,76 @@ mod tests {
         let mut short = journal::Reader::new(&bytes[..], 0, end - 1);
         short.next_record().unwrap();
         assert!(short.next_record().is_err());
+    }
+
+    fn journal_of(records: &[(Stream, &[u8])]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (stream, data) in records {
+            bytes.extend_from_slice(&journal::header(*stream, data.len()));
+            bytes.extend_from_slice(data);
+        }
+        bytes
+    }
+
+    fn plan(records: &[(Stream, &[u8])], keep: u64, keep_most: u64) -> journal::Trim {
+        let bytes = journal_of(records);
+        let end = 1000 + bytes.len() as u64;
+        let mut reader = journal::Reader::new(&bytes[..], 1000, end);
+        journal::plan_trim(&mut reader, keep, keep_most).unwrap()
+    }
+
+    #[test]
+    fn a_trim_keeps_whole_records_with_enough_output() {
+        let out = Stream::Stdout;
+        let records = [(out, &b"aaaaa"[..]), (out, b"bbbbb"), (out, b"ccccc")];
+        // Ten bytes apart. Five bytes of output are the last record, six
+        // need the one before it too.
+        assert_eq!(plan(&records, 5, 1000).start, 1020);
+        assert_eq!(plan(&records, 6, 1000).start, 1010);
+        assert_eq!(plan(&records, 16, 1000).start, 1000);
+        assert!(plan(&records, 5, 1000).lead.is_empty());
+        // Input does not count as output, up to a point.
+        let records = [(out, &b"aaaaa"[..]), (Stream::Stdin, &[b'x'; 95][..])];
+        assert_eq!(plan(&records, 5, 1000).start, 1000);
+        assert_eq!(plan(&records, 5, 100).start, 1010);
+        // The last record stays, however large.
+        assert_eq!(plan(&records, 5, 10).start, 1010);
+    }
+
+    #[test]
+    fn a_trim_carries_the_last_paste_switch_it_drops() {
+        let out = Stream::Stdout;
+        let lead = |switch: &[u8]| journal_of(&[(out, switch)]);
+        let on: &[u8] = b"$ \x1b[?2004h";
+        let off: &[u8] = b"\x1b[?2004l\r\n";
+        let end = (out, &b"tail"[..]);
+        assert_eq!(plan(&[(out, on), end], 4, 99).lead, lead(b"\x1b[?2004h"));
+        assert_eq!(
+            plan(&[(out, on), (out, off), end], 4, 99).lead,
+            lead(b"\x1b[?2004l")
+        );
+        // One cut across records, with input between them, some of it past
+        // the cut: the part that is kept says nothing on its own.
+        let cut = [
+            (out, &b"\x1b\x1b[?2"[..]),
+            (Stream::Stdin, b"\x1b[?2004l"),
+            (out, b"0"),
+            (out, b"04h"),
+        ];
+        assert_eq!(plan(&cut, 3, 99).lead, lead(b"\x1b[?2004h"));
+        // Cut anywhere.
+        for at in 0..=on.len() {
+            let (head, tail) = on.split_at(at);
+            assert_eq!(
+                plan(&[(out, head), (out, tail), end], 4, 99).lead,
+                lead(b"\x1b[?2004h")
+            );
+        }
+        // Kept with its switch, or typed rather than printed: nothing.
+        assert!(plan(&[end, (out, on)], 4, 99).lead.is_empty());
+        assert!(plan(&[(Stream::Stdin, on), end], 4, 9).lead.is_empty());
+        assert!(plan(&[(out, b"\x1b[?2004"), (out, b"xh"), end], 4, 99)
+            .lead
+            .is_empty());
     }
 }

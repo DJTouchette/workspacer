@@ -2311,6 +2311,41 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
     });
 }
 
+/// `+` beside an agent in a worktree starts in its repository, never in that
+/// agent's checkout; with the repository unknown, the user chooses.
+#[gpui::test]
+fn a_new_session_never_defaults_to_another_agents_worktree(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let open = |visual: &mut VisualTestContext, tree: &str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.show_screen(Screen::Conversation, window, cx);
+                this.projects.cwd = tree.into();
+                let mut view = state("a");
+                with_registry(
+                    &mut view,
+                    1,
+                    serde_json::json!({"projects":{"/work/api":{"lastOpened":20}},
+                        "favourites":[],"recent":[],"configured":[]}),
+                );
+                Arc::make_mut(&mut view.sessions.roster)[0].cwd = tree.into();
+                this.update_view(Arc::new(view), window, cx);
+                this.show_new_session(window, cx);
+                (this.projects.cwd.clone(), this.projects.picker_open)
+            })
+        })
+    };
+    assert_eq!(
+        open(&mut visual, "/home/u/.workspacer/worktrees/api/agent"),
+        ("/work/api".into(), false)
+    );
+    assert_eq!(
+        open(&mut visual, "/home/u/.workspacer/worktrees/other/agent"),
+        (String::new(), true)
+    );
+}
+
 #[gpui::test]
 fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppContext) {
     use wks_native::requests::WorkspaceRequest;

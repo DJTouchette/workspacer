@@ -1162,6 +1162,104 @@ fn a_terminal_agent_is_reattached_with_its_screen_and_state() {
     agent_shim::reset();
 }
 
+/// A terminal that has printed more than its shim keeps: the next engine
+/// still gets the end of its output, the paste mode it set at the start,
+/// and a terminal that works.
+#[test]
+fn a_terminal_that_printed_a_lot_is_reattached() {
+    use claudemon::daemon::spawn::{reattach_native_pty, start_native_pty, SpawnPayload};
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = fx.dir.join("stub-flood");
+    std::fs::write(
+        &stub,
+        r#"#!/bin/sh
+printf '\033[?2004h'
+seq -f %098.0f 200000
+echo PRINTED
+exec cat
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let db = claudemon::store::Db::open(fx.dir.join("db.sqlite")).unwrap();
+    let sid = "reattach-flood";
+    let payload: SpawnPayload = serde_json::from_value(serde_json::json!({
+        "argv": [stub.to_string_lossy()],
+        "cwd": fx.dir.to_string_lossy(),
+        "cols": 100,
+        "rows": 30,
+    }))
+    .unwrap();
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let response = start_native_pty(&store, &conv, &db, sid, payload, None);
+        assert!(response.status().is_success());
+        assert!(agent_shim::is_shimmed(sid));
+        for _ in 0..6000 {
+            if output(&store, sid).await.contains("PRINTED") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(output(&store, sid).await.contains("PRINTED"));
+    });
+    drop(runtime);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1);
+        let (agent, records) = agent_shim::attach(&found[0]).await.unwrap();
+        drop(agent);
+        let printed: Vec<u8> = records.into_iter().flat_map(|r| r.data).collect();
+        assert!(
+            (1 << 20..15 << 20).contains(&printed.len()),
+            "{} bytes left of 20 MB",
+            printed.len()
+        );
+        let replay = claudemon::wrapper::pty::replay_tail(&printed);
+        assert!(replay.starts_with(b"\x1b[?2004h"));
+
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed = reattach_native_pty(store.clone(), conv, found[0].clone(), Vec::new());
+        tokio::time::timeout(Duration::from_secs(20), replayed)
+            .await
+            .expect("reattach finished in time")
+            .expect("reattach succeeded");
+        type_line(&store, sid, "still here").await;
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let output = output(&s, sid).await;
+                    output.contains(&format!("{:098}\r\nPRINTED", 200_000))
+                        && output.matches("still here").count() == 2
+                })
+            })
+            .await,
+            "its last lines, then its answer"
+        );
+        store
+            .wrapper(sid)
+            .unwrap()
+            .tx
+            .send(claudemon::protocol::WrapperMessage::Signal {
+                signal: claudemon::protocol::Signal::Sigkill,
+            })
+            .unwrap();
+        assert!(settles(|| agent_shim::discover(&settings).is_empty()).await);
+    });
+    agent_shim::reset();
+}
+
 /// A Codex app-server: hands out a thread, rejoins it on `thread/resume`,
 /// and answers each turn with a numbered reply. Logs every request.
 fn write_codex_stub(dir: &Path) -> PathBuf {

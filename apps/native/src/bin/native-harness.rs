@@ -118,6 +118,12 @@ enum Command {
         #[arg(long, default_value_t = 1000)]
         child_items: usize,
     },
+    /// Reading back through one long conversation, then a reply streaming in:
+    /// the controller's fold per page and what each publish copies.
+    BenchLongChat {
+        #[arg(long, default_value_t = 3000)]
+        items: usize,
+    },
     /// Repeatable reducer workload. Reports measured values, not GUI frame time.
     Bench {
         #[arg(long, default_value_t = 20000)]
@@ -318,6 +324,7 @@ async fn main() -> Result<()> {
                     .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        Command::BenchLongChat { items } => bench_long_chat(items)?,
         Command::Bench { events } => {
             let mut transcript = Transcript::default();
             let start = Instant::now();
@@ -381,6 +388,85 @@ async fn main() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn bench_long_chat(count: usize) -> Result<()> {
+    use wks_native::controller::CONVERSATION_PAGE;
+    let items = wks_native::dev::fixture_hub::dense_items(count, "long")
+        .into_iter()
+        .map(serde_json::from_value::<Item>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let page = |end: usize| {
+        let start = end.saturating_sub(CONVERSATION_PAGE);
+        let snapshot = ConversationSnapshot {
+            seq: count as u64,
+            first_seq: 1,
+            items: items[start..end].to_vec(),
+        };
+        (snapshot, start)
+    };
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1000.;
+    // What the controller hands the window at each publish, and dropping
+    // the copy it replaces.
+    let publish = |transcript: &Transcript| {
+        let start = Instant::now();
+        for _ in 0..50 {
+            drop(black_box(transcript.clone()));
+        }
+        ms(start) / 50.
+    };
+    let mut transcript = Transcript::default();
+    let (first, mut start) = page(count);
+    transcript.snapshot_page(first, Some(start as u64 + 1), true);
+    let first_publish = publish(&transcript);
+    let mut pages = Vec::new();
+    let mut worst_publish = first_publish;
+    while let Some(before) = transcript.page_cursor() {
+        let (older, from) = page(start);
+        start = from;
+        let tick = Instant::now();
+        anyhow::ensure!(transcript.prepend_page(older, before, Some(from as u64 + 1), true));
+        pages.push(ms(tick));
+        worst_publish = worst_publish.max(publish(&transcript));
+    }
+    let mut deltas = Vec::new();
+    let mut published = transcript.clone();
+    for n in 0..2000u64 {
+        let tick = Instant::now();
+        transcript.delta(
+            Delta {
+                seq: count as u64 + 1 + n,
+                items: vec![Item {
+                    kind: "assistant_text".into(),
+                    text: "a fragment of streaming text ".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            true,
+        );
+        published = transcript.clone();
+        deltas.push(ms(tick));
+    }
+    black_box(&published);
+    deltas.sort_unstable_by(f64::total_cmp);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "items": count,
+            "rows": transcript.rows.len(),
+            "text_bytes": transcript.bytes,
+            "publish_ms_first_page": first_publish,
+            "publish_ms_worst_while_paging": worst_publish,
+            "older_pages": pages.len(),
+            "older_page_ms_first": pages.first(),
+            "older_page_ms_last": pages.last(),
+            "older_page_ms_total": pages.iter().sum::<f64>(),
+            "delta_and_publish_ms_p50": deltas[deltas.len() / 2],
+            "delta_and_publish_ms_p95": deltas[deltas.len() * 95 / 100],
+        }))?
+    );
     Ok(())
 }
 

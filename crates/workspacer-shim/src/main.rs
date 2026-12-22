@@ -68,6 +68,15 @@ mod shim {
     const DRAIN_LIMIT: Duration = Duration::from_secs(2);
     /// Journal records are chunked below this.
     const CHUNK: usize = 64 * 1024;
+    /// A terminal agent's journal is trimmed once it is this long...
+    const TRIM_AT: u64 = 8 << 20;
+    /// ...to its last records holding this much output (an engine replays
+    /// the last 512 KiB; see the engine's `replay_tail`)...
+    const TRIM_KEEP: u64 = 1 << 20;
+    /// ...or being this long, if most of them are input.
+    const TRIM_KEEP_MOST: u64 = 4 << 20;
+    /// The trimmed journal until it takes the journal's place.
+    const TRIM_FILE: &str = "journal.trim";
 
     struct Args {
         dir: PathBuf,
@@ -238,7 +247,20 @@ mod shim {
 
     struct State {
         journal: File,
+        /// The offset the next record gets.
         end: u64,
+        /// The offset the journal file starts at: more than 0 once a trim
+        /// has cut its front off.
+        base: u64,
+        /// The oldest record a trim has kept. A trim can put a record of its
+        /// own in front of it, at `base`.
+        oldest: u64,
+        /// Trim a terminal agent's journal once the file is this long.
+        trim_at: u64,
+        /// A trim is running.
+        trimming: bool,
+        /// Clients the journal is being replayed to: no trim meanwhile.
+        replaying: usize,
         client: Option<Client>,
         next_client: u64,
         detached_since: Instant,
@@ -268,6 +290,8 @@ mod shim {
         socket: PathBuf,
         shim_pid: u32,
         child_pid: i32,
+        /// The agent runs on a terminal (`--pty`).
+        terminal: bool,
         orphan: Duration,
         /// See [`DEFAULT_PREWARM_WINDOW`].
         prewarm: Duration,
@@ -347,6 +371,7 @@ mod shim {
                 socket,
                 shim_pid,
                 child_pid,
+                terminal: args.pty.is_some(),
                 orphan: args.orphan,
                 prewarm: args.prewarm.min(args.orphan),
                 agent,
@@ -354,6 +379,11 @@ mod shim {
                 state: Mutex::new(State {
                     journal,
                     end: 0,
+                    base: 0,
+                    oldest: 0,
+                    trim_at: TRIM_AT,
+                    trimming: false,
+                    replaying: 0,
                     client: None,
                     next_client: 0,
                     detached_since: Instant::now(),
@@ -457,6 +487,13 @@ mod shim {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .0;
             }
+            // A trim still writing would leave its file in the folder being
+            // deleted.
+            state = shared
+                .changed
+                .wait_timeout_while(state, Duration::from_secs(2), |state| state.trimming)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
             // Let the client see everything queued for it (the Exited frame).
             let client = state.client.take();
             drop(state);
@@ -503,15 +540,155 @@ mod shim {
         record.extend_from_slice(&journal::header(stream, data.len()));
         record.extend_from_slice(data);
         if let Err(error) = write_record(&mut state.journal, &record) {
-            if state.journal.set_len(at).is_err() {
-                state.journal_broken = true;
-                state.stdin_unjournaled = true;
-                state.stdout_unjournaled = true;
+            if state.journal.set_len(at - state.base).is_err() {
+                give_up_journal(state);
             }
             return Err(error);
         }
         state.end += record.len() as u64;
         Ok(at)
+    }
+
+    fn give_up_journal(state: &mut State) {
+        state.journal_broken = true;
+        state.stdin_unjournaled = true;
+        state.stdout_unjournaled = true;
+    }
+
+    /// Start a trim of a terminal agent's journal if it has grown enough.
+    /// Never for any other agent: its journal is a protocol record, which a
+    /// later engine needs from the first line.
+    fn trim_if_due(shared: &Arc<Shared>, state: &mut State) {
+        if !shared.terminal
+            || state.end - state.base < state.trim_at
+            || state.trimming
+            || state.replaying > 0
+            || state.journal_broken
+            || state.finishing
+        {
+            return;
+        }
+        state.trimming = true;
+        let owned = shared.clone();
+        // On a thread of its own, so the agent's output does not wait.
+        let started = std::thread::Builder::new().spawn(move || {
+            let result = trim(&owned);
+            let _ = fs::remove_file(owned.dir.join(TRIM_FILE));
+            let mut state = owned.lock();
+            trim_ended(&mut state, result);
+            owned.changed.notify_all();
+        });
+        if let Err(error) = started {
+            trim_ended(state, Err(error));
+        }
+    }
+
+    /// A trim that failed is tried again once the journal has grown as much
+    /// again; one a replay stopped, as soon as that is over.
+    fn trim_ended(state: &mut State, result: io::Result<bool>) {
+        state.trimming = false;
+        match result {
+            Ok(true) => {
+                state.trim_at = TRIM_AT.max(state.end - state.base + TRIM_AT / 2);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                state.trim_at = state.end - state.base + TRIM_AT;
+                log(format_args!("could not trim the journal: {error}"));
+            }
+        }
+    }
+
+    /// Cut the front off the journal: copy what is kept to a new file and
+    /// rename that over the journal, so a shim that dies at any point leaves
+    /// one whole journal or the other. Offsets go on as if nothing had been
+    /// cut. The state is locked only to copy what arrived meanwhile and to
+    /// swap the files. False if a client is being replayed to by then.
+    fn trim(shared: &Shared) -> io::Result<bool> {
+        let (base, end) = {
+            let state = shared.lock();
+            (state.base, state.end)
+        };
+        let path = shared.dir.join(JOURNAL_FILE);
+        let new_path = shared.dir.join(TRIM_FILE);
+        // Records are only ever added past `end`, and no other trim runs, so
+        // reading up to it needs no lock.
+        let mut old = File::open(&path)?;
+        let plan = {
+            let input = BufReader::with_capacity(CHUNK, &old);
+            let mut reader = journal::Reader::new(input, base, end);
+            journal::plan_trim(&mut reader, TRIM_KEEP, TRIM_KEEP_MOST)?
+        };
+        let lead = plan.lead.len() as u64;
+        if plan.start <= base + lead {
+            return Err(io::Error::other("it is all still needed"));
+        }
+        match fs::remove_file(&new_path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let mut new = sys::private_file(
+            fs::OpenOptions::new().create_new(true).append(true),
+            &new_path,
+        )?;
+        new.write_all(&plan.lead)?;
+        old.seek(SeekFrom::Start(plan.start - base))?;
+        copy_exactly(&old, &mut new, end - plan.start)?;
+        // Again for what came meanwhile, so little is left for the lock.
+        let so_far = shared.lock().end;
+        copy_exactly(&old, &mut new, so_far - end)?;
+
+        let mut state = shared.lock();
+        if state.replaying > 0 || state.journal_broken {
+            return Ok(false);
+        }
+        copy_exactly(&old, &mut new, state.end - so_far)?;
+        // Windows does not replace a file that is open, so both handles on
+        // the old one go first. Elsewhere one stays until the lock is gone:
+        // closing the last frees the old file, which takes a while.
+        #[cfg(windows)]
+        drop(old);
+        drop(std::mem::replace(&mut state.journal, new));
+        if let Err(error) = replace_journal(&new_path, &path) {
+            match sys::private_file(fs::OpenOptions::new().append(true), &path) {
+                Ok(journal) => state.journal = journal,
+                Err(_) => give_up_journal(&mut state),
+            }
+            return Err(error);
+        }
+        state.base = plan.start - lead;
+        state.oldest = plan.start;
+        drop(state);
+        #[cfg(not(windows))]
+        drop(old);
+        Ok(true)
+    }
+
+    fn copy_exactly(from: &File, to: &mut File, len: u64) -> io::Result<()> {
+        if io::copy(&mut from.take(len), to)? == len {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::UnexpectedEof.into())
+        }
+    }
+
+    /// In a debug build a test can have this fail (`WKS_SHIM_TEST_FAIL_TRIM`).
+    fn replace_journal(new: &std::path::Path, journal: &std::path::Path) -> io::Result<()> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("WKS_SHIM_TEST_FAIL_TRIM").is_some() {
+            return Err(io::Error::other("a test asked for it"));
+        }
+        fs::rename(new, journal)
+    }
+
+    /// A client being replayed to; keeps the journal as it is until dropped.
+    /// Not to be dropped with the state locked.
+    struct Replaying<'a>(&'a Shared);
+
+    impl Drop for Replaying<'_> {
+        fn drop(&mut self) {
+            self.0.lock().replaying -= 1;
+        }
     }
 
     /// Write one journal record.
@@ -566,6 +743,7 @@ mod shim {
                         state.end
                     }
                 };
+                trim_if_due(&shared, &mut state);
                 if let Some(client) = &state.client {
                     let _ = client.tx.send(to_line(&FromShim::Out {
                         s: stream,
@@ -721,20 +899,29 @@ mod shim {
 
         // Take over from any earlier client before replaying, so its frames
         // stop and the journal end we report is final for phase one.
-        let (id, end, size, stdin_unjournaled, stdout_unjournaled) = {
+        let (id, from, base, end, size, stdin_unjournaled, stdout_unjournaled) = {
             let mut state = shared.lock();
             if let Some(old) = state.client.take() {
                 let _ = old.stream.shutdown(std::net::Shutdown::Both);
             }
             state.next_client += 1;
+            state.replaying += 1;
             (
                 state.next_client,
+                // Trimmed since: everything there is.
+                if from < state.oldest {
+                    state.base
+                } else {
+                    from
+                },
+                state.base,
                 state.end,
                 state.size,
                 state.stdin_unjournaled,
                 state.stdout_unjournaled,
             )
         };
+        let replaying = Replaying(shared);
         send(
             &mut stream,
             &FromShim::Welcome {
@@ -758,7 +945,7 @@ mod shim {
         }
         // Phase one, without the lock: the bulk of the journal.
         let mut file = File::open(shared.dir.join(JOURNAL_FILE))?;
-        file.seek(SeekFrom::Start(from))?;
+        file.seek(SeekFrom::Start(from - base))?;
         let mut reader = journal::Reader::new(BufReader::new(file), from, end);
         replay(&mut stream, &mut reader)?;
         // Phase two, under the lock: whatever arrived meanwhile, then live.
@@ -768,7 +955,7 @@ mod shim {
                 // A newer client arrived during phase one; it takes over.
                 return Ok(());
             }
-            let mut tail = journal::Reader::new(reader_into_inner(reader)?, end, state.end);
+            let mut tail = journal::Reader::new(reader_into_inner(reader, base)?, end, state.end);
             replay(&mut stream, &mut tail)?;
             send(
                 &mut stream,
@@ -798,6 +985,7 @@ mod shim {
             });
             shared.changed.notify_all();
         }
+        drop(replaying);
 
         let mut line = String::new();
         let result = loop {
@@ -827,6 +1015,7 @@ mod shim {
                         state.stdin_unjournaled = true;
                         log(format_args!("journal write failed: {error}"));
                     }
+                    trim_if_due(shared, &mut state);
                     let _ = stdin.send(StdinOp::Write(data));
                 }
                 ToShim::CloseStdin => {
@@ -869,10 +1058,14 @@ mod shim {
     }
 
     /// The phase-one reader's file, positioned right after its last record.
-    fn reader_into_inner(reader: journal::Reader<BufReader<File>>) -> io::Result<BufReader<File>> {
+    /// `base` is the offset the file starts at.
+    fn reader_into_inner(
+        reader: journal::Reader<BufReader<File>>,
+        base: u64,
+    ) -> io::Result<BufReader<File>> {
         let offset = reader.offset();
         let mut file = reader_file(reader);
-        file.seek(SeekFrom::Start(offset))?;
+        file.seek(SeekFrom::Start(offset - base))?;
         Ok(BufReader::new(file))
     }
 

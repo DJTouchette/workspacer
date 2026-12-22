@@ -15,6 +15,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- Pairing links and the server's Mobile link open the new phone page,
+  `/m-next/`. `/m` still works for phones that already use it.
+- The phone page opens faster and uses far less data over a slow link: it loads
+  as two files instead of over thirty, session updates leave out detail it never
+  shows, and chats are compressed on the way. The native app asks a hub on
+  another machine for the same compression. `/m` and `/remote` are also sent
+  compressed, and not re-sent when unchanged.
+- An approval or a stop sent from a slow connection is acted on at once, also
+  while a long transcript is still loading, and a long reply is no longer cut
+  off after five seconds.
+- The native app notices a dead connection to a remote hub in about 35 seconds
+  instead of 60 to 80, and within seconds of waking from sleep.
 - A linked pull request also reports reviews, CI and its end. The agent is told
   about approvals, requested changes and review summaries, a CI failure (once
   per commit, after every check has ended), CI passing again, and a merge or
@@ -39,6 +51,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   before this release ignores a file that holds it (it keeps its last good
   schedule, none on a fresh start), so after a downgrade remove those rows
   or their `createdBy` to run the file's jobs again.
+- Native app: long chats draw faster. Only the visible part of a long message
+  is laid out, so a long reply no longer slows down as it streams in, a chat
+  continued in another provider no longer redraws everything said before the
+  switch on every frame, and scrolling back does not format messages again.
 
 ### Added
 - An agent is told what other people change on the Jira tickets you attach to
@@ -122,6 +138,27 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- New session beside an agent in a worktree, and Start work on a ticket, no
+  longer pick that agent's worktree as the project: they start in its
+  repository. The first ticket of a Jira project asks which project to use.
+  Projects counts sessions in worktrees under their repository.
+- The window no longer stays black after launch on X11 until you move the
+  pointer over it.
+- A queued message sent as a turn ends shows its own time and changed files,
+  not the previous turn's.
+- A chat at its end keeps "Changes in this turn" in view when it arrives. It
+  was drawn under the composer, where scrolling down did not reach it.
+- A queued message stays reachable below an approval with its details open:
+  the approval gets more room, and the wheel scrolls the cards.
+- Pull requests no longer says nothing is waiting for your review when GitHub
+  or Azure DevOps could not be read.
+- Pull requests, Jira, plugin downloads and the update check work behind a
+  proxy, or against a server, whose certificate comes from a private authority
+  your system trusts. Before, only the public authorities built in were used.
+- Hosts and New session say how many queue slots are in use ("0/4 queue slots
+  in use") where they said "0/4 sessions" with a session running.
+- Starting the native app with `--demo` no longer replaces the logs of your
+  own app. The demo's are in `demo/logs` in the data directory.
 - Queueing a message for a session that has only just started no longer fails
   with "unknown session" on a busy machine. A queued message no longer goes out
   into a turn that has just begun or waits without end after two quick sends,
