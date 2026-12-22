@@ -206,6 +206,8 @@ request service or a ticket service.
   operator scope and may attach with `source: "user"`, so an attach (or a
   launch) from any caller but the owner starts muted; otherwise detaching and
   attaching again would unmute.
+  A job runs with the owner's authority too, so `Caller::hub_service` marks the
+  hub's own services and `write::in_person` leaves them out.
 
 ## Reviewing other people's pull requests
 

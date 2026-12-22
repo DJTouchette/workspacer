@@ -15,7 +15,7 @@ use crate::services::{
         jira::Api,
         proposals::Proposals,
         tests::{Reply, Seen, decoded, rest},
-        write::{Outcome, Write},
+        write::{Decider, Outcome, Write},
     },
 };
 use serde_json::{Value, json};
@@ -454,7 +454,11 @@ async fn approve(proposals: &Arc<Proposals>, call: Value) -> Result<Value> {
     let id = proposals.propose_call("a", call).await?["id"].clone();
     let revision = proposal(proposals, &id)["revision"].clone();
     proposals
-        .approve(id.as_str().unwrap(), revision.as_str().unwrap())
+        .approve(
+            id.as_str().unwrap(),
+            revision.as_str().unwrap(),
+            Decider::Computer,
+        )
         .await
 }
 
@@ -516,7 +520,7 @@ async fn the_watch_and_a_decision_never_share_one_idle_moment() -> Result<()> {
     // Both have something to say, and the row goes on saying "idle".
     desk.board().comment("PROJ-7", "ada", json!("Hello"));
     let id = proposals.propose_call("a", ask.clone()).await?["id"].clone();
-    proposals.reject(id.as_str().unwrap(), "")?;
+    proposals.reject(id.as_str().unwrap(), "", Decider::Computer)?;
     later(READ_EVERY).await;
     assert_eq!(
         sources(desk.pass_with(&mut watch, &mut tickets).await),
@@ -529,7 +533,7 @@ async fn the_watch_and_a_decision_never_share_one_idle_moment() -> Result<()> {
     // The other way round: the news waits, and is not lost.
     later(NOTIFY_GAP).await;
     let id = proposals.propose_call("a", ask).await?["id"].clone();
-    proposals.reject(id.as_str().unwrap(), "")?;
+    proposals.reject(id.as_str().unwrap(), "", Decider::Computer)?;
     desk.board().comment("PROJ-7", "ada", json!("Again"));
     assert_eq!(sources(desk.decide(&mut told, &proposals).await), [true]);
     assert!(desk.pass_with(&mut watch, &mut tickets).await.is_empty());
