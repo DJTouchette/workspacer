@@ -103,6 +103,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Pushing a pull request's branch, and starting a review of one, work when the
+  repository's remote is an SSH address. Git uses the SSH command from your own
+  Git settings, or `ssh`, never one the repository sets.
 - Switching a session to the other provider while its agent is still at work
   stops that agent first, and starts the new one only once it has ended, so
   two agents never edit the folder at once.

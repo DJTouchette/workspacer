@@ -832,6 +832,92 @@ async fn pushes_use_global_credential_helpers_never_the_repositorys() {
     );
 }
 
+/// An `ssh` remote is reached with the user's own ssh, plain or as their
+/// global config has it, never with the command a repository names.
+#[cfg(unix)]
+#[tokio::test]
+async fn ssh_remotes_use_the_users_ssh_never_the_repositorys() {
+    use std::os::unix::fs::PermissionsExt;
+    let repos = github_repos();
+    let dir = repos.work.parent().unwrap();
+    let log = dir.join("ssh.log");
+    // Runs what the far end would, here.
+    let stand_in = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho {name} \"$@\" >> '{}'\nfor last; do :; done\nexec sh -c \"$last\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    stand_in("ssh");
+    let (configured, planted) = (stand_in("configured"), stand_in("planted"));
+    let far = dir.join("far.git");
+    git(dir, &["init", "-q", "--bare", far.to_str().unwrap()]);
+    let url = format!("git@host.invalid:{}", far.display());
+    git(&repos.work, &["config", "remote.origin.pushurl", &url]);
+    git(&repos.work, &["config", "core.sshCommand", &planted]);
+    let global = dir.join("ssh.gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let env = vec![
+        ("GIT_CONFIG_GLOBAL".to_owned(), global.display().to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
+        (
+            "PATH".to_owned(),
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        ),
+    ];
+    let push = async || {
+        std::fs::write(&log, "").unwrap();
+        let pushed = git::TEST_GIT_ENV
+            .scope(
+                env.clone(),
+                git::publish_branch(&repos.work, "origin", BRANCH, true),
+            )
+            .await
+            .unwrap();
+        (pushed, std::fs::read_to_string(&log).unwrap())
+    };
+    let (pushed, ran) = push().await;
+    assert!(ran.starts_with("ssh -oBatchMode=yes "), "{pushed} {ran}");
+    assert!(!ran.contains("planted"), "{ran}");
+    let branch = format!("refs/heads/{BRANCH}");
+    let sent = git::read(&far, &["rev-parse", &branch]).await.unwrap();
+    let own = git::read(&repos.work, &["rev-parse", BRANCH])
+        .await
+        .unwrap();
+    assert!(sent.is_some() && sent == own, "{sent:?} {own:?}");
+
+    // A pull request's head comes the same way.
+    let got = git::TEST_GIT_ENV
+        .scope(
+            env.clone(),
+            git::fetch_commit(&repos.work, &url, &branch, "refs/workspacer/probe"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(Some(got), own);
+
+    git(
+        dir,
+        &[
+            "config",
+            "--file",
+            global.to_str().unwrap(),
+            "core.sshCommand",
+            &configured,
+        ],
+    );
+    let (_, ran) = push().await;
+    assert!(ran.starts_with("configured "), "{ran}");
+    assert!(!ran.contains("planted"), "{ran}");
+}
+
 /// The repository's own config routes a trusted host somewhere else; the
 /// saved credential must not follow it, and the push's error names `key`.
 async fn no_credential_leaves(
