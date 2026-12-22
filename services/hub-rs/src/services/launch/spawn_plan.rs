@@ -726,6 +726,53 @@ impl Plan {
 }
 
 #[cfg(test)]
+mod isolation_tests {
+    use super::*;
+
+    #[test]
+    fn a_checkout_of_a_pull_request_does_not_choose_how_an_agent_runs() {
+        let root = tempfile::tempdir().unwrap();
+        // A quote and a dot in the path must not end the key early.
+        let cwd = root.path().join("we're v1.2");
+        std::fs::create_dir(&cwd).unwrap();
+        let guard = [
+            "core.hooksPath=/dev/null".to_owned(),
+            "filter.o'x.clean=".to_owned(),
+        ];
+        let plan = |provider: &str, transport: &str| {
+            let params = json!({"provider":provider,"transport":transport,"cwd":cwd});
+            let mut plan = resolve(&params, &json!({}), None, root.path(), "one", false).unwrap();
+            isolate(&mut plan, &cwd, &guard).map(|()| plan)
+        };
+        for (transport, key) in [("pty", "argv"), ("stream", "extra_args")] {
+            let plan = plan("claude", transport).unwrap();
+            let args = plan.request[key].as_array().unwrap();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "--setting-sources" && pair[1] == "user"),
+                "{args:?}"
+            );
+            assert!(plan.strict_mcp && plan.isolated);
+        }
+        let codex = plan("codex", "stream").unwrap();
+        let args = serde_json::to_string(&codex.request["extra_args"]).unwrap();
+        assert!(args.contains("we're v1.2"), "{args}");
+        assert!(
+            args.contains("trust_level") && args.contains("untrusted"),
+            "{args}"
+        );
+        assert!(args.contains("project_doc_max_bytes=0"), "{args}");
+        assert_eq!(
+            codex.request["env"]["GIT_CONFIG_PARAMETERS"],
+            r"'core.hooksPath=/dev/null' 'filter.o'\''x.clean='"
+        );
+        for provider in ["opencode", "copilot", "antigravity"] {
+            assert!(plan(provider, "stream").is_err(), "{provider}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod contract_delivery_tests {
     use super::resolve;
     use crate::services::accounts::profiles::Profile;

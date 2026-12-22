@@ -787,6 +787,7 @@ impl SpawnCoordinator {
                     "template",
                     "workflowStepId",
                     "launchIntegrationId",
+                    "reviewPullRequest",
                 ]
                 .iter()
                 .any(|key| {

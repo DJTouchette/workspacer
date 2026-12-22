@@ -415,3 +415,60 @@ async fn azure_lists_what_awaits_my_vote() {
     assert_eq!(review[0]["createdAt"], "2026-12-01T10:00:00Z");
     assert_eq!(found["mine"], json!([]));
 }
+
+#[tokio::test]
+async fn a_review_is_found_only_in_a_clone_of_its_repository() {
+    use crate::services::launch::review::ReviewSource;
+    let dir = tempfile::tempdir().unwrap();
+    let ours = project(
+        dir.path(),
+        "ours",
+        &[
+            ("origin", "git@github.com:me/r.git"),
+            ("upstream", "https://github.com/O/r.git"),
+            ("azure", "git@ssh.dev.azure.com:v3/org/proj/app"),
+        ],
+    );
+    let other = project(dir.path(), "other", &[("origin", "https://github.com/x/y")]);
+    let (service, _) = fake(Arc::new(|request| {
+        if request.path.starts_with("/azure") {
+            let mut node = azure_node(HEAD);
+            node["forkSource"] = json!({"repository":
+                {"name": "their app", "project": {"name": "Their Team"}}});
+            return (200, node);
+        }
+        let row = github_row("o/r", 7);
+        (200, json!({"data": {"repository": {"pullRequest": row}}}))
+    }))
+    .await;
+    let find = |folder: &str, selection: Value| {
+        let (service, folder) = (&service, std::path::PathBuf::from(folder));
+        async move { service.find(&folder, &selection).await }
+    };
+    let found = find(&ours, json!({"url": GITHUB})).await.unwrap();
+    assert_eq!(found.head.url, "https://github.com/O/r.git");
+    assert_eq!(found.head.reference, "refs/pull/7/head");
+    service.link("s", &found, HEAD, false).unwrap();
+    let link = service.links.get("s").unwrap();
+    assert_eq!(link.wire().unwrap()["role"], "review");
+    assert_eq!(link.told.head.as_deref(), Some(HEAD));
+
+    // A fork on Azure DevOps, reached over ssh as the clone's remote is.
+    let fork = find(&ours, json!({"url": AZURE})).await.unwrap();
+    assert_eq!(
+        fork.head.url,
+        "git@ssh.dev.azure.com:v3/org/Their%20Team/their%20app"
+    );
+    assert!(fork.head.reference.starts_with("refs/heads/"));
+
+    let error = find(&other, json!({"url": GITHUB})).await.err().unwrap();
+    assert!(error.to_string().contains("remote"), "{error}");
+    for bad in [
+        json!(GITHUB),
+        json!({"url": GITHUB, "ref": "x"}),
+        json!({"url": "https://example.com"}),
+        json!({}),
+    ] {
+        assert!(find(&ours, bad.clone()).await.is_err(), "{bad}");
+    }
+}

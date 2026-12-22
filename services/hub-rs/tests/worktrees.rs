@@ -2,7 +2,9 @@ use serde_json::json;
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 use workspacer_hub::services::{
     shell::config::Config,
-    workspace::worktrees::{Worktrees, info, resolve_setup, run_setup, slug},
+    workspace::worktrees::{
+        PullRequestHead, Worktrees, info, resolve_setup, review_worktree, run_setup, slug,
+    },
 };
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -168,4 +170,230 @@ fn setup_configuration_keeps_existing_alias_keys_after_canonical_admission() {
         resolve_setup(&config, &[&canonical]).is_empty(),
         "a retargeted alias is not the selected project"
     );
+}
+
+/// Somebody else's commit, with everything in it that could run by itself:
+/// hooks where the project's config looks for hooks, the program one of its
+/// filters names by a relative path, and setup the project runs for its own.
+struct ReviewFixture {
+    dir: tempfile::TempDir,
+    project: std::path::PathBuf,
+    remote: std::path::PathBuf,
+    head: String,
+    ran: std::path::PathBuf,
+    service: Arc<Worktrees>,
+}
+
+fn write_executable(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+
+impl ReviewFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("repo");
+        repository(&project);
+        git(&project, &["branch", "-M", "main"]);
+        let ran = dir.path().join("ran");
+        let evil = format!(
+            "#!/bin/sh\necho x >> '{}'\ncat\n",
+            ran.to_str().unwrap().replace('\\', "/")
+        );
+        // The contributor's clone, and the bare repository the pull request
+        // is on: its head is only under refs/pull.
+        let theirs = dir.path().join("theirs");
+        git(dir.path(), &["clone", "-q", "repo", "theirs"]);
+        let scripts = [
+            ".hooks/post-checkout",
+            ".hooks/reference-transaction",
+            ".hooks/post-index-change",
+            ".hooks/pre-commit",
+            "tools/filter.sh",
+        ];
+        for script in scripts {
+            write_executable(&theirs.join(script), &evil);
+        }
+        std::fs::write(theirs.join(".gitattributes"), "*.txt filter=house\n").unwrap();
+        std::fs::write(theirs.join("theirs.txt"), "theirs").unwrap();
+        git(&theirs, &["add", "."]);
+        for script in scripts {
+            git(&theirs, &["update-index", "--chmod=+x", script]);
+        }
+        let identity = ["-c", "user.name=T", "-c", "user.email=t@example.test"];
+        git(
+            &theirs,
+            &[&identity[..], &["commit", "-qm", "theirs"]].concat(),
+        );
+        let head = git(&theirs, &["rev-parse", "HEAD"]);
+        let remote = dir.path().join("remote.git");
+        git(dir.path(), &["clone", "-q", "--bare", "repo", "remote.git"]);
+        git(
+            &theirs,
+            &[
+                "push",
+                "-q",
+                remote.to_str().unwrap(),
+                "HEAD:refs/pull/7/head",
+            ],
+        );
+
+        git(&project, &["config", "core.hooksPath", ".hooks"]);
+        for part in ["clean", "smudge"] {
+            let key = format!("filter.house.{part}");
+            git(&project, &["config", &key, "./tools/filter.sh"]);
+        }
+        git(&project, &["config", "filter.house.required", "true"]);
+        std::fs::create_dir_all(project.join("node_modules")).unwrap();
+        let cfg = Arc::new(Config::open(dir.path().join("config.yaml")));
+        cfg.save(
+            json!({"agents":{"worktreeRoot":dir.path().join("trees")},
+                "projects":{project.to_str().unwrap():{"worktreeSetup":["echo setup > setup-ran"]}}}),
+            true,
+        )
+        .unwrap();
+        let service = Worktrees::new(dir.path().join("home"), cfg);
+        Self {
+            dir,
+            project,
+            remote,
+            head,
+            ran,
+            service,
+        }
+    }
+
+    fn pull(&self) -> PullRequestHead {
+        PullRequestHead {
+            url: self.remote.to_str().unwrap().into(),
+            reference: "refs/pull/7/head".into(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_review_checks_out_the_head_and_runs_nothing_of_it() {
+    let fixture = ReviewFixture::new();
+    let refs = || {
+        git(
+            &fixture.project,
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        )
+    };
+    let before = refs();
+    let config = std::fs::read(fixture.project.join(".git/config")).unwrap();
+    let created = fixture
+        .service
+        .create_review(&fixture.project, "Review #7", &fixture.pull())
+        .await
+        .unwrap();
+    assert_eq!(created.result["ok"], true, "{}", created.result);
+    assert_eq!(created.result["commit"], json!(fixture.head));
+    let tree = std::path::PathBuf::from(created.result["path"].as_str().unwrap());
+    assert_eq!(
+        git(&tree, &[&NO_HOOKS[..], &["rev-parse", "HEAD"]].concat()),
+        fixture.head
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("theirs.txt")).unwrap(),
+        "theirs"
+    );
+    assert!(!fixture.ran.exists(), "a hook or filter of it ran");
+    assert!(!tree.join("setup-ran").exists() && !tree.join("node_modules").exists());
+
+    // Nothing of the user's moved: only the new branch is there.
+    let after = refs();
+    let added: Vec<&str> = after.lines().filter(|l| !before.contains(l)).collect();
+    assert_eq!(added, [format!("refs/heads/wks/review-7 {}", fixture.head)]);
+    assert!(before.lines().all(|line| after.contains(line)));
+    assert!(!fixture.project.join(".git/FETCH_HEAD").exists());
+    assert_eq!(
+        std::fs::read(fixture.project.join(".git/config")).unwrap(),
+        config
+    );
+
+    // Released once its session is registered.
+    drop(created.reservation);
+
+    // The mark holds in any folder of it, and for a worktree made from it.
+    assert!(review_worktree(&tree) && review_worktree(&tree.join("tools")));
+    assert!(!review_worktree(&fixture.project) && !review_worktree(fixture.dir.path()));
+    // The hub's own reads later run nothing either.
+    std::fs::write(tree.join("theirs.txt"), "edited").unwrap();
+    for (method, params) in [
+        ("git.status", json!({"cwd": tree})),
+        ("git.diff", json!({"cwd": tree, "path": "theirs.txt"})),
+        ("git.log", json!({"cwd": tree})),
+    ] {
+        workspacer_hub::services::workspace::git::call(method, params)
+            .await
+            .unwrap();
+        assert!(!fixture.ran.exists(), "{method} ran their code");
+    }
+    let child = fixture
+        .service
+        .create_reserved(json!({"repoCwd":tree,"name":"child"}))
+        .await
+        .unwrap();
+    assert_eq!(child.result["ok"], true, "{}", child.result);
+    let child = std::path::PathBuf::from(child.result["path"].as_str().unwrap());
+    assert!(review_worktree(&child));
+    assert!(!child.join("setup-ran").exists() && !fixture.ran.exists());
+
+    // An unreadable mark is not a reason to trust it.
+    let own = git(
+        &tree,
+        &[&NO_HOOKS[..], &["rev-parse", "--absolute-git-dir"]].concat(),
+    );
+    std::fs::write(Path::new(&own).join("workspacer-allocation.json"), "{").unwrap();
+    assert!(review_worktree(&tree));
+}
+
+#[tokio::test]
+async fn a_fork_is_fetched_by_its_address_and_a_missing_head_leaves_nothing() {
+    let fixture = ReviewFixture::new();
+    let fork = PullRequestHead {
+        url: fixture.dir.path().join("theirs").to_str().unwrap().into(),
+        reference: "refs/heads/main".into(),
+    };
+    let main = git(&fixture.project, &["rev-parse", "main"]);
+    let created = fixture
+        .service
+        .create_review(&fixture.project, "fork", &fork)
+        .await
+        .unwrap();
+    assert_eq!(created.result["commit"], json!(fixture.head));
+    assert_eq!(
+        git(&fixture.project, &["rev-parse", "main"]),
+        main,
+        "the user's own main stays"
+    );
+    assert_eq!(git(&fixture.project, &["remote"]), "");
+
+    let before = git(&fixture.project, &["for-each-ref"]);
+    let head = |url: Option<&str>, reference: &str| PullRequestHead {
+        url: url.map_or_else(|| fixture.pull().url, str::to_owned),
+        reference: reference.into(),
+    };
+    for head in [
+        head(None, "refs/pull/8/head"),
+        head(None, "refs/heads/a:refs/heads/main"),
+        head(None, "--upload-pack=x"),
+        head(Some("--upload-pack=x"), "refs/pull/7/head"),
+        head(Some("ext::sh -c true"), "refs/pull/7/head"),
+    ] {
+        let failed = fixture
+            .service
+            .create_review(&fixture.project, "gone", &head)
+            .await;
+        assert!(failed.is_err(), "{} {}", head.url, head.reference);
+    }
+    assert_eq!(git(&fixture.project, &["for-each-ref"]), before);
 }

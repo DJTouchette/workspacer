@@ -1720,6 +1720,15 @@ pub(crate) fn install(
 mod tests {
     use super::*;
     use crate::Options;
+    /// A job runs as the owner and an agent may propose one, so the user's own
+    /// review is refused both when it is written and when it would run.
+    #[test]
+    fn no_job_submits_the_users_review() {
+        let action = json!({"kind":"call","call":{"method":"pr.submitReview","params":{}}});
+        assert!(check_methods(&action).is_err());
+        assert!(runnable("pr.submitReview").is_err());
+        assert!(runnable("pr.inbox").is_ok());
+    }
     struct Recording {
         calls: Mutex<Vec<(String, Value)>>,
         output: String,

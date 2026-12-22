@@ -1023,6 +1023,24 @@ async fn restore_is_refused_while_the_session_works() {
     ));
 }
 
+/// A snapshot would run the user's filters there, and one of those may name a
+/// program of the pull request's own.
+#[tokio::test]
+async fn a_pull_request_under_review_is_never_snapshotted() {
+    let fx = Fixture::new();
+    let wt = fx.root.join("wt");
+    fx.git(&["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
+    let mark = fx.top.join(".git/worktrees/wt/workspacer-allocation.json");
+    for (text, refused) in [
+        (r#"{"version":1}"#, false),
+        (r#"{"version":1,"review":true}"#, true),
+        ("{", true),
+    ] {
+        std::fs::write(&mark, text).unwrap();
+        assert_eq!(Repo::discover(&wt, far()).await.is_err(), refused, "{text}");
+    }
+}
+
 #[tokio::test]
 async fn a_linked_worktree_session_snapshots_and_restores_its_own_tree() {
     let fx = Fixture::new();
