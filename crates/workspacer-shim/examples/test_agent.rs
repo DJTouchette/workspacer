@@ -64,6 +64,11 @@ fn claude(dir: &std::path::Path) {
         eprintln!("loading\nerror: cannot start today\n    at the first step");
         std::process::exit(3);
     }
+    // As a terminal agent: it runs its `SessionStart` hooks, of which it
+    // knows only commands, then notes each line typed in `heard`.
+    if let Some(at) = args.iter().position(|arg| arg == "--settings") {
+        return terminal(dir, std::path::Path::new(&args[at + 1]));
+    }
     let transcript = std::fs::read_to_string(dir.join("write")).ok();
     let alive = dir.join("alive");
     if alive.exists() {
@@ -103,4 +108,39 @@ fn claude(dir: &std::path::Path) {
     }
     std::thread::sleep(std::time::Duration::from_millis(1500));
     let _ = std::fs::remove_file(alive);
+}
+
+fn terminal(dir: &std::path::Path, settings: &std::path::Path) {
+    let settings = std::fs::read(settings).expect("read the settings");
+    let settings: serde_json::Value = serde_json::from_slice(&settings).expect("parse them");
+    let event = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": std::env::var("TEST_AGENT_SESSION").expect("its session"),
+        "cwd": dir,
+        "source": "startup",
+    });
+    let groups = settings["hooks"]["SessionStart"].as_array();
+    for group in groups.into_iter().flatten() {
+        for hook in group["hooks"].as_array().into_iter().flatten() {
+            let Some(command) = hook["command"]
+                .as_str()
+                .filter(|_| hook["type"] == "command")
+            else {
+                continue;
+            };
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", command])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("run the hook");
+            let stdin = shell.stdin.take();
+            let _ = stdin.unwrap().write_all(event.to_string().as_bytes());
+            let _ = shell.wait();
+        }
+    }
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        std::fs::write(dir.join("heard"), line).expect("note the line");
+    }
 }
