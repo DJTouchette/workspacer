@@ -309,6 +309,7 @@ fn caller(owner: bool, federated: bool, scope: &str) -> Caller {
             "local".into()
         },
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 

@@ -594,6 +594,42 @@ async fn the_end_is_told_once_and_waits_for_an_idle_agent() -> Result<()> {
 /// `pr-links.json` as 0.171.0 left it: its comments are known, and what it
 /// never recorded starts from what is there now.
 #[tokio::test]
+async fn a_reviewer_hears_only_of_new_commits_and_the_end() -> Result<()> {
+    use crate::services::workspace::pull_requests::links::Role;
+    let details = serde_json::from_value(json!({"provider": "github", "url": GITHUB_PR,
+        "repo": "o/r", "number": 3, "title": "Add login", "state": "open",
+        "sourceBranch": "feature/login", "targetBranch": "main", "author": "dj"}))?;
+    let story = Story::new(
+        Link::review(GITHUB_PR.into(), Source::User, details, "one"),
+        json!({"headRefOid": "one", "commits": commits("one", &[PASS])}),
+    )
+    .await?;
+    assert_eq!(story.told().await, None, "the commit it was started at");
+    // What an author would have to act on.
+    story.set("commits", commits("one", &[FAIL]));
+    story.set(
+        "reviews",
+        json!({"nodes": [review("R1", "CHANGES_REQUESTED", "Rework this")]}),
+    );
+    assert_eq!(story.told().await, None);
+    let row = story.service.links.get("a").unwrap().wire().unwrap();
+    assert_eq!(row["role"], "review");
+    assert_eq!(row["checks"]["state"], "failing", "its row still shows it");
+
+    story.set("headRefOid", json!("two"));
+    let text = story.told().await.expect("new commits");
+    assert!(text.contains("(event pushed)"), "{text}");
+    assert!(!text.contains("Rework") && !text.contains("CI"), "{text}");
+    assert_eq!(story.told().await, None);
+    story.set("state", json!("MERGED"));
+    let text = story.told().await.expect("the end");
+    assert!(text.contains("(event merged)"), "{text}");
+    assert_eq!(story.told().await, None);
+    assert_eq!(story.service.links.get("a").unwrap().role, Role::Review);
+    story.rig.close().await
+}
+
+#[tokio::test]
 async fn an_older_file_announces_no_old_reviews_failures_or_merges() -> Result<()> {
     for state in ["OPEN", "MERGED"] {
         let story = Story::new(

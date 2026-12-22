@@ -180,7 +180,7 @@ impl LaunchPreparation for SessionFacade {
                     .ok_or_else(|| anyhow::anyhow!("session MCP directory has no config parent"))?
                     .to_owned(),
             );
-            let selected = library.selected_mcp(&cwd, &plan.mcp_item_ids)?;
+            let selected = library.selected_mcp(&cwd, &plan.mcp_item_ids, !plan.isolated)?;
             let token = if enabled { Some(Self::bearer()?) } else { None };
             // Claude reads its MCP servers from a per-session file.
             let mut allowed = vec![];

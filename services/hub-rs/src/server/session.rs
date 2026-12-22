@@ -503,6 +503,22 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
+/// Remember what kind of device this is, for the owner's list of them. Not
+/// worth failing a pairing over.
+fn note_device(path: &std::path::Path, record: &Record, user_agent: &str) {
+    if let Err(error) = auth::note_device(path, record, user_agent) {
+        eprintln!("could not note a paired device's kind: {error}");
+    }
+}
+
+fn user_agent(headers: &HeaderMap) -> String {
+    let agent = headers.get(header::USER_AGENT);
+    agent
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn paired(record: &Record) -> serde_json::Value {
     json!({"paired":true,"scope":record.scope,"expires":record.expires})
 }
@@ -554,8 +570,15 @@ pub(crate) async fn status(
     // answer from the lookup and keep the cookie.
     let refreshed = match auth.scoped_tokens.clone() {
         Some(path) => {
-            let secret = secret.clone();
-            tokio::task::spawn_blocking(move || auth::refresh_session(&path, &secret)).await
+            let (secret, agent) = (secret.clone(), user_agent(&headers));
+            tokio::task::spawn_blocking(move || {
+                let refreshed = auth::refresh_session(&path, &secret)?;
+                if let Some(record) = &refreshed {
+                    note_device(&path, record, &agent);
+                }
+                anyhow::Ok(refreshed)
+            })
+            .await
         }
         None => Ok(Ok(Some(found.clone()))),
     };
@@ -627,10 +650,16 @@ pub(crate) async fn pair(
         String::new()
     };
     let exchanged = {
-        let auth = auth.clone();
-        tokio::task::spawn_blocking(move || match bearer {
-            Some(token) => auth.exchange(&token),
-            None => crate::pairing::pair(&path, &code),
+        let (auth, agent) = (auth.clone(), user_agent(&headers));
+        tokio::task::spawn_blocking(move || {
+            let made = match bearer {
+                Some(token) => auth.exchange(&token),
+                None => crate::pairing::pair(&path, &code),
+            }?;
+            if let Some((_, record)) = &made {
+                note_device(&path, record, &agent);
+            }
+            anyhow::Ok(made)
         })
         .await
     };

@@ -452,6 +452,7 @@ actions!(
         ShowJobs,
         ShowHosts,
         ShowTickets,
+        ShowPullRequests,
         Search,
         OpenProject,
         FirstItem,
@@ -529,6 +530,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g j", ShowJobs, Some("VimNormal")),
         KeyBinding::new("g o", ShowHosts, Some("VimNormal")),
         KeyBinding::new("g i", ShowTickets, Some("VimNormal")),
+        KeyBinding::new("g r", ShowPullRequests, Some("VimNormal")),
         KeyBinding::new("h", ShowProjects, Some("VimNormal")),
         KeyBinding::new("l", OpenProject, Some("VimNormal")),
         KeyBinding::new("enter", OpenProject, Some("VimNormal")),
@@ -697,6 +699,7 @@ pub struct Workspace {
     /// Turn checkpoints placed in the chat, and their open panel.
     turn_changes: turn_changes::TurnChangesUi,
     pr: pull_request::PrUi,
+    reviews: workspace::pr_inbox::ReviewsUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
     /// Session details' Tickets & links card.
@@ -1066,6 +1069,7 @@ impl Workspace {
         let extras = features::Extras::new(window, cx);
         let tools = session_tools::ToolsUi::new(window, cx);
         let pr = pull_request::PrUi::new(window, cx);
+        let reviews = workspace::pr_inbox::ReviewsUi::new(window, cx);
         let session_refs = sessions::session_refs::SessionRefsUi::new(window, cx);
         // Enter in Session details' name field saves, like its button.
         focus_watch.push(cx.subscribe_in(
@@ -1225,6 +1229,7 @@ impl Workspace {
             turn_changes: Default::default(),
             pr,
             session_refs,
+            reviews,
             tickets: Default::default(),
             refs: Default::default(),
             omni,
@@ -1680,6 +1685,7 @@ impl Workspace {
                 // records it as recently used. Best effort; never blocks.
                 if own_launch {
                     self.ticket_started(&launched, window, cx);
+                    self.drop_review_start(window, cx);
                 }
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
                     let _ = self.controller.command(Command::Request(
@@ -2572,6 +2578,7 @@ impl Workspace {
             self.reconcile_effort(window, cx);
             self.spawn_error.clear();
             self.drop_ticket_start(window, cx);
+            self.drop_review_start(window, cx);
             self.projects.notice.clear();
             self.projects.fallback = None;
             self.project_query
@@ -2628,6 +2635,11 @@ impl Workspace {
         }
         // A peer, Best fit or "Queue if busy" goes through the work queue;
         // This machine without it keeps the direct spawn below unchanged.
+        if let Some(refusal) = self.review_refusal() {
+            self.spawn_error = refusal.into();
+            cx.notify();
+            return;
+        }
         if let Some(host) = self.queued_launch() {
             self.submit_queued(host, window, cx);
             return;
@@ -2658,6 +2670,7 @@ impl Workspace {
             profile_id: self.extras.profiles.launch_profile_id(),
             continues_from: None,
             references: self.launch_references(),
+            review: self.launch_review(),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {
             self.spawn_error = "Enter a custom model or choose Provider default.".into();
@@ -2921,6 +2934,7 @@ impl Workspace {
                 | Screen::Model
                 | Screen::Handoff
                 | Screen::PullRequest
+                | Screen::PullRequests
                 | Screen::Tickets => self.render_feature(window, cx).into_any_element(),
                 Screen::Projects => self.render_projects(window, cx).into_any_element(),
                 Screen::Settings => self.render_settings(window, cx).into_any_element(),

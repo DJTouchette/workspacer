@@ -14,6 +14,7 @@ fn owner() -> Caller {
         plugin_id: String::new(),
         token_id: "fixture".into(),
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 fn row(id: &str, minutes: i64) -> Value {

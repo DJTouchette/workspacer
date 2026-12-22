@@ -8,6 +8,10 @@
 //! - what its agent has not been told yet is news (`pullRequests.notifyAgent`):
 //!   comments, submitted reviews, CI failing or passing again, merged, closed.
 //!
+//! A session that reviews somebody else's pull request (`Role::Review`) is not
+//! its author: it hears of new commits and of the end, as information, and
+//! never of comments, reviews or CI.
+//!
 //! What is there when a link is first read is taken as told, part by part:
 //! reviews that only became readable later are not news either. Comments this
 //! hub posted (the app's or an agent's replies) never are.
@@ -21,7 +25,7 @@ use crate::services::sessions::link_updates::{self, PULL_REQUEST};
 use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
     Service,
-    links::{Link, Source, Told, linked},
+    links::{Link, Role, Source, Told, linked},
     model::{CheckState, Checks, PullRequest, Reading, Review, State, Threads, Verdict},
     remote::PrRef,
 };
@@ -48,6 +52,8 @@ const CHECKS_LISTED: usize = 20;
 struct News {
     /// Merged or closed.
     ended: Option<State>,
+    /// For a reviewer: the commit now at the head.
+    pushed: Option<String>,
     /// CI on the last commit: failing, or passing again after a failure the
     /// agent was told about.
     ci: Option<Checks>,
@@ -59,6 +65,9 @@ struct News {
 impl News {
     /// What `reading` says that `link` does not record as told.
     fn of(service: &Service, pr: &PrRef, link: &Link, reading: &Reading) -> Self {
+        if link.role == Role::Review {
+            return Self::for_reviewer(link, reading);
+        }
         let mut news = Self {
             comments: fresh(service, pr, link, &reading.threads),
             ..Default::default()
@@ -93,8 +102,23 @@ impl News {
         news
     }
 
+    fn for_reviewer(link: &Link, reading: &Reading) -> Self {
+        let mut news = Self::default();
+        let Some(details) = &reading.details else {
+            return news;
+        };
+        let told = &link.told;
+        if ended(details.state) {
+            news.ended = (told.state != Some(details.state)).then_some(details.state);
+        } else if let (Some(known), Some(head)) = (&told.head, &details.head_commit) {
+            news.pushed = (known != head).then(|| head.clone());
+        }
+        news
+    }
+
     fn count(&self) -> usize {
         usize::from(self.ended.is_some())
+            + usize::from(self.pushed.is_some())
             + usize::from(self.ci.is_some())
             + self.reviews.len()
             + self.comments.len()
@@ -113,6 +137,14 @@ impl News {
                 _ => ("Closed without merging", "closed"),
             };
             entries.push(link_updates::event(title, kind));
+            inform = true;
+        }
+        if let Some(commit) = &self.pushed {
+            let commit: String = commit.chars().take(8).collect();
+            entries.push(link_updates::event(
+                &format!("New commits: the head is now {commit}"),
+                "pushed",
+            ));
             inform = true;
         }
         if let Some(checks) = &self.ci {
@@ -172,7 +204,9 @@ impl News {
         if !self.comments.is_empty() {
             asks.push("comments");
         }
-        if inform {
+        if link.role == Role::Review {
+            asks = vec!["review"];
+        } else if inform {
             asks.push(if asks.is_empty() {
                 "information"
             } else {
@@ -288,6 +322,10 @@ fn note_told(told: &mut Told, details: &PullRequest, everything: bool) {
     // Reopened or ready for review is not news, but a later end is.
     if everything || told.state.is_none() || !ended(details.state) {
         told.state = Some(details.state);
+    }
+    // Only a reviewer's link starts with one.
+    if everything && told.head.is_some() && details.head_commit.is_some() {
+        told.head.clone_from(&details.head_commit);
     }
     if let Some(reviews) = &details.reviews {
         let ids = || reviews.iter().map(|r| r.id.clone());
@@ -458,7 +496,8 @@ impl Adapter for PullRequests<'_> {
             let unseen_before = threads.truncated && link.told == Told::default();
             // Read on first sight, or when the user turned notifications
             // off; otherwise only once delivered.
-            if link.checked_at.is_none() || !notify || unseen_before {
+            // A reviewer is never told of one.
+            if link.checked_at.is_none() || !notify || unseen_before || link.role == Role::Review {
                 mark_seen(link, pr, threads);
             }
             if let Some(details) = details {
@@ -566,10 +605,14 @@ mod tests {
                 .flat_map(|t| t.comments.iter().map(|c| (t.id.clone(), c.id.clone())))
                 .collect();
             let pr = serde_json::from_value(case["pullRequest"].clone()).unwrap();
-            let link = Link::new(case["url"].as_str().unwrap().into(), Source::Agent, pr);
+            let mut link = Link::new(case["url"].as_str().unwrap().into(), Source::Agent, pr);
+            link.role = serde_json::from_value::<Option<Role>>(case["role"].clone())
+                .unwrap()
+                .unwrap_or_default();
             let given = |part: &str| case["news"][part].clone();
             let news = News {
                 ended: serde_json::from_value(given("ended")).unwrap(),
+                pushed: serde_json::from_value(given("pushed")).unwrap(),
                 ci: serde_json::from_value(given("ci")).unwrap(),
                 reviews: serde_json::from_value::<Option<_>>(given("reviews"))
                     .unwrap()

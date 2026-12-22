@@ -125,6 +125,7 @@ export async function ensurePush(silent) {
         finishedAfterSec: finishedAfter(),
         preview: prefOn('preview'),
         checkpoints: prefOn('checkpoints'),
+        tickets: prefOn('tickets'),
       },
     }));
     return silent ? '' : 'Notifications on';
@@ -164,6 +165,14 @@ export function onOpenAgent(fn) {
   navigator.serviceWorker.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'open-agent' && e.data.sessionId) fn(e.data.sessionId);
     if (e.data && e.data.type === 'push-resubscribe' && pushOk && Notification.permission === 'granted') ensurePush(true);
+  });
+}
+
+/** A tap on a notification about a proposed ticket change names it. */
+export function onOpenTicket(fn) {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'open-ticket' && e.data.proposalId) fn(e.data.proposalId);
   });
 }
 

@@ -13,6 +13,7 @@ import {
   pinRoot, unpinRoot, doneRoot, restoreRoot, laterRoot, laterPresets, laterOf, lookoutNote,
   firstTidyOffer, runFirstTidy, dismissFirstTidy, undoFirstTidy, tidyUndo, movedText,
 } from '../store.js';
+import * as tickets from '../tickets.js';
 import { esc, ic, mark, spinner, brand, modelName, resetsIn } from '../util.js';
 import { notice, pick } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
@@ -298,6 +299,7 @@ export function mount(root, ctx) {
     </header>
     <label class="search">${ic('search', 's18')}<input type="search" placeholder="Search sessions…" aria-label="Search sessions" autocomplete="off" enterkeyhint="search"></label>
     <div class="segrow"><div class="seg" role="tablist" aria-label="Filter sessions"></div></div>
+    <button class="tk-banner" data-go="#/tickets" data-tickets hidden></button>
     <div class="list scrolly" data-list></div>
     <div class="fade-b"></div>
     <button class="fab" data-go="#/new">${ic('plus', 's18')}New agent</button>
@@ -421,6 +423,10 @@ export function mount(root, ctx) {
     const jb = $('[data-jobs]');
     jb.hidden = !can('jobs.list');
     jb.classList.toggle('pip', proposals().length > 0);
+
+    const tk = $('[data-tickets]'), waits = tickets.waiting();
+    tk.hidden = !waits;
+    if (waits) tk.innerHTML = `${ic('ticket', 's16 t-warning')}<span>${waits} ticket change${waits === 1 ? '' : 's'} wait${waits === 1 ? 's' : ''} for ${tickets.mayDecide() ? 'you' : 'a decision'}</span>${ic('chevron-right', 's14 muted')}`;
 
     const all = [...sessions.values()].filter((s) => !isArchived(s.sessionId));
     const counts = {

@@ -1227,6 +1227,59 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
         ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(id))) if id == "id-view")));
 }
 
+/// Only a device the hub says could hold it is offered the right to decide
+/// ticket changes, off until the owner turns it on for that one.
+#[gpui::test]
+fn the_owner_lets_one_paired_device_approve_ticket_changes(cx: &mut TestAppContext) {
+    use wks_native::requests::TopologyRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1400.)));
+    let device = |id: &str, scope: &str, may: bool| {
+        serde_json::json!({"id": id, "scope": scope, "label": format!("Remote Control: {scope} device"),
+            "created": "2026-12-03T10:00:00Z", "expires": "2027-03-03T10:00:00Z",
+            "deviceName": "iPhone (paired 3 Dec 2026)", "mayApproveTickets": may, "approvesTickets": false})
+    };
+    let value = serde_json::json!({
+        "tailscale":{"available":true,"magicName":"node.tailnet.ts.net","serveActive":true,"canServe":true},
+        "pairing":{"scope":"operator","canManageTokens":true},
+        "tokens":[device("tablet", "triage", false), device("phone", "operator", true)]
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(settings::SettingsSection::Remote, cx);
+            let mut next = state("a");
+            next.topology.remote = (wks_native::requests::RequestState {
+                number: 1,
+                request: TopologyRequest::Remote.into(),
+                loading: false,
+                value: Arc::new(value),
+                error: None,
+            })
+            .into();
+            this.update_view(Arc::new(next), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("pairing-tickets-0").is_none());
+    let row = visual.debug_bounds("pairing-tickets-1").unwrap();
+    while commands.try_effect().is_ok() {}
+    visual.simulate_click(
+        gpui::point(row.left() + px(12.), row.center().y),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    let sent: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok()).collect();
+    assert!(
+        sent.iter().any(|c| matches!(c,
+            Command::Request(ContextRequest::Topology(TopologyRequest::RemoteAction(
+                wks_native::topology::remote::Action::TicketApprovals { id, enabled: true }
+            ))) if id == "phone")),
+        "{} other commands",
+        sent.len()
+    );
+}
+
 /// Settings → Custom themes: a new theme forks the one in use, a typed hex
 /// value repaints at once, reset restores the base, Corners reshape, and
 /// choosing a built-in leaves the custom theme. The gallery then opens.

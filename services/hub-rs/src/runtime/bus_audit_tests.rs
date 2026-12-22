@@ -20,6 +20,7 @@ fn peer(core: &mut Core, id: u64, identity: Identity, capacity: usize) -> Mailbo
         Peer {
             facade_access: None,
             delegated: None,
+            ticket_decider: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),
@@ -1013,4 +1014,39 @@ async fn third_sanitizer_is_shared_by_local_and_qualified_dispatch_before_the_ho
     client.close();
     source.shutdown().unwrap();
     destination.shutdown().unwrap();
+}
+
+/// The hub's own services hold the owner's authority and act for agents, so
+/// they are refused what only the user may say; the user's client is not.
+#[tokio::test]
+async fn the_hubs_own_connection_never_speaks_for_the_user() {
+    let mut options = Options::default();
+    // Every hub answers this one itself.
+    let built_in = workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS;
+    for method in crate::auth::PERSONAL_METHODS {
+        if *method != built_in {
+            options = options.handler(*method, |_, _| async { Ok(json!("called")) });
+        }
+    }
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let user = crate::client::Client::connect(&handle).await.unwrap();
+    let own = crate::client::Client::connect_service(&handle)
+        .await
+        .unwrap();
+    for method in crate::auth::PERSONAL_METHODS {
+        let answer = user.call(method, json!({})).await;
+        if *method == built_in {
+            let error = answer.unwrap_err().to_string();
+            assert!(!error.contains("only the user's"), "{error}");
+        } else {
+            assert_eq!(answer.unwrap(), "called");
+        }
+        for name in [method.to_string(), format!("hub:peer/{method}")] {
+            let error = own.call(&name, json!({})).await.unwrap_err().to_string();
+            assert!(error.contains("only the user's to call"), "{name}: {error}");
+        }
+    }
+    hub.shutdown().unwrap();
 }

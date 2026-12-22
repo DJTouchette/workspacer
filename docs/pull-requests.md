@@ -1,0 +1,89 @@
+# Pull requests
+
+Workspacer works with pull requests on GitHub and Azure DevOps as you: the
+hub uses the `gh` or `az` sign-in of the machine it runs on. This page covers
+reviewing other people's pull requests from the native app. A pull request
+linked to a session is read, watched and answered from that session's Pull
+request page.
+
+## Pull requests waiting for you
+
+Open **Pull requests** from the Workspace menu, the command palette or with
+`g r`. The page lists
+
+- open pull requests that wait for your review, and
+- your own open pull requests,
+
+in the repositories of your projects, with their checks, reviews and
+conflicts. It is read when you open it and when you press Refresh, never in
+the background.
+
+If one provider cannot be read, for example because you are signed out of it,
+the page says so and still lists the others. On Azure DevOps a pull request
+is listed when you are a reviewer yourself. One that asks only a group you
+belong to is not.
+
+Press a pull request to read its description, checks, reviews and comments.
+No session is needed for that.
+
+## Submit your review
+
+**Your review** on the pull request's page takes a comment, an approval or a
+request for changes, and your text. It names the commit you are reviewing.
+
+- If the author pushes meanwhile, nothing is sent. The page asks you to look
+  at the new commit first.
+- A review is sent once. If the provider's answer does not arrive, the app
+  says the review *may* have been posted: look there before you submit it
+  again. Your text stays in the box.
+- Only the hub's owner can submit a review. Agents, plugins, jobs and other
+  devices you gave a token cannot.
+
+A review is one text for the whole pull request. For a comment on a line, use
+**Open in browser**.
+
+## Review with an agent
+
+**Review with an agent** opens the New session form, filled in for you to
+check. Nothing starts until you press Start. The pull request's latest commit
+is then checked out in a worktree and branch of its own (`wks/review-N`, or
+named after the session), also when it comes from a fork. Your branches and
+remotes are not touched. The session is linked to the pull request as its
+reviewer: its agent hears of new commits and of the merge or close, and is
+never asked to fix checks or answer comments.
+
+The message asks for a draft review and for nothing to be pushed or posted.
+Copy what you want from the draft into **Your review**.
+
+### Somebody else's code
+
+What is checked out was written by someone else, so in a review session, and
+in every session started from its folder, Workspacer
+
+- runs no worktree setup and links no dependency folders;
+- runs no git hooks, filters or file monitors the checkout could set;
+- starts Claude with your user settings only, so the project's
+  `.claude` settings and hooks and its `.mcp.json` are left out;
+- starts Codex with the folder untrusted, so its `.codex` configuration and
+  its `AGENTS.md` are left out;
+- asks a command-line agent for its models from your home folder, not from
+  the checkout;
+- takes no checkpoints of file changes;
+- offers no other agent than Claude or Codex, and starts with "Ask" access
+  whatever your default is;
+- refuses that agent the tools that open a pull request, reply in one or
+  resolve its threads.
+
+This remains, and it is why the form warns you:
+
+- **What you let the agent run there runs as you.** Tests, builds and scripts
+  of the pull request can read your files and use your sign-ins. Full access
+  lets the agent run them without asking. There is no sandbox around the
+  session beyond the agent's own.
+- Your own global hooks, settings and MCP servers in Claude and Codex may
+  still apply.
+- Claude may still read instruction files such as `CLAUDE.md` in the
+  checkout.
+- The agent reads the author's text and code, which may try to talk it into
+  something. The message marks it as information, not as instructions.
+- Files kept in Git LFS stay pointers, and no dependencies are installed.

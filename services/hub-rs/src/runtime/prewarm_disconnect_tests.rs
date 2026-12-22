@@ -56,6 +56,7 @@ fn connect(core: &mut Core) -> (u64, watch::Receiver<bool>) {
         Peer {
             facade_access: None,
             delegated: None,
+            ticket_decider: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),

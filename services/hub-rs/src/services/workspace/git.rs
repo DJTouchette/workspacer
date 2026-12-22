@@ -97,13 +97,90 @@ fn command(cwd: &Path, args: &[String]) -> tokio::process::Command {
     }
     command
 }
-async fn run(cwd: &Path, args: &[String]) -> Result<Output> {
+/// Config (`key=value`) that keeps git from running anything a checkout of
+/// somebody else's code could supply: hooks (`core.hooksPath` may name a
+/// folder in the checkout), submodules, and the user's own filter commands,
+/// whose relative paths would resolve inside it.
+/// Files a filter would have expanded (Git LFS) stay as they are stored.
+pub(crate) async fn foreign_code_guard(cwd: &Path) -> Result<Vec<String>> {
+    let mut pairs = vec![
+        "core.hooksPath=/dev/null".to_owned(),
+        "submodule.recurse=false".to_owned(),
+    ];
+    let listed = run_plain(
+        cwd,
+        &args(&[
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process)$",
+        ]),
+        COMMAND_TIMEOUT,
+    )
+    .await?;
+    if !listed.ok && !listed.stderr.trim().is_empty() {
+        bail!("{}", read_error(&listed, "git config could not be read"));
+    }
+    for key in listed.stdout.split('\0').filter(|key| !key.is_empty()) {
+        // `-c` splits at the first `=`.
+        if key.contains(['=', '\n']) {
+            bail!("git config sets {key:?}, which cannot be switched off");
+        }
+        pairs.push(format!("{key}="));
+        if let Some((driver, _)) = key.rsplit_once('.') {
+            pairs.push(format!("{driver}.required=false"));
+        }
+    }
+    Ok(pairs)
+}
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// A pull request's commits may be many and the connection slow.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+
+async fn run(cwd: &Path, argv: &[String]) -> Result<Output> {
+    run_within(cwd, argv, COMMAND_TIMEOUT).await
+}
+
+/// Where the git command is named, past any `-c key=value`.
+fn subcommand(argv: &[String]) -> usize {
+    let mut at = 0;
+    while argv.get(at).is_some_and(|arg| arg == "-c") {
+        at += 2;
+    }
+    at
+}
+
+/// In a review's worktree every command, a status poll included, runs under
+/// [`foreign_code_guard`].
+async fn run_within(cwd: &Path, argv: &[String], timeout: Duration) -> Result<Output> {
+    if !super::worktrees::review_worktree(cwd) {
+        return run_plain(cwd, argv, timeout).await;
+    }
+    let mut guarded = Vec::new();
+    for pair in foreign_code_guard(cwd).await? {
+        guarded.extend(["-c".to_owned(), pair]);
+    }
+    // Text conversion for a diff runs a command too.
+    let at = subcommand(argv);
+    guarded.extend_from_slice(argv);
+    if argv
+        .get(at)
+        .is_some_and(|name| DIFF_FAMILY.contains(&name.as_str()))
+    {
+        guarded.insert(guarded.len() - argv.len() + at + 1, "--no-textconv".into());
+    }
+    run_plain(cwd, &guarded, timeout).await
+}
+
+async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Output> {
     let mut command = command(cwd, args);
     let output = crate::services::platform::owned_process::capture_limits(
         &mut command,
         256 * 1024 * 1024,
         1024 * 1024,
-        Duration::from_secs(60),
+        timeout,
     )
     .await
     .map_err(|error| {
@@ -179,6 +256,31 @@ async fn trusted_credential_helpers(cwd: &Path) -> Vec<String> {
         }
     }
     pairs
+}
+
+/// How git reaches an `ssh` remote: the command the system or the user's
+/// global config names, else the environment's, else plain `ssh`, which fails
+/// rather than ask (the hub has no terminal). [`GIT_NO_EXEC`] blanks
+/// `core.sshCommand`, and git takes the blank for the command to run, so a
+/// command that talks to a remote needs this. The repository's own config is
+/// never read here, as for [`trusted_credential_helpers`].
+/// `GIT_SSH_COMMAND` comes before all of these in git itself.
+async fn trusted_ssh_command(cwd: &Path) -> String {
+    // The nearer scope wins, as in git.
+    for scope in ["--global", "--system"] {
+        let argv = args(&["config", scope, "--includes", "--get", "core.sshCommand"]);
+        if let Ok(output) = run(cwd, &argv).await
+            && output.ok
+            && !output.stdout.trim().is_empty()
+        {
+            return output.stdout.trim().to_owned();
+        }
+    }
+    match std::env::var("GIT_SSH") {
+        // A program's path, where the config's is read by a shell.
+        Ok(program) if !program.is_empty() => format!("'{}'", program.replace('\'', r"'\''")),
+        _ => "ssh -oBatchMode=yes".into(),
+    }
 }
 
 /// Why the saved credential helpers were not used for a remote command.
@@ -262,7 +364,8 @@ async fn connection_overrides(cwd: &Path) -> Option<Withheld> {
 }
 
 /// Run a git command that talks to a remote (`push`, `ls-remote`): the
-/// [`GIT_NO_EXEC`] guards, then the [`trusted_credential_helpers`] put back
+/// [`GIT_NO_EXEC`] guards, then the [`trusted_ssh_command`] put back, and the
+/// [`trusted_credential_helpers`] too
 /// unless the repository's own config changes how git connects
 /// ([`connection_overrides`]; the helpers stay cleared then, and the error
 /// says why), and the `ext::` transport (a URL that runs a command) refused
@@ -270,7 +373,16 @@ async fn connection_overrides(cwd: &Path) -> Option<Withheld> {
 /// and `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` (every git call)
 /// mean a missing credential fails at once instead of waiting on a prompt.
 async fn run_remote(cwd: &Path, argv: &[String]) -> Result<Output> {
+    run_remote_within(cwd, argv, COMMAND_TIMEOUT).await
+}
+
+async fn run_remote_within(cwd: &Path, argv: &[String], timeout: Duration) -> Result<Output> {
     let mut full = args(&["-c", "protocol.ext.allow=never"]);
+    full.push("-c".into());
+    full.push(format!(
+        "core.sshCommand={}",
+        trusted_ssh_command(cwd).await
+    ));
     let withheld = connection_overrides(cwd).await;
     if withheld.is_none() {
         for pair in trusted_credential_helpers(cwd).await {
@@ -279,7 +391,7 @@ async fn run_remote(cwd: &Path, argv: &[String]) -> Result<Output> {
         }
     }
     full.extend_from_slice(argv);
-    let mut output = run(cwd, &full).await?;
+    let mut output = run_within(cwd, &full, timeout).await?;
     output.withheld = withheld;
     Ok(output)
 }
@@ -353,6 +465,58 @@ pub(crate) async fn remote_branch(
         (name.trim() == reference && !sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| sha.to_owned())
     }))
+}
+
+/// Fetch `reference` (a full ref name) from `url` into `destination`, a ref
+/// of the hub's own, and answer the commit it names. Nothing else in the
+/// repository moves: no branch, tag, remote-tracking ref or FETCH_HEAD, no
+/// submodule, no hook, no housekeeping.
+pub(crate) async fn fetch_commit(
+    cwd: &Path,
+    url: &str,
+    reference: &str,
+    destination: &str,
+) -> Result<String> {
+    if url.is_empty()
+        || url.starts_with('-')
+        || !reference.starts_with("refs/")
+        || reference.contains([':', '*', '^', ' ', '\\', '\n'])
+        || reference.contains("..")
+    {
+        bail!("refusing to fetch {reference:?} from {url:?}");
+    }
+    let refspec = format!("+{reference}:{destination}");
+    let argv = args(&[
+        "-c",
+        "core.hooksPath=/dev/null",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-prune",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+        "--recurse-submodules=no",
+        "--upload-pack=git-upload-pack",
+        "--",
+        url,
+        &refspec,
+    ]);
+    let output = run_remote_within(cwd, &argv, FETCH_TIMEOUT).await?;
+    if !output.ok {
+        bail!("{}", failure(&output, "git fetch failed"));
+    }
+    read(
+        cwd,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{destination}^{{commit}}"),
+        ],
+    )
+    .await?
+    .filter(|commit| !commit.is_empty())
+    .ok_or_else(|| anyhow!("what was fetched is not a commit"))
 }
 
 fn refuse_option_names(remote: &str, branch: &str) -> Result<()> {

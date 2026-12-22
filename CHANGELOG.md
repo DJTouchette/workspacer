@@ -47,6 +47,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   itself starts muted, and only the hub's owner can unmute it. A session gets
   updates for up to five tickets. Settings, Workspace, Ticket updates turns
   them off everywhere (`tickets.notifyAgent`).
+- Approve or reject a proposed Jira change on your phone (`/m-next`). Off until
+  you turn on "Can approve ticket changes" for that phone in Settings, Remote,
+  Paired devices; it needs a phone paired with Full control. The phone shows the
+  whole change and gets a notification that names the session and the ticket.
+  A decided proposal says which device decided it. While a tool waits for
+  approval in the same session, the proposal is one line with Review.
 - Agents can propose Jira changes (a comment, a move, a new ticket) with
   `propose_ticket_change`. Nothing reaches Jira until you approve it: the
   session's chat and the Tickets page show the whole change with Approve,
@@ -54,6 +60,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   decision. This covers Workspacer's own tools; an agent with a shell and a
   signed-in `acli` can still change tickets by itself. See
   `docs/tickets.md`.
+- Native Pull requests page (`g r`): pull requests waiting for your review and
+  your own open ones, across your projects' GitHub and Azure DevOps
+  repositories. Open one without a session, and submit your review (comment,
+  approve or request changes) for the commit you looked at. Only the hub's
+  owner can submit one, and it is sent once.
+- "Review with an agent" on a pull request opens the New session form for a
+  review in a worktree at the pull request's latest commit, forks included.
+  Project setup, git hooks, and the agent settings, hooks and MCP servers in
+  the pull request are not run or loaded. See `docs/pull-requests.md`.
 - Change Jira tickets from the native app: a Markdown comment box, a status
   menu with the moves the ticket's workflow offers, and New ticket (also in
   the command palette). Start work can move the ticket to its in-progress
@@ -111,6 +126,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   with "unknown session" on a busy machine. A queued message no longer goes out
   into a turn that has just begun or waits without end after two quick sends,
   and the queue shown is always the latest.
+- Pushing a pull request's branch, and starting a review of one, work when the
+  repository's remote is an SSH address. Git uses the SSH command from your own
+  Git settings, or `ssh`, never one the repository sets.
 - Switching a session to the other provider while its agent is still at work
   stops that agent first, and starts the new one only once it has ended, so
   two agents never edit the folder at once.

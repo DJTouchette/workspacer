@@ -13,6 +13,8 @@ import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openDiff } from './island.js';
 import { openTasks } from './tasks.js';
+import * as tickets from '../tickets.js';
+import { cardHtml, lineHtml, whereHtml, cardClick, settler, markCut } from './tickets.js';
 
 const pendingSends = new Map();   // sessionId -> [{text, at, queued}]
 const dismissedCold = new Set();  // sessionId@expiresAt
@@ -44,6 +46,7 @@ export function mount(root, ctx, sessionId) {
     </div>
     <div class="transcript scrolly" data-scroll><div class="thread" data-tx></div></div>
     <div class="dock" data-dock>
+      <div data-ticket></div>
       <div data-cards></div>
       <div class="composer" data-composer>
         <div class="atts" data-atts></div>
@@ -89,6 +92,10 @@ export function mount(root, ctx, sessionId) {
     const t = e.target.closest('button, [data-toggle]');
     if (!t || !root.contains(t)) return;
     const s = sessions.get(sessionId);
+    if (cardClick(t, (id) => { ticketShown = id; })) return;
+    if (t.dataset.tkOpen) { ctx.go('#/tickets/' + encodeURIComponent(t.dataset.tkOpen)); return; }
+    if (t.hasAttribute('data-tk-next')) { const p = tickets.next(sessionId, ticketShown); ticketShown = p ? p.id : ''; renderDock(); return; }
+    if (t.hasAttribute('data-tk-hide')) { ticketShown = ''; renderDock(); return; }
     if (t.dataset.toggle) { open.has(t.dataset.toggle) ? open.delete(t.dataset.toggle) : open.add(t.dataset.toggle); renderTranscript(); return; }
     if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
     if (t.dataset.childOpen) { ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`); return; }
@@ -365,6 +372,22 @@ export function mount(root, ctx, sessionId) {
     return '';
   }
 
+  // The ticket change this session proposes. The one shown stays until it is
+  // put away, decided or not: another in its place would sit under the thumb.
+  let ticketShown = '', lastTicket = '';
+  const settle_ = settler($('[data-ticket]'));
+  function ticketHtml(s) {
+    if (hubOf(s) || readOnlyLookout(s)) return '';
+    const urgent = !!s.pendingApproval || !!(s.pendingQuestions && s.pendingQuestions.length);
+    if (!tickets.mayDecide()) { ticketShown = ''; return tickets.waitingIn(sessionId) && !urgent ? whereHtml() : ''; }
+    const p = tickets.find(ticketShown) || tickets.next(sessionId);
+    if (!p) return '';
+    ticketShown = p.id;
+    if (urgent) return tickets.waits(p) ? lineHtml(p) : '';
+    const more = (tickets.list || []).filter((o) => o.id !== p.id && tickets.waits(o) && (o.session || {}).id === sessionId).length;
+    return cardHtml(p, { chat: true, more });
+  }
+
   function approvalHtml(s) {
     const a = s.pendingApproval;
     const input = a.toolInput || {};
@@ -431,6 +454,14 @@ export function mount(root, ctx, sessionId) {
     // Rebuilding a card under a focused field would drop the typing.
     const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
     if (cards !== lastCards && !typing) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
+    const ticket = ticketHtml(s);
+    if (ticket !== lastTicket) {
+      const box = $('[data-ticket]'), read = box.querySelector('.tk-body');
+      const at = read ? read.scrollTop : 0, of = read && read.closest('[data-tk-key]').dataset.tkKey;
+      box.innerHTML = ticket; lastTicket = ticket;
+      const body = box.querySelector('.tk-body');
+      if (body && body.closest('[data-tk-key]').dataset.tkKey === of) body.scrollTop = at;
+    }
     const live = isLive(s), working = isWorking(s), resumable = !live && canResume(s);
     const lookoutHere = readOnlyLookout(s);
     $('[data-composer]').hidden = lookoutHere;
@@ -461,6 +492,8 @@ export function mount(root, ctx, sessionId) {
     else if (!live) line = '<span>Ended</span>';
     if (!working) workingSince.delete(sessionId);
     $('[data-line]').innerHTML = line;
+    markCut($('[data-ticket]'));
+    settle_.after();
   }
 
   function render() {
@@ -486,7 +519,7 @@ export function mount(root, ctx, sessionId) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { clearInterval(tick); clearTimeout(settle); ro.disconnect(); watchConversation(''); },
+    destroy() { clearInterval(tick); settle_.stop(); clearTimeout(settle); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

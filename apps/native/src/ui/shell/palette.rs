@@ -694,6 +694,14 @@ impl Workspace {
         // 6. Go to screens
         let mut pages: Vec<(&str, &str, &str, &str, OmniIcon, OmniAction)> = vec![
             (
+                "goto-pull-requests",
+                "Pull requests",
+                "Pull requests waiting for your review, and your own",
+                "g r",
+                OmniIcon::PullRequest,
+                OmniAction::OpenScreen(Screen::PullRequests),
+            ),
+            (
                 "goto-tickets",
                 "Tickets",
                 "Open Jira tickets assigned to you",
@@ -806,6 +814,9 @@ impl Workspace {
         }
         let mut page_hits = Vec::new();
         for (id, title, subtitle, shortcut, icon, action) in pages {
+            if id == "goto-pull-requests" && !self.view.may_call(methods::PR_INBOX) {
+                continue;
+            }
             if id == "goto-tickets" && !self.view.may_call(methods::TICKETS_PROVIDERS) {
                 continue;
             }

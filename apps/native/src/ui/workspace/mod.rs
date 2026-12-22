@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) mod explorer;
 pub(super) mod file_viewer;
+pub(super) mod pr_inbox;
 pub(super) mod project_groups;
 pub(super) mod project_links;
 pub(super) mod projects;

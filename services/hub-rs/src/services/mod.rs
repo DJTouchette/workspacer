@@ -351,6 +351,9 @@ impl Services {
             .data_dir
             .as_ref()
             .map(|directory| sessions::ViewSets::open(directory, &handle));
+        if let (Some(pull_requests), Some(coordinator)) = (&pull_requests, &spawn_coordinator) {
+            coordinator.set_reviews(pull_requests.clone());
+        }
         // A launch attaches the tickets and links it starts with.
         if let (Some(sets), Some(coordinator)) = (&view_sets, &spawn_coordinator) {
             coordinator.set_references(sets.references.clone());

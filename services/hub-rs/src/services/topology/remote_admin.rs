@@ -62,6 +62,9 @@ impl Pairings {
             methods::REMOTE_TOKEN_GET_OR_CREATE => self.token(caller, parse(params.clone())?),
             methods::REMOTE_TOKEN_REVOKE => self.revoke(caller, parse(params.clone())?),
             methods::REMOTE_PAIRING_CODE => self.code(caller, parse(params.clone())?),
+            methods::REMOTE_SET_TICKET_APPROVALS => {
+                self.ticket_approvals(caller, serde_json::from_value(params.clone())?)
+            }
             _ => {
                 self.store(caller, method)?;
                 bail!("unknown remote pairing method")
@@ -95,6 +98,10 @@ impl Pairings {
                 let id = record.id();
                 let mut row = serde_json::to_value(&record)?;
                 row["id"] = id.into();
+                row["deviceName"] = record.device_name().into();
+                // What holds, not what is written: an odd value is no right.
+                row["approvesTickets"] = record.decides_ticket_changes().into();
+                row["mayApproveTickets"] = record.may_be_ticket_decider().into();
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()
@@ -133,6 +140,13 @@ impl Pairings {
             Ok(result)
         })
     }
+    /// `remote.setTicketApprovals { id, enabled }`: let one paired device
+    /// approve and reject the ticket changes agents propose, or stop it.
+    pub fn ticket_approvals(&self, caller: &Caller, params: TicketApprovals) -> Result<Value> {
+        let path = self.store(caller, methods::REMOTE_SET_TICKET_APPROVALS)?;
+        let record = auth::set_ticket_decider(path, &params.id, params.enabled)?;
+        Ok(json!({"id": record.id(), "enabled": record.decides_ticket_changes()}))
+    }
     /// `remote.tokenRevoke { token } | { id }`: revoke one pairing token or
     /// paired-device session, and every device session exchanged from it.
     pub fn revoke(&self, caller: &Caller, params: PairingToken) -> Result<Value> {
@@ -158,6 +172,13 @@ impl Pairings {
             Ok(serde_json::to_value(record)?)
         })
     }
+}
+/// `remote.setTicketApprovals { id, enabled }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketApprovals {
+    pub id: String,
+    pub enabled: bool,
 }
 fn pairing_scope(params: &PairingScope) -> Result<Scope> {
     Ok(match params.scope.as_deref() {
@@ -567,6 +588,7 @@ pub(crate) fn install(
     options: &Options,
     port: Option<u16>,
     hosts: crate::server::policy::TrustedHosts,
+    hub: crate::Handle,
 ) {
     let proxy = port.map(|_| Proxy {
         hosts,
@@ -627,9 +649,32 @@ pub(crate) fn install(
     blocking(registrar, methods::REMOTE_TOKEN_GET_OR_CREATE, |p, c, v| {
         p.token(c, parse(v)?)
     });
-    blocking(registrar, methods::REMOTE_TOKEN_REVOKE, |p, c, v| {
-        p.revoke(c, parse(v)?)
-    });
+    // A device that gained or lost the right to decide ticket changes reads
+    // again what it may do; the calls themselves are refused at once.
+    for (method, run) in [
+        (
+            methods::REMOTE_TOKEN_REVOKE,
+            (|p, c, v| p.revoke(c, parse(v)?)) as fn(&Pairings, &Caller, Value) -> Result<Value>,
+        ),
+        (methods::REMOTE_SET_TICKET_APPROVALS, |p, c, v| {
+            p.ticket_approvals(c, serde_json::from_value(v)?)
+        }),
+    ] {
+        let (pairings, hub) = (pairings.clone(), hub.clone());
+        registrar.handler(method, move |caller, params| {
+            let (pairings, hub) = (pairings.clone(), hub.clone());
+            async move {
+                let done =
+                    tokio::task::spawn_blocking(move || run(&pairings, &caller, params)).await??;
+                let _ = hub.publish(crate::protocol::Event::new(
+                    workspacer_kernel::events::TICKETS_PROPOSALS_CHANGED,
+                    "remote",
+                    json!({}),
+                ));
+                Ok(done)
+            }
+        });
+    }
     blocking(registrar, methods::REMOTE_PAIRING_CODE, |p, c, v| {
         p.code(c, parse(v)?)
     });
@@ -651,6 +696,7 @@ mod tests {
             token_id: String::new(),
             federated: false,
             relay_scope: None,
+            ticket_decider: None,
         }
     }
     #[test]

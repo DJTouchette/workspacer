@@ -1,6 +1,7 @@
 pub(super) mod handoff;
 pub(super) mod model_menu;
 pub(super) mod provider_cli;
+pub(super) mod review;
 pub(super) mod ticket;
 pub(super) mod worktree;
 use super::*;
@@ -380,11 +381,15 @@ impl Workspace {
             let ticket = self
                 .render_launch_ticket(busy, cx)
                 .map(IntoElement::into_any_element);
+            let review = self
+                .render_launch_review(busy, cx)
+                .map(IntoElement::into_any_element);
             let start_move = self
                 .render_start_move(busy, cx)
                 .map(IntoElement::into_any_element);
             identity
                 .into_iter()
+                .chain(review)
                 .chain(ticket)
                 .chain(start_move)
                 .chain(worktree)
@@ -1229,7 +1234,12 @@ impl Workspace {
         self.context_window = None;
         // Ladders differ per provider; a level chosen for one is not carried.
         self.effort.clear();
-        self.permission = self.settings.default_access(&self.provider);
+        self.permission = if self.reviews.start.is_some() {
+            // Somebody else's code: more access is asked for, never assumed.
+            Permission::Ask
+        } else {
+            self.settings.default_access(&self.provider)
+        };
         self.catalog_models.clear();
         self.model
             .update(cx, |input, cx| input.set_value("", window, cx));

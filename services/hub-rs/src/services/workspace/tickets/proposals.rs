@@ -2,7 +2,8 @@
 //! `<config>/ticket-proposals.json`.
 //!
 //! An agent only ever proposes: nothing reaches Jira until the server's
-//! owner approves the exact revision they were shown. Its session is the one
+//! owner, or a paired device they let do it ([`decider`]), approves the exact
+//! revision that was shown. Its session is the one
 //! its token names (`admission::sanitize`), never a parameter of its own.
 //!
 //! - A proposal is checked with Jira when it is made and when it is edited
@@ -19,7 +20,7 @@ use super::{
     Service,
     forms::{Answers, Field, FieldAnswer, FieldKind, Move, Presence},
     jira,
-    write::{Outcome, Write, owner},
+    write::{Decider, Outcome, Write, decider, owner},
 };
 use crate::{Caller, Registrar, protocol::Event, services::sessions::snapshots::RowLookup};
 use anyhow::{Result, anyhow, bail};
@@ -89,6 +90,10 @@ impl State {
             State::Pending | State::Applying | State::Failed | State::Uncertain
         )
     }
+    /// The user has something to do about it.
+    fn waits(self) -> bool {
+        self.open() && self != State::Applying
+    }
     /// It can be approved, edited or rejected.
     fn undecided(self) -> bool {
         matches!(self, State::Pending | State::Failed)
@@ -147,6 +152,10 @@ pub(crate) struct Proposal {
     /// The user's words on rejecting it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rejection: String,
+    /// Who approved, rejected or settled it last. None before a decision, and
+    /// on one from before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<Decider>,
     /// The agent heard of the decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told: bool,
@@ -779,6 +788,7 @@ impl Proposals {
                 edited: false,
                 outcome: None,
                 rejection: String::new(),
+                decided_by: None,
                 told: false,
             };
             list.push(proposal.clone());
@@ -854,6 +864,21 @@ impl Proposals {
         json!({"proposals": rows})
     }
 
+    /// `tickets.proposalStatus`: whether something waits, from which sessions,
+    /// and whether this caller may decide it. Names no ticket: any client may
+    /// ask, so that one without the right can say where the decision is made.
+    fn status(&self, may_decide: bool) -> Value {
+        let mut sessions = BTreeMap::<String, usize>::new();
+        for proposal in self.list().iter().filter(|p| p.state.waits()) {
+            *sessions.entry(proposal.session.id.clone()).or_default() += 1;
+        }
+        json!({
+            "waiting": sessions.values().sum::<usize>(),
+            "sessions": sessions,
+            "mayDecide": may_decide,
+        })
+    }
+
     /// `tickets.editProposal`: the user's version of the change, checked with
     /// Jira like the agent's.
     pub(super) async fn edit(&self, id: &str, revision: &str, write: Write) -> Result<Value> {
@@ -880,6 +905,7 @@ impl Proposals {
             proposal.shown = shown;
             proposal.state = State::Pending;
             proposal.outcome = None;
+            proposal.decided_by = None;
             proposal.updated = now();
             Ok(proposal.clone())
         })?;
@@ -890,8 +916,13 @@ impl Proposals {
     /// `tickets.approveProposal`: send what `revision` names, once. Answers
     /// with the proposal as it then is.
     ///
-    /// The caller must already be known to be the owner.
-    pub(crate) async fn approve(self: &Arc<Self>, id: &str, revision: &str) -> Result<Value> {
+    /// `by` must already be known to be allowed to ([`decider`]).
+    pub(crate) async fn approve(
+        self: &Arc<Self>,
+        id: &str,
+        revision: &str,
+        by: Decider,
+    ) -> Result<Value> {
         let started = self.change(|list| {
             // A second press, or another window's: nothing more is sent.
             if let Some(same) = list.iter().find(|p| {
@@ -905,6 +936,7 @@ impl Proposals {
             let proposal = found(list, id)?;
             proposal.state = State::Applying;
             proposal.outcome = None;
+            proposal.decided_by = Some(by);
             proposal.updated = now();
             Ok((proposal.clone(), true))
         })?;
@@ -943,9 +975,9 @@ impl Proposals {
     }
 
     /// `tickets.rejectProposal`.
-    pub(crate) fn reject(&self, id: &str, reason: &str) -> Result<Value> {
+    pub(crate) fn reject(&self, id: &str, reason: &str, by: Decider) -> Result<Value> {
         let reason = words(reason, "the reason")?;
-        self.decide(id, |proposal| {
+        self.decide(id, by, |proposal| {
             if !proposal.state.undecided() {
                 bail!("it can no longer be rejected; look at it again");
             }
@@ -956,8 +988,8 @@ impl Proposals {
     }
 
     /// `tickets.resolveProposal`: the user looked in Jira.
-    pub(crate) fn resolve(&self, id: &str, done: bool) -> Result<Value> {
-        self.decide(id, |proposal| {
+    pub(crate) fn resolve(&self, id: &str, done: bool, by: Decider) -> Result<Value> {
+        self.decide(id, by, |proposal| {
             if proposal.state != State::Uncertain {
                 bail!("only a change nobody knows the outcome of can be settled this way");
             }
@@ -974,11 +1006,13 @@ impl Proposals {
     fn decide(
         &self,
         id: &str,
+        by: Decider,
         decision: impl FnOnce(&mut Proposal) -> Result<()>,
     ) -> Result<Value> {
         let decided = self.change(|list| {
             let proposal = found(list, id)?;
             decision(proposal)?;
+            proposal.decided_by = Some(by);
             proposal.updated = now();
             Ok(json!(proposal))
         })?;
@@ -1137,10 +1171,18 @@ pub(crate) fn install(registrar: &mut Registrar, proposals: Arc<Proposals>) {
     registrar.typed(methods::TICKETS_PROPOSALS, move |caller, _: NoParams| {
         let proposals = p.clone();
         async move {
-            owner(&caller, methods::TICKETS_PROPOSALS)?;
+            decider(&caller, methods::TICKETS_PROPOSALS)?;
             Ok(proposals.all())
         }
     });
+    let p = proposals.clone();
+    registrar.typed(
+        methods::TICKETS_PROPOSAL_STATUS,
+        move |caller, _: NoParams| {
+            let proposals = p.clone();
+            async move { Ok(proposals.status(decider(&caller, methods::TICKETS_PROPOSALS).is_ok())) }
+        },
+    );
     let p = proposals.clone();
     registrar.typed(
         methods::TICKETS_EDIT_PROPOSAL,
@@ -1158,8 +1200,8 @@ pub(crate) fn install(registrar: &mut Registrar, proposals: Arc<Proposals>) {
         move |caller, call: ApproveCall| {
             let proposals = p.clone();
             async move {
-                owner(&caller, methods::TICKETS_APPROVE_PROPOSAL)?;
-                proposals.approve(&call.id, &call.revision).await
+                let by = decider(&caller, methods::TICKETS_APPROVE_PROPOSAL)?;
+                proposals.approve(&call.id, &call.revision, by).await
             }
         },
     );
@@ -1169,8 +1211,8 @@ pub(crate) fn install(registrar: &mut Registrar, proposals: Arc<Proposals>) {
         move |caller, call: RejectCall| {
             let proposals = p.clone();
             async move {
-                owner(&caller, methods::TICKETS_REJECT_PROPOSAL)?;
-                proposals.reject(&call.id, &call.reason)
+                let by = decider(&caller, methods::TICKETS_REJECT_PROPOSAL)?;
+                proposals.reject(&call.id, &call.reason, by)
             }
         },
     );
@@ -1179,8 +1221,8 @@ pub(crate) fn install(registrar: &mut Registrar, proposals: Arc<Proposals>) {
         move |caller, call: ResolveCall| {
             let proposals = proposals.clone();
             async move {
-                owner(&caller, methods::TICKETS_RESOLVE_PROPOSAL)?;
-                proposals.resolve(&call.id, call.done)
+                let by = decider(&caller, methods::TICKETS_RESOLVE_PROPOSAL)?;
+                proposals.resolve(&call.id, call.done, by)
             }
         },
     );

@@ -93,6 +93,7 @@ async fn manager(service: &Service, policy: Policy) -> (tempfile::TempDir, Arc<M
     let manager = Manager::open(
         root.path().into(),
         Arc::new(|_| true),
+        Arc::new(|_| false),
         Arc::new(sender),
         policy,
     )

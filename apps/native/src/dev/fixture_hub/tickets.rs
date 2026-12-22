@@ -10,6 +10,7 @@ pub struct Tickets {
     tickets: Vec<Value>,
     next: u32,
     proposals: Vec<Value>,
+    devices: Value,
 }
 
 /// One an agent is waiting on. `session` is an id the fixture serves.
@@ -32,6 +33,7 @@ fn proposals() -> Vec<Value> {
         json!({"title": "Rotate the staging certificate", "url": page("OPS-3")}),
     );
     decided["state"] = json!("rejected");
+    decided["decidedBy"] = json!({"by": "device", "name": "iPhone (paired 3 Dec 2026)"});
     decided["rejection"] = json!("I rotated it this morning.");
     let mut rows = vec![
         proposal(
@@ -136,6 +138,16 @@ impl Default for Tickets {
             ],
             next: 40,
             proposals: proposals(),
+            devices: json!([
+                {"id": "phone", "scope": "operator", "label": "Remote Control: operator device",
+                    "created": "2026-12-03T10:00:00Z", "expires": "2027-03-03T10:00:00Z",
+                    "deviceName": "iPhone (paired 3 Dec 2026)", "mayApproveTickets": true,
+                    "approvesTickets": false},
+                {"id": "tablet", "scope": "triage", "label": "Remote Control: triage device",
+                    "created": "2026-12-05T10:00:00Z", "expires": "2027-03-05T10:00:00Z",
+                    "deviceName": "iPad (paired 5 Dec 2026)", "mayApproveTickets": false,
+                    "approvesTickets": false},
+            ]),
         }
     }
 }
@@ -183,11 +195,13 @@ impl Tickets {
                 };
             }
             methods::TICKETS_REJECT_PROPOSAL => {
+                row["decidedBy"] = json!({"by": "computer"});
                 row["state"] = json!("rejected");
                 row["rejection"] = params["reason"].clone();
             }
             methods::TICKETS_RESOLVE_PROPOSAL => {
                 let done = params["done"] == true;
+                row["decidedBy"] = json!({"by": "computer"});
                 row["state"] = json!(if done { "applied" } else { "dismissed" });
             }
             _ => {
@@ -199,6 +213,7 @@ impl Tickets {
                 let write = row["write"].clone();
                 row["outcome"] = self.call(method, &write).ok_or("not a change")??;
                 row["state"] = json!("applied");
+                row["decidedBy"] = json!({"by": "computer"});
             }
         }
         self.proposals[at] = row.clone();
@@ -291,6 +306,38 @@ impl Tickets {
                 Ok(answer)
             }
             methods::TICKETS_PROPOSALS => Ok(json!({"proposals": self.proposals})),
+            methods::TICKETS_PROPOSAL_STATUS => {
+                let mut sessions = serde_json::Map::new();
+                let waits = self.proposals.iter().filter(|p| {
+                    matches!(
+                        p["state"].as_str(),
+                        Some("pending" | "failed" | "uncertain")
+                    )
+                });
+                let waiting = waits
+                    .filter_map(|p| p["session"]["id"].as_str())
+                    .inspect(|id| {
+                        let n = sessions.get(*id).and_then(Value::as_u64).unwrap_or(0);
+                        sessions.insert((*id).to_owned(), json!(n + 1));
+                    })
+                    .count();
+                Ok(json!({"waiting": waiting, "sessions": sessions, "mayDecide": true}))
+            }
+            // Two paired phones, for Settings → Remote.
+            methods::REMOTE_TAILSCALE_INFO => Ok(json!({"available": true, "canServe": true,
+                "serveActive": true, "magicName": "workstation.example.ts.net"})),
+            methods::REMOTE_PAIRING_INFO => {
+                Ok(json!({"scope": "operator", "canManageTokens": true}))
+            }
+            methods::REMOTE_TOKENS_LIST => Ok(self.devices.clone()),
+            methods::REMOTE_SET_TICKET_APPROVALS => {
+                for device in self.devices.as_array_mut().expect("a list") {
+                    if device["id"] == params["id"] {
+                        device["approvesTickets"] = params["enabled"].clone();
+                    }
+                }
+                Ok(json!({"ok": true}))
+            }
             methods::TICKETS_EDIT_PROPOSAL
             | methods::TICKETS_APPROVE_PROPOSAL
             | methods::TICKETS_REJECT_PROPOSAL

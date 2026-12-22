@@ -344,3 +344,48 @@ fn nothing_shows_where_the_hub_refuses_the_list(cx: &mut TestAppContext) {
         ""
     );
 }
+
+/// A tool that waits for an answer has buttons of its own in the same place:
+/// the ticket change shrinks to one line until that is settled.
+#[gpui::test]
+fn a_waiting_tool_leaves_one_line_of_the_ticket_change(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let rows = json!([comment("p1")]);
+    chat(&workspace, &mut visual, &mut commands, rows.clone());
+    assert!(shows(&mut visual, "proposal-approve"));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = (*this.view).clone();
+            let tool = json!({"toolName": "Bash", "toolInput": {"command": "ls"}});
+            Arc::make_mut(&mut next.sessions.roster)[0].approval =
+                Some(wks_native::wire::dto::session::approval(&tool));
+            this.update_view(Arc::new(next), window, cx)
+        })
+    });
+    refresh(&mut visual);
+    assert!(shows(&mut visual, "session-proposal-line"));
+    assert!(!shows(&mut visual, "proposal-approve"));
+    tap(&mut visual, "proposal-review");
+    // The page has all of it, and nothing was decided on the way.
+    assert!(shows(&mut visual, "ticket-proposals"));
+    assert!(shows(&mut visual, "proposal-approve"));
+    assert!(decisions(&mut commands).is_empty());
+}
+
+#[gpui::test]
+fn a_decided_change_says_where_it_was_decided(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut old = comment("p0");
+    old["state"] = json!("rejected");
+    old["decidedBy"] = json!({"by": "device", "name": "iPhone (paired 3 Dec 2026)"});
+    chat(
+        &workspace,
+        &mut visual,
+        &mut commands,
+        json!([comment("p1"), old]),
+    );
+    assert!(!shows(&mut visual, "proposal-decided-by"));
+    tap(&mut visual, "proposals-chip");
+    tap(&mut visual, "proposals-decided");
+    assert!(shows(&mut visual, "proposal-decided-by"));
+}

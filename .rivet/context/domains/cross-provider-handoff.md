@@ -41,8 +41,10 @@ readable on the successor's host; returning a path is not a cross-host file copy
 `services/claudemon/src/session/handoff.rs` is the deterministic builder shared
 by REST and bus callers. `POST /sessions/:id/handoff` validates the session ID,
 reads cached/tailed conversation items, and returns `{ok, markdown, path}`.
-Stopped sessions can work if their conversation remains available. Missing
-conversation returns 404; invalid ID returns 400; persistence failure returns
+Stopped sessions can work if their conversation remains available. A session
+whose agent is still starting has recorded nothing yet: the brief then takes the
+message it was launched with from `SessionStore::first_message`. 404 means that
+neither this session nor any it continues has a conversation; invalid ID returns 400; persistence failure returns
 500. `no_persist=true` returns Markdown with a null path. Ordinary desktop/TUI
 callers request persistence.
 

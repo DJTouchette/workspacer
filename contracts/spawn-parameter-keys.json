@@ -46,6 +46,7 @@
     "resultSchema",
     "resumeSessionId",
     "retrySourceSessionId",
+    "reviewPullRequest",
     "risk",
     "role",
     "rows",
@@ -81,7 +82,8 @@
     "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing.",
     "sessionId": "A client-proposed id for the NEW session, so the client can show the thread before launch.spawn answers. The launch coordinator removes the key and accepts only a lowercase hyphenated version 4 UUID that names no session this hub, its replacement state or its engine has recorded; it is refused beside resumeSessionId, for a paired launch (executionTarget=paired), for a launch forwarded to another hub (hub:<peer>/launch.spawn) at the hub that forwards it, and for a leased remote launch at the hub that receives it: those launches' replies name the session. It adopts, resumes and replaces nothing, and grants no authority.",
     "messageUuid": "The caller's own UUID for the launch's first message. The launch plan passes it to a managed launch's engine, which stamps it on the message's provider frame where the driver does that and only then names it in the receipt; a string only, it routes and grants nothing.",
-    "references": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing."
+    "references": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing.",
+    "reviewPullRequest": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do."
   },
   "vocabulary": {
     "blocks": {
@@ -195,6 +197,12 @@
       "key": "references",
       "alias": "REFERENCES",
       "why": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing."
+    },
+    {
+      "name": "reviewPullRequest canonical spelling",
+      "key": "reviewPullRequest",
+      "alias": "REVIEWPULLREQUEST",
+      "why": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do."
     }
   ]
 }

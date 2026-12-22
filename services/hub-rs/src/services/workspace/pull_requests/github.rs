@@ -6,12 +6,13 @@
 //! for one, or an Enterprise server that does not know a field, costs that
 //! part and nothing else.
 use super::{
-    GitProvider, NewPullRequest, PrQuery,
+    GitProvider, Head, HeadRef, Listed, NewPullRequest, NewReview, PrQuery, ReviewTarget,
+    ReviewVerdict, Sent,
     credentials::Credentials,
     http,
     model::{
-        Check, Checks, Comment, Decision, Mergeable, Outcome, PullRequest, Reading, Review, State,
-        Thread, Threads, Verdict, decide,
+        Check, CheckState, Checks, Comment, Decision, Mergeable, Outcome, PullRequest, Reading,
+        Review, State, Thread, Threads, Verdict, decide,
     },
     remote::{Kind, PrRef, Repo},
 };
@@ -22,8 +23,7 @@ use std::sync::Arc;
 /// The id the general conversation answers to as a thread.
 pub(crate) const CONVERSATION: &str = "conversation";
 
-const PR_FIELDS: &str =
-    "id number title url state isDraft headRefName baseRefName author { login }";
+const PR_FIELDS: &str = "id number title url state isDraft headRefName baseRefName headRefOid createdAt author { login }";
 const COMMENT_FIELDS: &str = "id author { login } body createdAt url";
 /// The parts of a pull request that may be missing, by their first field.
 const EXTRAS: [&str; 5] = ["body", "reviewDecision", "mergeable", "reviews", "commits"];
@@ -31,6 +31,12 @@ const CHECK_FIELDS: &str = "pageInfo{hasNextPage endCursor} nodes{__typename \
      ... on CheckRun{name status conclusion detailsUrl startedAt \
      checkSuite{workflowRun{event workflow{name}}}} \
      ... on StatusContext{context state targetUrl}}";
+/// What a list row shows besides [`PR_FIELDS`]: CI and the review decision
+/// in one word each.
+const ROW_FIELDS: &str = "reviewDecision \
+     commits(last:1){nodes{commit{oid statusCheckRollup{state contexts{totalCount}}}}}";
+/// Pages of 100 pull requests read for each inbox list.
+const INBOX_PAGES: usize = 3;
 /// Pages of 100 checks read before giving up on seeing them all.
 const CHECK_PAGES: usize = 10;
 
@@ -157,12 +163,8 @@ impl GitHub {
             details.reviews = Some(nodes.iter().filter_map(review).collect());
             details.reviews_truncated = node["reviews"]["pageInfo"]["hasPreviousPage"] == true;
         }
-        details.review_decision = match node["reviewDecision"].as_str() {
-            Some("APPROVED") => Some(Decision::Approved),
-            Some("CHANGES_REQUESTED") => Some(Decision::ChangesRequested),
-            Some("REVIEW_REQUIRED") => Some(Decision::ReviewRequired),
-            _ => details.reviews.as_deref().and_then(decide),
-        };
+        details.review_decision =
+            decision(node).or_else(|| details.reviews.as_deref().and_then(decide));
         if given("commits") {
             details.checks = self
                 .checks(pr, &node["commits"]["nodes"][0]["commit"])
@@ -202,6 +204,39 @@ impl GitHub {
             contexts = commit["statusCheckRollup"]["contexts"].take();
         }
         Some(Checks::new(oid, latest(&nodes), true))
+    }
+
+    /// Open pull requests everywhere on `host` that match `terms`, newest
+    /// first, and whether there were more. The search is not narrowed to
+    /// repositories: several `repo:` qualifiers mean "any of them" on some
+    /// servers and "all of them" on others.
+    async fn open(&self, host: &str, terms: &str) -> Result<(Vec<Value>, bool)> {
+        let terms = format!("is:open is:pr archived:false sort:updated-desc {terms}");
+        let query = |fields: &str| {
+            format!(
+                "query($q:String!,$after:String){{search(query:$q,type:ISSUE,first:100,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{... on PullRequest{{{fields} repository{{nameWithOwner}}}}}}}}}}"
+            )
+        };
+        let mut found = Vec::new();
+        let mut after = Value::Null;
+        for _ in 0..INBOX_PAGES {
+            let variables = json!({"q": terms, "after": after});
+            let full = query(&format!("{PR_FIELDS} {ROW_FIELDS}"));
+            // An answer can carry rows next to errors about some of them (a
+            // token that may not read checks): the rows count.
+            let mut page = self.ask(host, &full, variables.clone()).await?["data"]["search"].take();
+            if !page["nodes"].is_array() {
+                page = self.query(host, &query(PR_FIELDS), variables).await?["search"].take();
+            }
+            if let Some(nodes) = page["nodes"].as_array_mut() {
+                found.append(nodes);
+            }
+            if page["pageInfo"]["hasNextPage"] != true {
+                return Ok((found, false));
+            }
+            after = page["pageInfo"]["endCursor"].take();
+        }
+        Ok((found, true))
     }
 
     fn repo_vars(repo: &Repo) -> Value {
@@ -424,6 +459,127 @@ impl GitProvider for GitHub {
         }
         Ok(pull_request(repo, node))
     }
+
+    async fn inbox(&self, repos: &[Repo]) -> Result<Listed> {
+        let host = &repos[0].host;
+        // `review-requested:@me` covers a request to a team the user is in.
+        let (review, mine) = tokio::try_join!(
+            self.open(host, "review-requested:@me"),
+            self.open(host, "author:@me"),
+        )?;
+        let rows = |nodes: &[Value]| nodes.iter().filter_map(|n| row(repos, n)).collect();
+        Ok(Listed {
+            review: rows(&review.0),
+            mine: rows(&mine.0),
+            truncated: review.1 || mine.1,
+            problem: None,
+        })
+    }
+
+    async fn head(&self, pr: &PrRef) -> Result<Head> {
+        Ok(Head {
+            details: self.pull_request(pr).await?,
+            // GitHub keeps every head there, a fork's included.
+            from: HeadRef::Pull,
+        })
+    }
+
+    async fn review_target(&self, pr: &PrRef) -> Result<ReviewTarget> {
+        let data = self
+            .query(
+                &pr.repo.host,
+                "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id headRefOid}}}",
+                json!({"owner": pr.repo.owner, "name": pr.repo.name, "number": pr.number}),
+            )
+            .await?;
+        let node = &data["repository"]["pullRequest"];
+        match (node["id"].as_str(), node["headRefOid"].as_str()) {
+            (Some(id), Some(head)) => Ok(ReviewTarget {
+                id: id.to_owned(),
+                head: head.to_owned(),
+            }),
+            _ => bail!("GitHub has no pull request #{}", pr.number),
+        }
+    }
+
+    async fn submit_review(
+        &self,
+        pr: &PrRef,
+        target: &ReviewTarget,
+        review: &NewReview<'_>,
+    ) -> Result<Sent> {
+        // `commitOID` ties the review to the commit that was read, even when
+        // the pull request is pushed to in this very moment.
+        let reply = self
+            .ask(
+                &pr.repo.host,
+                "mutation($pr:ID!,$commit:GitObjectID!,$event:PullRequestReviewEvent!,$body:String){addPullRequestReview(input:{pullRequestId:$pr,commitOID:$commit,event:$event,body:$body}){pullRequestReview{id}}}",
+                json!({
+                    "pr": target.id,
+                    "commit": target.head,
+                    "event": match review.verdict {
+                        ReviewVerdict::Approve => "APPROVE",
+                        ReviewVerdict::RequestChanges => "REQUEST_CHANGES",
+                        ReviewVerdict::Comment => "COMMENT",
+                    },
+                    "body": (!review.body.is_empty()).then_some(review.body),
+                }),
+            )
+            .await?;
+        if reply["data"]["addPullRequestReview"]["pullRequestReview"]["id"].is_string() {
+            return Ok(Sent::Whole);
+        }
+        match errors(&reply).first() {
+            // A refusal says what kind it is; a timeout inside GitHub does
+            // not, and may have gone through.
+            Some(error) if error["type"].is_string() || error["extensions"]["code"].is_string() => {
+                bail!("{}", message(error))
+            }
+            Some(error) => Err(http::unanswered(message(error))),
+            None => Err(http::unanswered("GitHub did not confirm the review")),
+        }
+    }
+}
+
+/// An inbox row, when it is in one of `repos`.
+fn row(repos: &[Repo], node: &Value) -> Option<PullRequest> {
+    let name = node["repository"]["nameWithOwner"].as_str()?;
+    let repo = repos
+        .iter()
+        .find(|repo| repo.display().eq_ignore_ascii_case(name))?;
+    node["number"].as_u64()?;
+    let mut row = pull_request(repo, node);
+    row.review_decision = decision(node);
+    let commit = &node["commits"]["nodes"][0]["commit"];
+    if let Some(oid) = commit["oid"].as_str() {
+        let rollup = &commit["statusCheckRollup"];
+        row.checks = Some(Checks {
+            commit: oid.to_owned(),
+            state: match rollup["state"].as_str() {
+                Some("SUCCESS") => CheckState::Passing,
+                Some("FAILURE" | "ERROR") => CheckState::Failing,
+                Some(_) => CheckState::Pending,
+                None => CheckState::None,
+            },
+            total: rollup["contexts"]["totalCount"]
+                .as_u64()
+                .unwrap_or_default() as usize,
+            pending: 0,
+            failed: 0,
+            failing: Vec::new(),
+            truncated: false,
+        });
+    }
+    Some(row)
+}
+
+fn decision(node: &Value) -> Option<Decision> {
+    match node["reviewDecision"].as_str()? {
+        "APPROVED" => Some(Decision::Approved),
+        "CHANGES_REQUESTED" => Some(Decision::ChangesRequested),
+        "REVIEW_REQUIRED" => Some(Decision::ReviewRequired),
+        _ => None,
+    }
 }
 
 fn errors(reply: &Value) -> &[Value] {
@@ -477,6 +633,8 @@ fn pull_request(repo: &Repo, node: &Value) -> PullRequest {
         source_branch: text(node, "headRefName"),
         target_branch: text(node, "baseRefName"),
         author: login(node),
+        created_at: node["createdAt"].as_str().map(str::to_owned),
+        head_commit: node["headRefOid"].as_str().map(str::to_owned),
         body: None,
         review_decision: None,
         reviews: None,

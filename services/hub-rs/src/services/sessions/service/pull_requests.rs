@@ -92,7 +92,9 @@ impl Sessions {
     /// `sessions.unlinkPullRequest`.
     pub(super) async fn unlink_pull_request(self: Arc<Self>, params: Target) -> Result<Value> {
         let (service, id) = self.pull_request_session(&params.session_id)?;
-        service.links.set(&id, Link::unlinked())?;
+        let mut unlinked = Link::unlinked();
+        unlinked.role = service.links.get(&id).map(|l| l.role).unwrap_or_default();
+        service.links.set(&id, unlinked)?;
         self.pull_request_changed(&id).await;
         Ok(json!({"ok": true}))
     }
@@ -136,6 +138,12 @@ impl Sessions {
         mut link: Link,
         existing: Option<Link>,
     ) -> Result<Option<Value>> {
+        if let Some(existing) = &existing
+            && (existing.url.is_none() || existing.url == link.url)
+        {
+            // A session started to review stays a reviewer.
+            link.role = existing.role;
+        }
         if let Some(existing) = existing
             && existing.url == link.url
         {

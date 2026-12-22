@@ -670,6 +670,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
         plugin_id: String::new(),
         token_id: "paired-fingerprint".into(),
         relay_scope: None,
+        ticket_decider: None,
     };
     let origin =
         json!({"protocol":2,"dispatchId":"abcdefghijklmnop","ownerKey":"paired-fingerprint"});
@@ -752,6 +753,7 @@ async fn a_peer_cannot_launch_an_acp_agent_even_with_a_consumed_lease() {
         plugin_id: String::new(),
         token_id: "paired-fingerprint".into(),
         relay_scope: None,
+        ticket_decider: None,
     };
     let origin =
         json!({"protocol":2,"dispatchId":"acpdispatchabcdef","ownerKey":"paired-fingerprint"});
@@ -1447,6 +1449,7 @@ async fn a_rejoin_keeps_the_access_it_was_launched_with() {
         plugin_id: String::new(),
         token_id: "peer-fingerprint".into(),
         relay_scope: None,
+        ticket_decider: None,
     };
     fixture.fake.plans.lock().unwrap().clear();
     let error = fixture
@@ -1577,6 +1580,7 @@ async fn a_prewarmed_resume_is_adopted_by_the_launch_with_the_same_params() {
         json!({"worktree": true}),
         json!({"template": "review"}),
         json!({"launchIntegrationId": "plugin"}),
+        json!({"reviewPullRequest": {"url": "https://github.com/o/r/pull/7"}}),
     ] {
         let mut asked = resume.clone();
         for (key, value) in refused.as_object().unwrap() {
@@ -1772,5 +1776,214 @@ async fn a_launch_attaches_its_references_before_it_starts() {
     fixture.fake.fail_spawn.store(true, Ordering::SeqCst);
     assert!(fixture.coordinator.spawn_sanitized(params).await.is_err());
     assert_eq!(sessions(&path), before + 1);
+    fixture.coordinator.close().await;
+}
+
+/// Finds pull request 7 in a local repository, and keeps links in memory.
+struct Reviews {
+    head: workspacer_hub::services::workspace::worktrees::PullRequestHead,
+    links: Mutex<Vec<(String, String, bool)>>,
+}
+impl workspacer_hub::services::launch::review::ReviewSource for Reviews {
+    fn find<'a>(
+        &'a self,
+        _: &'a Path,
+        selection: &'a workspacer_hub::services::launch::review::Selection,
+    ) -> Operation<'a, workspacer_hub::services::launch::review::Review> {
+        Box::pin(async move {
+            Ok(workspacer_hub::services::launch::review::Review {
+                url: selection.url.clone(),
+                number: 7,
+                head: self.head.clone(),
+                details: Value::Null,
+            })
+        })
+    }
+    fn link(
+        &self,
+        session: &str,
+        _: &workspacer_hub::services::launch::review::Review,
+        commit: &str,
+        by_agent: bool,
+    ) -> anyhow::Result<()> {
+        let link = (session.into(), commit.into(), by_agent);
+        self.links.lock().unwrap().push(link);
+        Ok(())
+    }
+    fn unlink(&self, session: &str) -> anyhow::Result<()> {
+        self.links.lock().unwrap().retain(|(id, ..)| id != session);
+        Ok(())
+    }
+}
+
+fn git_in(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.test"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+/// A review runs at the pull request's head, in a worktree of its own, with
+/// a provider told to load nothing from it; its link is there before its
+/// process is, and only then.
+#[tokio::test]
+async fn a_review_starts_isolated_at_the_head_and_linked() {
+    let fixture = Fixture::new();
+    let project = Path::new(&fixture.project);
+    let remote = fixture.dir.path().join("remote.git");
+    let address = remote.to_str().unwrap();
+    git_in(
+        fixture.dir.path(),
+        &["clone", "-q", "--bare", &fixture.project, address],
+    );
+    let theirs = git_in(
+        project,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs"],
+    );
+    git_in(
+        project,
+        &["push", "-q", address, &format!("{theirs}:refs/pull/7/head")],
+    );
+    let reviews = Arc::new(Reviews {
+        head: workspacer_hub::services::workspace::worktrees::PullRequestHead {
+            url: address.into(),
+            reference: "refs/pull/7/head".into(),
+        },
+        links: Default::default(),
+    });
+    let params = json!({"cwd":fixture.project,"provider":"claude","transport":"stream",
+        "message":"Review it","trackTask":false,
+        "reviewPullRequest":{"url":"https://github.com/o/r/pull/7"}});
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not available"), "{error}");
+    fixture.coordinator.set_reviews(reviews.clone());
+    // Even for a person whose agents always start with full access.
+    let mut config = fixture.config.get();
+    config["claude"]["skipPermissionsDefault"] = json!(true);
+    config["sessions"]["prewarmResume"] = json!(true);
+    fixture.config.save(config, true).unwrap();
+
+    for (key, value) in [
+        ("provider", json!("opencode")),
+        ("provider", json!("copilot")),
+        ("manager", json!(true)),
+        ("workflowStepId", json!("step")),
+        ("resumeSessionId", json!("old")),
+    ] {
+        let mut params = params.clone();
+        params[key] = value.clone();
+        assert!(
+            fixture.coordinator.spawn_sanitized(params).await.is_err(),
+            "{key} {value}"
+        );
+    }
+    assert!(fixture.fake.plans.lock().unwrap().is_empty());
+    assert!(reviews.links.lock().unwrap().is_empty());
+
+    let receipt = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap();
+    let id = receipt["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(receipt["worktree"]["branch"], "wks/review-7");
+    assert_eq!(receipt["worktree"]["commit"], theirs.as_str());
+    assert_eq!(
+        *reviews.links.lock().unwrap(),
+        [(id.clone(), theirs.clone(), false)]
+    );
+    let isolated = |plan: &Plan| {
+        assert!(plan.isolated && plan.strict_mcp && !plan.full_access);
+        let args = plan.request["extra_args"].as_array().unwrap();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--setting-sources" && pair[1] == "user"),
+            "{args:?}"
+        );
+        let git = plan.request["env"]["GIT_CONFIG_PARAMETERS"].as_str();
+        assert!(git.unwrap().contains("'core.hooksPath=/dev/null'"));
+    };
+    isolated(&fixture.fake.plans.lock().unwrap()[0]);
+
+    // Whatever starts there later is held to the same: an agent it launches
+    // in its own folder, and one it launches in a new worktree.
+    let cwd = receipt["worktree"]["executionCwd"].clone();
+    for worktree in [false, true] {
+        let child = json!({"cwd":cwd,"provider":"claude","transport":"stream","message":"Look",
+            "trackTask":false,"parentSessionId":id,"worktree":worktree});
+        fixture.coordinator.spawn_sanitized(child).await.unwrap();
+        isolated(fixture.fake.plans.lock().unwrap().last().unwrap());
+    }
+    let other = json!({"cwd":cwd,"provider":"opencode","message":"Look","trackTask":false});
+    assert!(fixture.coordinator.spawn_sanitized(other).await.is_err());
+
+    // Resuming it, and the CLI started ahead of that, too.
+    let generation = fixture.coordinator.lifecycle.records()[&id]
+        .generation
+        .clone();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&id, &generation)
+        .await
+        .unwrap();
+    let mut resume = json!({"cwd":cwd,"provider":"claude","transport":"stream",
+        "resumeSessionId":id,"trackTask":false});
+    let warmed = fixture
+        .coordinator
+        .prewarm_sanitized(resume.clone())
+        .await
+        .unwrap();
+    assert_eq!(warmed, json!({"prewarmed": true}));
+    isolated(&fixture.fake.prewarms.lock().unwrap()[0]);
+    resume["message"] = json!("carry on");
+    fixture.coordinator.spawn_sanitized(resume).await.unwrap();
+    {
+        let plans = fixture.fake.plans.lock().unwrap();
+        isolated(&plans[0]);
+        assert!(plans[0].request["warm"].is_string(), "adopted");
+    }
+
+    // An ordinary launch is untouched.
+    let plain = json!({"cwd":fixture.project,"provider":"claude","transport":"stream",
+        "message":"Work","trackTask":false});
+    fixture.coordinator.spawn_sanitized(plain).await.unwrap();
+    {
+        let plans = fixture.fake.plans.lock().unwrap();
+        let plan = plans.last().unwrap();
+        assert!(!plan.isolated && plan.full_access);
+        assert!(plan.request["env"]["GIT_CONFIG_PARAMETERS"].is_null());
+    }
+
+    // Certainly not started: no link. Perhaps started: it stays.
+    let spawn = || fixture.coordinator.spawn_sanitized(params.clone());
+    fixture.fake.fail_prepare.store(true, Ordering::SeqCst);
+    assert!(spawn().await.is_err());
+    assert_eq!(reviews.links.lock().unwrap().len(), 1);
+    fixture.fake.fail_prepare.store(false, Ordering::SeqCst);
+    fixture.fake.fail_spawn.store(true, Ordering::SeqCst);
+    assert!(spawn().await.is_err());
+    assert_eq!(reviews.links.lock().unwrap().len(), 2);
+
+    // A head that cannot be fetched never falls back to the project folder.
+    fixture.fake.fail_spawn.store(false, Ordering::SeqCst);
+    git_in(&remote, &["update-ref", "-d", "refs/pull/7/head"]);
+    let plans = fixture.fake.plans.lock().unwrap().len();
+    assert!(spawn().await.is_err());
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), plans);
+    assert_eq!(reviews.links.lock().unwrap().len(), 2);
     fixture.coordinator.close().await;
 }

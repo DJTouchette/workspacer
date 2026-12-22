@@ -673,6 +673,23 @@ impl Backend {
         Ok(value)
     }
 
+    /// `pr.submitReview`: sent once and never again. When no answer came
+    /// back the review may be there, so that is an answer of its own
+    /// (`{status: "uncertain"}`) and not a failure to try again. The hub
+    /// allows 120 s.
+    pub async fn submit_review(&self, params: Value) -> Result<Value> {
+        let sent = self
+            .hub
+            .call_with_timeout(methods::PR_SUBMIT_REVIEW, params, Duration::from_secs(130))
+            .await;
+        match sent {
+            Err(error) if crate::workspace::pr_review::may_have_arrived(&error.to_string()) => {
+                Ok(json!({"status": "uncertain", "message": error.to_string()}))
+            }
+            sent => sent,
+        }
+    }
+
     pub async fn spawn(&self, params: Value) -> Result<Value> {
         // Never bypass facade injection, worktrees, skills, or owner registration.
         self.hub

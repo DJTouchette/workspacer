@@ -14,6 +14,7 @@ fn caller(trusted: bool) -> Caller {
         plugin_id: String::new(),
         token_id: String::new(),
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 

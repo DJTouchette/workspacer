@@ -256,6 +256,7 @@ impl SessionStore {
             .retain(|alias, canonical| !removed.contains(canonical) && !removed.contains(alias));
         for id in &removed {
             self.pending_messages.remove(id);
+            self.first_messages.remove(id);
             self.pty.paste_modes.remove(id);
             self.client_input_at.remove(id);
             self.input_since.remove(id);
@@ -586,6 +587,7 @@ impl SessionStore {
         self.aliases
             .retain(|alias, canonical| canonical != session_id && alias != session_id);
         self.pending_messages.remove(session_id);
+        self.first_messages.remove(session_id);
         self.pty.paste_modes.remove(session_id);
         self.client_input_at.remove(session_id);
         self.input_since.remove(session_id);
@@ -658,6 +660,7 @@ impl SessionStore {
         }
         self.pty.release_io(session_id);
         self.pending_messages.remove(session_id);
+        self.first_messages.remove(session_id);
         self.input_since.remove(session_id);
         self.flush_epochs.remove(session_id);
         self.client_input_at.remove(session_id);

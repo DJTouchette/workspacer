@@ -630,7 +630,14 @@ impl Library {
         }
         Ok(json!({"ok":true}))
     }
-    pub fn selected_mcp(&self, cwd: &Path, ids: &[String]) -> Result<BTreeMap<String, Value>> {
+    /// `project`: also the servers `cwd` itself defines, which win over the
+    /// user's own of the same id.
+    pub fn selected_mcp(
+        &self,
+        cwd: &Path,
+        ids: &[String],
+        project: bool,
+    ) -> Result<BTreeMap<String, Value>> {
         let cwd = paths::canonicalize(cwd)?;
         let wanted: BTreeSet<_> = ids
             .iter()
@@ -641,7 +648,11 @@ impl Library {
         for item in self
             .read_dir(&self.global(), "global", Some(&cwd))
             .into_iter()
-            .chain(self.read_dir(&cwd.join(".workspacer/library"), "project", Some(&cwd)))
+            .chain(if project {
+                self.read_dir(&cwd.join(".workspacer/library"), "project", Some(&cwd))
+            } else {
+                Default::default()
+            })
         {
             let id = string(&item, "id");
             if wanted.contains(id) && item["kind"] == "mcp" && !item["mcp"].is_null() {

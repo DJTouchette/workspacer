@@ -185,6 +185,37 @@ pub struct Proposal {
     /// The page of the ticket that was changed or made.
     pub done_url: String,
     pub rejection: String,
+    /// Who approved, rejected or settled it; `None` before that, and for one
+    /// decided before this was kept.
+    pub decided_by: Option<DecidedBy>,
+}
+
+/// Where a decision was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecidedBy {
+    /// The owner, at the computer.
+    Computer,
+    /// A paired device, by name.
+    Device(String),
+}
+
+impl DecidedBy {
+    fn parse(value: &Value) -> Option<Self> {
+        match value["by"].as_str()? {
+            "computer" => Some(Self::Computer),
+            "device" => Some(Self::Device(
+                value["name"].as_str().unwrap_or_default().to_owned(),
+            )),
+            _ => None,
+        }
+    }
+    pub fn words(&self) -> String {
+        match self {
+            Self::Computer => "Decided on this computer".into(),
+            Self::Device(name) if name.is_empty() => "Decided from a paired device".into(),
+            Self::Device(name) => format!("Decided from {}", plain(name)),
+        }
+    }
 }
 
 impl Proposal {
@@ -216,6 +247,7 @@ impl Proposal {
             outcome: Outcome::parse(&row["outcome"]),
             done_url: text(&row["outcome"]["url"]),
             rejection: text(&row["rejection"]),
+            decided_by: DecidedBy::parse(&row["decidedBy"]),
         })
     }
 

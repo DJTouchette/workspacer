@@ -2,6 +2,7 @@
 //! tickets.
 pub mod files;
 pub mod git;
+pub mod pr_review;
 pub mod project_groups;
 pub mod project_links;
 pub mod projects;

@@ -23,6 +23,7 @@
     "remote.tokensList": "remotePairingTrusted requires authenticated host authority; lists only Remote Control pairings and the paired-device sessions exchanged from them, each with its non-secret id (the token hash); excludes worker/provider/agent-session credentials and never returns a device session secret.",
     "remote.tokenGetOrCreate": "remotePairingTrusted requires authenticated host authority; scope is an enum of view/triage/operator. Label and path are host-owned. No caller privilege grants, provider scope or paths accepted.",
     "remote.pairingCode": "remotePairingTrusted requires authenticated host authority; scope is an enum of view/triage/operator. The code is hub-generated random, stored hashed in the hub-owned code store beside the token store, single use and expires after ten minutes; it is redeemed only at /auth/pair for a device session of that scope. No caller privilege grants, labels, provider scope or paths accepted.",
+    "remote.setTicketApprovals": "remotePairingTrusted requires authenticated host authority and the bus owner gate; id is compared in constant time with the token hashes of live paired-device sessions in the configured store, and only one with Full control can be given the right (auth::Record::may_be_ticket_decider). enabled is a strict boolean. Grants nothing but deciding the ticket changes agents propose; no scope, label, provider or path accepted.",
     "remote.tokenRevoke": "remotePairingTrusted requires authenticated host authority; an exact token or the id remote.tokensList returned selects only a Remote Control pairing or paired-device session in the configured store, and revoking a pairing also removes the device sessions exchanged from it. Host, provider and agent-session credentials cannot be revoked here.",
     "machine.stop": "Operator-only self stop through a configured power provider. No caller coordinates, paths, tokens or commands; external HTTP wake must be configured by the host.",
     "agents.dispatchPrepare": "Operator-only remote admission: cwd must exactly match this host discovery and canonical filesystem, provider must be authenticated here. Allocates a fresh isolated worktree under this host config root with no repository clone or setup hook. The authenticated origin credential and nonce bind its expiring, single-use lease.",
@@ -179,6 +180,8 @@
     "pr.get": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the provider API on that host is read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. On Azure DevOps the project's policy evaluations and the last commit's statuses are read too, by ids the provider returned. Read-only at the provider; the hub refreshes the stored details of sessions already linked to that pull request and republishes their snapshots",
     "pr.threads": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the pull request's comment threads are read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. Read-only",
     "pr.search": "cwd is canonicalized as for pr.detect and git runs fixed read-only commands in it to find the repository; query is reduced by PrQuery::parse to a number or title words with no provider search qualifiers, limit is 1-50; the provider API on the repository's own host is read as the signed-in user with the user's own gh/az CLI credentials for that host alone. Read-only",
+    "pr.inbox": "projects is a list of absolute folder strings (non-absolute ones are ignored, at most 300 together with config.yaml's own projects); each only selects a directory in which git runs pr.detect's fixed read-only commands, the same ambient path authority as git.status. The provider queries are hub-built for the signed-in user and hits outside those folders' repositories are dropped; the user's own gh/az CLI credentials are sent only to those remotes' hosts. Read-only",
+    "pr.submitReview": "owner only (ownerMethods, and review::owner checks the caller again): url is parsed into host/owner/repository/number, verdict is the closed enum approve|request-changes|comment, body is inert text of at most 65536 characters, commit is a full object id compared with the pull request's current head before anything is sent, and requestId is an opaque deduplication key; never a path, argv or policy value. The user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "tickets.mine": "limit is a bounded integer (1-100); the JQL is hub-built or the user's own configured tickets.jira.jql; Jira is read as the signed-in user over the configured https site or the user's acli sign-in with hub-chosen argv. Read-only",
     "tickets.search": "query is at most 200 characters and becomes a validated Jira key, a number tried in configured project keys, or title words with every JQL/Lucene metacharacter removed inside hub-built JQL; never a path, argv flag or URL. Read-only",
     "tickets.get": "key must match ^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$ after upper-casing before it becomes a REST path segment or one acli argv element. Read-only",
@@ -193,11 +196,12 @@
     "tickets.propose": "stores an agent's proposed Jira change for the owner to decide; sends nothing to Jira but reads. callerSessionId is overwritten from the session's own token by admission::sanitize. change is a closed enum; key, project and parent must match Jira's key shapes before they become REST path segments; status and issueType are only compared with what Jira lists; body, title, description and reason are bounded inert text shown to the owner; named fields are matched to the ones Jira lists for the move or type by proposals::by_name and checked by forms::fill. At most 100 KB, 10 open per session",
     "tickets.ownProposals": "reads the calling session's own rows of the hub's ticket-proposals.json; callerSessionId is overwritten from the session's own token by admission::sanitize. No path, network or process access",
     "tickets.withdrawProposal": "id is only compared with the ids of the calling session's own proposals in the hub's ticket-proposals.json; callerSessionId is overwritten from the session's own token by admission::sanitize. No path, network or process access",
-    "tickets.proposals": "no params; the server owner's alone (bus owner gate and tickets::write::owner): reads the hub's own ticket-proposals.json",
+    "tickets.proposals": "no params; the server owner's alone or a paired device's they gave the right to (bus owner gate or auth::may_decide_tickets, and tickets::write::decider): reads the hub's own ticket-proposals.json",
+    "tickets.proposalStatus": "no params; counts waiting proposals by session id in the hub's own ticket-proposals.json and says whether the caller may decide them. No ticket, text or reason; no path, network or process access",
     "tickets.editProposal": "the server owner's alone (bus owner gate and tickets::write::owner): id and revision are compared with a stored proposal, write is the same typed change tickets.comment, tickets.transition and tickets.create take, checked by Write::checked and against Jira with reads only, and must stay the same kind of change to the same ticket; stored in ticket-proposals.json",
-    "tickets.approveProposal": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): id and revision (the hash of the change as shown) must match a stored undecided proposal; what is sent is the stored change, once, through tickets::Service::apply; the token is sent only to the configured https site, redirects are not followed",
-    "tickets.rejectProposal": "the server owner's alone (bus owner gate and tickets::write::owner): id is compared with stored proposals, reason is at most 1,000 characters of inert text, quoted line by line in the message to the proposing session",
-    "tickets.resolveProposal": "the server owner's alone (bus owner gate and tickets::write::owner): id is compared with stored proposals, done is a strict boolean; changes only the hub's own ticket-proposals.json",
+    "tickets.approveProposal": "an external write as the signed-in user, the server owner's alone or a paired device's they gave the right to (bus owner gate or auth::may_decide_tickets, and tickets::write::decider): id and revision (the hash of the change as shown) must match a stored undecided proposal; what is sent is the stored change, once, through tickets::Service::apply; the token is sent only to the configured https site, redirects are not followed",
+    "tickets.rejectProposal": "the server owner's alone or a paired device's they gave the right to (bus owner gate or auth::may_decide_tickets, and tickets::write::decider): id is compared with stored proposals, reason is at most 1,000 characters of inert text, quoted line by line in the message to the proposing session",
+    "tickets.resolveProposal": "the server owner's alone or a paired device's they gave the right to (bus owner gate or auth::may_decide_tickets, and tickets::write::decider): id is compared with stored proposals, done is a strict boolean; changes only the hub's own ticket-proposals.json",
     "pr.reply": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.comment": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.resolve": "an external state change as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and resolved is a strict boolean; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
@@ -1114,6 +1118,18 @@
         "reason": "a plain search string, never a pattern: PrQuery::parse keeps a number or title words of letters, digits, `-`, `_` and `.` (no `:`, quotes or parentheses, no leading `-`, and the AND/OR/NOT operators dropped, so nothing can widen the hub's own repo: qualifier; GitHub hits are also checked against the repository); it is matched by substring for Azure DevOps and never reaches argv, a path or a regex engine"
       }
     },
+    "pr.submitReview": {
+      "url": {
+        "kind": "url",
+        "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
+    "pr.inbox": {
+      "projects": {
+        "kind": "path",
+        "reason": "folders to look in: only absolute ones that are directories, each used as the working directory of pr.detect's fixed read-only git commands; authenticated agent/plugin path access is ambient, as for git.status"
+      }
+    },
     "tickets.search": {
       "query": {
         "kind": "regex",
@@ -1151,19 +1167,19 @@
     "tickets.approveProposal": {
       "id": {
         "kind": "id",
-        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner or a paired device they gave the right to; an unknown one is refused. Never a path, a URL or argv"
       }
     },
     "tickets.rejectProposal": {
       "id": {
         "kind": "id",
-        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner or a paired device they gave the right to; an unknown one is refused. Never a path, a URL or argv"
       }
     },
     "tickets.resolveProposal": {
       "id": {
         "kind": "id",
-        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner or a paired device they gave the right to; an unknown one is refused. Never a path, a URL or argv"
       }
     },
     "tickets.attachment": {
@@ -1379,6 +1395,9 @@
     "brief."
   ],
   "opaqueDecisions": {
+    "pr.inbox": {
+      "projects": "A list of strings, at most 300 with config.yaml's own projects. Entries that are not absolute are dropped; each other one is only the working directory of pr.detect's fixed read-only git commands, whose remotes choose the repositories asked about. Never an executable, argument or policy value."
+    },
     "agents.spawn": {
       "$": "Authenticated spawn payload is transformed into a provider launch plan by agent_spawn::spawn_owned. Internal project/reservation claims are removed and recomposed by host admission. Dynamic templateParams are validated against the selected template and used as prompt substitutions, never as shell argv; explicit executable, permission and cwd decisions remain separately required."
     },
@@ -1465,6 +1484,10 @@
       }
     },
     "agents.spawn": {
+      "reviewPullRequest.url": {
+        "kind": "url",
+        "reason": "the pull request a new session reviews: parsed into host/owner/repository/number and refused unless the chosen project has a remote for that same repository, so the signed-in user's gh/az credentials go only to that remote's host. The commit is then fetched from the project's own remote (or the fork the provider names on the same host) into a dedicated ref, never from this address"
+      },
       "references.url": {
         "kind": "url",
         "reason": "the web address of a ticket or link the new session starts about, checked by the same session_references::admit as sessions.attachReference before anything starts: only http(s) without credentials is accepted, and a pull request URL refuses the launch. Stored and shown, never requested by the hub"
@@ -1545,6 +1568,10 @@
       }
     },
     "launch.prewarm": {
+      "reviewPullRequest.url": {
+        "kind": "url",
+        "reason": "the launch.spawn field, only read to be refused: a pre-warm that names a pull request to review is refused as unsupported before any provider is asked, so the address is neither requested nor stored"
+      },
       "references.url": {
         "kind": "url",
         "reason": "the launch.spawn field, checked by the same session_references::admit_launch: only http(s) without credentials is accepted, and a pull request URL refuses the pre-warm. spawn_owned returns a pre-warm before references are attached, so it is neither stored nor requested; the launch.spawn that follows carries and stores its own"

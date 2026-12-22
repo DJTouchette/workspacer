@@ -73,6 +73,7 @@ pub(crate) async fn install(
         host,
         services.endpoints.address.map(|address| address.port()),
         services.endpoints.trusted_hosts.clone(),
+        handle.clone(),
     );
     if services.configured_dir().is_some() {
         install_info(registrar, host);

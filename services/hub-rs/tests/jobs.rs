@@ -21,6 +21,7 @@ fn owner() -> Caller {
         plugin_id: String::new(),
         token_id: "owner".into(),
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 fn spec() -> Value {
@@ -227,6 +228,38 @@ async fn proposals_remain_disarmed_and_hand_edits_are_content_checked() {
     let mut operator = owner();
     operator.authenticated_host = false;
     assert!(service.call(&operator, "jobs.list", json!({})).is_err());
+    hub.shutdown().unwrap();
+}
+
+/// Nor can one be approved: neither the agent's proposal nor the user's own
+/// save takes a call that only the user makes in person.
+#[tokio::test]
+async fn no_job_is_saved_that_speaks_for_the_user() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let (service, _receiver) = Service::open(directory.path().join("jobs.json"), hub.handle());
+    for method in [
+        "pr.submitReview",
+        "tickets.comment",
+        "tickets.transition",
+        "tickets.create",
+    ] {
+        let step = json!({"kind":"call","call":{"method":method,"params":{}}});
+        for action in [
+            step.clone(),
+            json!({"kind":"spawn","spawn":{"cwd":"/project","prompt":"x","context":[step]}}),
+        ] {
+            let mut job = spec();
+            job["action"] = action;
+            for call in ["jobs.propose", "jobs.upsert"] {
+                let error = service.call(&owner(), call, job.clone()).unwrap_err();
+                assert!(error.to_string().contains("only the user's"), "{error}");
+            }
+        }
+    }
+    let listed = service.call(&owner(), "jobs.list", json!({})).unwrap();
+    assert_eq!(listed, json!({"jobs":[]}));
     hub.shutdown().unwrap();
 }
 

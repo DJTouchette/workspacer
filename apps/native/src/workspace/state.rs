@@ -5,6 +5,7 @@ use std::{collections::VecDeque, sync::Arc};
 use crate::requests::{Done, Slot, WorkspaceRequest};
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
 use crate::workspace::git::{CardDiff, DiffText, GitDone, GitLog, GitStatus, TurnChanges};
+use crate::workspace::pr_review::{Inbox, Submitted};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
@@ -32,6 +33,10 @@ pub struct WorkspaceState {
     pub pr_threads: Slot<Threads, WorkspaceRequest>,
     /// A pull request's reviews, CI and description; its request names it.
     pub pr_details: Slot<Details, WorkspaceRequest>,
+    /// The pull requests to review and the user's own.
+    pub pr_inbox: Slot<Inbox, WorkspaceRequest>,
+    /// The user's review of one; its request names it.
+    pub pr_submit_review: Slot<Submitted, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
     pub pr_action: Slot<Threads, WorkspaceRequest>,
     /// `git.status` for Review; its request names the folder.
@@ -135,6 +140,8 @@ crate::typed_slots!(WorkspaceState {
     "project-links" => links,
     "pr-threads" => pr_threads,
     "pr-details" => pr_details,
+    "pr-inbox" => pr_inbox,
+    "pr-submit-review" => pr_submit_review,
     "pr-action" => pr_action,
     "changes" => changes,
     "diff" => diff,

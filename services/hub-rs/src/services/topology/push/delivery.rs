@@ -178,7 +178,7 @@ pub(super) fn judge(
 /// How long a push service should keep trying to reach an offline device.
 pub(super) fn ttl(kind: Kind) -> Duration {
     Duration::from_secs(match kind {
-        Kind::Needs => 6 * 60 * 60,
+        Kind::Needs | Kind::Ticket => 6 * 60 * 60,
         Kind::Finished | Kind::Ended => 60 * 60,
         Kind::Checkpoint => 15 * 60,
         Kind::Test => 10 * 60,
@@ -215,15 +215,19 @@ pub(super) fn topic(kind: Kind, session: &str) -> Option<String> {
 /// preview goes first, then the title and body are shortened.
 pub(super) fn payload(event: &Notification, preview: bool, id: &str) -> Vec<u8> {
     let render = |title: &str, body: &str| {
-        serde_json::to_vec(&json!({
+        let mut message = json!({
             "title": title,
             "body": body,
             "sessionId": event.session,
             "kind": event.kind,
             "at": event.at,
             "id": id,
-        }))
-        .expect("notification JSON")
+        });
+        if event.kind == Kind::Ticket {
+            // What tapping it opens, and its own place on the screen.
+            message["proposalId"] = event.request.clone().into();
+        }
+        serde_json::to_vec(&message).expect("notification JSON")
     };
     let full = if preview && !event.detail.is_empty() {
         format!("{} — {}", event.body, event.detail)

@@ -16,7 +16,7 @@
 // so any asset change installs a fresh shell.
 
 // <generated-shell>
-const CACHE = 'wks-m-next-760a6e1f572c';
+const CACHE = 'wks-m-next-b61a19bf357f';
 const SHELL = [
   "./",
   "app.css",
@@ -37,6 +37,7 @@ const SHELL = [
   "js/store.js",
   "js/theme.js",
   "js/themes.js",
+  "js/tickets.js",
   "js/ui.js",
   "js/util.js",
   "js/views/briefs.js",
@@ -52,6 +53,7 @@ const SHELL = [
   "js/views/sessions.js",
   "js/views/settings.js",
   "js/views/tasks.js",
+  "js/views/tickets.js",
   "js/views/transcript.js",
   "manifest.webmanifest",
   "tokens.css",
@@ -97,7 +99,8 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
-// A push from the hub: { title, body, sessionId, kind, at, id }.
+// A push from the hub: { title, body, sessionId, kind, at, id }, and
+// proposalId when an agent proposes a ticket change.
 //
 // Every push MUST show a notification (iOS revokes the subscription of a
 // worker that stays silent), so each path ends in showNotification, with a
@@ -112,7 +115,9 @@ self.addEventListener('push', (event) => {
 });
 
 async function showPush(data) {
-  const tag = data.sessionId || 'workspacer';
+  // A proposal has its own place: a second one, or its session's news, does
+  // not take it off the screen.
+  const tag = data.proposalId ? 'ticket-' + data.proposalId : data.sessionId || 'workspacer';
   const at = typeof data.at === 'number' ? data.at : Date.now();
   let title = data.title || 'Workspacer';
   let options = {
@@ -123,7 +128,7 @@ async function showPush(data) {
     renotify: true,
     timestamp: at,
     requireInteraction: data.kind === 'needs',
-    data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '' },
+    data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '', proposalId: data.proposalId || '' },
   };
   try {
     const shown = (await self.registration.getNotifications({ tag }))[0];
@@ -168,16 +173,17 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const sid = (event.notification.data && event.notification.data.sessionId) || '';
+  const proposal = (event.notification.data && event.notification.data.proposalId) || '';
   const scope = self.registration.scope;
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of wins) {
       if (c.url.startsWith(scope)) {
         try { await c.focus(); } catch (_) { /* not focusable */ }
-        c.postMessage({ type: 'open-agent', sessionId: sid });
+        c.postMessage(proposal ? { type: 'open-ticket', proposalId: proposal } : { type: 'open-agent', sessionId: sid });
         return;
       }
     }
-    await self.clients.openWindow(sid ? scope + '?agent=' + encodeURIComponent(sid) : scope);
+    await self.clients.openWindow(proposal ? scope + '?ticket=' + encodeURIComponent(proposal) : sid ? scope + '?agent=' + encodeURIComponent(sid) : scope);
   })());
 });

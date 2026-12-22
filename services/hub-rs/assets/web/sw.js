@@ -10,7 +10,7 @@
 //
 // The shell is versioned; bump CACHE to ship a new one.
 
-const CACHE = 'wks-m-v20';
+const CACHE = 'wks-m-v21';
 const SHELL = ['/m', '/icon-192.png'];
 // The hub's VAPID key, saved by the page (see ensurePush in mobile.html) so a
 // `pushsubscriptionchange` without an old subscription can still subscribe.
@@ -52,7 +52,8 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// A push from the hub: { title, body, sessionId, kind, at, id }.
+// A push from the hub: { title, body, sessionId, kind, at, id }, and
+// proposalId when an agent proposes a ticket change.
 //
 // Every push MUST show a notification (iOS revokes the subscription of a
 // worker that stays silent), so each path below ends in showNotification,
@@ -68,7 +69,9 @@ self.addEventListener('push', (event) => {
 });
 
 async function showPush(data) {
-  const tag = data.sessionId || 'workspacer';
+  // A proposal has its own place: a second one, or its session's news, does
+  // not take it off the screen.
+  const tag = data.proposalId ? 'ticket-' + data.proposalId : data.sessionId || 'workspacer';
   const at = typeof data.at === 'number' ? data.at : Date.now();
   let title = data.title || 'Workspacer';
   let options = {
@@ -79,7 +82,7 @@ async function showPush(data) {
     renotify: true,
     timestamp: at,
     requireInteraction: data.kind === 'needs',
-    data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '' },
+    data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '', proposalId: data.proposalId || '' },
   };
   try {
     const shown = (await self.registration.getNotifications({ tag }))[0];
@@ -126,6 +129,12 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const sid = (event.notification.data && event.notification.data.sessionId) || '';
+  // Ticket changes are decided in /m-next, which this device's pairing opens too.
+  const proposal = (event.notification.data && event.notification.data.proposalId) || '';
+  if (proposal) {
+    event.waitUntil(self.clients.openWindow('/m-next/?ticket=' + encodeURIComponent(proposal)));
+    return;
+  }
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of wins) {

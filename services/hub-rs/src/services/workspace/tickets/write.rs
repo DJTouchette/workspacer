@@ -147,6 +147,38 @@ pub(crate) fn owner(caller: &Caller, method: &str) -> Result<()> {
     bail!("{method} requires the server owner");
 }
 
+/// Who decides a proposal through `method`: the owner, or a paired device the
+/// owner lets do it. Everyone else is refused.
+pub(super) fn decider(caller: &Caller, method: &str) -> Result<Decider> {
+    if owns(caller) {
+        return Ok(Decider::Computer);
+    }
+    let device = caller.ticket_decider.as_deref();
+    match device {
+        Some(name)
+            if crate::auth::may_decide_tickets(method, device)
+                && caller.scope == "operator"
+                && !caller.federated
+                && caller.plugin_id.is_empty() =>
+        {
+            Ok(Decider::Device { name: name.into() })
+        }
+        _ => bail!(
+            "{method} requires the server owner, or a paired device allowed to approve ticket changes"
+        ),
+    }
+}
+
+/// Who decided a proposal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "camelCase")]
+pub(crate) enum Decider {
+    /// The server's owner, at their own connection.
+    Computer,
+    /// A paired device, by its name.
+    Device { name: String },
+}
+
 pub(crate) fn owns(caller: &Caller) -> bool {
     caller.authenticated_host
         && caller.trusted
