@@ -54,6 +54,7 @@ pub(super) fn caller() -> Caller {
         token_id: "device-fingerprint".into(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 fn event(kind: Kind) -> Notification {

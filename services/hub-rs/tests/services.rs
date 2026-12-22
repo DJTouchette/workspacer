@@ -19,6 +19,7 @@ fn caller(trusted: bool) -> Caller {
         token_id: String::new(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 

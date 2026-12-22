@@ -192,6 +192,7 @@ fn caller() -> Caller {
         token_id: String::new(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 async fn pair(

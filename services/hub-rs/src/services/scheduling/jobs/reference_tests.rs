@@ -15,6 +15,7 @@ fn owner() -> Caller {
         token_id: "fixture".into(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 fn row(id: &str, minutes: i64) -> Value {

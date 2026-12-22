@@ -86,6 +86,7 @@ fn owner() -> Caller {
         federated: false,
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 #[tokio::test]

@@ -310,6 +310,7 @@ fn caller(owner: bool, federated: bool, scope: &str) -> Caller {
         },
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 

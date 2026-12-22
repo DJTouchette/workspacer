@@ -14,6 +14,7 @@ fn caller(trusted: bool, federated: bool) -> Caller {
         token_id: "token-a".into(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 

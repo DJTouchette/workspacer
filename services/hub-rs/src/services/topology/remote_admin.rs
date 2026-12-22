@@ -697,6 +697,7 @@ mod tests {
             federated: false,
             relay_scope: None,
             ticket_decider: None,
+            hub_service: false,
         }
     }
     #[test]

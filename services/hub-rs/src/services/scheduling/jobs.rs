@@ -653,6 +653,7 @@ fn hub_owner() -> Caller {
         token_id: String::new(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 /// `jobs.remove`, `jobs.run` and `jobs.history { id? }`.
@@ -2104,6 +2105,7 @@ mod tests {
             token_id: String::new(),
             relay_scope: None,
             ticket_decider: None,
+            hub_service: false,
         }
     }
     #[tokio::test]

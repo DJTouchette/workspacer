@@ -187,6 +187,12 @@ pub(crate) fn owns(caller: &Caller) -> bool {
         && caller.plugin_id.is_empty()
 }
 
+/// The user in person: the owner, and not one of the hub's own services, which
+/// may be running a job an agent proposed.
+pub(crate) fn in_person(caller: &Caller) -> bool {
+    owns(caller) && !caller.hub_service
+}
+
 pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
     Sha256::digest(bytes)
         .iter()

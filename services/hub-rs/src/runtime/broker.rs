@@ -1012,6 +1012,8 @@ impl Core {
                 token_id: identity.token_id.clone(),
                 relay_scope: self.peers[&caller].delegated,
                 ticket_decider,
+                hub_service: self.peers[&caller].internal
+                    && self.peers[&caller].delegated.is_none(),
             };
             self.jobs.spawn(async move {
                 let result = tokio::time::timeout(

@@ -863,6 +863,8 @@ pub const PERSONAL_METHODS: &[&str] = &[
     workspacer_kernel::vocabulary::methods::TICKETS_RESOLVE_PROPOSAL,
     // Who else may approve for the user is the user's to say.
     workspacer_kernel::vocabulary::methods::REMOTE_SET_TICKET_APPROVALS,
+    // An agent hears of a ticket's changes only where the user wants it to.
+    workspacer_kernel::vocabulary::methods::SESSIONS_SET_REFERENCE_NOTIFY,
 ];
 /// Whether only the user in person may call `method` (see
 /// [`PERSONAL_METHODS`]), by the name it has today or an earlier one, here or

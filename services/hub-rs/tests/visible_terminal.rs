@@ -106,6 +106,7 @@ async fn check_stopped_bus() {
         token_id: String::new(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     };
     assert_eq!(
         service

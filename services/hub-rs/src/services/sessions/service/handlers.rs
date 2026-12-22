@@ -240,7 +240,7 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         move |caller: crate::Caller, params| {
             attach.clone().attach_reference(
                 params,
-                crate::services::workspace::tickets::write::owns(&caller),
+                crate::services::workspace::tickets::write::in_person(&caller),
             )
         },
     );

@@ -1028,6 +1028,13 @@ async fn the_hubs_own_connection_never_speaks_for_the_user() {
             options = options.handler(*method, |_, _| async { Ok(json!("called")) });
         }
     }
+    // These anyone may call, but only the user's own attach turns a ticket's
+    // updates on: a job must not get there by detaching and attaching again.
+    let attach = workspacer_kernel::methods::SESSIONS_ATTACH_REFERENCE;
+    options = options.handler(attach, |caller, _| async move {
+        let in_person = crate::services::workspace::tickets::write::in_person(&caller);
+        Ok(json!(in_person))
+    });
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let handle = hub.handle();
@@ -1035,6 +1042,8 @@ async fn the_hubs_own_connection_never_speaks_for_the_user() {
     let own = crate::client::Client::connect_service(&handle)
         .await
         .unwrap();
+    assert_eq!(user.call(attach, json!({})).await.unwrap(), true);
+    assert_eq!(own.call(attach, json!({})).await.unwrap(), false);
     for method in crate::auth::PERSONAL_METHODS {
         let answer = user.call(method, json!({})).await;
         if *method == built_in {

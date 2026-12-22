@@ -930,11 +930,11 @@ impl SpawnCoordinator {
             chrono::Utc::now().timestamp_millis(),
         )?;
         // Only the user turns a ticket's updates to the agent on, and a
-        // session's token can leave its parent out.
+        // session's token can leave its parent out, as can a job.
         let known = source != session_references::Source::User
             || caller
                 .as_ref()
-                .is_some_and(crate::services::workspace::tickets::write::owns);
+                .is_some_and(crate::services::workspace::tickets::write::in_person);
         let references: Vec<_> = references
             .into_iter()
             .map(|r| if known { r } else { r.unconfirmed() })

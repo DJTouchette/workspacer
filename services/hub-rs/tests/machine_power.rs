@@ -30,6 +30,7 @@ fn caller() -> Caller {
         token_id: "scoped-operator".into(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 #[derive(Default)]

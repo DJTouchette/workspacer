@@ -22,6 +22,7 @@ fn owner() -> Caller {
         token_id: "owner".into(),
         relay_scope: None,
         ticket_decider: None,
+        hub_service: false,
     }
 }
 fn spec() -> Value {

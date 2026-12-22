@@ -46,6 +46,9 @@ pub struct Caller {
     /// broker reads the device's record for each call that asks, so a right
     /// taken away or a device unpaired counts at once.
     pub ticket_decider: Option<String>,
+    /// One of the hub's own services calls (a job, the work queue). It holds
+    /// the owner's authority but acts for agents too, so it is not the user.
+    pub hub_service: bool,
 }
 impl Caller {
     /// Whether this call may write host-trusted config keys (Provider CLI
