@@ -74,7 +74,11 @@ pub(crate) fn install(
         }
         tickets::install(
             registrar,
-            Arc::new(tickets::Service::new(config.clone(), host.home_dir.clone())),
+            Arc::new(tickets::Service::new(
+                config.clone(),
+                host.home_dir.clone(),
+                &directory,
+            )),
         );
     }
     if let Some(directory) = host.config_dir.clone() {

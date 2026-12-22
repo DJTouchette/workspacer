@@ -1,5 +1,5 @@
-//! Tickets from an issue tracker (Jira, for now), read as the user signed in
-//! to it. Settings live in config.yaml under `tickets.jira`; see `jira` for
+//! Tickets from an issue tracker (Jira, for now), as the user signed in to
+//! it. Settings live in config.yaml under `tickets.jira`; see `jira` for
 //! how the hub reaches Jira. Bus methods:
 //!
 //! - `tickets.providers` — each tracker's transport, site and sign-in state
@@ -11,26 +11,53 @@
 //!   attachments
 //! - `tickets.attachment {id}` — an attachment's bytes as a data URL (at most
 //!   11 MiB, to fit one bus message; only with an API token)
+//!
+//! What the forms need to know, read with an API token only:
+//!
+//! - `tickets.transitions {key}` — the moves the ticket's workflow offers
+//! - `tickets.projects {query?}` — projects the user can create tickets in
+//! - `tickets.issueTypes {project}`
+//! - `tickets.createFields {project, issueType}` — what one type asks for
+//!
+//! And the changes, which only the server's owner may make (never an agent's
+//! session token, a plugin or a shared device). Each answers with a
+//! [`write::Outcome`]; `requestId` names the submit, so it is sent once:
+//!
+//! - `tickets.comment {key, body, requestId}`
+//! - `tickets.transition {key, transitionId, fields?, requestId}`
+//! - `tickets.create {project, issueType, title, description?, parent?,
+//!   fields?, requestId}`
 pub(crate) mod adf;
+mod forms;
 pub(crate) mod jira;
+pub(crate) mod ledger;
+pub(crate) mod markdown;
 pub(crate) mod model;
+pub(crate) mod write;
 
-use crate::Registrar;
 use crate::runtime::params::lenient;
+use crate::{Caller, Registrar};
 use anyhow::{Result, anyhow};
 use base64::Engine;
+use forms::Answers;
 use jira::{Jira, Query, Settings, Transport};
+use ledger::Ledger;
 use model::{List, Summary};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use workspacer_kernel::methods;
+use write::Write;
 
 /// Rows a list answers with when the caller does not say.
 const DEFAULT_LIMIT: usize = 50;
 
 pub(crate) struct Service {
     client: reqwest::Client,
+    /// Sends writes (see [`write::client`]).
+    writer: reqwest::Client,
+    /// The changes made here.
+    pub(crate) ledger: Ledger,
     config: Option<Arc<crate::services::shell::config::Config>>,
     home: Option<PathBuf>,
     /// Tests: fixed settings and transport instead of config and this
@@ -42,9 +69,12 @@ impl Service {
     pub(crate) fn new(
         config: Arc<crate::services::shell::config::Config>,
         home: Option<PathBuf>,
+        config_dir: &std::path::Path,
     ) -> Self {
         Self {
             client: client(),
+            writer: write::client(),
+            ledger: Ledger::open(Some(config_dir.join("ticket-writes.json"))),
             config: Some(config),
             home,
             fixed: None,
@@ -55,6 +85,8 @@ impl Service {
     pub(crate) fn for_tests(settings: Settings, transport: Transport) -> Self {
         Self {
             client: client(),
+            writer: write::client(),
+            ledger: Ledger::open(None),
             config: None,
             home: None,
             fixed: Some((settings, Arc::new(transport))),
@@ -86,7 +118,9 @@ impl Service {
     }
 
     /// `tickets.providers`. Never fails: problems are in the value.
-    async fn providers(&self) -> Value {
+    /// `canWrite` says whether the caller may change tickets here, and
+    /// `writeProblem` why not.
+    async fn providers(&self, caller: &Caller) -> Value {
         let current = self.current().await;
         let settings = match &current {
             Ok((settings, _)) => settings.clone(),
@@ -110,6 +144,17 @@ impl Service {
                 value["available"] = json!(true);
                 value["transport"] = json!(transport.id());
                 value["attachments"] = json!(matches!(*transport, Transport::Rest { .. }));
+                let problem = if !write::owns(caller) {
+                    Some("Only the server's owner can change tickets.")
+                } else if matches!(*transport, Transport::Acli(_)) {
+                    Some(jira::NEEDS_TOKEN)
+                } else {
+                    None
+                };
+                value["canWrite"] = json!(problem.is_none());
+                if let Some(problem) = problem {
+                    value["writeProblem"] = json!(problem);
+                }
                 match self.jira(&settings, &transport).whoami().await {
                     Ok(user) => {
                         value["signedIn"] = json!(true);
@@ -203,6 +248,40 @@ impl Service {
         self.jira(&settings, &transport).get(&key).await
     }
 
+    async fn transitions(&self, key: &str) -> Result<Value> {
+        let key = jira::key(key)?;
+        let (settings, transport) = self.current().await?;
+        let jira = self.jira(&settings, &transport);
+        let (_, site) = jira.token()?;
+        Ok(json!({
+            "key": key,
+            "url": format!("{site}/browse/{key}"),
+            "transitions": jira.moves(&key).await?,
+        }))
+    }
+
+    async fn projects(&self, query: &str) -> Result<Value> {
+        let (settings, transport) = self.current().await?;
+        let (projects, truncated) = self.jira(&settings, &transport).projects(query).await?;
+        Ok(json!({"projects": projects, "truncated": truncated}))
+    }
+
+    async fn issue_types(&self, project: &str) -> Result<Value> {
+        let project = jira::project(project)?;
+        let (settings, transport) = self.current().await?;
+        let jira = self.jira(&settings, &transport);
+        jira.token()?;
+        let types = jira.issue_types(&project).await?;
+        Ok(json!({"project": project, "issueTypes": types}))
+    }
+
+    async fn create_fields(&self, project: &str, issue_type: &str) -> Result<Value> {
+        let project = jira::project(project)?;
+        let (settings, transport) = self.current().await?;
+        let jira = self.jira(&settings, &transport);
+        Ok(json!(jira.create_form(&project, issue_type).await?))
+    }
+
     async fn attachment(&self, id: &str) -> Result<Value> {
         let (settings, transport) = self.current().await?;
         let download = self
@@ -262,12 +341,11 @@ fn route<P, F, Fut>(
 }
 
 pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
-    route(
-        registrar,
-        methods::TICKETS_PROVIDERS,
-        &service,
-        |s, _: NoParams| async move { Ok(s.providers().await) },
-    );
+    let providers = service.clone();
+    registrar.typed(methods::TICKETS_PROVIDERS, move |caller, _: NoParams| {
+        let service = providers.clone();
+        async move { Ok(service.providers(&caller).await) }
+    });
     route(
         registrar,
         methods::TICKETS_MINE,
@@ -298,6 +376,105 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         &service,
         |s, p: AttachmentCall| async move { s.attachment(required(&p.id, "id")?).await },
     );
+    route(
+        registrar,
+        methods::TICKETS_TRANSITIONS,
+        &service,
+        |s, p: Get| async move { s.transitions(required(&p.key, "key")?).await },
+    );
+    route(
+        registrar,
+        methods::TICKETS_PROJECTS,
+        &service,
+        |s, p: Projects| async move {
+            let query = p.query.unwrap_or_default();
+            if query.chars().count() > 100 {
+                return Err(anyhow!("query is too long"));
+            }
+            s.projects(query.trim()).await
+        },
+    );
+    route(
+        registrar,
+        methods::TICKETS_ISSUE_TYPES,
+        &service,
+        |s, p: IssueTypes| async move { s.issue_types(required(&p.project, "project")?).await },
+    );
+    route(
+        registrar,
+        methods::TICKETS_CREATE_FIELDS,
+        &service,
+        |s, p: CreateFields| async move {
+            s.create_fields(
+                required(&p.project, "project")?,
+                required(&p.issue_type, "issueType")?,
+            )
+            .await
+        },
+    );
+    change(
+        registrar,
+        methods::TICKETS_COMMENT,
+        &service,
+        |p: CommentCall| {
+            (
+                p.request_id,
+                Write::Comment {
+                    key: p.key,
+                    body: p.body,
+                },
+            )
+        },
+    );
+    change(
+        registrar,
+        methods::TICKETS_TRANSITION,
+        &service,
+        |p: TransitionCall| {
+            let write = Write::Transition {
+                key: p.key,
+                transition_id: p.transition_id,
+                fields: p.fields,
+            };
+            (p.request_id, write)
+        },
+    );
+    change(
+        registrar,
+        methods::TICKETS_CREATE,
+        &service,
+        |p: CreateCall| {
+            let write = Write::Create {
+                project: p.project,
+                issue_type: p.issue_type,
+                title: p.title,
+                description: p.description,
+                parent: p.parent,
+                fields: p.fields,
+            };
+            (p.request_id, write)
+        },
+    );
+}
+
+/// Register one change: the owner's alone (also gated for the whole bus by
+/// `contracts/desktop-service-methods.json`), then made as [`Service::apply`]
+/// says. `read` turns its parameters into the submit's id and the write.
+fn change<P: DeserializeOwned + Send + 'static>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    service: &Arc<Service>,
+    read: fn(P) -> (String, Write),
+) {
+    let service = service.clone();
+    registrar.typed(method, move |caller, params: P| {
+        let service = service.clone();
+        async move {
+            write::owner(&caller, method)?;
+            let (request, write) = read(params);
+            service.apply(&request, write).await
+        }
+    });
 }
 
 /// No parameters (anything sent is ignored).
@@ -338,6 +515,73 @@ struct AttachmentCall {
     id: Option<String>,
 }
 
+/// `tickets.projects { query? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Projects {
+    #[serde(deserialize_with = "lenient")]
+    query: Option<String>,
+}
+
+/// `tickets.issueTypes { project }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct IssueTypes {
+    #[serde(deserialize_with = "lenient")]
+    project: Option<String>,
+}
+
+/// `tickets.createFields { project, issueType }`; `issueType` is an id or a
+/// name.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct CreateFields {
+    #[serde(deserialize_with = "lenient")]
+    project: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    issue_type: Option<String>,
+}
+
+// The changes read strictly: a field of the wrong type is an error, never a
+// change made without it.
+
+/// `tickets.comment { key, body, requestId }`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentCall {
+    key: String,
+    body: String,
+    request_id: String,
+}
+
+/// `tickets.transition { key, transitionId, fields?, requestId }`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TransitionCall {
+    key: String,
+    transition_id: String,
+    #[serde(default)]
+    fields: Answers,
+    request_id: String,
+}
+
+/// `tickets.create { project, issueType, title, description?, parent?,
+/// fields?, requestId }`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateCall {
+    project: String,
+    issue_type: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default)]
+    fields: Answers,
+    request_id: String,
+}
+
 fn limit(limit: Option<u64>) -> Result<usize> {
     match limit {
         None => Ok(DEFAULT_LIMIT),
@@ -356,3 +600,5 @@ fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;

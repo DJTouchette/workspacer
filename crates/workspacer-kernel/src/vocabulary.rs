@@ -228,6 +228,13 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TICKETS_SEARCH,
     methods::TICKETS_GET,
     methods::TICKETS_ATTACHMENT,
+    methods::TICKETS_TRANSITIONS,
+    methods::TICKETS_PROJECTS,
+    methods::TICKETS_ISSUE_TYPES,
+    methods::TICKETS_CREATE_FIELDS,
+    methods::TICKETS_COMMENT,
+    methods::TICKETS_TRANSITION,
+    methods::TICKETS_CREATE,
     methods::FEDERATION_PEER_CONFIG,
     methods::FEDERATION_ADD_PEER,
     methods::FEDERATION_REMOVE_PEER,
@@ -721,6 +728,20 @@ pub mod methods {
     pub const TICKETS_GET: &str = "tickets.get";
     /// `tickets.attachment`
     pub const TICKETS_ATTACHMENT: &str = "tickets.attachment";
+    /// `tickets.transitions`
+    pub const TICKETS_TRANSITIONS: &str = "tickets.transitions";
+    /// `tickets.projects`
+    pub const TICKETS_PROJECTS: &str = "tickets.projects";
+    /// `tickets.issueTypes`
+    pub const TICKETS_ISSUE_TYPES: &str = "tickets.issueTypes";
+    /// `tickets.createFields`
+    pub const TICKETS_CREATE_FIELDS: &str = "tickets.createFields";
+    /// `tickets.comment`
+    pub const TICKETS_COMMENT: &str = "tickets.comment";
+    /// `tickets.transition`
+    pub const TICKETS_TRANSITION: &str = "tickets.transition";
+    /// `tickets.create`
+    pub const TICKETS_CREATE: &str = "tickets.create";
     /// `federation.peerConfig`
     pub const FEDERATION_PEER_CONFIG: &str = "federation.peerConfig";
     /// `federation.addPeer`
