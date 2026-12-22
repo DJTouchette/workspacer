@@ -1086,11 +1086,7 @@ mod tests {
                 // No ancestor: the repository's name says which project.
                 session("solo", &format!("{trees}/feat-c"), true),
                 // Nobody knows this repository: its own row, flagged.
-                session(
-                    "lost",
-                    "/home/u/.workspacer/worktrees/gone/loose",
-                    false,
-                ),
+                session("lost", "/home/u/.workspacer/worktrees/gone/loose", false),
                 session("fleet", "/fleet/live", false),
             ],
             &[],

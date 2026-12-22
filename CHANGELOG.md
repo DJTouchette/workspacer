@@ -125,6 +125,25 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- New session beside an agent in a worktree, and Start work on a ticket, no
+  longer pick that agent's worktree as the project: they start in its
+  repository. The first ticket of a Jira project asks which project to use.
+  Projects counts sessions in worktrees under their repository.
+- The window no longer stays black after launch on X11 until you move the
+  pointer over it.
+- A queued message sent as a turn ends shows its own time and changed files,
+  not the previous turn's.
+- A queued message stays reachable below an approval with its details open:
+  the approval gets more room, and the wheel scrolls the cards.
+- Pull requests no longer says nothing is waiting for your review when GitHub
+  or Azure DevOps could not be read.
+- Pull requests, Jira, plugin downloads and the update check work behind a
+  proxy, or against a server, whose certificate comes from a private authority
+  your system trusts. Before, only the public authorities built in were used.
+- Hosts and New session say how many queue slots are in use ("0/4 queue slots
+  in use") where they said "0/4 sessions" with a session running.
+- Starting the native app with `--demo` no longer replaces the logs of your
+  own app. The demo's are in `demo/logs` in the data directory.
 - Queueing a message for a session that has only just started no longer fails
   with "unknown session" on a busy machine. A queued message no longer goes out
   into a turn that has just begun or waits without end after two quick sends,

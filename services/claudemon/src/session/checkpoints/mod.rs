@@ -1701,9 +1701,7 @@ pub fn spawn(store: SessionStore, conv: ConversationStore) {
                 Ok(update) if update.event == "SessionRemoved" => {
                     checkpoints.close(&update.session_id)
                 }
-                Ok(update) => {
-                    checkpoints.observe(&store, &conv, &update.state)
-                }
+                Ok(update) => checkpoints.observe(&store, &conv, &update.state),
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "turn checkpoints lagged; re-reading modes");
                     for state in store.list() {
