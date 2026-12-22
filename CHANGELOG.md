@@ -65,6 +65,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Comments on a linked pull request reach every session linked to it, not
+  only the first, and every session in a working directory is linked to its
+  branch's pull request. An agent's own replies are no longer announced to it
+  after a restart, and on Azure DevOps a new thread's comments are no longer
+  missed. A fault in this watch no longer stops the hub.
 - Native app: the chat no longer jumps to its first message while you read
   history. An image preview arriving, or toggling "One card per turn" or the
   12-hour clock, re-measured every message and dropped the scroll position;
