@@ -213,7 +213,7 @@ fn provider_request(
     let requested = params["cwd"].as_str().unwrap_or("");
     let at_home = || {
         let home = home.ok_or_else(|| anyhow::anyhow!("Hub home directory unavailable"))?;
-        paths::canonicalize(home).map_err(anyhow::Error::from)
+        paths::canonicalize(home)
     };
     // The initial Codex/Antigravity/ACP picker has no project yet. Resolve this explicit
     // discovery request on the hub, never against the client's filesystem.

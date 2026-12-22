@@ -648,11 +648,11 @@ impl Library {
         for item in self
             .read_dir(&self.global(), "global", Some(&cwd))
             .into_iter()
-            .chain(
-                project
-                    .then(|| self.read_dir(&cwd.join(".workspacer/library"), "project", Some(&cwd)))
-                    .unwrap_or_default(),
-            )
+            .chain(if project {
+                self.read_dir(&cwd.join(".workspacer/library"), "project", Some(&cwd))
+            } else {
+                Default::default()
+            })
         {
             let id = string(&item, "id");
             if wanted.contains(id) && item["kind"] == "mcp" && !item["mcp"].is_null() {
