@@ -227,6 +227,14 @@
     "tickets.comment",
     "tickets.transition",
     "tickets.create",
+    "tickets.propose",
+    "tickets.ownProposals",
+    "tickets.withdrawProposal",
+    "tickets.proposals",
+    "tickets.editProposal",
+    "tickets.approveProposal",
+    "tickets.rejectProposal",
+    "tickets.resolveProposal",
     "federation.peerConfig",
     "federation.addPeer",
     "federation.removePeer"
@@ -1416,6 +1424,13 @@
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "the hub's whole finished-turn document: session ids and the millisecond each ended a turn no client has opened since. Its read (sessionSeen.get) is in the view tier and the ids and turn ends are what sessions.snapshot already discloses, so receiving it reveals nothing new. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge another client's marks",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "tickets.proposalsChanged",
+      "Disposition": "open-by-decision",
+      "Method": "",
+      "Reason": "a refetch signal whose only field is how many ticket changes proposed by agents wait for the server's owner. The proposals themselves (who asks, the ticket, the text) are read with tickets.proposals, which is owner-only, so a receiver learns a number and cannot follow it. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge it",
       "Publisher": ""
     },
     {

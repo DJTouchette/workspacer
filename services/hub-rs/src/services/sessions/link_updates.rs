@@ -1,7 +1,8 @@
 //! Link updates: what the hub tells a session about something it is linked
-//! to (a pull request; tickets next). Like a fleet wake, the text is a stored
-//! wire format every client recognises and draws as a card, so its headers
-//! live in `assets/link-update-messages.json` and its grammar is pinned by
+//! to (a pull request; tickets next) or asked for (a ticket change the user
+//! decided on). Like a fleet wake, the text is a stored wire format every
+//! client recognises and draws as a card, so its headers live in
+//! `assets/link-update-messages.json` and its grammar is pinned by
 //! `contracts/link-update-message-cases.json`:
 //!
 //! ```text
@@ -35,6 +36,8 @@ use std::sync::OnceLock;
 
 /// A source of link updates: its key in the shared asset.
 pub(crate) const PULL_REQUEST: &str = "pull-request";
+/// What the user decided about ticket changes the session proposed.
+pub(crate) const TICKET_PROPOSAL: &str = "ticket-proposal";
 
 fn assets() -> &'static Value {
     static ASSETS: OnceLock<Value> = OnceLock::new();

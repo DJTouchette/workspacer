@@ -252,7 +252,7 @@ export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () 
   </div>`;
 }
 
-// ── link updates: what the hub says about a linked pull request ───────────
+// ── link updates: a linked pull request's news, a decision on a ticket ────
 // Same idea as a wake: the hub (sessions/link_updates.rs) writes plain text,
 // recognized by its header. Every line of a comment or review is quoted
 // ("  > "), so nothing it says can pass for another part. Pinned by
@@ -260,6 +260,7 @@ export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () 
 // carry the same parser.
 const LINK_UPDATE_HEADERS = {
   'pull-request': { comments: '[pull request] New review comments on ', updates: '[pull request] Updates on ' },
+  'ticket-proposal': { decision: '[ticket proposal] The user decided on ' },
 };
 
 /** Recognize a link update; null when malformed. A message cut short still
@@ -327,12 +328,14 @@ function clampComment(body) {
 
 const LINK_FACE = {
   'pull-request': { title: 'Workspacer · pull request update', open: 'Open pull request', rest: 'The rest are on the pull request.', tone: 'accent', icon: 'git-pull-request' },
+  'ticket-proposal': { title: 'Workspacer · your decision on a ticket', open: 'Open ticket', rest: 'The rest is on the ticket.', tone: 'accent', icon: 'ticket' },
 };
 
 /** An event's colour. A kind from a newer hub is drawn in the plain one. */
 const EVENT_TONE = {
   'ci-failed': 'error', 'changes-requested': 'warning', closed: 'warning',
   approved: 'success', 'ci-recovered': 'success', merged: 'accent',
+  rejected: 'warning', dismissed: 'warning',
 };
 
 /** The wake card's shell for a link update: one row per event or discussion. */

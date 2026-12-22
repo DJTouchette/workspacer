@@ -253,7 +253,11 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // Jira is read first (what the change takes), then has 40 s to answer
         // the change itself. Cut short, the change still ends and is recorded,
         // but its caller could not say what became of it.
-        "tickets.comment" | "tickets.transition" | "tickets.create" => 150,
+        "tickets.comment" | "tickets.transition" | "tickets.create" | "tickets.approveProposal" => {
+            150
+        }
+        // Several reads of Jira, one after the other.
+        "tickets.propose" | "tickets.editProposal" => 110,
         // Up to a minute behind the summary in progress, then the lineage's
         // conversations and the summary model.
         "lookout.catchUp" => 300,

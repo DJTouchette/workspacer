@@ -3,6 +3,9 @@
     "pull-request": {
       "comments": "[pull request] New review comments on ",
       "updates": "[pull request] Updates on "
+    },
+    "ticket-proposal": {
+      "decision": "[ticket proposal] The user decided on "
     }
   },
   "tails": {
@@ -13,6 +16,11 @@
       "ci-failed": "CI failed: open the failing checks, find out why, and fix what this branch broke. If the failure has another cause, say so instead of working around it.",
       "information": "This is for your information: do not start new work because of it.",
       "rest": "The rest is for your information: do not start new work because of it."
+    },
+    "ticket-proposal": {
+      "applied": "What the user approved is in Jira: do not make that change again.",
+      "rejected": "What the user rejected was not made. Take their reason into account, and do not make that change another way.",
+      "dismissed": "Jira never answered one of these, so it may or may not have been made: leave it to the user."
     }
   }
 }

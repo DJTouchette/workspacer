@@ -812,6 +812,17 @@ impl Identity {
             _ => false,
         }
     }
+    /// The agent session whose own credential this is.
+    pub(crate) fn session(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Scoped(record) if !self.federated => record
+                .label
+                .strip_prefix("session:")
+                .map(str::trim)
+                .filter(|id| !id.is_empty()),
+            _ => None,
+        }
+    }
     pub fn host(token: &str) -> Self {
         Self {
             kind: Kind::Host,

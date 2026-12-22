@@ -6,6 +6,11 @@
     "tickets.comment",
     "tickets.transition",
     "tickets.create",
+    "tickets.proposals",
+    "tickets.editProposal",
+    "tickets.approveProposal",
+    "tickets.rejectProposal",
+    "tickets.resolveProposal",
     "ui.downloadProjectIcon"
   ],
   "assetMethods": [

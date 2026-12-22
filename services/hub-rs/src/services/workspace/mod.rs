@@ -44,6 +44,28 @@ pub(crate) fn open_pull_requests(
     ))
 }
 
+/// The tracker over the shared config, with its records and the proposed
+/// changes beside it (`Services::build`; Sessions tells an agent what the
+/// user decided about its proposal).
+pub(crate) fn open_tickets(
+    directory: &Path,
+    config: Arc<Config>,
+    home: Option<std::path::PathBuf>,
+    rows: crate::services::sessions::snapshots::RowLookup,
+    hub: crate::Handle,
+) -> (Arc<tickets::Service>, Arc<tickets::proposals::Proposals>) {
+    let service = Arc::new(tickets::Service::new(config, home, directory));
+    let proposals = tickets::proposals::Proposals::open(
+        service.clone(),
+        rows,
+        Box::new(move |event| {
+            let _ = hub.publish(event);
+        }),
+        Some(directory.join("ticket-proposals.json")),
+    );
+    (service, proposals)
+}
+
 /// Registers Workspace: the library and pull requests of a configured hub,
 /// project groups (every hub with a config directory, including a
 /// `--hub-only` control plane, which owns them: no worker serves them),
@@ -61,7 +83,7 @@ pub(crate) fn install(
     let host = &services.host;
     let handle = &services.handle;
     let mut library_watcher = None;
-    if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.as_ref()) {
+    if let (Some(directory), Some(_)) = (services.configured_dir(), services.config.as_ref()) {
         library_watcher = Some(library::install(
             registrar,
             directory.clone(),
@@ -72,14 +94,12 @@ pub(crate) fn install(
         if let Some(service) = services.pull_requests.clone() {
             pull_requests::install(registrar, service);
         }
-        tickets::install(
-            registrar,
-            Arc::new(tickets::Service::new(
-                config.clone(),
-                host.home_dir.clone(),
-                &directory,
-            )),
-        );
+        if let (Some(service), Some(proposals)) =
+            (services.tickets.clone(), services.ticket_proposals.clone())
+        {
+            tickets::install(registrar, service);
+            tickets::proposals::install(registrar, proposals);
+        }
     }
     if let Some(directory) = host.config_dir.clone() {
         project_groups::install(registrar, directory, handle.clone());

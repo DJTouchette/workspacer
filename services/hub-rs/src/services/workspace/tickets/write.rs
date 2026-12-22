@@ -30,7 +30,7 @@ const MAX_BODY: usize = 32_767;
 /// Jira's limit on a title.
 const MAX_TITLE: usize = 255;
 
-/// One change to Jira, as a form (or, later, a proposal) states it.
+/// One change to Jira, as a form or a proposal states it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum Write {
@@ -459,7 +459,6 @@ impl Jira<'_> {
 impl Service {
     /// Check `write` with Jira and build its request, sending nothing: what
     /// a proposal needs before it is shown, and a submit before it is sent.
-    #[allow(dead_code)] // Proposals are a later phase; `apply` prepares itself.
     pub(crate) async fn prepare(&self, write: &Write) -> Result<Prepared, Outcome> {
         let (settings, transport) = self.current().await.map_err(unread)?;
         self.jira(&settings, &transport).prepare(write).await
@@ -472,6 +471,17 @@ impl Service {
     /// approval). The work outlives this future: a caller that hangs up
     /// neither cuts a write short nor loses its record.
     pub(crate) async fn apply(self: &Arc<Self>, request: &str, write: Write) -> Result<Outcome> {
+        self.apply_shown(request, write, None).await
+    }
+
+    /// [`Self::apply`] for a move that was shown as leading `to` a status:
+    /// a workflow that has changed since is not followed somewhere else.
+    pub(super) async fn apply_shown(
+        self: &Arc<Self>,
+        request: &str,
+        write: Write,
+        to: Option<String>,
+    ) -> Result<Outcome> {
         let request = request.trim().to_owned();
         if !(8..=100).contains(&request.len())
             || !request
@@ -511,19 +521,31 @@ impl Service {
                 request: &request,
                 outcome: None,
             };
-            service.run(running, &print, &write).await
+            service.run(running, &print, &write, to.as_deref()).await
         })
         .await
         .map_err(|_| anyhow!("the hub failed while changing Jira; check Jira before trying again"))
     }
 
-    async fn run(&self, mut running: Running<'_>, print: &str, write: &Write) -> Outcome {
+    async fn run(
+        &self,
+        mut running: Running<'_>,
+        print: &str,
+        write: &Write,
+        to: Option<&str>,
+    ) -> Outcome {
         let outcome = match self.current().await {
             Err(error) => unread(error),
             Ok((settings, transport)) => {
                 let jira = self.jira(&settings, &transport);
                 match jira.prepare(write).await {
                     Err(outcome) => outcome,
+                    Ok(Prepared {
+                        effect: Effect::Move { key, status },
+                        ..
+                    }) if to.is_some_and(|to| to != status) => rejected(format!(
+                        "That move now takes {key} to {status}. Nothing was sent to Jira."
+                    )),
                     Ok(prepared) => {
                         self.ledger.sending(running.request, print);
                         let at = chrono::Utc::now().timestamp_millis();

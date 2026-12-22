@@ -1671,6 +1671,7 @@ mod tests {
     ) -> Arc<Sessions> {
         Arc::new(Sessions {
             pull_requests: None,
+            ticket_proposals: None,
             references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),

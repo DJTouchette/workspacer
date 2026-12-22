@@ -190,6 +190,14 @@
     "tickets.comment": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): key is a validated ticket key in the REST path, body is inert Markdown text (at most 32,767 characters) converted to Jira's document format, requestId names the submit in the hub's own ticket-writes.json so it is sent once; the token is sent only to the configured https site, redirects are not followed",
     "tickets.transition": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): key is a validated ticket key in the REST path, transitionId is digits and must be one Jira offers now, fields is a map checked against that move's own fields by forms::fill (inert text, one of Jira's option ids, me/unassigned, labels), requestId names the submit so it is sent once; the token is sent only to the configured https site, redirects are not followed",
     "tickets.create": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): project and parent are validated Jira keys, issueType must be one Jira lists, title and description are inert text, fields is a map checked against the type's create screen by forms::fill, requestId names the submit so it is sent once; the token is sent only to the configured https site, redirects are not followed",
+    "tickets.propose": "stores an agent's proposed Jira change for the owner to decide; sends nothing to Jira but reads. callerSessionId is overwritten from the session's own token by admission::sanitize. change is a closed enum; key, project and parent must match Jira's key shapes before they become REST path segments; status and issueType are only compared with what Jira lists; body, title, description and reason are bounded inert text shown to the owner; named fields are matched to the ones Jira lists for the move or type by proposals::by_name and checked by forms::fill. At most 100 KB, 10 open per session",
+    "tickets.ownProposals": "reads the calling session's own rows of the hub's ticket-proposals.json; callerSessionId is overwritten from the session's own token by admission::sanitize. No path, network or process access",
+    "tickets.withdrawProposal": "id is only compared with the ids of the calling session's own proposals in the hub's ticket-proposals.json; callerSessionId is overwritten from the session's own token by admission::sanitize. No path, network or process access",
+    "tickets.proposals": "no params; the server owner's alone (bus owner gate and tickets::write::owner): reads the hub's own ticket-proposals.json",
+    "tickets.editProposal": "the server owner's alone (bus owner gate and tickets::write::owner): id and revision are compared with a stored proposal, write is the same typed change tickets.comment, tickets.transition and tickets.create take, checked by Write::checked and against Jira with reads only, and must stay the same kind of change to the same ticket; stored in ticket-proposals.json",
+    "tickets.approveProposal": "an external write as the signed-in user, the server owner's alone (bus owner gate and tickets::write::owner): id and revision (the hash of the change as shown) must match a stored undecided proposal; what is sent is the stored change, once, through tickets::Service::apply; the token is sent only to the configured https site, redirects are not followed",
+    "tickets.rejectProposal": "the server owner's alone (bus owner gate and tickets::write::owner): id is compared with stored proposals, reason is at most 1,000 characters of inert text, quoted line by line in the message to the proposing session",
+    "tickets.resolveProposal": "the server owner's alone (bus owner gate and tickets::write::owner): id is compared with stored proposals, done is a strict boolean; changes only the hub's own ticket-proposals.json",
     "pr.reply": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.comment": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.resolve": "an external state change as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and resolved is a strict boolean; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
@@ -1111,6 +1119,52 @@
         "reason": "a plain search string of at most 200 characters, never a pattern: jira::Query::parse makes it a key checked against ^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$, digits, or title words from which every JQL and Lucene metacharacter is removed before they go inside a hub-quoted JQL string; never a path or an argv flag (acli receives the whole JQL as one argument)"
       }
     },
+    "tickets.propose": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session a proposal belongs to. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored ids; never a path or argv"
+      }
+    },
+    "tickets.ownProposals": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session a proposal belongs to. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored ids; never a path or argv"
+      }
+    },
+    "tickets.withdrawProposal": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session a proposal belongs to. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored ids; never a path or argv"
+      },
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of the calling session's own proposals in memory; another session's reads as unknown. Never a path or argv"
+      }
+    },
+    "tickets.editProposal": {
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+      }
+    },
+    "tickets.approveProposal": {
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+      }
+    },
+    "tickets.rejectProposal": {
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+      }
+    },
+    "tickets.resolveProposal": {
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of the stored proposals in memory, by the server owner alone; an unknown one is refused. Never a path, a URL or argv"
+      }
+    },
     "tickets.attachment": {
       "id": {
         "kind": "id",
@@ -1377,6 +1431,12 @@
     },
     "tickets.create": {
       "fields": "A map of Jira field id to text or a list of words. forms::fill refuses an id the type's create screen does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids Jira listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
+    },
+    "tickets.propose": {
+      "fields": "A map of Jira field name or id to text or a list of words. proposals::by_name refuses a name the move or type Jira lists does not have and turns a choice's name into its id; forms::fill then checks each answer by the field's kind. Keys and values are stored and shown as text; none becomes a path, URL, argv or file"
+    },
+    "tickets.editProposal": {
+      "write": "The typed change (tickets::write::Write: comment, transition or create) that tickets.comment, tickets.transition and tickets.create take as flat parameters. Write::checked bounds and normalises it and Service::describe checks it with Jira before it is stored; it is sent only by tickets.approveProposal"
     },
     "launch.prewarm": {
       "$": "The launch.spawn payload, as agents.spawn's: transformed into a provider launch plan by agent_spawn::spawn_owned (Role::Prewarm), which refuses templates, so templateParams never render. cancel and resumeSessionId on the discard form only select which held pre-warm is discarded."

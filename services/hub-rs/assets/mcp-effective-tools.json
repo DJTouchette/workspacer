@@ -1437,6 +1437,82 @@
       "name": "propose_job"
     },
     {
+      "name": "propose_ticket_change",
+      "description": "Ask the user to let you change a ticket in their issue tracker (Jira): add a comment, move it to another status, or create a ticket. This is only a proposal. It changes nothing: the user reads it in Workspacer, may edit it, and approves or rejects it, and you get a message with their decision. Go on with other work meanwhile; do not ask again or wait in a loop. Every change to a ticket goes through here: never make it another way (a shell, a CLI such as acli, the tracker's API), also not after a rejection. The proposal is checked with Jira at once, so an error tells you what to fix. comment takes key and body; move takes key, status and any fields the move asks for; create takes project, issueType, title and optionally description, parent and fields.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "comment: the text, in Markdown. It is posted under the user's name, so write what they would say",
+            "type": "string"
+          },
+          "change": {
+            "description": "comment, move or create",
+            "enum": [
+              "comment",
+              "move",
+              "create"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "description": "create: the ticket's description, in Markdown",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "description": "move or create: other fields Jira asks for, by name, e.g. {\"Resolution\":\"Fixed\",\"Labels\":[\"web\"]}. A person can only be \"me\" (the user) or \"unassigned\". The error names what is missing and the choices",
+            "type": "object"
+          },
+          "issueType": {
+            "description": "create: the type's name, e.g. Bug",
+            "type": "string"
+          },
+          "key": {
+            "description": "comment or move: the ticket's key, e.g. PROJ-7; omit for the only ticket attached to your session",
+            "type": "string"
+          },
+          "parent": {
+            "description": "create: the key of the parent ticket",
+            "type": "string"
+          },
+          "project": {
+            "description": "create: the project's key, e.g. PROJ",
+            "type": "string"
+          },
+          "reason": {
+            "description": "one or two sentences to the user: why this change (at most 1000 characters)",
+            "type": "string"
+          },
+          "status": {
+            "description": "move: the name of the status it should go to, e.g. Done",
+            "type": "string"
+          },
+          "title": {
+            "description": "create: the ticket's title, one line",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "pull_request",
       "description": "The pull request linked to your session: its title, description, state, author and branches; reviewDecision and submitted reviews with their text; checks (CI on the last commit: state, how many are pending or failed, and each failing check's name and URL); mergeable (clean or conflicts); and its review threads with every comment (path and line for code comments, threadId for replying and resolving). A part the provider would not show is left out. When nothing is linked yet it returns the open pull request for your session's branch as a suggestion; link it with link_pull_request. Works for GitHub and Azure DevOps through the user's own gh / az sign-in on the host. Resolved threads are left out unless includeResolved.",
       "inputSchema": {
@@ -2191,6 +2267,20 @@
         "required": [
           "query"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "ticket_proposals",
+      "description": "The ticket changes your session proposed with propose_ticket_change, newest first, and what became of each: pending (the user has not decided), applying, applied (in Jira, with the ticket's key and url), failed (Jira refused it; the user can fix and approve it again), rejected (with the user's reason, if they gave one), uncertain (Jira never answered; the user is looking), dismissed or withdrawn. The user's decision also arrives as a message, so there is no need to poll. With withdraw, takes back one of your proposals the user has not decided yet.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "withdraw": {
+            "description": "the id of a proposal of yours to take back",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },

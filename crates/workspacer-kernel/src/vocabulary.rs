@@ -236,6 +236,14 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TICKETS_COMMENT,
     methods::TICKETS_TRANSITION,
     methods::TICKETS_CREATE,
+    methods::TICKETS_PROPOSE,
+    methods::TICKETS_OWN_PROPOSALS,
+    methods::TICKETS_WITHDRAW_PROPOSAL,
+    methods::TICKETS_PROPOSALS,
+    methods::TICKETS_EDIT_PROPOSAL,
+    methods::TICKETS_APPROVE_PROPOSAL,
+    methods::TICKETS_REJECT_PROPOSAL,
+    methods::TICKETS_RESOLVE_PROPOSAL,
     methods::FEDERATION_PEER_CONFIG,
     methods::FEDERATION_ADD_PEER,
     methods::FEDERATION_REMOVE_PEER,
@@ -277,6 +285,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
+    "tickets.proposalsChanged",
     "lookout.changed",
     "sessionTriage.changed",
     "sessions.conversation.*",
@@ -745,6 +754,22 @@ pub mod methods {
     pub const TICKETS_TRANSITION: &str = "tickets.transition";
     /// `tickets.create`
     pub const TICKETS_CREATE: &str = "tickets.create";
+    /// `tickets.propose`
+    pub const TICKETS_PROPOSE: &str = "tickets.propose";
+    /// `tickets.ownProposals`
+    pub const TICKETS_OWN_PROPOSALS: &str = "tickets.ownProposals";
+    /// `tickets.withdrawProposal`
+    pub const TICKETS_WITHDRAW_PROPOSAL: &str = "tickets.withdrawProposal";
+    /// `tickets.proposals`
+    pub const TICKETS_PROPOSALS: &str = "tickets.proposals";
+    /// `tickets.editProposal`
+    pub const TICKETS_EDIT_PROPOSAL: &str = "tickets.editProposal";
+    /// `tickets.approveProposal`
+    pub const TICKETS_APPROVE_PROPOSAL: &str = "tickets.approveProposal";
+    /// `tickets.rejectProposal`
+    pub const TICKETS_REJECT_PROPOSAL: &str = "tickets.rejectProposal";
+    /// `tickets.resolveProposal`
+    pub const TICKETS_RESOLVE_PROPOSAL: &str = "tickets.resolveProposal";
     /// `federation.peerConfig`
     pub const FEDERATION_PEER_CONFIG: &str = "federation.peerConfig";
     /// `federation.addPeer`
@@ -822,6 +847,8 @@ pub mod events {
     pub const SESSION_OPEN_CHANGED: &str = "sessionOpen.changed";
     /// `sessionSeen.changed`
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
+    /// `tickets.proposalsChanged`
+    pub const TICKETS_PROPOSALS_CHANGED: &str = "tickets.proposalsChanged";
     /// `lookout.changed`
     pub const LOOKOUT_CHANGED: &str = "lookout.changed";
     /// `sessionTriage.changed`

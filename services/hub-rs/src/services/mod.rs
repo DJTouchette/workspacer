@@ -105,6 +105,8 @@ pub struct Services {
 
     // Workspace
     pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
+    pub(crate) tickets: Option<Arc<workspace::tickets::Service>>,
+    pub(crate) ticket_proposals: Option<Arc<workspace::tickets::proposals::Proposals>>,
 
     // Sessions
     pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
@@ -200,6 +202,21 @@ impl Services {
                     ),
                 )),
             ),
+            _ => (None, None),
+        };
+        // Tickets, and the changes to them that agents propose (the session
+        // service tells an agent what the user decided).
+        let (tickets, ticket_proposals) = match (&configured, &config) {
+            (Some(directory), Some(config)) => {
+                let (tickets, proposals) = workspace::open_tickets(
+                    directory,
+                    config.clone(),
+                    host.home_dir.clone(),
+                    sessions::snapshots::local_lookup(session_snapshots.clone(), enrichers.clone()),
+                    handle.clone(),
+                );
+                (Some(tickets), Some(proposals))
+            }
             _ => (None, None),
         };
 
@@ -407,6 +424,8 @@ impl Services {
             spawn_coordinator,
             remote_execution,
             pull_requests,
+            tickets,
+            ticket_proposals,
             confirmed_controls,
             view_sets,
             terminals,

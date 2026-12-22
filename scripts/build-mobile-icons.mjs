@@ -23,7 +23,7 @@ const names = ['plus', 'folder', 'folder-open', 'book-open', 'settings', 'search
   'message-square-plus', 'reply', 'megaphone', 'gallery-vertical-end', 'square', 'pause', 'play', 'snowflake',
   'sparkles', 'git-branch', 'git-pull-request', 'paperclip', 'ellipsis', 'archive', 'history', 'shield-check', 'type', 'smartphone',
   'server', 'zap', 'list-checks', 'clock', 'refresh-cw', 'circle-stop', 'pin', 'trash-2', 'rotate-ccw', 'wifi-off',
-  'image', 'moon', 'sun', 'power', 'file-text', 'pencil', 'list-todo'];
+  'image', 'moon', 'sun', 'power', 'file-text', 'pencil', 'list-todo', 'ticket'];
 let out = '<svg xmlns="http://www.w3.org/2000/svg">\n';
 for (const n of names) {
   const src = fs.readFileSync(path.join(lucide, 'dist/esm/icons', n + '.js'), 'utf8');
