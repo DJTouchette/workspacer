@@ -1712,6 +1712,9 @@ async fn a_launch_attaches_its_references_before_it_starts() {
         ("PROJ-7", Source::User)
     );
     assert_eq!(kept[0].title.as_deref(), Some("Fix login"));
+    // Nobody known to be the owner started it, so its agent is not told what
+    // changes on the ticket until the owner says so.
+    assert!(store.notifying(id).is_empty());
 
     // The same launch again is another session with its own copy.
     let second = fixture

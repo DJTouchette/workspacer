@@ -914,20 +914,21 @@ impl SpawnCoordinator {
         } else {
             session_references::Source::Agent
         };
-        let mut references = session_references::admit_launch(
+        let references = session_references::admit_launch(
             &params["references"],
             source,
             chrono::Utc::now().timestamp_millis(),
         )?;
         // Only the user turns a ticket's updates to the agent on, and a
         // session's token can leave its parent out.
-        if source == session_references::Source::User
-            && !caller
+        let known = source != session_references::Source::User
+            || caller
                 .as_ref()
-                .is_some_and(crate::services::workspace::tickets::write::owns)
-        {
-            references = references.into_iter().map(|r| r.unconfirmed()).collect();
-        }
+                .is_some_and(crate::services::workspace::tickets::write::owns);
+        let references: Vec<_> = references
+            .into_iter()
+            .map(|r| if known { r } else { r.unconfirmed() })
+            .collect();
         let reference_store =
             if references.is_empty() {
                 None
