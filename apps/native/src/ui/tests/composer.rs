@@ -1767,13 +1767,13 @@ fn a_new_message_starting_like_the_waiting_one_stays_whole(cx: &mut TestAppConte
     for pasted in [true, false] {
         let (workspace, mut visual, _commands, _updates) = fixture(cx);
         send_and_wait(&workspace, &mut visual, "go");
-        visual.simulate_keystrokes("ctrl-a");
+        visual.simulate_keystrokes("secondary-a");
         visual.run_until_parked();
         if pasted {
             visual.update(|_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string("google it".into()))
             });
-            visual.simulate_keystrokes("ctrl-v");
+            visual.simulate_keystrokes("secondary-v");
         } else {
             visual.simulate_keystrokes("backspace");
             visual.run_until_parked();
