@@ -333,8 +333,13 @@ impl ControllerLoop {
         {
             return;
         }
+        self.reread_conversation();
+    }
+
+    /// Read the whole window as it is now: a read on its way was asked
+    /// before what makes this one needed.
+    pub(crate) fn reread_conversation(&mut self) {
         if self.conversation_pending {
-            // The read on its way was asked of the running session.
             self.resync_after_read = true;
         } else {
             self.remote_resync = true;

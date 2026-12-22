@@ -65,6 +65,18 @@ impl World {
         if id.starts_with(BOX) {
             event["hub"] = json!("box");
         }
+        self.publish(event);
+    }
+
+    /// The conversation of `id` is pushed from here on: the app no longer
+    /// reads it every second.
+    fn feeds(&self, id: &str) {
+        let seq = self.talks.get(id).map_or(0, Vec::len);
+        self.publish(json!({"type":format!("sessions.conversation.{id}"),
+            "data":{"session_id":id,"ready":true,"seq":seq}}));
+    }
+
+    fn publish(&self, event: Value) {
         if let Some(client) = &self.client {
             let frame = json!({"op":"event","event":event});
             let _ = client.send(Message::Text(frame.to_string()));
@@ -829,6 +841,12 @@ fn a_first_message_comes_back_when_the_start_failed(cx: &mut TestAppContext) {
             app.undecided(&id);
             if case == "left" {
                 app.open("b");
+            } else {
+                app.world().feeds(&id);
+                app.refreshed();
+                app.until("its echo", |this| {
+                    this.view.conversation.transcript.rows.len() == 1
+                });
             }
             app.exits(&id, failed());
             id
@@ -838,6 +856,12 @@ fn a_first_message_comes_back_when_the_start_failed(cx: &mut TestAppContext) {
         let why = "Claude couldn’t start: error: cannot start";
         assert!(app.notice().contains(why), "{case}: {}", app.notice());
         assert_eq!(app.status(&id), "Couldn’t start", "{case}");
+        if case != "left" {
+            // Not both in the composer and in the conversation.
+            app.until("the echo gone", |this| {
+                this.view.conversation.transcript.rows.is_empty()
+            });
+        }
         app.open("b");
         app.open(&id);
         app.refreshed();

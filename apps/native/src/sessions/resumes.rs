@@ -487,6 +487,10 @@ impl ControllerLoop {
             let pending = &mut self.view.sessions.pending_messages;
             pending.retain(|p| p.number != number);
         }
+        if fate == Fate::NotStarted && self.view.sessions.selected.as_ref() == Some(&session) {
+            // The engine echoed the message, then dropped it with the start.
+            self.reread_conversation();
+        }
         let settled = &mut self.view.sessions.resumes_settled;
         if settled.len() >= MAX_RESUMES {
             settled.pop_front();
