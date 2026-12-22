@@ -475,6 +475,19 @@ mod readiness_tests {
             })
             .await
             .unwrap();
+        // This engine has no agent shim. Only Linux and Windows then tie the CLI
+        // to the engine's life; elsewhere the pre-warm is refused, and nothing
+        // runs in the worktree to keep it.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(
+                prewarmed,
+                json!({"prewarmed": false, "reason": "unshimmed"})
+            );
+            native.cleanup(repo_s, cwd_s, "wks/wt").await.unwrap();
+            assert!(!cwd.exists());
+            backend.shutdown().await.unwrap();
+            return;
+        }
         assert_eq!(prewarmed, json!({"prewarmed": true}));
         let own = git_text(cwd_s, &["rev-parse", "--absolute-git-dir"])
             .await
