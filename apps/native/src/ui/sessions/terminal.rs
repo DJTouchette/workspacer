@@ -6,7 +6,7 @@
 use super::*;
 use gpui::{AnyElement, FontStyle, FontWeight, Keystroke, Pixels, TextRun, UnderlineStyle};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
-use wks_native::sessions::terminal::{self as term, Emulator, Status};
+use wks_native::sessions::terminal::{self as term, Status};
 
 /// Panel height as a share of the window, normal and enlarged.
 const PANEL_SHARE: f32 = 0.4;
@@ -41,9 +41,13 @@ pub(in crate::ui) struct TerminalUi {
 pub(in crate::ui) struct TerminalView {
     agent: String,
     controller: Controller,
-    emulator: Emulator,
-    /// The attach whose replay this emulator holds.
-    attach: u64,
+    /// The shell shown and the task running its output through an emulator,
+    /// off the UI thread; dropping the task ends it.
+    source: Option<Source>,
+    /// The screen last taken from it.
+    frame: Arc<term::Frame>,
+    /// Grid size, rows and columns.
+    size: (u16, u16),
     focus: FocusHandle,
     /// Cell width and line height at the current font size.
     cell: (Pixels, Pixels),
@@ -57,13 +61,20 @@ pub(in crate::ui) struct TerminalView {
     glyphs: Rc<RefCell<GlyphCache>>,
 }
 
+struct Source {
+    shell: String,
+    feed: Arc<term::Feed>,
+    _parser: gpui::Task<()>,
+}
+
 impl TerminalView {
     fn new(agent: String, controller: Controller, cx: &mut Context<Self>) -> Self {
         Self {
             agent,
             controller,
-            emulator: Emulator::new(term::DEFAULT_ROWS, term::DEFAULT_COLS),
-            attach: 0,
+            source: None,
+            frame: Default::default(),
+            size: (term::DEFAULT_ROWS, term::DEFAULT_COLS),
             focus: cx.focus_handle(),
             cell: (px(8.), px(17.)),
             font_size: 13.,
@@ -83,7 +94,7 @@ impl TerminalView {
     }
 
     pub(in crate::ui) fn text(&self) -> String {
-        self.emulator.text()
+        self.frame.text.clone()
     }
 
     fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
@@ -91,9 +102,8 @@ impl TerminalView {
             return;
         }
         // Typing returns to the live screen.
-        let scrolled = self.emulator.scroll > 0;
-        if scrolled {
-            self.emulator.scroll_by(-(self.emulator.scroll as isize));
+        if let Some(source) = &self.source {
+            source.feed.scroll_to_live(&source.shell);
         }
         let result = self
             .controller
@@ -102,9 +112,9 @@ impl TerminalView {
                 bytes,
             }));
         let error = result.err().map(|e| e.to_string());
-        // The key itself draws nothing; its echo arrives as output. Redraw
-        // only for what this changed here.
-        if scrolled || error != self.error {
+        // The key itself draws nothing; its echo (and the live screen)
+        // arrive as a frame. Redraw only for what this changed here.
+        if error != self.error {
             self.error = error;
             cx.notify();
         }
@@ -123,13 +133,13 @@ impl TerminalView {
         let copy = (m.control && m.shift && key == "c") || (m.platform && key == "c");
         if paste {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                let bracketed = self.emulator.screen().bracketed_paste();
+                let bracketed = self.frame.bracketed_paste;
                 self.send(term::paste_bytes(&text, bracketed), cx);
             }
             return true;
         }
         if copy {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.emulator.text()));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.text()));
             return true;
         }
         // Reserved for the app: hide the terminal, Quit, open the editor.
@@ -139,7 +149,7 @@ impl TerminalView {
         {
             return false;
         }
-        let application_cursor = self.emulator.screen().application_cursor();
+        let application_cursor = self.frame.application_cursor;
         match term::key_bytes(
             key,
             keystroke.key_char.as_deref(),
@@ -157,40 +167,39 @@ impl TerminalView {
         }
     }
 
-    /// Apply the controller's state and queued output.
-    fn sync(&mut self, state: Option<&term::Terminal>, feed: &term::Feed, cx: &mut Context<Self>) {
-        let Some(state) = state else {
-            return;
-        };
-        let (cols, rows) = self.size();
-        if state.attach != self.attach {
-            self.attach = state.attach;
-            self.emulator = Emulator::new(rows, cols);
-            cx.notify();
-        }
-        if let Some(shell) = &state.shell
-            && let Some(chunk) = feed.take(shell)
+    /// Follow the agent's current shell and take its latest screen.
+    fn sync(
+        &mut self,
+        state: Option<&term::Terminal>,
+        feed: &Arc<term::Feed>,
+        cx: &mut Context<Self>,
+    ) {
+        // A shell that ended keeps its last screen. A re-attach to the same
+        // one is a reset in the feed, in order with its output.
+        if let Some(shell) = state.and_then(|s| s.shell.as_ref())
+            && !(self.source.as_ref())
+                .is_some_and(|s| s.shell == *shell && Arc::ptr_eq(&s.feed, feed))
         {
-            if chunk.reset {
-                self.emulator = Emulator::new(rows, cols);
-            }
-            self.emulator.process(&chunk.bytes);
+            let (rows, cols) = self.size;
+            let parser = term::parse(feed.clone(), shell.clone(), rows, cols);
+            self.source = Some(Source {
+                shell: shell.clone(),
+                feed: feed.clone(),
+                _parser: cx.background_executor().spawn(parser),
+            });
+            self.frame = Default::default();
             cx.notify();
         }
-    }
-
-    fn size(&self) -> (u16, u16) {
-        let (rows, cols) = self.emulator.size();
-        (cols, rows)
+        if let Some(source) = &self.source
+            && let Some(frame) = source.feed.take_frame(&source.shell)
+        {
+            self.frame = frame;
+            cx.notify();
+        }
     }
 
     /// Fit the grid to the painted area and tell the hub.
-    fn fit(
-        &mut self,
-        bounds: gpui::Bounds<Pixels>,
-        cell: (Pixels, Pixels),
-        cx: &mut Context<Self>,
-    ) {
+    fn fit(&mut self, bounds: gpui::Bounds<Pixels>, cell: (Pixels, Pixels)) {
         self.cell = cell;
         let cols = (f32::from(bounds.size.width) / f32::from(cell.0))
             .floor()
@@ -202,7 +211,10 @@ impl TerminalView {
             return;
         }
         self.sent = (cols, rows);
-        self.emulator.resize(rows, cols);
+        self.size = (rows, cols);
+        if let Some(source) = &self.source {
+            source.feed.resize(&source.shell, rows, cols);
+        }
         let _ = self
             .controller
             .command(Command::Terminal(term::Command::Resize {
@@ -210,7 +222,6 @@ impl TerminalView {
                 cols,
                 rows,
             }));
-        cx.notify();
     }
 
     fn wheel(&mut self, event: &gpui::ScrollWheelEvent, window: &Window, cx: &mut Context<Self>) {
@@ -220,18 +231,17 @@ impl TerminalView {
         if lines == 0 {
             return;
         }
-        if self.emulator.screen().alternate_screen() {
+        if self.frame.alternate_screen {
             // Full-screen programs (less, vim) scroll with the arrow keys.
             let key = if lines > 0 { "up" } else { "down" };
-            let app = self.emulator.screen().application_cursor();
+            let app = self.frame.application_cursor;
             let mut bytes = vec![];
             for _ in 0..lines.unsigned_abs().min(10) {
                 bytes.extend(term::key_bytes(key, None, false, false, false, false, app).unwrap());
             }
             self.send(bytes, cx);
-        } else {
-            self.emulator.scroll_by(lines);
-            cx.notify();
+        } else if let Some(source) = &self.source {
+            source.feed.scroll_by(&source.shell, lines);
         }
         let _ = window;
     }
@@ -292,17 +302,15 @@ impl Render for TerminalView {
             ]);
         }
         let focused = self.focus.is_focused(window);
-        let (cursor_row, cursor_col) = self.emulator.screen().cursor_position();
-        let show_cursor = !self.emulator.screen().hide_cursor() && self.emulator.scroll == 0;
         // Resolve colours now; the canvas only places and paints.
         let default_bg: gpui::Hsla = rgb(p.code_block).into();
         let default_fg: gpui::Hsla = rgb(p.text).into();
-        let runs: Vec<Vec<CellRun>> = self
-            .emulator
-            .spans()
-            .into_iter()
+        let frame = self.frame.clone();
+        let colors: Vec<Vec<RunColors>> = frame
+            .spans
+            .iter()
             .map(|row| {
-                row.into_iter()
+                row.iter()
                     .map(|span| {
                         let style = span.style;
                         let (fg, bg) = if style.inverse {
@@ -316,7 +324,7 @@ impl Render for TerminalView {
                                 self.color(style.bg, p, false),
                             )
                         };
-                        CellRun { span, fg, bg }
+                        RunColors { fg, bg }
                     })
                     .collect()
             })
@@ -331,7 +339,6 @@ impl Render for TerminalView {
             }
         }
         let glyphs = self.glyphs.clone();
-        let cursor = show_cursor.then_some((cursor_row, cursor_col));
         let accent: gpui::Hsla = rgb(p.accent).into();
         let view = cx.entity().downgrade();
         div()
@@ -371,7 +378,7 @@ impl Render for TerminalView {
                             .unwrap_or(size * 0.6);
                         let cell = (width, line);
                         cx.defer(move |cx| {
-                            let _ = view.update(cx, |this, cx| this.fit(bounds, cell, cx));
+                            let _ = view.update(cx, |this, _| this.fit(bounds, cell));
                         });
                         cell
                     },
@@ -382,8 +389,8 @@ impl Render for TerminalView {
                             size,
                             font,
                         };
-                        grid.paint(&runs, &mut glyphs.borrow_mut(), window, cx);
-                        if let Some((row, col)) = cursor {
+                        grid.paint(&frame.spans, &colors, &mut glyphs.borrow_mut(), window, cx);
+                        if let Some((row, col)) = frame.cursor {
                             let area = gpui::Bounds::new(
                                 grid.at(row as usize, col),
                                 gpui::size(cell.0, cell.1),
@@ -404,9 +411,8 @@ impl Render for TerminalView {
     }
 }
 
-/// One [`term::Span`] with its colours resolved.
-struct CellRun {
-    span: term::Span,
+/// The colours a [`term::Span`] is drawn with.
+struct RunColors {
     fg: gpui::Hsla,
     bg: Option<gpui::Hsla>,
 }
@@ -514,26 +520,27 @@ impl Grid {
     /// Cell backgrounds, then each character on its cell, then underlines.
     fn paint(
         &self,
-        rows: &[Vec<CellRun>],
+        rows: &[Vec<term::Span>],
+        colors: &[Vec<RunColors>],
         glyphs: &mut GlyphCache,
         window: &mut Window,
         cx: &mut App,
     ) {
-        for (row, runs) in rows.iter().enumerate() {
-            for run in runs {
+        for (row, (spans, colors)) in rows.iter().zip(colors).enumerate() {
+            for (span, run) in spans.iter().zip(colors) {
                 if let Some(bg) = run.bg {
                     window.paint_quad(gpui::fill(
                         gpui::Bounds::new(
-                            self.at(row, run.span.col),
-                            gpui::size(self.cell.0 * run.span.cells as f32, self.cell.1),
+                            self.at(row, span.col),
+                            gpui::size(self.cell.0 * span.cells as f32, self.cell.1),
                         ),
                         bg,
                     ));
                 }
             }
-            for run in runs {
-                for (col, glyph) in &run.span.glyphs {
-                    let shaped = glyphs.get(glyph, run.span.style, &self.font, self.size, window);
+            for (span, run) in spans.iter().zip(colors) {
+                for (col, glyph) in &span.glyphs {
+                    let shaped = glyphs.get(glyph, span.style, &self.font, self.size, window);
                     // As GPUI places a line of text: the font's own height
                     // centred in the line.
                     let baseline =
@@ -549,11 +556,11 @@ impl Grid {
                         };
                     }
                 }
-                if run.span.style.underline {
-                    let cell = self.at(row, run.span.col);
+                if span.style.underline {
+                    let cell = self.at(row, span.col);
                     window.paint_underline(
                         gpui::point(cell.x, cell.y + self.cell.1 - px(3.)),
-                        self.cell.0 * run.span.cells as f32,
+                        self.cell.0 * span.cells as f32,
                         &UnderlineStyle {
                             thickness: px(1.),
                             color: Some(run.fg),
@@ -768,7 +775,7 @@ impl Workspace {
         }
     }
 
-    /// Hand queued output to each terminal. Runs on the feed's wake and on
+    /// Hand each terminal its latest screen. Runs on the feed's wake and on
     /// every view update (which may change a terminal's attach).
     pub(in crate::ui) fn drain_terminals(&mut self, cx: &mut Context<Self>) {
         let feed = self.view.sessions.terminal_feed.clone();
@@ -778,7 +785,7 @@ impl Workspace {
         }
     }
 
-    /// Hand new output to each terminal, follow the selected agent, and keep
+    /// Hand each terminal its latest screen, follow the selected agent, and keep
     /// the remembered shells current.
     pub(in crate::ui) fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.terminal.loaded {
@@ -849,7 +856,7 @@ impl Workspace {
         }
         // Only the panel's terminal and a popped-out one stream. Any other
         // re-attaches (and resets its emulator) before it shows again, so
-        // its view and scrollback would only hold memory until then.
+        // its view, parser and scrollback would only hold memory until then.
         let popped = self
             .terminal
             .popout

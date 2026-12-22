@@ -2063,6 +2063,9 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
                 this.update_view(Arc::new(view), window, cx)
             })
         });
+        // The output is parsed in the background; take the screen it made.
+        visual.run_until_parked();
+        visual.update(|_, cx| workspace.update(cx, |this, cx| this.drain_terminals(cx)));
         visual.run_until_parked();
     };
     live(
@@ -2076,6 +2079,16 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
     assert!(visual.debug_bounds("terminal-view").is_some());
     let view = workspace.read_with(&visual, |this, _| this.terminal_view("a").unwrap());
     assert!(view.read_with(&visual, |v, _| v.text()).contains("hello"));
+    // Keys follow the modes of the screen shown.
+    live(&workspace, &mut visual, "a", "shell-a", b"\x1b[?1h");
+    visual.simulate_keystrokes("up");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [.., Command::Terminal(T::Input { bytes, .. })] if bytes == b"\x1bOA"));
+    live(&workspace, &mut visual, "a", "shell-a", b"\x1b[?1l");
+    let feed = workspace.read_with(&visual, |this, _| {
+        Arc::downgrade(&this.view.sessions.terminal_feed)
+    });
+    let parsing = feed.strong_count();
     // Every key, including the app's own shortcuts, reaches the shell.
     visual.simulate_keystrokes("l s enter ctrl-c ctrl-n escape alt-down tab");
     visual.run_until_parked();
@@ -2105,6 +2118,15 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
     click(&mut visual, "terminal-start");
     assert!(matches!(effects(&mut commands).as_slice(),
         [Command::Terminal(T::Open { agent, cwd, .. })] if agent == "b" && cwd == "/work/b"));
+    // The first terminal's view is gone, and its parser with it.
+    drop(view);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert_eq!(
+        feed.strong_count(),
+        parsing - 2,
+        "the view's and its task's"
+    );
     // Back to the first agent: its same shell re-attaches.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

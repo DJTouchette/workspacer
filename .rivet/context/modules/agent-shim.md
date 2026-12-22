@@ -17,7 +17,7 @@ related_paths:
   - "services/claudemon/tests/agent_shim_portable.rs"
   - "apps/native/src/ui/shell/updater.rs"
 owner: Damien Touchette
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-22
 ---
 
 # Agent shims
@@ -149,6 +149,27 @@ and stdin `i` (what the engine sent). A connection replays from an offset (the
 engine always uses 0), then sends `Live`. The engine sends stdin as whole lines
 (`write_loop`), so a crash never leaves half a line in the journal.
 
+A terminal's journal (`--pty`) is trimmed as it grows; no other journal ever
+is, since a protocol record counts from its first line. Once the file passes
+8 MiB (`TRIM_AT`), a thread copies its last records, those holding 1 MiB of
+output, to `journal.trim` and renames that over `journal` (`trim` in the
+shim's `main.rs`, `journal::plan_trim` in its library):
+- The file keeps the same format. The last bracketed-paste switch that was cut
+  goes in front as an ordinary stdout record, so `replay_tail` finds it.
+  Anything else `replay_tail` learns to preserve must be carried there too.
+- Offsets go on as if nothing was cut: the shim knows in memory which offset
+  the file starts at (`State::base`). From an offset that is gone, the replay
+  starts at the oldest record left.
+- Engines need to know nothing of it (they ask from 0 and ignore `at`), so any
+  engine works with any shim. A shim started before this keeps growing its
+  journal until its shell ends.
+- No trim ends while a client is being replayed to; it is tried again after.
+  A trim that fails leaves the old journal in use, and is tried again 8 MiB
+  later.
+- The state lock is held only to copy what came during the copy and to swap
+  the files. Windows cannot rename over an open file, so the shim closes its
+  own handle first, and opens the old journal again if the rename fails.
+
 `claude_stream::reattach_session`:
 1. registers the row as a live stream session (`register_managed`,
    transport, config root) and claims a generation;
@@ -214,9 +235,9 @@ stdin EOF as "quit" (most do), and the portable reattach test caught it.
   detach under systemd.
 - Logging out ends the user's systemd manager unless lingering is on.
   Rebooting kills everything; recovery is the existing transcript resume.
-- A shim keeps the whole journal on disk for the agent's life; there is no
-  compaction yet. Replay time grows with session length; PTY sessions replay
-  only the last 512 KiB of screen output.
+- A stream agent's shim keeps the whole journal on disk for the agent's life,
+  so its replay time grows with session length. A terminal's is trimmed (see
+  above), and the engine replays the last 512 KiB of its output.
 - Codex app-server and OpenCode approvals that were pending when the engine
   went away are lost (the server's request went to the old connection).
   OpenCode events emitted during the gap are not replayed; history is re-read.

@@ -387,11 +387,8 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
                             needle: &str| {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if let Some(chunk) = feed.take(&shell) {
-                    if chunk.reset {
-                        *screen = terminal::Emulator::new(30, 100);
-                    }
-                    screen.process(&chunk.bytes);
+                while let Some(op) = feed.next(&shell) {
+                    screen.apply(op);
                 }
                 if screen.text().contains(needle) {
                     return;
@@ -486,8 +483,8 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     let mut second_screen = terminal::Emulator::new(30, 100);
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Some(chunk) = feed.take(&second_shell) {
-                second_screen.process(&chunk.bytes);
+            while let Some(op) = feed.next(&second_shell) {
+                second_screen.apply(op);
             }
             if second_screen.text().contains("second-42")
                 && second_screen.text().contains(&second_cwd)
