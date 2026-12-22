@@ -239,6 +239,7 @@ impl Sessions {
         let mut params = json!({"resumeSessionId": id});
         if images.is_empty() {
             params["message"] = json!(text);
+            params["messageUuid"] = json!(uuid);
         }
         // A launch record (this hub launched it) supplies everything else; the
         // row covers a session it did not.
@@ -256,7 +257,11 @@ impl Sessions {
             Ok(reply) if reply["messageQueued"] == true => {
                 flight.insert(id.to_owned(), std::time::Instant::now());
                 tracing::info!(session = %id, "stopped session resumed by a message");
-                MessageOutcome::Delivered(json!({"ok":true,"resumed":true}))
+                let mut wire = json!({"ok":true,"resumed":true});
+                if reply["messageUuid"].is_string() {
+                    wire["messageUuid"] = reply["messageUuid"].clone();
+                }
+                MessageOutcome::Delivered(wire)
             }
             Ok(_) if !images.is_empty() => {
                 flight.insert(id.to_owned(), std::time::Instant::now());

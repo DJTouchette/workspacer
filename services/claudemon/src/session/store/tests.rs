@@ -1673,7 +1673,7 @@ fn a_message_posted_before_the_driver_is_up_is_refused() {
 fn queued_first_message_is_delivered_when_the_managed_driver_registers() {
     let store = SessionStore::new();
     store.register_managed("m1", "/tmp", "claude");
-    assert!(store.queue_first_message("m1", "do the thing"));
+    assert!(store.queue_first_message("m1", "do the thing", None));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input("m1", tx);
@@ -1689,8 +1689,8 @@ fn queued_first_message_is_delivered_when_the_managed_driver_registers() {
 fn queued_first_messages_drain_in_order() {
     let store = SessionStore::new();
     store.register_managed("m1", "/tmp", "codex");
-    store.queue_first_message("m1", "first");
-    store.queue_first_message("m1", "second");
+    store.queue_first_message("m1", "first", None);
+    store.queue_first_message("m1", "second", None);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input("m1", tx);
@@ -1705,7 +1705,7 @@ fn queued_first_messages_drain_in_order() {
 fn a_blank_first_message_is_not_queued() {
     let store = SessionStore::new();
     store.register_managed("m1", "/tmp", "pi");
-    assert!(!store.queue_first_message("m1", "   \n "));
+    assert!(!store.queue_first_message("m1", "   \n ", None));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input("m1", tx);
@@ -1724,7 +1724,7 @@ fn a_pty_first_message_waits_for_the_input_transition() {
             tx: mpsc::unbounded_channel().0,
         },
     );
-    assert!(store.queue_first_message("p1", "do the thing"));
+    assert!(store.queue_first_message("p1", "do the thing", None));
     // Not drained by a managed registration it has nothing to do with, and
     // not lost: it is still queued for the Input flush.
     assert_eq!(

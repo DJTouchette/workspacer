@@ -335,6 +335,10 @@ pub(super) struct ConversationQuery {
     /// input_strings}` with how many of a tool input's strings were cut
     /// (always at their start). Absent: clip as before, and say nothing.
     pub(super) clip: Option<Clip>,
+    /// The uuid of one sent message (see `uuid` on the message route): the
+    /// reply says as `message_recorded` whether the provider's own
+    /// transcript holds it; see [`message_recorded`].
+    pub(super) message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -625,6 +629,44 @@ pub(super) async fn never_written(store: &SessionStore, id: &str) -> bool {
     store.get(id).is_some_and(|state| state.is_empty_stopped())
 }
 
+/// Whether the provider's own transcript holds the message sent with `uuid`:
+/// what its CLI took, whatever this engine's log echoed. `false` only of a
+/// stopped session, whose CLI has exited: a running one may yet write it.
+/// `None` when it cannot be said: that, or the session's driver stamps no
+/// uuids, its transcript is not where the provider keeps it or cannot be
+/// read whole, or it names the uuid some other way.
+async fn message_recorded(store: &SessionStore, id: &str, uuid: &str) -> Option<bool> {
+    let state = store
+        .get(id)
+        .filter(|state| session_adapter(state).stamps_message_uuids())?;
+    let path = session_adapter(&state).source_transcript(&state).await?;
+    let uuid = uuid.to_owned();
+    let recorded = tokio::task::spawn_blocking(move || recorded_in(&path, &uuid))
+        .await
+        .ok()??;
+    // As the session was before the file was read.
+    (recorded || state.mode == SessionMode::Stopped).then_some(recorded)
+}
+
+/// [`message_recorded`], for the transcript at `path` (blocking fs).
+fn recorded_in(path: &std::path::Path, uuid: &str) -> Option<bool> {
+    use std::io::BufRead;
+    let mut transcript = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let (mut line, mut any, mut named) = (String::new(), false, false);
+    while transcript.read_line(&mut line).ok()? > 0 {
+        any = true;
+        if line.contains(uuid) {
+            let row = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
+            if row["type"] == "user" && row["uuid"] == uuid {
+                return Some(true);
+            }
+            named = true;
+        }
+        line.clear();
+    }
+    (any && !named).then_some(false)
+}
+
 /// A stopped Codex session's rollout as its view reads it. A tail carries
 /// the rollout's (path, length, mtime) from before it was read.
 enum CodexView {
@@ -705,6 +747,10 @@ pub(super) async fn get_conversation(
     // name of a replayed reply (`idle_epoch`) must not claim a row that
     // changed while the read was being served.
     let facts = crate::session::conversation::RowFacts::of(&store, &id);
+    let recorded = match q.message.as_deref().filter(|uuid| !uuid.is_empty()) {
+        Some(uuid) => message_recorded(&store, &id, uuid).await,
+        None => None,
+    };
     // Replay before either projection, without first cloning the full log.
     let source = retained_conversation(&store, &conv, &db, &id).await;
     let source = &source;
@@ -730,6 +776,9 @@ pub(super) async fn get_conversation(
         // engine, a transcript merely not found) as "may have one".
         if q.since.is_none() && never_written(&store, &id).await {
             reply["never_written"] = json!(true);
+        }
+        if let Some(recorded) = recorded {
+            reply["message_recorded"] = json!(recorded);
         }
         return Json(reply).into_response();
     };
@@ -804,6 +853,9 @@ pub(super) async fn get_conversation(
         // understood `clip` from an older one that ignored it.
         clipped.sort_by_key(|entry| entry["index"].as_u64());
         reply["clipped"] = json!(clipped);
+    }
+    if let Some(recorded) = recorded {
+        reply["message_recorded"] = json!(recorded);
     }
     Json(reply).into_response()
 }
@@ -1104,6 +1156,62 @@ mod tests {
             transport: None,
             conversation_on_record: false,
         }]);
+    }
+
+    /// `?message=<uuid>` is answered from the provider's own transcript of a
+    /// stream session, so the engine's echo of a send never reads as
+    /// its CLI having taken it; anything short of that answers nothing.
+    #[tokio::test]
+    async fn a_message_is_recorded_only_as_its_transcript_holds_it() {
+        const HELD: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+        const LOST: &str = "0a1b2c3d-0000-4000-8000-000000000002";
+        const TORN: &str = "0a1b2c3d-0000-4000-8000-000000000003";
+        let rows = [
+            json!({"type":"user","uuid":HELD,"message":{"role":"user","content":"hi"},"timestamp":"2026-10-07T10:00:00Z"}),
+            json!({"type":"queue-operation","operation":"enqueue","uuid":TORN,"content":"later"}),
+        ];
+        let state = test_state();
+        let (_a, path) = crate::session::conversation::tests::transcript_fixture(&rows);
+        let restored = |id: &str, path: &str, transport: &str| {
+            hydrate_ended(&state, id, path.to_owned());
+            state
+                .store
+                .set_transport(id, super::Transport::from(transport));
+        };
+        restored("rec-stream", &path, "stream");
+        restored("rec-pty", &path, "pty");
+        restored(
+            "rec-gone",
+            &path.replace("resumable", "elsewhere"),
+            "stream",
+        );
+        let asked = async |id: &str, uuid: &str| {
+            let uri = format!("/sessions/{id}/conversation?limit=5&message={uuid}");
+            let (status, body) = request(state.clone(), get(&uri)).await;
+            assert_eq!(status, StatusCode::OK);
+            let reply = serde_json::from_slice::<Value>(&body).unwrap();
+            reply.get("message_recorded").cloned()
+        };
+        assert_eq!(asked("rec-stream", HELD).await, Some(json!(true)));
+        assert_eq!(asked("rec-stream", LOST).await, Some(json!(false)));
+        assert_eq!(asked("rec-stream", TORN).await, None, "named another way");
+        assert_eq!(asked("rec-pty", HELD).await, None, "no uuid is stamped");
+        assert_eq!(asked("rec-gone", LOST).await, None, "no transcript there");
+        // The live log's echo of a send is not the CLI's word.
+        state.conv.push(
+            "rec-stream",
+            vec![ConversationItem::UserMessage {
+                text: "lost".into(),
+                timestamp: None,
+                uuid: Some(LOST.into()),
+                receipt_uuid: None,
+            }],
+        );
+        assert_eq!(asked("rec-stream", LOST).await, Some(json!(false)));
+        state
+            .store
+            .register_managed("rec-stream", "/work", "claude");
+        assert_eq!(asked("rec-stream", LOST).await, None, "it runs");
     }
 
     /// A reboot ends a stream session without a clean stop: no transcript

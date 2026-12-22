@@ -407,7 +407,7 @@ pub fn start_native_pty(
     let first_message_queued = payload
         .first_message
         .as_deref()
-        .is_some_and(|text| store.queue_first_message(&session_id, text));
+        .is_some_and(|text| store.queue_first_message(&session_id, text, None));
     tracing::info!(%session_id, %cwd, argv=?payload.argv, first_message_queued, "spawned in-daemon PTY");
 
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
@@ -784,6 +784,12 @@ pub struct SpawnManagedPayload {
     /// contract are prepended to this text, once, in one turn.
     #[serde(default)]
     pub first_message: Option<String>,
+    /// The caller's uuid for `first_message`, as `uuid` on
+    /// `POST /sessions/:id/message`: stamped on its provider frame by a
+    /// driver that stamps them, and then named in the reply
+    /// (`message_uuid`). Must be a UUID.
+    #[serde(default)]
+    pub first_message_uuid: Option<String>,
     /// `provider: "acp"` only: the configured agent's id (`acp.agents[].id`).
     /// The caller resolved its command into `bin`, its args into
     /// `extra_args` and its env into `env`.
@@ -954,6 +960,12 @@ pub async fn handle_managed(
     if !crate::daemon::api::valid_session_id(&session_id) {
         return (StatusCode::BAD_REQUEST, "invalid session_id").into_response();
     }
+    if let Some(uuid) = &payload.first_message_uuid {
+        let Ok(uuid) = Uuid::parse_str(uuid) else {
+            return (StatusCode::BAD_REQUEST, "first_message_uuid must be a UUID").into_response();
+        };
+        payload.first_message_uuid = Some(uuid.hyphenated().to_string());
+    }
     if let Some(problem) = strict_resume_problem(&payload) {
         return (StatusCode::CONFLICT, problem).into_response();
     }
@@ -983,6 +995,12 @@ pub async fn handle_managed(
             Ok(prepared) => prepared,
             Err(err) => return (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response(),
         };
+    // Named in the reply only where a receipt or a transcript will name it.
+    let message_uuid = payload.first_message_uuid.clone().filter(|_| {
+        prepared.is_native()
+            && crate::providers::adapter::managed_adapter(&payload.provider)
+                .is_some_and(|adapter| adapter.stamps_message_uuids())
+    });
     // Last, once nothing below can refuse: a pre-warm of this session is
     // this spawn's now, or (no or another token) discarded before it starts.
     let claimed = warm.claim(&session_id);
@@ -1009,12 +1027,15 @@ pub async fn handle_managed(
 
     // The caller's CONFIRMATION that the first prompt was accepted for
     // delivery — see the PTY route for why it is reported rather than assumed.
-    Json(json!({
+    let mut reply = json!({
         "session_id": session_id,
         "cwd": store.get(&session_id).and_then(|state| state.cwd),
         "first_message_queued": first_message_queued,
-    }))
-    .into_response()
+    });
+    if let Some(uuid) = message_uuid.filter(|_| first_message_queued) {
+        reply["message_uuid"] = json!(uuid);
+    }
+    Json(reply).into_response()
 }
 
 /// `POST /sessions/prewarm` — start a paused Claude stream session's
@@ -1461,10 +1482,9 @@ pub(crate) fn start_native_managed(
         // above marks the row `Input` while attaching no wrapper, so a caller that
         // spawned and then posted a message would be refused with a 404 for as long
         // as the provider takes to boot.
-        let first_message_queued = payload
-            .first_message
-            .as_deref()
-            .is_some_and(|text| store.queue_first_message(&session_id, text));
+        let first_message_queued = payload.first_message.as_deref().is_some_and(|text| {
+            store.queue_first_message(&session_id, text, payload.first_message_uuid.clone())
+        });
         // Before the driver starts, so the very first snapshot knows this session's
         // window instead of guessing 200k from the marker-stripped transcript id.
         if let Some(selection) = &persisted_selection {

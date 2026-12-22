@@ -740,7 +740,7 @@ echo $$ >> "{d}/graceful"
         let claimed = store.warm.claim(&cfg.session_id, token);
         store.register_managed(&cfg.session_id, &cfg.cwd, "claude");
         store.set_transport(&cfg.session_id, crate::session::state::Transport::Stream);
-        assert!(store.queue_first_message(&cfg.session_id, message));
+        assert!(store.queue_first_message(&cfg.session_id, message, None));
         super::super::spawn_session(store.clone(), conv.clone(), cfg);
         claimed
     }
@@ -849,7 +849,7 @@ echo $$ >> "{d}/graceful"
         assert!(alive(pid), "the expiry did not take a claimed CLI");
         store.register_managed("warm-d", &cfg.cwd, "claude");
         store.set_transport("warm-d", crate::session::state::Transport::Stream);
-        assert!(store.queue_first_message("warm-d", "hello"));
+        assert!(store.queue_first_message("warm-d", "hello", None));
         super::super::spawn_session(store.clone(), conv.clone(), cfg);
         assert!(settles(|| dir.lines("received") == vec![format!("{pid} 1")]).await);
         assert_eq!(dir.starts(), vec![pid]);

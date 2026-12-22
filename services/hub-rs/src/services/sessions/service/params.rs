@@ -49,6 +49,14 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
         bail!("delivery must be \"steer\" or \"now\"");
     }
     if method == "sessions.sendMessage"
+        && let Some(uuid) = params.get("messageUuid").filter(|value| !value.is_null())
+        && !uuid
+            .as_str()
+            .is_some_and(|value| uuid::Uuid::parse_str(value).is_ok())
+    {
+        bail!("messageUuid must be a UUID");
+    }
+    if method == "sessions.sendMessage"
         && let Some(images) = params.get("images").filter(|value| !value.is_null())
     {
         let Some(images) = images.as_array() else {
@@ -235,6 +243,9 @@ mod tests {
             json!({"sessionId":"s","text":"hi","delivery":null}),
             json!({"sessionId":"s","text":"hi","delivery":"steer"}),
             json!({"sessionId":"s","text":"hi","delivery":"now"}),
+            json!({"sessionId":"s","text":"hi","messageUuid":null}),
+            json!({"sessionId":"s","text":"hi",
+                "messageUuid":"0a1b2c3d-0000-4000-8000-00000000000f"}),
         ] {
             let mut params = ok.clone();
             assert!(
@@ -252,6 +263,10 @@ mod tests {
             let mut params = bad.clone();
             let error = validate("sessions.sendMessage", &mut params).unwrap_err();
             assert!(error.to_string().contains("delivery must be"), "{bad}");
+        }
+        for bad in [json!({"messageUuid":"mine"}), json!({"messageUuid":7})] {
+            let error = validate("sessions.sendMessage", &mut bad.clone()).unwrap_err();
+            assert!(error.to_string().contains("messageUuid must be"), "{bad}");
         }
         // The field means nothing to other methods and is not policed there.
         assert!(validate("sessions.approve", &mut json!({"delivery":"later"})).is_ok());

@@ -120,6 +120,7 @@ fn without_message(request: &Value) -> Value {
     let mut request = request.clone();
     if let Some(map) = request.as_object_mut() {
         map.remove("first_message");
+        map.remove("first_message_uuid");
         map.remove("warm");
     }
     request
@@ -505,8 +506,10 @@ impl Warm {
     /// prepared one, with `request`'s first message and the claim token.
     pub(super) fn request(&self, request: &Value) -> Value {
         let mut prepared = self.prepared.clone();
-        if let Some(message) = request.get("first_message").filter(|m| !m.is_null()) {
-            prepared["first_message"] = message.clone();
+        for key in ["first_message", "first_message_uuid"] {
+            if let Some(value) = request.get(key).filter(|v| !v.is_null()) {
+                prepared[key] = value.clone();
+            }
         }
         prepared["warm"] = json!(self.token);
         prepared

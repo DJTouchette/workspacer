@@ -38,6 +38,9 @@ impl Plan {
         {
             receipt["messageQueued"] =
                 json!(response["first_message_queued"].as_bool().unwrap_or(false));
+            if response["message_uuid"].is_string() {
+                receipt["messageUuid"] = response["message_uuid"].clone();
+            }
         }
         Ok(receipt)
     }
@@ -118,6 +121,7 @@ pub fn resolve(
         "continuesFrom",
         "role",
         "message",
+        "messageUuid",
         "acpAgent",
     ] {
         if params
@@ -420,6 +424,10 @@ pub fn resolve(
     }
     if !text(params, "message").is_empty() {
         request["first_message"] = params["message"].clone();
+        // The caller's own name for it; a terminal's prompt carries none.
+        if managed && !text(params, "messageUuid").is_empty() {
+            request["first_message_uuid"] = params["messageUuid"].clone();
+        }
     }
     let permission = if matches!(provider.as_str(), "claude" | "antigravity" | "acp") {
         if skip {

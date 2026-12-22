@@ -89,6 +89,17 @@ later delivery. Stopped sessions return 409; missing sessions/wrappers return
 404, disconnected wrappers 410, and a full input queue 503. Do not disable
 sending solely because the snapshot mode is not Input.
 
+The first message of a spawn takes a caller's id too: `first_message_uuid` on
+`POST /sessions/spawn-managed` (a UUID, else 400). The reply repeats it as
+`message_uuid` only when it was queued under that id for a driver that writes it
+to its provider's transcript (a stream Claude).
+
+`GET /sessions/:id/conversation?message=<uuid>` adds `message_recorded`: whether
+the provider's own transcript holds that message, whatever the live log echoed.
+`false` is said only of a stopped session. The field is absent when it cannot be
+said: no ids stamped, no readable transcript, the uuid named some other way, or
+a session that still runs and has not written it.
+
 Approval and answer endpoints still require their corresponding pending mode
 and can reject stale actions with 409. Treat each endpoint's response contract
 separately rather than applying a blanket Input-mode gate.

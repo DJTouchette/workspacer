@@ -342,7 +342,7 @@ struct Transcript {
     cwd: Option<String>,
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -360,6 +360,8 @@ struct Conversation {
     input_chars: Option<u64>,
     #[serde(deserialize_with = "lenient")]
     clip: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    message_uuid: Option<String>,
 }
 
 impl Conversation {
@@ -372,6 +374,9 @@ impl Conversation {
     /// input (an engine that predates it sends them whole). `clip` (`"end"`
     /// or `"start"`) picks which end of a clipped result is kept and makes
     /// the reply list what was cut (`clipped`); any other value is ignored.
+    /// `messageUuid` (a UUID) asks whether the provider's own transcript
+    /// holds that message: the reply's `message_recorded`, absent when that
+    /// cannot be said.
     fn query(&self) -> String {
         query([
             self.since_seq.map(|since| format!("since={since}")),
@@ -389,6 +394,10 @@ impl Conversation {
                 .as_deref()
                 .filter(|clip| matches!(*clip, "end" | "start"))
                 .map(|clip| format!("clip={clip}")),
+            self.message_uuid
+                .as_deref()
+                .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
+                .map(|uuid| format!("message={}", uuid.hyphenated())),
         ])
     }
 }
@@ -604,6 +613,9 @@ fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str
 /// the hub on its own deliveries): it only says the user did not write it.
 /// `resumePaused: true` is a client saying the user typed this: a session the
 /// closing app paused resumes with it. Counts only on the user's own send.
+/// `messageUuid` is the caller's own UUID for the message; the reply names
+/// it back (`messageUuid`) when the session's driver stamps it, resumed by
+/// the message or not, and says nothing when it does not.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SendMessage {
@@ -615,6 +627,8 @@ struct SendMessage {
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
     text: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    message_uuid: Option<String>,
     #[serde(deserialize_with = "lenient")]
     delivery: Option<String>,
     images: Value,
@@ -980,7 +994,16 @@ impl Sessions {
             deadline,
             hold,
             DELIVERY_HOLD_CAP,
-            self.deliver_send(id, text, delivery, from, images, user, wake_paused),
+            self.deliver_send(
+                id,
+                text,
+                delivery,
+                from,
+                params.message_uuid,
+                images,
+                user,
+                wake_paused,
+            ),
         )
         .await;
         where_it_went(result, fresh.as_deref())
@@ -1005,6 +1028,7 @@ impl Sessions {
         mut text: Option<String>,
         delivery: claudemon::session::Delivery,
         from: Option<SessionId>,
+        uuid: Option<String>,
         images: Vec<String>,
         user: bool,
         wake_paused: bool,
@@ -1030,7 +1054,7 @@ impl Sessions {
                 text.as_deref(),
                 delivery,
                 from.as_ref().map(SessionId::as_str),
-                None,
+                uuid.as_deref(),
                 &images,
                 wake_paused,
             )
@@ -1873,5 +1897,11 @@ mod tests {
         // Only the two spellings reach the engine's query string.
         assert_eq!(conversation_query(&json!({"clip":"end&limit=1"})), "");
         assert_eq!(conversation_query(&json!({"clip":7})), "");
+        let uuid = "0a1b2c3d-0000-4000-8000-00000000000f";
+        assert_eq!(
+            conversation_query(&json!({"limit":5,"messageUuid":uuid})),
+            format!("?limit=5&message={uuid}")
+        );
+        assert_eq!(conversation_query(&json!({"messageUuid":"a&limit=1"})), "");
     }
 }

@@ -390,13 +390,24 @@ async fn run(root: PathBuf) {
 
     // A replaced manager's message resumes the one that replaced it, then
     // reaches it live; the old one never runs.
-    let sent = typed(&client, &old, "for the manager").await.unwrap();
+    // Its caller's id is on the frame that CLI read, and in the reply.
+    let named = uuid::Uuid::new_v4().to_string();
+    let sent = client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId":old,"text":"for the manager","resumePaused":true,
+                "messageUuid":named}),
+        )
+        .await
+        .unwrap();
     assert_eq!(sent["sessionId"], new, "{sent}");
+    assert_eq!(sent["messageUuid"], named, "{sent}");
     assert_eq!(
         (&sent["redirected"], &sent["resumed"]),
         (&json!(true), &json!(true))
     );
     answered(&root, &client, &new, "for the manager").await;
+    assert_eq!(read(&root, &new, "for the manager")[0]["uuid"], named);
     let sent = typed(&client, &old, "once it is up").await.unwrap();
     assert_eq!(
         (&sent["sessionId"], &sent["resumed"]),
@@ -460,6 +471,18 @@ async fn run(root: PathBuf) {
             .unwrap();
         until("it ended", async || mode(&client, id).await == "stopped").await;
     }
+    // Stopped, its transcript says which messages it read, by id.
+    let other = uuid::Uuid::new_v4().to_string();
+    for (uuid, recorded) in [(&named, true), (&other, false)] {
+        let read = client
+            .call(
+                "sessions.conversation",
+                json!({"sessionId":new,"limit":5,"messageUuid":uuid}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read["message_recorded"], recorded, "{read}");
+    }
     // The refusal names the session it was routed to, not the one written to.
     for (id, routed) in [
         (&old, &new),
@@ -494,13 +517,14 @@ async fn run(root: PathBuf) {
     }
 
     // History > Resume names the session itself, and still works.
-    client
+    let resumed = client
         .call(
             "launch.spawn",
-            json!({"resumeSessionId":ended,"message":"after all"}),
+            json!({"resumeSessionId":ended,"message":"after all","messageUuid":other}),
         )
         .await
         .unwrap();
+    assert_eq!(resumed["messageUuid"], other, "{resumed}");
     answered(&root, &client, &ended, "after all").await;
     client.close();
     hub.close();

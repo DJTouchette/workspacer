@@ -292,6 +292,18 @@
       }
     },
     {
+      "name": "messageUuid",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "The caller's own UUID for the first message. The launch plan passes it to a managed launch's engine, which stamps it on the message's provider frame where the driver does that and only then names it in the receipt; a string only, it routes and grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::spawn_plan::resolve|request[\"first_message_uuid\"] = params[\"messageUuid\"].clone();"
+        ]
+      }
+    },
+    {
       "name": "model",
       "rust": {
         "observed": true,
