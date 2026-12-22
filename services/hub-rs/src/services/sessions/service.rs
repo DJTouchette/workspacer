@@ -10,6 +10,7 @@ mod references;
 mod send;
 mod sidebar_fill;
 mod titles;
+mod watch;
 use crate::services::sessions::row::{SessionRow, SessionRows};
 use crate::services::sessions::{
     fleet_hooks::{FleetHooks, ManagerLineage, TaskHistory, WakeObserver, WorkflowRows},
@@ -180,11 +181,14 @@ pub(crate) async fn install(
     let titles =
         title_worker.map(|(utilities, offers)| service.clone().run_titles(utilities, offers));
     let queue_worker = queue_kicks.map(|kicks| service.clone().run_queue(kicks));
-    // Linked pull requests are watched for as long as the session service runs.
-    let pull_request_watch = service
+    // What sessions are linked to is watched for as long as the session
+    // service runs. It contains its own panics (see `watch`). Boxed: held by
+    // value, its state is copied through every layer of this task's future
+    // and overflowed a worker's stack in debug builds.
+    let link_watch = service
         .pull_requests
         .is_some()
-        .then(|| service.clone().run_pull_request_watch());
+        .then(|| Box::pin(service.clone().run_link_watch()));
     let task = tokio::spawn(async move {
         let observe = async move {
             // Either worker stopping is as fatal as the observer stopping.
@@ -195,7 +199,7 @@ pub(crate) async fn install(
                 }
             };
             let watch = async move {
-                match pull_request_watch {
+                match link_watch {
                     Some(watch) => watch.await,
                     None => std::future::pending().await,
                 }
@@ -203,7 +207,7 @@ pub(crate) async fn install(
             tokio::select! {
                 result = service.observe(updates) => result,
                 () = queue => bail!("message queue worker stopped"),
-                () = watch => bail!("pull request watch stopped"),
+                () = watch => bail!("link watch stopped"),
             }
         };
         let Some(titles) = titles else {

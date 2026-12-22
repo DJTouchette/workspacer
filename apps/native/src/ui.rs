@@ -1663,6 +1663,9 @@ impl Workspace {
             if let Some(id) = &receipt.session {
                 // Like opening a project on the desktop: the hub's registry
                 // records it as recently used. Best effort; never blocks.
+                if own_launch {
+                    self.ticket_started(&launched, window, cx);
+                }
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
                     let _ = self.controller.command(Command::Request(
                         wks_native::requests::ContextRequest::Workspace(
@@ -2553,6 +2556,7 @@ impl Workspace {
             self.reset_model_picker(window, cx);
             self.reconcile_effort(window, cx);
             self.spawn_error.clear();
+            self.drop_ticket_start(window, cx);
             self.projects.notice.clear();
             self.projects.fallback = None;
             self.project_query
@@ -2638,6 +2642,7 @@ impl Workspace {
             worktree: self.worktree_requested(),
             profile_id: self.extras.profiles.launch_profile_id(),
             continues_from: None,
+            references: self.launch_references(),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {
             self.spawn_error = "Enter a custom model or choose Provider default.".into();

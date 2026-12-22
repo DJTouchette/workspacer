@@ -1,64 +1,34 @@
-//! Keeps linked pull requests current and the agent informed:
+//! Pull requests as a source of the link watch (`watch`, which holds the
+//! rules for when an agent is told):
 //!
 //! - a session with no link (and no explicit unlink) is linked to the open
 //!   pull request for its branch (`pullRequests.autoLink`);
 //! - each linked pull request's threads are re-read every few minutes, which
 //!   refreshes the snapshot's state and unresolved count;
-//! - comments nobody has told the agent about yet are sent to it once it is
-//!   idle, batched and rate-limited (`pullRequests.notifyAgent`).
+//! - comments nobody has told the agent about yet are its news
+//!   (`pullRequests.notifyAgent`).
 //!
 //! Comments present when a link is made are taken as read, and comments this
 //! hub posted (the app's or an agent's replies) are never news.
 use super::Sessions;
+use super::watch::{Adapter, Host, Timers, Watched, contained};
 use crate::services::sessions::link_updates::{self, PULL_REQUEST};
 use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
+    Service,
     links::{Link, Source},
-    model::Threads,
+    model::{PullRequest, State, Threads},
+    remote::PrRef,
 };
-use claudemon::session::Delivery;
+use anyhow::Result;
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
-const TICK: Duration = Duration::from_secs(60);
 const BRANCH_EVERY: Duration = Duration::from_secs(5 * 60);
 const THREADS_EVERY: Duration = Duration::from_secs(2 * 60);
 /// A merged or closed pull request rarely changes again.
 const SETTLED_EVERY: Duration = Duration::from_secs(30 * 60);
-const NOTIFY_GAP: Duration = Duration::from_secs(5 * 60);
 const MESSAGE_LIMIT: usize = 8_000;
-
-#[derive(Default)]
-pub(super) struct WatchState {
-    branch_checked: HashMap<String, Instant>,
-    threads_checked: HashMap<String, Instant>,
-    notified: HashMap<String, Instant>,
-}
-
-fn due(map: &HashMap<String, Instant>, key: &str, every: Duration, now: Instant) -> bool {
-    map.get(key)
-        .is_none_or(|at| now.duration_since(*at) >= every)
-}
-
-/// The session can take a message without interrupting anything.
-fn idle(row: &Value) -> bool {
-    let mode = row["mode"].as_str().unwrap_or("");
-    !matches!(
-        mode,
-        "responding" | "working" | "thinking" | "streaming" | "running" | "stopped"
-    ) && !crate::services::sessions::row::SessionRow::new(row).status_ended()
-        && row["pendingApproval"].is_null()
-        && row["pendingQuestions"].is_null()
-}
-
-fn live(row: &Value) -> bool {
-    let row = SessionRow::new(row);
-    !row.ended() && !row.is_remote()
-}
 
 /// The agent's message for `fresh` comments: where each one is, who wrote
 /// it, and what to do.
@@ -100,167 +70,225 @@ fn message(link: &Link, threads: &Threads, fresh: &[(String, String)]) -> String
     out
 }
 
-impl Sessions {
-    pub(super) async fn run_pull_request_watch(self: Arc<Self>) {
-        let mut state = WatchState::default();
-        let mut tick = tokio::time::interval(TICK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            self.watch_pull_requests(&mut state).await;
+/// What one read of a pull request brings.
+pub(super) struct Snapshot {
+    pr: PrRef,
+    /// None: only the threads could be read.
+    details: Option<PullRequest>,
+    threads: Threads,
+}
+
+/// The pull requests sessions are linked to, watched.
+pub(super) struct PullRequests<'a> {
+    sessions: &'a Sessions,
+    service: Arc<Service>,
+    /// When each working directory's branch was last looked up.
+    looked_up: Timers<String>,
+}
+
+/// The comments (thread id, comment id) `link` has not been told about,
+/// other than this hub's own.
+fn fresh(service: &Service, link: &Link, snapshot: &Snapshot) -> Vec<(String, String)> {
+    let Snapshot { pr, threads, .. } = snapshot;
+    threads
+        .comments()
+        .filter(|(thread, id)| {
+            !link.seen.contains(&pr.comment_key(thread, id))
+                && !service.posted_by_us(pr, thread, id)
+        })
+        .map(|(thread, id)| (thread.to_owned(), id.to_owned()))
+        .collect()
+}
+
+/// Every comment read is known from here on.
+fn mark_seen(link: &mut Link, pr: &PrRef, threads: &Threads) {
+    link.seen.extend(
+        threads
+            .comments()
+            .map(|(thread, id)| pr.comment_key(thread, id)),
+    );
+}
+
+fn note_read(link: &mut Link, threads: &Threads) {
+    link.unresolved = Some(threads.unresolved());
+    link.checked_at = Some(chrono::Utc::now().timestamp_millis());
+}
+
+impl<'a> PullRequests<'a> {
+    pub(super) fn new(sessions: &'a Sessions, service: Arc<Service>) -> Self {
+        Self {
+            sessions,
+            service,
+            looked_up: Timers::default(),
         }
     }
 
-    pub(super) async fn watch_pull_requests(&self, state: &mut WatchState) {
-        let Some(service) = self.pull_requests.clone() else {
-            return;
-        };
-        let settings = service.settings();
-        let rows: Vec<(String, Value)> = self
-            .rows
-            .read()
-            .unwrap()
-            .iter()
-            .filter(|(_, row)| live(row))
-            .map(|(id, row)| (id.to_string(), row.clone()))
-            .collect();
-        let now = Instant::now();
-        for (id, row) in rows {
-            match service.links.get(&id) {
-                None if settings.auto_link => {
-                    let cwd = SessionRow::new(&row).cwd().unwrap_or_default().to_owned();
-                    if cwd.is_empty() || !due(&state.branch_checked, &cwd, BRANCH_EVERY, now) {
-                        continue;
-                    }
-                    state.branch_checked.insert(cwd.clone(), now);
-                    let Ok((_, Some(found))) = service.for_cwd(std::path::Path::new(&cwd)).await
-                    else {
-                        continue;
-                    };
-                    let mut link = Link::new(found.url.clone(), Source::Branch, Some(found));
-                    // What is already there is not news.
-                    if let Ok(pr) = service.parse(link.url.as_deref().unwrap_or_default(), None)
-                        && let Ok(threads) = service.threads(&pr).await
-                    {
-                        link.seen = threads.comment_ids().collect();
-                        link.unresolved = Some(threads.unresolved());
-                        link.checked_at = Some(chrono::Utc::now().timestamp_millis());
-                    }
-                    if service.links.get(&id).is_none() && service.links.set(&id, link).is_ok() {
-                        self.pull_request_changed(&id).await;
-                    }
-                }
-                Some(link) => {
-                    let Some(url) = link.url.clone() else {
-                        continue;
-                    };
-                    let settled = link.pull_request.as_ref().is_some_and(|pr| {
-                        matches!(
-                            pr.state,
-                            crate::services::workspace::pull_requests::model::State::Merged
-                                | crate::services::workspace::pull_requests::model::State::Closed
-                        )
-                    });
-                    let every = if settled {
-                        SETTLED_EVERY
-                    } else {
-                        THREADS_EVERY
-                    };
-                    if !due(&state.threads_checked, &url, every, now) {
-                        continue;
-                    }
-                    state.threads_checked.insert(url.clone(), now);
-                    self.refresh_link(&id, &row, link, settings.notify, state)
-                        .await;
-                }
-                None => {}
-            }
-        }
+    /// The link `session` has to `subject`, unless it moved on meanwhile.
+    fn link(&self, session: &str, subject: &str) -> Option<Link> {
+        let link = self.service.links.get(session)?;
+        (link.url.as_deref() == Some(subject)).then_some(link)
     }
 
-    async fn refresh_link(
-        &self,
-        id: &str,
-        row: &Value,
-        link: Link,
-        notify: bool,
-        state: &mut WatchState,
-    ) {
-        let Some(service) = self.pull_requests.clone() else {
-            return;
-        };
-        let Ok(pr) = service.parse(link.url.as_deref().unwrap_or_default(), None) else {
-            return;
-        };
-        let (details, threads) = tokio::join!(service.pull_request(&pr), service.threads(&pr));
-        let Ok(threads) = threads else {
-            return;
-        };
-        let first = link.checked_at.is_none();
-        let fresh: Vec<(String, String)> = if first {
-            Vec::new()
-        } else {
-            threads
-                .threads
-                .iter()
-                .flat_map(|t| t.comments.iter().map(move |c| (t.id.clone(), c.id.clone())))
-                .filter(|(_, comment)| {
-                    !link.seen.contains(comment) && !service.posted_by_us(comment)
-                })
-                .collect()
-        };
-        let now = Instant::now();
-        let deliver =
-            notify && !fresh.is_empty() && idle(row) && due(&state.notified, id, NOTIFY_GAP, now);
-        let mut delivered = false;
-        if deliver {
-            let text = message(&link, &threads, &fresh);
-            let outcome = self
-                .send_message(id, Some(&text), Delivery::default(), None, None, &[], false)
-                .await;
-            delivered = matches!(outcome, super::send::MessageOutcome::Delivered(_));
-            if delivered {
-                state.notified.insert(id.to_owned(), now);
-            }
-        }
-        let before = link.wire();
-        let changed = service.links.modify(id, |current| {
-            if current.url != link.url {
-                return;
-            }
-            if let Ok(details) = &details {
-                current.pull_request = Some(details.clone());
-            }
-            current.unresolved = Some(threads.unresolved());
-            current.checked_at = Some(chrono::Utc::now().timestamp_millis());
-            // Read on first sight; otherwise read once delivered, or when the
-            // user turned notifications off.
-            if first || delivered || !notify {
-                current.seen.extend(threads.comment_ids());
+    fn record(&self, session: &str, subject: &str, change: impl FnOnce(&mut Link)) {
+        let written = self.service.links.modify(session, |link| {
+            if link.url.as_deref() == Some(subject) {
+                change(link);
             }
         });
-        let after = service.links.get(id).and_then(|l| l.wire());
-        if changed.is_ok() && after != before {
-            self.pull_request_changed(id).await;
+        if let Err(error) = written {
+            tracing::warn!(session, %error, "pull request link was not persisted");
+        }
+    }
+
+    /// The running sessions with neither a link nor an explicit unlink, by
+    /// working directory.
+    fn unlinked(&self) -> BTreeMap<String, Vec<String>> {
+        let mut by_cwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for session in self.sessions.live() {
+            if self.service.links.get(&session).is_some() {
+                continue;
+            }
+            let rows = self.sessions.rows.read().unwrap();
+            let row = rows.get(session.as_str()).map(SessionRow::new);
+            if let Some(cwd) = row.and_then(|row| row.cwd()).filter(|cwd| !cwd.is_empty()) {
+                by_cwd.entry(cwd.to_owned()).or_default().push(session);
+            }
+        }
+        by_cwd
+    }
+
+    /// Link each session without a link to the open pull request for its
+    /// branch. Sessions that share a working directory share the lookup.
+    pub(super) async fn auto_link(&mut self) {
+        self.looked_up.retain(|_, at| at.elapsed() < BRANCH_EVERY);
+        if !self.service.settings().auto_link {
+            return;
+        }
+        for cwd in self.unlinked().into_keys() {
+            if !self.looked_up.due(&cwd, BRANCH_EVERY) {
+                continue;
+            }
+            self.looked_up.mark(cwd.clone());
+            contained("pull request auto-link", self.link_branch(&cwd)).await;
+        }
+    }
+
+    async fn link_branch(&self, cwd: &str) {
+        let service = &self.service;
+        let Ok((_, Some(found))) = service.for_cwd(Path::new(cwd)).await else {
+            return;
+        };
+        let mut link = Link::new(found.url.clone(), Source::Branch, Some(found));
+        // What is already there is not news.
+        if let Ok(pr) = service.parse(link.url.as_deref().unwrap_or_default(), None)
+            && let Ok(threads) = service.threads(&pr).await
+        {
+            mark_seen(&mut link, &pr, &threads);
+            note_read(&mut link, &threads);
+        }
+        // Read again: one may have been linked, unlinked or ended since.
+        for session in self.unlinked().remove(cwd).unwrap_or_default() {
+            if service.links.set(&session, link.clone()).is_ok() {
+                self.sessions.pull_request_changed(&session).await;
+            }
         }
     }
 }
+
+impl Adapter for PullRequests<'_> {
+    const NAME: &'static str = "pull request";
+    type Snapshot = Snapshot;
+
+    fn watched(&self, live: &[String]) -> Vec<Watched> {
+        live.iter()
+            .filter_map(|session| {
+                let link = self.service.links.get(session)?;
+                let settled = link
+                    .pull_request
+                    .is_some_and(|pr| matches!(pr.state, State::Merged | State::Closed));
+                Some(Watched {
+                    session: session.clone(),
+                    subject: link.url?,
+                    every: if settled {
+                        SETTLED_EVERY
+                    } else {
+                        THREADS_EVERY
+                    },
+                })
+            })
+            .collect()
+    }
+
+    async fn fetch(&self, subject: &str) -> Result<Snapshot> {
+        let pr = self.service.parse(subject, None)?;
+        let (details, threads) =
+            tokio::join!(self.service.pull_request(&pr), self.service.threads(&pr));
+        Ok(Snapshot {
+            threads: threads?,
+            details: details.ok(),
+            pr,
+        })
+    }
+
+    async fn observe(&self, session: &str, subject: &str, snapshot: &Snapshot) {
+        let Some(link) = self.link(session, subject) else {
+            return;
+        };
+        let notify = self.service.settings().notify;
+        let Snapshot {
+            pr,
+            details,
+            threads,
+        } = snapshot;
+        // Asked before the record is opened: both hold the links' lock.
+        let ours: Vec<String> = threads
+            .comments()
+            .filter(|(thread, id)| self.service.posted_by_us(pr, thread, id))
+            .map(|(thread, id)| pr.comment_key(thread, id))
+            .collect();
+        self.record(session, subject, |link| {
+            link.upgrade_seen(pr, threads);
+            link.seen.extend(ours);
+            // Read on first sight, or when the user turned notifications
+            // off; otherwise only once delivered.
+            if link.checked_at.is_none() || !notify {
+                mark_seen(link, pr, threads);
+            }
+            if let Some(details) = details {
+                link.pull_request = Some(details.clone());
+            }
+            note_read(link, threads);
+        });
+        let shown = |link: Option<Link>| -> Option<Value> { link?.wire() };
+        if shown(self.service.links.get(session)) != shown(Some(link)) {
+            self.sessions.pull_request_changed(session).await;
+        }
+    }
+
+    fn news(&self, session: &str, subject: &str, snapshot: &Snapshot) -> Option<String> {
+        if !self.service.settings().notify {
+            return None;
+        }
+        let link = self.link(session, subject)?;
+        let fresh = fresh(&self.service, &link, snapshot);
+        (!fresh.is_empty()).then(|| message(&link, &snapshot.threads, &fresh))
+    }
+
+    fn delivered(&self, session: &str, subject: &str, snapshot: &Snapshot) {
+        self.record(session, subject, |link| {
+            mark_seen(link, &snapshot.pr, &snapshot.threads);
+        });
+    }
+}
+
+#[cfg(test)]
+mod watch_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::workspace::pull_requests::model::{Comment, Thread};
     use serde_json::json;
-
-    #[test]
-    fn busy_or_blocked_sessions_are_not_idle() {
-        assert!(idle(&json!({"mode": "input"})));
-        assert!(!idle(&json!({"mode": "responding"})));
-        assert!(!idle(
-            &json!({"mode": "input", "pendingApproval": {"toolName": "Bash"}})
-        ));
-        assert!(!live(&json!({"mode": "input", "hub": "peer"})));
-    }
 
     #[test]
     fn the_message_quotes_only_fresh_comments() {

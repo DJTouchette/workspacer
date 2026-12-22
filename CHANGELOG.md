@@ -33,6 +33,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Native Tickets page: "Start work" opens the New session form filled in from
+  the ticket (name, message, isolated worktree, the folder last used for that
+  Jira project). The ticket is attached as part of the launch
+  (`launch.spawn {references}`). The worktree switch now names the branch the
+  worktree starts from.
+- MCP tools `get_ticket` and `search_tickets`: agents read the ticket attached
+  to their session and search Jira, read only. See `docs/tickets.md`.
 - Server mode for an unattended remote host (`workspacer serve
   --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
   client is attached, the host pauses its sessions, stops every agent process
@@ -69,6 +76,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Comments on a linked pull request reach every session linked to it, not
+  only the first, and every session in a working directory is linked to its
+  branch's pull request. An agent's own replies are no longer announced to it
+  after a restart, and on Azure DevOps a new thread's comments are no longer
+  missed. A fault in this watch no longer stops the hub.
 - Native app: the chat no longer jumps to its first message while you read
   history. An image preview arriving, or toggling "One card per turn" or the
   12-hour clock, re-measured every message and dropped the scroll position;

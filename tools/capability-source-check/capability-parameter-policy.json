@@ -1385,6 +1385,10 @@
       }
     },
     "agents.spawn": {
+      "references.url": {
+        "kind": "url",
+        "reason": "the web address of a ticket or link the new session starts about, checked by the same session_references::admit as sessions.attachReference before anything starts: only http(s) without credentials is accepted, and a pull request URL refuses the launch. Stored and shown, never requested by the hub"
+      },
       "projectCwd": {
         "kind": "inert",
         "reason": "Wire input is explicitly removed by agent_spawn::spawn_owned before any project claims are composed; project identity is derived by the host from admitted cwd and workflow state."

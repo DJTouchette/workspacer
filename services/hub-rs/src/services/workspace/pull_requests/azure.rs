@@ -220,7 +220,7 @@ impl GitProvider for Azure {
         Ok(found)
     }
 
-    async fn comment(&self, pr: &PrRef, body: &str) -> Result<Comment> {
+    async fn comment(&self, pr: &PrRef, body: &str) -> Result<(String, Comment)> {
         let value = self
             .send(
                 &pr.repo,
@@ -233,11 +233,8 @@ impl GitProvider for Azure {
                 })),
             )
             .await?;
-        Ok(value["comments"]
-            .as_array()
-            .and_then(|c| c.first())
-            .map(comment)
-            .unwrap_or_else(|| comment(&Value::Null)))
+        let thread = value["id"].as_u64().map(|id| id.to_string());
+        Ok((thread.unwrap_or_default(), comment(&value["comments"][0])))
     }
 
     async fn set_resolved(&self, pr: &PrRef, thread: &str, resolved: bool) -> Result<()> {

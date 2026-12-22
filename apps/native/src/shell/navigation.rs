@@ -149,6 +149,9 @@ pub struct Settings {
     /// Projects whose new agents start in an isolated git worktree, by hub
     /// identity: the New session form's switch, remembered per project.
     pub isolated_worktrees: BTreeMap<String, BTreeSet<String>>,
+    /// The folder work on each Jira project's tickets last started in, by hub
+    /// identity and project key.
+    pub ticket_projects: BTreeMap<String, BTreeMap<String, String>>,
     /// Models starred in the model menu, in the order starred: the menu's
     /// Favorites tab lists them first, and Ctrl/Cmd+1…9 picks them.
     pub favorite_models: Vec<FavoriteModel>,
@@ -196,6 +199,7 @@ impl Default for Settings {
             default_antigravity_access: crate::launch::Permission::Ask,
             projects: BTreeMap::new(),
             isolated_worktrees: BTreeMap::new(),
+            ticket_projects: BTreeMap::new(),
             favorite_models: Vec::new(),
         }
     }
@@ -246,6 +250,21 @@ impl Settings {
                 self.isolated_worktrees.remove(scope);
             }
         }
+    }
+
+    /// The folder tickets of Jira project `key` last started in on hub `scope`.
+    pub fn ticket_project(&self, scope: &str, key: &str) -> Option<&str> {
+        self.ticket_projects
+            .get(scope)?
+            .get(key)
+            .map(String::as_str)
+    }
+
+    pub fn set_ticket_project(&mut self, scope: &str, key: &str, folder: &str) {
+        self.ticket_projects
+            .entry(scope.to_owned())
+            .or_default()
+            .insert(key.to_owned(), folder.to_owned());
     }
 
     pub fn default_access(&self, provider: &Provider) -> crate::launch::Permission {
@@ -374,6 +393,18 @@ mod tests {
         assert!(settings.isolated_worktrees.is_empty());
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.isolated_worktree("hub-a", "/work/api"));
+    }
+
+    #[test]
+    fn ticket_projects_are_remembered_per_hub_and_jira_project() {
+        let mut settings = Settings::default();
+        settings.set_ticket_project("hub-a", "PROJ", "/work/api");
+        settings.set_ticket_project("hub-a", "PROJ", "/work/web");
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(saved.ticket_project("hub-a", "PROJ"), Some("/work/web"));
+        assert_eq!(saved.ticket_project("hub-a", "OPS"), None);
+        assert_eq!(saved.ticket_project("hub-b", "PROJ"), None);
     }
 
     #[test]

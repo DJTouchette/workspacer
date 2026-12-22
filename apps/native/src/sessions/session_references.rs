@@ -123,7 +123,14 @@ impl Attach {
     }
 
     pub fn params(&self, session: &str) -> Value {
-        let mut params = json!({"sessionId": session});
+        let mut params = self.fields();
+        params["sessionId"] = json!(session);
+        params
+    }
+
+    /// What names the reference: an entry of a launch's `references`.
+    pub fn fields(&self) -> Value {
+        let mut params = json!({});
         if let Some(kind) = self.kind {
             params["kind"] = json!(kind.wire());
         }

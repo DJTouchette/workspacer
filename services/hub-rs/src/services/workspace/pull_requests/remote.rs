@@ -88,6 +88,25 @@ impl PrRef {
     pub(crate) fn url(&self) -> String {
         self.repo.pull_request_url(self.number)
     }
+
+    /// A comment's id among everything said on this pull request. GitHub's
+    /// ids are already unique; Azure DevOps numbers each thread's comments
+    /// from 1, so there the thread is part of the id.
+    pub(crate) fn comment_key(&self, thread: &str, comment: &str) -> String {
+        match self.repo.kind {
+            Kind::Github => comment.to_owned(),
+            Kind::AzureDevops => format!("{thread}/{comment}"),
+        }
+    }
+
+    /// The same, among every pull request this hub knows.
+    pub(crate) fn global_comment_key(&self, thread: &str, comment: &str) -> String {
+        let key = self.comment_key(thread, comment);
+        match self.repo.kind {
+            Kind::Github => key,
+            Kind::AzureDevops => format!("{} {key}", self.url().to_lowercase()),
+        }
+    }
 }
 
 const AZURE_HOST: &str = "dev.azure.com";

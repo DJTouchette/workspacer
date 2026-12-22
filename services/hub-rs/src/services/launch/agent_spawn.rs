@@ -8,6 +8,7 @@ use crate::services::{
     launch::fleet_hooks::{DispatchAdmission, LaunchLineage, WorkflowClaim},
     launch::spawn_plan::{self, Plan},
     platform::paths,
+    sessions::session_references::{self, SessionReferences},
     shell::config::Config,
     workspace::library::Library,
     workspace::worktrees::{Reservation, Worktrees},
@@ -104,6 +105,8 @@ pub struct SpawnCoordinator {
     /// The recorded Lookout's session, behind Fleet's port: no launch is
     /// ever its child.
     lookout_session: Mutex<Option<LookoutSession>>,
+    /// Where a launch's `references` are kept (Sessions' store).
+    references: Mutex<Option<Arc<SessionReferences>>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
@@ -145,6 +148,10 @@ impl SpawnCoordinator {
     pub fn set_lookout_session(&self, lookout: LookoutSession) {
         *self.lookout_session.lock().unwrap() = Some(lookout);
     }
+    /// Keep the tickets and links a launch brings in `store`.
+    pub fn set_references(&self, store: Arc<SessionReferences>) {
+        *self.references.lock().unwrap() = Some(store);
+    }
     pub fn new(
         directory: PathBuf,
         home: PathBuf,
@@ -165,6 +172,7 @@ impl SpawnCoordinator {
             proposing: ProposedIds::default(),
             launch_integrations: Mutex::new(None),
             lookout_session: Mutex::new(None),
+            references: Mutex::new(None),
             accepting: Mutex::new(true),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
@@ -897,6 +905,30 @@ impl SpawnCoordinator {
         {
             bail!("templateParams must be an object");
         }
+        // What the session is about, checked before anything starts. A launch
+        // an agent makes attaches as the agent, like `attach_reference`.
+        let source = if text(&params, "parentSessionId").is_empty()
+            && text(&params, "dispatchOwnerSessionId").is_empty()
+        {
+            session_references::Source::User
+        } else {
+            session_references::Source::Agent
+        };
+        let references = session_references::admit_launch(
+            &params["references"],
+            source,
+            chrono::Utc::now().timestamp_millis(),
+        )?;
+        let reference_store =
+            if references.is_empty() {
+                None
+            } else {
+                Some(
+                    self.references.lock().unwrap().clone().ok_or_else(|| {
+                        anyhow!("session references are not available on this hub")
+                    })?,
+                )
+            };
         let requested =
             text(&params, "cwd").trim_matches([' ', '\t', '\r', '\n', '\u{b}', '\u{c}']);
         let project = paths::canonicalize(if requested.is_empty() {
@@ -1084,6 +1116,13 @@ impl SpawnCoordinator {
                     .prewarm_by(owner, plan, crate::services::launch::agent_lifecycle::PREWARM_TTL)
                     .await;
             }
+            // Attached before the process starts, under the id it will run
+            // as: its first snapshot carries them, and a launch that cannot
+            // record them does not start.
+            if let Some(store)=&reference_store {
+                let (store,id,references)=(store.clone(),id.clone(),references.clone());
+                tokio::task::spawn_blocking(move||store.attach_all(&id,&references)).await??;
+            }
             if let Some(state)=&replacements {
                 let mut metadata=plan.metadata.clone();metadata["sessionId"]=json!(id);metadata["cwd"]=json!(execution);metadata["provider"]=json!(plan.provider);
                 state.remember_child(metadata)?;
@@ -1132,6 +1171,21 @@ impl SpawnCoordinator {
             if let Err(error)=self.lifecycle.settle_dispatch(&id,&operation,bound.as_ref(),receipt["workflowAdmissionPending"]!=true).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
             Ok(receipt)
         }.await;
+        // A session that certainly never started is about nothing. One that
+        // may be running keeps its references, and so does a resumed one.
+        if result.is_err()
+            && let Some(store) = &reference_store
+            && text(&params, "resumeSessionId").is_empty()
+            && !self
+                .lifecycle
+                .record(&id)
+                .is_some_and(|r| r.engine_attempted && !r.definitive_rejection)
+        {
+            let (store, id) = (store.clone(), id.clone());
+            if let Ok(Err(error)) = tokio::task::spawn_blocking(move || store.forget(&id)).await {
+                tracing::debug!(%error, "a failed launch's references were not cleared");
+            }
+        }
         if result.is_err()
             && let Some(admission) = &admission
         {

@@ -19,6 +19,7 @@ mod pull_request;
 mod references;
 mod respawn;
 mod spawn;
+mod tickets;
 mod ui;
 mod wire;
 mod workflow_dispatch;
@@ -250,6 +251,7 @@ fn method(name: &str) -> Option<&'static str> {
         "remove_job" => "jobs.remove",
         name if pull_request::handles(name) => return pull_request::method(name),
         name if references::handles(name) => return references::method(name),
+        name if tickets::handles(name) => return tickets::method(name),
         _ => return None,
     })
 }
@@ -674,6 +676,8 @@ impl ServerHandler for Adapter {
             } else if references::handles(&request.name) {
                 references::call(&client, &request.name, params.clone(), &identity.session_id)
                     .await?
+            } else if tickets::handles(&request.name) {
+                tickets::call(&client, &request.name, params.clone(), &identity.session_id).await?
             } else if respawning {
                 respawn::call(&client, params.clone(), &identity.session_id).await?
             } else if dispatching {

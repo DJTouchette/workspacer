@@ -132,6 +132,8 @@ impl Sessions {
         {
             link.seen = existing.seen;
             link.unresolved = existing.unresolved;
+            // Already read once: what the agent has not been told is news.
+            link.checked_at = existing.checked_at;
         }
         let wire = link.wire();
         service.links.set(id, link)?;

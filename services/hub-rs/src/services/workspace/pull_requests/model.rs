@@ -66,11 +66,12 @@ pub(crate) struct Threads {
 }
 
 impl Threads {
-    pub(crate) fn comment_ids(&self) -> impl Iterator<Item = String> + '_ {
+    /// Every comment that has an id, as (thread id, comment id).
+    pub(crate) fn comments(&self) -> impl Iterator<Item = (&str, &str)> {
         self.threads
             .iter()
-            .flat_map(|t| t.comments.iter().map(|c| c.id.clone()))
-            .filter(|id| !id.is_empty())
+            .flat_map(|t| t.comments.iter().map(|c| (t.id.as_str(), c.id.as_str())))
+            .filter(|(_, id)| !id.is_empty())
     }
 
     pub(crate) fn unresolved(&self) -> usize {
