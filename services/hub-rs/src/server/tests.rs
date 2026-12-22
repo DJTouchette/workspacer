@@ -33,7 +33,7 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
     assert!(mobile.text().await.unwrap().contains("push.subscribe"));
     // /m-next is usually reached over a tailnet: text goes out gzipped, and
     // an unchanged file revalidates as a bodyless 304.
-    let store = format!("{base}/m-next/js/store.js");
+    let store = format!("{base}/m-next/app.bundle.js");
     let module = client.get(&store).send().await.unwrap();
     let etag = module.headers()["etag"].to_str().unwrap().to_owned();
     assert!(module.headers().get("content-encoding").is_none());
@@ -90,7 +90,7 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
         &mut index,
     )
     .unwrap();
-    assert!(index.contains("rel=\"modulepreload\""));
+    assert!(index.contains("src=\"./app.bundle.js\""));
     // The older pages and the terminal emulator go out the same way.
     for path in ["/m", "/xterm.js", "/remote"] {
         let get = || {

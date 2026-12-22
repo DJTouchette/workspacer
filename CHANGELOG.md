@@ -15,12 +15,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
-- Phone and browser pages use far less data over a slow link: `/m`, `/remote`
-  and the terminal are sent compressed and not re-sent when unchanged, session
-  updates leave out detail the pages never show, and transcripts are compressed
-  on the way. `/remote` loads its terminal only when you open one and no longer
-  re-downloads a whole chat for every update. The native app asks a hub on
-  another machine for the same compression.
+- Pairing links and the server's Mobile link open the new phone page,
+  `/m-next/`. `/m` still works for phones that already use it.
+- The phone page opens faster and uses far less data over a slow link: it loads
+  as two files instead of over thirty, session updates leave out detail it never
+  shows, and chats are compressed on the way. The native app asks a hub on
+  another machine for the same compression. `/m` and `/remote` are also sent
+  compressed, and not re-sent when unchanged.
 - An approval or a stop sent from a slow connection is acted on at once, also
   while a long transcript is still loading, and a long reply is no longer cut
   off after five seconds.

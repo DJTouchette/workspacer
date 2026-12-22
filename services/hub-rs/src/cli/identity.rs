@@ -280,7 +280,7 @@ pub(super) fn token(
             // or access log, and the page strips it once it has paired.
             let link = url
                 .as_deref()
-                .map(|base| format!("{}/m#pair={code}", base.trim_end_matches('/')));
+                .map(|base| format!("{}/m-next/#pair={code}", base.trim_end_matches('/')));
             if args.json {
                 print_json(
                     out,

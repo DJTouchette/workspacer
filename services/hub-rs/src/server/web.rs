@@ -267,7 +267,7 @@ async fn m_next_redirect(
 }
 
 /// The native-aligned phone client (`assets/web/m-next`): ES modules and CSS
-/// with no build step, compiled in like `/m`. Public, like `/m`: the shell
+/// bundled by `scripts/check-mobile-next-assets.mjs --write`, compiled in. Public, like `/m`: the shell
 /// holds no credentials and every byte of data arrives over the
 /// authenticated bus. Fonts are immutable; everything else revalidates by
 /// ETag so a new hub ships a new client on the next load.
