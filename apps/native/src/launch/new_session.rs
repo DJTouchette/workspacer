@@ -36,6 +36,16 @@ pub struct NewSession {
     /// The tickets and links a fresh session starts about: `launch.spawn
     /// {references}`, which the hub attaches as the user's before it starts.
     pub references: Vec<crate::sessions::session_references::Attach>,
+    /// The pull request a fresh session reviews: `launch.spawn
+    /// {reviewPullRequest}`, which checks its head out in a worktree of its
+    /// own and starts the agent without the settings found there.
+    pub review: Option<crate::workspace::pull_requests::Target>,
+}
+
+/// Providers the hub can start on somebody else's code without loading what
+/// that code configures.
+pub fn reviews(provider: &Provider) -> bool {
+    matches!(provider, Provider::Claude | Provider::Codex)
 }
 
 impl NewSession {
@@ -73,6 +83,17 @@ impl NewSession {
         } else if self.worktree {
             // A resume continues where the session already runs.
             params["worktree"] = json!(true);
+        }
+        if let Some(pr) = &self.review {
+            anyhow::ensure!(
+                self.resume_session_id.is_none() && reviews(&self.provider),
+                "Reviews run in a new Claude or Codex session"
+            );
+            params["reviewPullRequest"] = pr.params(json!({}));
+            // It has a worktree of its own already.
+            if let Some(map) = params.as_object_mut() {
+                map.remove("worktree");
+            }
         }
         if self.resume_session_id.is_none() && !self.references.is_empty() {
             params["references"] = self.references.iter().map(|r| r.fields()).collect();
@@ -167,6 +188,32 @@ mod tests {
         );
         launch.resume_session_id = Some("s1".into());
         assert!(launch.params().unwrap().get("references").is_none());
+    }
+
+    #[test]
+    fn a_review_names_its_pull_request_and_brings_its_own_worktree() {
+        let mut launch = NewSession {
+            provider: "claude".into(),
+            cwd: "/work/project".into(),
+            worktree: true,
+            review: Some(crate::workspace::pull_requests::Target {
+                url: "https://github.com/o/r/pull/7".into(),
+                provider: "github".into(),
+            }),
+            ..Default::default()
+        };
+        let params = launch.params().unwrap();
+        assert_eq!(
+            params["reviewPullRequest"],
+            json!({"url": "https://github.com/o/r/pull/7", "provider": "github"})
+        );
+        assert!(params.get("worktree").is_none());
+        assert_eq!(params["skipPermissions"], false);
+        launch.provider = Provider::Antigravity;
+        assert!(launch.params().is_err(), "the hub cannot isolate it");
+        launch.provider = Provider::Claude;
+        launch.resume_session_id = Some("s1".into());
+        assert!(launch.params().is_err());
     }
 
     #[test]

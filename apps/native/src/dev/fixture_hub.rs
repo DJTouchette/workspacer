@@ -689,7 +689,19 @@ impl Fixture {
                     .await;
                 self.triage.clone()
             }
-            methods::PR_GET if self.options.rich => fixture_pull_request(true),
+            methods::PR_GET if self.options.rich => {
+                fixture_inbox_pull_request(params["url"].as_str().unwrap_or_default())
+                    .unwrap_or_else(|| fixture_pull_request(true))
+            }
+            methods::PR_INBOX if self.options.rich => fixture_inbox(),
+            // Accepted for the head it shows; another one is refused.
+            methods::PR_SUBMIT_REVIEW if self.options.rich => {
+                if params["commit"] == FIXTURE_HEAD {
+                    json!({"status": "submitted"})
+                } else {
+                    json!({"status": "moved", "head": FIXTURE_HEAD})
+                }
+            }
             methods::PR_THREADS if self.options.rich => json!({"truncated": false, "unresolved": 1,
                 "threads": [
                     {"id": "T1", "path": "src/main.rs", "line": 2, "resolvable": true,
@@ -1561,6 +1573,57 @@ fn fixture_questions(index: usize) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// The commit at the head of the inbox's pull requests.
+const FIXTURE_HEAD: &str = "9d3f1c7ae2b54860c1d7f0a9b3e85c2214f6d70b";
+
+/// `pr.inbox`: two to review, one of the user's own, and one sign-in that
+/// has lapsed beside the one that answered.
+fn fixture_inbox() -> Value {
+    let ago = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+    json!({"projects": 4,
+        "sources": [
+            {"provider": "github", "host": "github.com", "name": "GitHub", "repos": 2},
+            {"provider": "azure-devops", "host": "dev.azure.com", "name": "Azure DevOps (contoso)",
+             "repos": 1, "error": "az is not signed in on the hub's machine: run `az login`"}],
+        "review": [
+            {"provider": "github", "url": "https://github.com/acme/app/pull/31", "repo": "acme/app",
+             "number": 31, "title": "Read project settings once per launch", "state": "open",
+             "sourceBranch": "settings-cache", "targetBranch": "main", "author": "mira",
+             "createdAt": ago(5), "reviewDecision": "review-required",
+             "checks": {"commit": FIXTURE_HEAD, "state": "passing", "total": 6, "pending": 0, "failed": 0},
+             "projects": ["/workspaces/project-0"]},
+            {"provider": "github", "url": "https://github.com/acme/api/pull/8", "repo": "acme/api",
+             "number": 8, "title": "Retry token refresh when the clock jumped", "state": "draft",
+             "sourceBranch": "refresh", "targetBranch": "main", "author": "tobias",
+             "createdAt": ago(75), "reviewDecision": "review-required",
+             "checks": {"commit": FIXTURE_HEAD, "state": "failing", "total": 4, "pending": 0, "failed": 1},
+             "projects": ["/workspaces/project-1"]}],
+        "mine": [
+            {"provider": "github", "url": "https://github.com/acme/app/pull/12", "repo": "acme/app",
+             "number": 12, "title": "Restore the workspace on start", "state": "open",
+             "sourceBranch": "feature/restore", "targetBranch": "main", "author": "dj",
+             "createdAt": ago(30), "reviewDecision": "changes-requested", "mergeable": "conflicts",
+             "checks": {"commit": "4f2a9c1de0b7", "state": "failing", "total": 5, "pending": 0, "failed": 2},
+             "projects": ["/workspaces/project-0"]}]})
+}
+
+/// `pr.get` for one waiting for a review.
+fn fixture_inbox_pull_request(url: &str) -> Option<Value> {
+    let inbox = fixture_inbox();
+    let mut pr = inbox["review"]
+        .as_array()?
+        .iter()
+        .find(|pr| pr["url"] == url)?
+        .clone();
+    pr["headCommit"] = json!(FIXTURE_HEAD);
+    pr["mergeable"] = json!("clean");
+    pr["body"] = json!(
+        "Every launch read `config.yaml` three times. It is read once now and passed along.\n\n- Adds `LaunchSettings`\n- Keeps the file lock as it was"
+    );
+    pr["reviews"] = json!([]);
+    Some(pr)
 }
 
 /// The first session's pull request: `pr.get`'s answer with `details`, the

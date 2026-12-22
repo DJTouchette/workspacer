@@ -1,0 +1,722 @@
+//! The Pull requests page: the open pull requests waiting for the user's
+//! review and the user's own, across the projects; one of them read in full;
+//! and the review the user writes and submits. A review is sent once, for the
+//! commit on screen: a head that moved is asked about, and an answer that
+//! never came is said to be uncertain, not tried again.
+use super::*;
+use crate::ui::shell::features;
+use gpui::AnyElement;
+use gpui_component::input::Input;
+use std::collections::HashMap;
+use wks_native::{
+    kernel::methods,
+    requests::{ContextRequest, WorkspaceRequest},
+    sessions::history::age,
+    workspace::{
+        pr_review::{Item, Submit, Submitted, Verdict, may_have_arrived, short_commit},
+        pull_requests::{Details, Link, Target},
+    },
+};
+
+pub(in crate::ui) const DESCRIPTION: &str = "Pull requests waiting for your review, and your own, in the repositories of your projects. Read when you open this page or press Refresh.";
+
+/// Folders one inbox read names; the hub looks at no more.
+const MAX_FOLDERS: usize = 300;
+
+/// The user's review of one pull request, kept while they look elsewhere.
+#[derive(Default)]
+struct Draft {
+    body: String,
+    verdict: Verdict,
+    /// The commit the user is reviewing: the head when they opened it.
+    commit: String,
+    /// The hub said the head is here now, and how many times the pull
+    /// request had been read then: a later read knows better.
+    moved: Option<(String, u64)>,
+    /// A review was sent and nobody knows whether it arrived.
+    unsure: bool,
+    note: Option<(chrome::Tone, String)>,
+}
+
+pub(in crate::ui) struct ReviewsUi {
+    /// The pull request being read; `None` shows the list.
+    pub selected: Option<Item>,
+    /// The New session form is filled in to review one.
+    pub start: Option<crate::ui::launch::review::ReviewStart>,
+    pub body: Entity<InputState>,
+    /// The pull request `body` is about.
+    bound: String,
+    drafts: HashMap<String, Draft>,
+    /// The review this window sent and has not heard back about: its pull
+    /// request and its id.
+    sent: Option<(String, String)>,
+}
+
+impl ReviewsUi {
+    pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            selected: None,
+            start: None,
+            body: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(4, 16)
+                    .placeholder("What you want the author to know")
+            }),
+            bound: String::new(),
+            drafts: HashMap::new(),
+            sent: None,
+        }
+    }
+}
+
+/// A review section's heading over its rows.
+fn heading(text: String, p: Palette) -> Div {
+    div()
+        .text_size(px(scale::META))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(p.muted))
+        .child(text)
+}
+
+impl Workspace {
+    /// Read the inbox, and the open pull request again.
+    pub(in crate::ui) fn open_pull_requests(&mut self, cx: &mut Context<Self>) {
+        self.read_inbox(cx);
+        if let Some(item) = self.reviews.selected.clone() {
+            self.read_pull_request(&item.link, cx);
+        }
+    }
+
+    fn read_inbox(&mut self, cx: &mut Context<Self>) {
+        if !self.view.may_call(methods::PR_INBOX) {
+            return;
+        }
+        let projects = self
+            .known_projects()
+            .into_iter()
+            .filter(|project| !project.worktree)
+            .map(|project| project.path.to_string())
+            .take(MAX_FOLDERS)
+            .collect();
+        self.request(WorkspaceRequest::PrInbox { projects }, cx);
+    }
+
+    pub(in crate::ui) fn pull_requests_refresh(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ready = self.view.shell.connected && !self.view.workspace.pr_inbox.is_loading();
+        Some(
+            self.quiet_button("prs-refresh", "Refresh", IconName::Redo, ready)
+                .debug_selector(|| "prs-refresh".into())
+                .when(ready, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.open_pull_requests(cx)))
+                })
+                .into_any_element(),
+        )
+    }
+
+    pub(in crate::ui) fn render_pull_requests(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        match self.reviews.selected.clone() {
+            Some(item) => self.render_inbox_pull_request(&item, window, cx),
+            None => self.render_inbox(cx),
+        }
+    }
+
+    fn render_inbox(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let page = div().flex().flex_col().gap_4();
+        if !self.view.may_call(methods::PR_INBOX) {
+            return page.child(
+                chrome::notice_line(
+                    "This connection's access does not include pull requests.",
+                    chrome::Tone::Info,
+                    p,
+                )
+                .debug_selector(|| "prs-unavailable".into()),
+            );
+        }
+        let slot = &self.view.workspace.pr_inbox;
+        // The last answer stays while a refresh runs.
+        let Some(inbox) = slot.value.clone() else {
+            return page.child(match slot.failure() {
+                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
+                None if !self.view.shell.connected => chrome::notice_line(
+                    "Connect to the hub to see your pull requests.",
+                    chrome::Tone::Info,
+                    p,
+                ),
+                None => chrome::notice_line(
+                    "Reading your projects' pull requests…",
+                    chrome::Tone::Loading,
+                    p,
+                ),
+            });
+        };
+        let mut page = page;
+        if slot.is_loading() {
+            page = page.child(chrome::notice_line("Refreshing…", chrome::Tone::Loading, p));
+        }
+        for (ix, source) in inbox.sources.iter().enumerate() {
+            let line = if let Some(error) = &source.error {
+                Some((format!("{}: {error}", source.name), chrome::Tone::Warning))
+            } else if let Some(problem) = &source.problem {
+                Some((format!("{}: {problem}", source.name), chrome::Tone::Warning))
+            } else if source.truncated {
+                Some((
+                    format!("{} has more than is listed here.", source.name),
+                    chrome::Tone::Info,
+                ))
+            } else {
+                None
+            };
+            page = page.children(line.map(|(text, tone)| {
+                chrome::notice_line(text, tone, p)
+                    .debug_selector(move || format!("prs-source-{ix}"))
+            }));
+        }
+        if inbox.sources.is_empty() {
+            return page.child(features::empty_note(
+                "None of your projects has a GitHub or Azure DevOps remote.",
+                p,
+            ));
+        }
+        let section = |id: &'static str,
+                       title: &str,
+                       empty: &'static str,
+                       items: &[Item],
+                       cx: &mut Context<Self>| {
+            let mut list = div()
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(heading(format!("{title} · {}", items.len()), p));
+            if items.is_empty() {
+                list = list.child(features::empty_note(empty, p));
+            }
+            for (ix, item) in items.iter().enumerate() {
+                list = list.child(self.render_inbox_row(id, ix, item, cx));
+            }
+            list
+        };
+        page.child(section(
+            "prs-review",
+            "Waiting for your review",
+            "Nothing is waiting for your review.",
+            &inbox.review,
+            cx,
+        ))
+        .child(section(
+            "prs-mine",
+            "Your open pull requests",
+            "You have no open pull requests here.",
+            &inbox.mine,
+            cx,
+        ))
+    }
+
+    fn render_inbox_row(
+        &self,
+        list: &'static str,
+        ix: usize,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let link = &item.link;
+        let open = item.clone();
+        let about = [
+            link.repo.clone(),
+            link.author.clone(),
+            age(item.created_at, timing::now_ms()),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let standing = pull_request::standing(link, p)
+            .into_iter()
+            // A list says what is wrong or done, not that all is well.
+            .filter(|(label, ..)| *label != "Merge" || link.conflicts == Some(true));
+        chrome::interactive_control(div().id((list, ix)), p, true)
+            .debug_selector(move || format!("{list}-{ix}"))
+            .px_3()
+            .py_2()
+            .rounded(px(p.control_radius))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.selected)))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                pull_request::icon()
+                    .size(px(icon_size::MD))
+                    .flex_shrink_0()
+                    .text_color(rgb(pull_request::state_color(link, p))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .min_w_0()
+                            .text_size(px(scale::LABEL))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(p.muted))
+                                    .child(link.short()),
+                            )
+                            .child(div().min_w_0().truncate().child(link.title.clone())),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(about),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap_0p5()
+                    .text_size(px(scale::CAPTION))
+                    .children(
+                        standing.map(|(_, text, color)| div().text_color(rgb(color)).child(text)),
+                    ),
+            )
+            .when(link.state == "draft", |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(rgb(p.selected))
+                        .text_size(px(scale::CAPTION))
+                        .text_color(rgb(p.muted))
+                        .child("Draft"),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.reviews.selected = Some(open.clone());
+                this.pr.replying = None;
+                this.read_pull_request(&open.link, cx);
+                cx.notify();
+            }))
+    }
+
+    /// The page of a pull request opened from the list, linked to no session.
+    fn render_inbox_pull_request(
+        &mut self,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let back = self
+            .quiet_button("prs-back", "All pull requests", IconName::ArrowLeft, true)
+            .debug_selector(|| "prs-back".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reviews.selected = None;
+                this.pr.replying = None;
+                cx.notify();
+            }));
+        // What was read of it last, still as the user's list calls it.
+        let link = self.pr_details(&item.link).0.map_or_else(
+            || item.link.clone(),
+            |details| Link {
+                review: item.link.review,
+                ..details.link.clone()
+            },
+        );
+        let actions = self.render_inbox_actions(item, &link, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().flex().child(back))
+            .child(self.render_pr_page(&link, Some(actions), window, cx))
+    }
+
+    /// "Review with an agent", or the session that already does.
+    fn render_inbox_actions(&self, item: &Item, link: &Link, cx: &mut Context<Self>) -> Div {
+        let row = div().flex().flex_wrap().gap_1();
+        let reviewing = self.view.sessions.roster.iter().find(|session| {
+            !session.stopped()
+                && session
+                    .pull_request
+                    .as_ref()
+                    .is_some_and(|pr| pr.review && pr.url == link.url)
+        });
+        let details = self.pr_details(&item.link).0;
+        let ready = self.can_start_review() && details.is_some() && !link.ended();
+        let row = row.when_some(reviewing.map(|s| s.id.clone()), |d, id| {
+            d.child(
+                self.quiet_button(
+                    "pr-reviewing",
+                    "Open its review session",
+                    IconName::Bot,
+                    true,
+                )
+                .debug_selector(|| "pr-reviewing".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_screen(Screen::Conversation, window, cx);
+                    this.command(Command::Select(id.clone()), cx);
+                })),
+            )
+        });
+        let item = item.clone();
+        row.child(
+            self.pill_button(
+                "pr-review-agent",
+                "Review with an agent",
+                IconName::Bot,
+                ready,
+                true,
+            )
+            .debug_selector(|| "pr-review-agent".into())
+            .when(ready, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    let details = this.pr_details(&item.link).0;
+                    this.start_pr_review(&item, details.as_deref(), window, cx)
+                }))
+            }),
+        )
+    }
+
+    /// Point the review box at `url`, putting away what was typed for another.
+    fn bind_review(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reviews.bound == url {
+            return;
+        }
+        let typed = self.reviews.body.read(cx).value().to_string();
+        let was = std::mem::replace(&mut self.reviews.bound, url.to_owned());
+        if !was.is_empty() {
+            self.reviews.drafts.entry(was).or_default().body = typed;
+        }
+        let body = self
+            .reviews
+            .drafts
+            .entry(url.to_owned())
+            .or_default()
+            .body
+            .clone();
+        self.reviews
+            .body
+            .update(cx, |input, cx| input.set_value(body, window, cx));
+    }
+
+    /// The head as far as anyone knows: what was read last, or where the hub
+    /// said it moved to since.
+    fn known_head(&self, draft: &Draft, details: &Details) -> String {
+        match &draft.moved {
+            Some((head, reads)) if self.view.workspace.pr_details.number <= *reads => head.clone(),
+            _ => details.head.clone(),
+        }
+    }
+
+    /// Submit a review, as the user.
+    pub(super) fn render_review_card(
+        &mut self,
+        link: &Link,
+        details: &Details,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if link.ended() || !self.view.may_call(methods::PR_SUBMIT_REVIEW) {
+            return None;
+        }
+        self.bind_review(&link.url, window, cx);
+        let p = self.palette();
+        let entry = self.reviews.drafts.entry(link.url.clone()).or_default();
+        if entry.commit.is_empty() {
+            entry.commit = details.head.clone();
+        }
+        let draft = &self.reviews.drafts[&link.url];
+        let head = self.known_head(draft, details);
+        let moved = !head.is_empty() && !head.eq_ignore_ascii_case(&draft.commit);
+        let sending =
+            self.reviews.sent.is_some() || self.view.workspace.pr_submit_review.is_loading();
+        let typed = !self.reviews.body.read(cx).value().trim().is_empty();
+        let verdict = draft.verdict;
+        let ready = self.view.shell.connected
+            && !sending
+            && !moved
+            && !draft.unsure
+            && !draft.commit.is_empty()
+            && (typed || verdict == Verdict::Approve);
+        let commit = if draft.commit.is_empty() {
+            "The commit at its head could not be read, so a review cannot be submitted from here."
+                .to_owned()
+        } else {
+            format!(
+                "For commit {}. Posted to {} as you.",
+                short_commit(&draft.commit),
+                link.provider_label()
+            )
+        };
+        let url = link.url.clone();
+        let mut card = chrome::card(p)
+            .debug_selector(|| "pr-review-card".into())
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(scale::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Your review"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "pr-review-commit".into())
+                            .text_size(px(scale::META))
+                            .text_color(rgb(p.muted))
+                            .child(commit),
+                    ),
+            )
+            .child(
+                div().flex().child(
+                    self.segmented_enabled(
+                        "pr-verdict",
+                        Verdict::ALL
+                            .iter()
+                            .map(|verdict| (*verdict, verdict.label().to_owned()))
+                            .collect(),
+                        verdict,
+                        !sending,
+                        move |this, verdict, _, cx| {
+                            this.reviews.drafts.entry(url.clone()).or_default().verdict = verdict;
+                            cx.notify();
+                        },
+                        cx,
+                    ),
+                ),
+            )
+            .child(Input::new(&self.reviews.body).disabled(sending));
+        if moved {
+            let (url, head) = (link.url.clone(), head.clone());
+            card = card.child(
+                div()
+                    .debug_selector(|| "pr-review-moved".into())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(chrome::notice_line(
+                        format!(
+                            "New commits arrived: its head is {} now. Look at them before you submit.",
+                            short_commit(&head)
+                        ),
+                        chrome::Tone::Warning,
+                        p,
+                    )))
+                    .child(
+                        self.quiet_button(
+                            "pr-review-newest",
+                            "Review the new head",
+                            IconName::Check,
+                            !sending,
+                        )
+                        .debug_selector(|| "pr-review-newest".into())
+                        .when(!sending, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.reviews.drafts.entry(url.clone()).or_default().commit =
+                                    head.clone();
+                                cx.notify();
+                            }))
+                        }),
+                    ),
+            );
+        }
+        if let Some((tone, note)) = &draft.note {
+            card = card.child(
+                chrome::notice_line(note.clone(), *tone, p)
+                    .debug_selector(|| "pr-review-note".into()),
+            );
+        }
+        let url = link.url.clone();
+        let unsure = draft.unsure;
+        let target = Target::from(link);
+        Some(
+            card.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .when(unsure, |d| {
+                        d.child(
+                            self.quiet_button(
+                                "pr-review-again",
+                                "It isn't there, let me submit again",
+                                IconName::Undo,
+                                true,
+                            )
+                            .debug_selector(|| "pr-review-again".into())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let draft = this.reviews.drafts.entry(url.clone()).or_default();
+                                    draft.unsure = false;
+                                    draft.note = None;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        self.primary_button(
+                            "pr-review-submit",
+                            if sending {
+                                "Submitting…"
+                            } else {
+                                verdict.submit()
+                            },
+                            ready,
+                        )
+                        .debug_selector(|| "pr-review-submit".into())
+                        .when(ready, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.submit_review(target.clone(), cx)
+                            }))
+                        }),
+                    ),
+            ),
+        )
+    }
+
+    fn submit_review(&mut self, pr: Target, cx: &mut Context<Self>) {
+        // A second click can land before the first one's request shows.
+        if self.reviews.sent.is_some() || self.reviews.bound != pr.url {
+            return;
+        }
+        let body = self.reviews.body.read(cx).value().to_string();
+        let url = pr.url.clone();
+        let draft = self.reviews.drafts.entry(url.clone()).or_default();
+        draft.note = None;
+        let Some(review) = Submit::new(pr, draft.verdict, body, draft.commit.clone()) else {
+            draft.note = Some((
+                chrome::Tone::Error,
+                "Not submitted: this machine could not make an id for it.".into(),
+            ));
+            cx.notify();
+            return;
+        };
+        let id = review.request_id.clone();
+        let request = ContextRequest::Workspace(WorkspaceRequest::PrSubmitReview(review));
+        match self.controller.command(Command::Request(request)) {
+            Ok(()) => self.reviews.sent = Some((url, id)),
+            Err(error) => draft.note = Some((chrome::Tone::Error, error.to_string())),
+        }
+        cx.notify();
+    }
+
+    /// Take in what became of the review this window sent.
+    pub(in crate::ui) fn sync_submitted_review(
+        &mut self,
+        next: &View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = &next.workspace.pr_submit_review;
+        let Some((url, _)) = self.reviews.sent.take_if(|(_, id)| {
+            !slot.loading
+                && matches!(&slot.request, Some(WorkspaceRequest::PrSubmitReview(r)) if r.request_id == *id)
+        }) else {
+            return;
+        };
+        let outcome = match (&slot.error, slot.value.as_deref()) {
+            (Some(error), _) if may_have_arrived(error) => Ok(Submitted::Uncertain(error.clone())),
+            (Some(error), _) => Err(error.clone()),
+            (None, Some(outcome)) => Ok(outcome.clone()),
+            (None, None) => Ok(Submitted::Uncertain(String::new())),
+        };
+        let reads = next.workspace.pr_details.number;
+        let draft = self.reviews.drafts.entry(url.clone()).or_default();
+        let mut arrived = false;
+        draft.note = match outcome {
+            Ok(Submitted::Done) => {
+                arrived = true;
+                Some((chrome::Tone::Success, "Your review was submitted.".into()))
+            }
+            Ok(Submitted::CommentOnly(message)) => {
+                arrived = true;
+                let message = if message.is_empty() {
+                    "Your comment was posted, but not the verdict.".into()
+                } else {
+                    message
+                };
+                Some((chrome::Tone::Warning, message))
+            }
+            // The card's own line says where it moved to.
+            Ok(Submitted::Moved(head)) => {
+                draft.moved = Some((head, reads));
+                Some((
+                    chrome::Tone::Info,
+                    "Nothing was submitted; your text is still here.".into(),
+                ))
+            }
+            Ok(Submitted::Uncertain(message)) => {
+                draft.unsure = true;
+                Some((
+                    chrome::Tone::Warning,
+                    format!(
+                        "It is not certain that your review arrived{} Look at the pull request before submitting it again.",
+                        if message.is_empty() {
+                            ".".to_owned()
+                        } else {
+                            format!(": {}.", message.trim_end_matches('.'))
+                        }
+                    ),
+                ))
+            }
+            Err(error) => Some((chrome::Tone::Error, format!("Not submitted: {error}"))),
+        };
+        if arrived {
+            draft.body.clear();
+            draft.verdict = Verdict::default();
+            // The next one is about what is there then.
+            draft.commit.clear();
+            draft.moved = None;
+            if self.reviews.bound == url {
+                self.reviews
+                    .body
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        }
+        // Read it again wherever it is on screen: the review, or the new
+        // commits, are the next thing to look at.
+        let shown = match self.screen {
+            Screen::PullRequests => self.reviews.selected.as_ref().map(|item| item.link.clone()),
+            Screen::PullRequest => self
+                .selected_session()
+                .and_then(|session| session.pull_request.clone()),
+            _ => None,
+        };
+        if let Some(link) = shown.filter(|link| link.url == url) {
+            self.read_pull_request(&link, cx);
+        }
+        if arrived && self.screen == Screen::PullRequests {
+            self.read_inbox(cx);
+        }
+    }
+}

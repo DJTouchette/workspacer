@@ -2072,7 +2072,7 @@ fn nav_icon(path: &'static str) -> Icon {
 
 /// The Workspace menu's destinations, in the order it lists them: where the
 /// row goes, its selector, label, icon and Normal-mode chord.
-fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static str); 5] {
+fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static str); 6] {
     [
         (
             Screen::Projects,
@@ -2101,6 +2101,13 @@ fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static st
             "Hosts",
             nav_icon(HOSTS_ICON),
             "g o",
+        ),
+        (
+            Screen::PullRequests,
+            "nav-pull-requests",
+            "Pull requests",
+            crate::ui::workspace::pull_request::icon(),
+            "g r",
         ),
         (
             Screen::Tickets,
@@ -2161,12 +2168,15 @@ impl Workspace {
             .children(
                 nav_destinations()
                     .into_iter()
-                    // Tickets only where this connection may read them.
-                    .filter(|(screen, ..)| {
-                        *screen != Screen::Tickets
-                            || self
-                                .view
-                                .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS)
+                    // These only where this connection may read them.
+                    .filter(|(screen, ..)| match screen {
+                        Screen::Tickets => self
+                            .view
+                            .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS),
+                        Screen::PullRequests => {
+                            self.view.may_call(wks_native::kernel::methods::PR_INBOX)
+                        }
+                        _ => true,
                     })
                     .map(|(screen, id, label, icon, chord)| {
                         let current = !self.new_session && self.screen == screen;

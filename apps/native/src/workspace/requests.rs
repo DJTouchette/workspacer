@@ -9,6 +9,7 @@ use crate::wire::backend::Backend;
 use crate::wire::dto::decode::Ack;
 use crate::wire::dto::workspace::{FileWrite, StoredIcon, lists, saved_group_id, status_summary};
 use crate::wire::images::{document_picture, full_image, project_icon};
+use crate::workspace::pr_review::Submit;
 use crate::workspace::pull_requests::Target;
 use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
 
@@ -214,6 +215,14 @@ pub enum Request {
     /// Its state, reviews, CI and description (`pr.get`). The hub also
     /// refreshes the row of every session linked to it.
     PrDetails(Target),
+    /// The pull requests waiting for the user's review, and the user's own
+    /// (`pr.inbox`), in these folders and the hub's configured projects.
+    PrInbox {
+        projects: Vec<String>,
+    },
+    /// Send the user's review (`pr.submitReview`). Never superseded, and
+    /// never sent twice: a lost answer is reported as one.
+    PrSubmitReview(Submit),
     /// The open pull request for the branch checked out in `cwd`
     /// (`pr.forBranch`): what the Pull request page offers to link.
     PrForBranch {
@@ -372,7 +381,10 @@ impl Policy for Request {
             | Self::RemoveProjectGroup { .. }
             | Self::ProjectLinks
             | Self::LinkAction(_)
-            | Self::PrThreads { .. }
+            | Self::PrThreads(_)
+            | Self::PrDetails(_)
+            | Self::PrInbox { .. }
+            | Self::PrSubmitReview(_)
             | Self::PrForBranch { .. }
             | Self::PrAction(_)
             | Self::PrDraft { .. }
@@ -411,6 +423,8 @@ impl Policy for Request {
             Self::LinkAction(_) => "link-action",
             Self::PrThreads(_) => "pr-threads",
             Self::PrDetails(_) => "pr-details",
+            Self::PrInbox { .. } => "pr-inbox",
+            Self::PrSubmitReview(_) => "pr-submit-review",
             Self::PrForBranch { .. } => "pr-branch",
             Self::PrLink { .. } => "pr-link",
             Self::AttachReference { .. } => "reference-attach",
@@ -452,6 +466,7 @@ impl Policy for Request {
                 | Self::AttachReference { .. }
                 | Self::DetachReference { .. }
                 | Self::PrAction(_)
+                | Self::PrSubmitReview(_)
                 | Self::PrCreate(_)
                 | Self::Git(_)
                 | Self::SaveFile { .. }
@@ -463,6 +478,8 @@ impl Policy for Request {
         match self {
             Self::PrThreads(_) => Some(methods::PR_THREADS),
             Self::PrDetails(_) => Some(methods::PR_GET),
+            Self::PrInbox { .. } => Some(methods::PR_INBOX),
+            Self::PrSubmitReview(_) => Some(methods::PR_SUBMIT_REVIEW),
             Self::PrForBranch { .. } | Self::ReviewPrBranch { .. } => Some(methods::PR_FOR_BRANCH),
             Self::PrDraft { .. } => Some(methods::PR_DRAFT),
             Self::PrCreate(_) => Some(methods::PR_CREATE),
@@ -520,6 +537,7 @@ impl Policy for Request {
             }
             // A refresh keeps the list, and the same ticket, on screen.
             (Self::TicketsMine, Self::TicketsMine) => !before_failed,
+            (Self::PrInbox { .. }, Self::PrInbox { .. }) => !before_failed,
             (Self::Ticket { key }, Self::Ticket { key: was }) => key == was && !before_failed,
             // Project links stay on screen while a re-read (a refresh, a link
             // change) is running.
@@ -629,6 +647,12 @@ impl Request {
                     .call(methods::PR_FOR_BRANCH, json!({"cwd":cwd}))
                     .await
             }
+            Self::PrInbox { projects } => {
+                backend
+                    .call(methods::PR_INBOX, json!({"projects":projects}))
+                    .await
+            }
+            Self::PrSubmitReview(review) => backend.submit_review(review.params()).await,
             Self::PrDraft { cwd } => backend.call(methods::PR_DRAFT, json!({"cwd":cwd})).await,
             Self::PrCreate(create) => backend.create_pull_request(create.params()).await,
             Self::PrLink { session, pr } => match pr {

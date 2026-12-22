@@ -946,6 +946,7 @@ impl Workspace {
                     ("g a / g e / g m", "Provider setup / session / model"),
                     ("g j", "Jobs"),
                     ("g i", "Tickets"),
+                    ("g r", "Pull requests"),
                     ("g s", "Settings"),
                     ("g c", "Conversation"),
                     ("r", "Quote the selected chat text in your reply"),

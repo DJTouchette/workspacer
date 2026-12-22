@@ -754,5 +754,7 @@ pub(in crate::ui) fn resume_request(session: &Session, text: String) -> NewSessi
         // The hub keeps a resumed session's link from its own record.
         continues_from: None,
         references: Vec::new(),
+        // The hub knows a review by its folder.
+        review: None,
     }
 }

@@ -7,7 +7,7 @@ use crate::ui::sessions::titles;
 use crate::ui::topology::hosts;
 use crate::ui::workspace::projects;
 use crate::ui::workspace::pull_request;
-use crate::ui::workspace::tickets;
+use crate::ui::workspace::{pr_inbox, tickets};
 use gpui::AnyElement;
 use wks_native::kernel::{Provider, methods};
 use wks_native::requests::ContextRequest;
@@ -824,6 +824,7 @@ impl Workspace {
             }
             Screen::Handoff => self.open_handoff(window, cx),
             Screen::PullRequest => self.open_pull_request(cx),
+            Screen::PullRequests => self.open_pull_requests(cx),
             Screen::Tickets => self.open_tickets(cx),
             _ => {}
         }
@@ -871,6 +872,7 @@ impl Workspace {
         }
         self.refresh_review_after_turn(next, cx);
         self.sync_pull_request(next, cx);
+        self.sync_submitted_review(next, window, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
             view.sessions
@@ -1073,6 +1075,7 @@ impl Workspace {
             ),
             Screen::Handoff => (handoff_title.as_str(), Some(HANDOFF_DESCRIPTION.into())),
             Screen::PullRequest => ("Pull request", Some(pull_request::DESCRIPTION.into())),
+            Screen::PullRequests => ("Pull requests", Some(pr_inbox::DESCRIPTION.into())),
             Screen::Tickets => ("Tickets", Some(tickets::DESCRIPTION.into())),
             Screen::Model => ("Model, effort and access", Some(MODEL_DESCRIPTION.into())),
             _ => ("", None),
@@ -1146,6 +1149,7 @@ impl Workspace {
                 .selected_session()
                 .map(|s| self.session_status_pill(s).into_any_element()),
             Screen::Handoff => self.handoff_continue(cx).map(IntoElement::into_any_element),
+            Screen::PullRequests => self.pull_requests_refresh(cx),
             Screen::Tickets => self.tickets_refresh(cx),
             _ => None,
         };
@@ -1158,6 +1162,7 @@ impl Workspace {
             Screen::Model => self.render_model(cx),
             Screen::Handoff => self.render_handoff(cx),
             Screen::PullRequest => self.render_pull_request(window, cx),
+            Screen::PullRequests => self.render_pull_requests(window, cx),
             Screen::Tickets => self.render_tickets(window, cx),
             _ => div(),
         };
@@ -1239,6 +1244,7 @@ impl Workspace {
         }
         self.show_new_session(window, cx);
         self.drop_ticket_start(window, cx);
+        self.drop_review_start(window, cx);
         self.extras.resume = Some(session.id.to_string());
         if session.provider == Provider::Acp {
             // The hub relaunches the agent the session recorded.
