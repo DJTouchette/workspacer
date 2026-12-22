@@ -348,6 +348,9 @@ impl Sessions {
                         Some(refusal) => anyhow::Error::new(Refusal {
                             code: refusal.into(),
                             message: error.to_string(),
+                            // Where it was routed, which the caller may not
+                            // have named.
+                            session: Some(target),
                         }),
                         None => error,
                     })
@@ -378,7 +381,7 @@ impl Sessions {
                 }
                 MessageOutcome::Delivered(wire)
             }
-            Err(error) => engine_failure(error),
+            Err(error) => engine_failure(error, id),
         }
     }
 }
@@ -387,8 +390,9 @@ impl Sessions {
 /// refusal (`CommandRejected`) is definite, and typed for the caller when
 /// its status names one, in the engine's own words; anything else may have
 /// been delivered. The typed refusal is the error itself, as on the
-/// lineage path, so its code reaches the `error` frame and the client.
-fn engine_failure(error: anyhow::Error) -> MessageOutcome {
+/// lineage path, so its code and the session it is about (`id`) reach the
+/// `error` frame and the client.
+fn engine_failure(error: anyhow::Error, id: &str) -> MessageOutcome {
     let Some(rejected) = error.downcast_ref::<CommandRejected>() else {
         return MessageOutcome::Uncertain(error);
     };
@@ -396,6 +400,7 @@ fn engine_failure(error: anyhow::Error) -> MessageOutcome {
         Some(code) => MessageOutcome::Rejected(anyhow::Error::new(Refusal {
             code: code.into(),
             message: error.to_string(),
+            session: Some(id.to_owned()),
         })),
         None => MessageOutcome::Rejected(error),
     }
@@ -437,23 +442,24 @@ mod tests {
             })
         };
         let stopped = "daemon returned 409 Conflict: session has ended";
-        let MessageOutcome::Rejected(error) = engine_failure(rejected(409, stopped)) else {
+        let MessageOutcome::Rejected(error) = engine_failure(rejected(409, stopped), "s") else {
             panic!("a refusal is definite")
         };
         let frame = crate::protocol::Frame::failure("1", &error);
         assert_eq!(frame.code, ENDED);
         assert_eq!(frame.error, stopped);
+        assert_eq!(frame.session_id, "s");
         assert_eq!(
             workspacer_kernel::Refusal::of(error.as_ref()).map(|r| r.code.as_str()),
             Some(ENDED)
         );
 
-        let MessageOutcome::Rejected(error) = engine_failure(rejected(400, "bad text")) else {
+        let MessageOutcome::Rejected(error) = engine_failure(rejected(400, "bad text"), "s") else {
             panic!("a refusal is definite")
         };
         assert!(crate::protocol::Frame::failure("2", &error).code.is_empty());
         assert!(matches!(
-            engine_failure(anyhow::anyhow!("timed out")),
+            engine_failure(anyhow::anyhow!("timed out"), "s"),
             MessageOutcome::Uncertain(_)
         ));
     }

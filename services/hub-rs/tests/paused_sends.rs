@@ -460,11 +460,17 @@ async fn run(root: PathBuf) {
             .unwrap();
         until("it ended", async || mode(&client, id).await == "stopped").await;
     }
-    for id in [&old, &new, &former, &watching] {
-        assert_eq!(
-            refusal(typed(&client, id, "come back").await),
-            workspacer_kernel::refusal::ENDED
-        );
+    // The refusal names the session it was routed to, not the one written to.
+    for (id, routed) in [
+        (&old, &new),
+        (&new, &new),
+        (&former, &watching),
+        (&watching, &watching),
+    ] {
+        let error = typed(&client, id, "come back").await.unwrap_err();
+        let refused = workspacer_kernel::Refusal::of(error.as_ref()).unwrap();
+        assert_eq!(refused.code, workspacer_kernel::refusal::ENDED);
+        assert_eq!(refused.session.as_deref(), Some(routed.as_str()));
     }
     // With the Lookout off, no conversation of its is the current one.
     client.call("lookout.close", json!({})).await.unwrap();

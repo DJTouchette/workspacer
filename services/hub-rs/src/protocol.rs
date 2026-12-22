@@ -142,6 +142,11 @@ pub struct Frame {
     /// [`workspacer_kernel::refusal`]); absent otherwise and from older hubs.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// An `error` frame's session: the one that refused, when the failure is
+    /// a [`workspacer_kernel::Refusal`] that names it; absent otherwise and
+    /// from older hubs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub scope: String,
 }
@@ -164,20 +169,21 @@ impl Frame {
         }
     }
     /// The `error` frame of a call that failed with `error`: its words, and
-    /// the code of the [`workspacer_kernel::Refusal`] it carries, if any.
+    /// the code and session of the [`workspacer_kernel::Refusal`] it
+    /// carries, if any.
     pub fn failure(id: impl Into<String>, error: &anyhow::Error) -> Self {
+        // A refusal added as context is found on the error itself, not in
+        // its chain of causes.
+        let refusal = error
+            .downcast_ref::<workspacer_kernel::Refusal>()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<workspacer_kernel::Refusal>())
+            });
         Self {
-            // A refusal added as context is found on the error itself, not
-            // in its chain of causes.
-            code: error
-                .downcast_ref::<workspacer_kernel::Refusal>()
-                .or_else(|| {
-                    error
-                        .chain()
-                        .find_map(|cause| cause.downcast_ref::<workspacer_kernel::Refusal>())
-                })
-                .map(|refusal| refusal.code.clone())
-                .unwrap_or_default(),
+            code: refusal.map(|r| r.code.clone()).unwrap_or_default(),
+            session_id: refusal.and_then(|r| r.session.clone()).unwrap_or_default(),
             ..Self::error(id, error.to_string())
         }
     }
@@ -192,6 +198,7 @@ impl Frame {
             anyhow::Error::new(workspacer_kernel::Refusal {
                 code: self.code.clone(),
                 message: self.error.clone(),
+                session: Some(self.session_id.clone()).filter(|id| !id.is_empty()),
             })
         }
     }
@@ -309,6 +316,7 @@ mod tests {
         let refused = anyhow::Error::new(Refusal {
             code: refusal::ENDED.into(),
             message: "session has ended".into(),
+            session: Some("successor".into()),
         })
         .context("message delivery rejected");
         let frame = Frame::failure("7", &refused);
@@ -316,19 +324,31 @@ mod tests {
         assert_eq!(frame.error, "message delivery rejected");
         let wire = serde_json::to_value(&frame).unwrap();
         assert_eq!(wire["code"], refusal::ENDED);
+        assert_eq!(wire["sessionId"], "successor");
         let back = Frame::decode(wire.to_string().as_bytes()).unwrap().failed();
         assert_eq!(back.to_string(), "message delivery rejected");
         assert_eq!(
             Refusal::of(back.as_ref()).map(|r| r.code.as_str()),
             Some(refusal::ENDED)
         );
+        assert_eq!(
+            Refusal::of(back.as_ref()).and_then(|r| r.session.as_deref()),
+            Some("successor")
+        );
 
         // A refusal added as context to another error still gives its code.
         let wrapped = anyhow::anyhow!("daemon returned 409 Conflict").context(Refusal {
             code: refusal::ENDED.into(),
             message: "session has ended".into(),
+            session: None,
         });
-        assert_eq!(Frame::failure("9", &wrapped).code, refusal::ENDED);
+        let frame = Frame::failure("9", &wrapped);
+        assert_eq!(frame.code, refusal::ENDED);
+        // One that names no session reads as an older hub's does.
+        let wire = serde_json::to_value(&frame).unwrap();
+        assert!(wire.get("sessionId").is_none(), "{wire}");
+        let back = frame.failed();
+        assert_eq!(Refusal::of(back.as_ref()).unwrap().session, None);
 
         let plain = Frame::failure("8", &anyhow::anyhow!("no provider for x"));
         assert!(plain.code.is_empty());

@@ -44,6 +44,10 @@ pub struct Refusal {
     pub code: String,
     /// The refusal's words, as an `error` frame's `error`.
     pub message: String,
+    /// The session that refused, as the `sessionId` of an `error` frame:
+    /// where a message was routed, which may not be the session it was
+    /// written to. `None` from a hub older than the field.
+    pub session: Option<String>,
 }
 
 impl std::fmt::Display for Refusal {
@@ -108,6 +112,7 @@ mod tests {
         let refusal = Refusal {
             code: refusal::ENDED.into(),
             message: "session has ended".into(),
+            session: None,
         };
         assert_eq!(refusal.to_string(), "session has ended");
         assert_eq!(Refusal::of(&refusal), Some(&refusal));

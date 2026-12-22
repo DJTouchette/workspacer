@@ -276,6 +276,10 @@ fn call_result(frame: &Value) -> Result<Value> {
                 Some(code) => anyhow::Error::new(crate::kernel::Refusal {
                     code: code.to_owned(),
                     message: error.to_owned(),
+                    session: frame["sessionId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
                 }),
                 None => anyhow!(error.to_owned()),
             },
