@@ -47,6 +47,11 @@ impl SmoothScroll {
         self.task.is_some()
     }
 
+    /// Drop what is still in flight: the list is being put somewhere else.
+    pub(in crate::ui) fn stop(&mut self) {
+        self.pending = 0.;
+    }
+
     /// Add a notch; reversing direction drops what was still in flight so
     /// the change of mind takes effect at once.
     fn push(&mut self, delta: f32) {
