@@ -208,6 +208,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - On Windows, saving a project brief, settings or a saved list no longer fails with
   "Access is denied" when something else is reading the file at that moment.
+- The server no longer hangs, very rarely, when it is stopped just after it
+  started.
+- Windows: quitting, or restarting the server, right after it started no longer
+  stalls or reports a failed shutdown on a busy machine.
 - A linked machine that goes to sleep or loses its network is shown as offline
   after about 35 seconds instead of 15 minutes or more, with the time it was
   really last heard from, and what was asked of it fails then instead of hanging.
