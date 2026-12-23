@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock, PoisonError},
 };
 use workspacer_kernel::{events, methods};
 const SECRET: &str = "__WKS_SECRET__";
@@ -21,6 +21,10 @@ pub struct Library {
     /// Starters are seeded once; after that the marker is the record, so
     /// reads (the library watcher lists every few seconds) skip the lock file.
     seeded: std::sync::atomic::AtomicBool,
+    /// Held while seeding. The library watcher and a client's first read
+    /// start together; the second waits here for as long as the first takes,
+    /// where the lock file refuses it after two seconds (a slow disk).
+    seeding: Mutex<()>,
 }
 fn validate(input: &Value) -> Result<()> {
     if !input.is_object() && !input.is_null() {
@@ -244,6 +248,7 @@ impl Library {
         Self {
             directory,
             seeded: std::sync::atomic::AtomicBool::new(false),
+            seeding: Mutex::new(()),
         }
     }
     fn global(&self) -> PathBuf {
@@ -446,9 +451,12 @@ impl Library {
             Some(paths::canonicalize(Path::new(string(params, "cwd")))?)
         };
         if !self.seeded.load(std::sync::atomic::Ordering::Acquire) {
-            self.seed()?;
-            self.seeded
-                .store(true, std::sync::atomic::Ordering::Release);
+            let _seeding = self.seeding.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.seeded.load(std::sync::atomic::Ordering::Acquire) {
+                self.seed()?;
+                self.seeded
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         let mut items = BTreeMap::new();
         for item in self.read_dir(&self.global(), "global", cwd.as_deref()) {
@@ -733,6 +741,33 @@ pub(crate) fn install(
 #[cfg(test)]
 #[path = "../../../tests/support/sweepguard.rs"]
 mod sweepguard;
+
+#[cfg(test)]
+mod seeding {
+    use super::*;
+    use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn a_first_read_waits_for_one_that_is_still_seeding() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Arc::new(Library::new(dir.path().join("config")));
+        std::fs::create_dir_all(&library.directory).unwrap();
+        let (holding, held) = std::sync::mpsc::channel();
+        let slow = library.clone();
+        // Another read, seeding for longer than the lock file is waited for.
+        let first = std::thread::spawn(move || {
+            let _seeding = slow.seeding.lock().unwrap();
+            let marker = slow.directory.join("library-seeded.json");
+            let _lock = ConfigLock::take(&marker).unwrap();
+            holding.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(2_500));
+        });
+        held.recv().unwrap();
+        let listed = library.list(&json!({}));
+        first.join().unwrap();
+        assert!(!listed.unwrap().as_array().unwrap().is_empty());
+    }
+}
 
 #[cfg(test)]
 mod selected_directory_contract {

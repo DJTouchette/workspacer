@@ -158,6 +158,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   finishes a turn, instead of going back to the top.
 - Native app: Changes reads its diff again after a reconnect, instead of saying
   "Loading the diff…" until you clicked something.
+- On a slow disk, the first look at the library after installing no longer fails
+  with "config.yaml is locked by another process".
 - Phone page: a chat opened from a notification could stay on "Loading the
   conversation…" until its agent did something, and an open chat could miss
   messages for up to 15 seconds after a reconnect.
