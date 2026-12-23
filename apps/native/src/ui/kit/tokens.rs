@@ -7,7 +7,7 @@
 //! font size, icon size or corner radius appears outside this file.
 //!
 //! See `apps/native/DESIGN_SYSTEM.md` for when to use which token, and
-//! Settings → Appearance → Design system for a live gallery of them.
+//! Settings → Custom themes → Design system for a live gallery of them.
 
 /// Type scale for chrome. Chat prose follows the reader's text-size setting
 /// instead; these keep pages, cards and controls consistent.

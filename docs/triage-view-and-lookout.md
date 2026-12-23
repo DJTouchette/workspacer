@@ -140,7 +140,7 @@ try X and Y", and it can answer because it is always watching.
 (`lookout.*`), tools, files, code, the `lookout: true` row flag and the
 config section. Users never read it. They read the assistant's **display
 name**, `agents.lookout.name` in the hub's `config.yaml`, which defaults to
-**Juno**. The user can rename it (native Settings → Appearance → "Assistant
+**Juno**. The user can rename it (native Settings → Assistant → "Assistant
 name", or `/m-next` Settings for a token that may save config). A valid name
 is 1 to 24 letters, digits, spaces, hyphens or apostrophes, trimmed with
 spaces collapsed. A save with any other value is refused, and a bad value

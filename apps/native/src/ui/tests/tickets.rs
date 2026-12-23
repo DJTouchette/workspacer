@@ -660,7 +660,7 @@ fn picked_refs_show_composer_chips_and_remove_cleanly(cx: &mut TestAppContext) {
     assert!(remaining.is_empty());
 }
 
-/// Jira settings live under Settings -> Workspace, load from HubSettings,
+/// Jira settings live under Settings -> Integrations, load from HubSettings,
 /// save to `/tickets/jira`, and are reachable from the Tickets setup card.
 #[gpui::test]
 fn jira_settings_appear_in_workspace_settings_and_save_to_hub(cx: &mut TestAppContext) {
@@ -688,7 +688,7 @@ fn jira_settings_appear_in_workspace_settings_and_save_to_hub(cx: &mut TestAppCo
     assert_eq!(screen, Screen::Settings);
     assert_eq!(
         section,
-        crate::ui::shell::settings::SettingsSection::Workspace
+        crate::ui::shell::settings::SettingsSection::Integrations
     );
     let hub_reply = wks_native::shell::hub_settings::hub_settings(&json!({
         "tickets": {
