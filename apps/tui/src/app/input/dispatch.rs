@@ -234,7 +234,7 @@ impl App {
         match action {
             Quit => self.request_quit(),
             Back => self.close_chat(),
-            Refresh => self.on_changed(),
+            Refresh => self.refresh(),
             Help => self.help = true,
             Palette => self.open_palette(),
             SelectNext => {
@@ -536,6 +536,7 @@ impl App {
         // `driver_for`: a remote chat sends via `hub:<peer>/sessions.sendMessage`.
         let drv = self.driver_for(sid.as_str());
         let cm = self.claudemon.clone();
+        let roster = self.roster();
         let tx = self.tx.clone();
         let limit = self.conv_limit(sid.as_str());
         tokio::spawn(async move {
@@ -543,7 +544,7 @@ impl App {
             match drv.message(sid.as_str(), &text).await {
                 Ok(_) => {
                     let _ = tx.send(AppMsg::Toast("Sent".into()));
-                    fetch_agents(&cm, &tx).await;
+                    roster.read().await;
                     // The delta feed carries the echo and the reply; this just
                     // closes the gap if the send landed before we subscribed.
                     // Remotely there is no delta feed at all: the round trip

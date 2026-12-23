@@ -104,7 +104,9 @@ impl Claudemon {
 
     pub async fn list(&self) -> Result<Vec<Agent>> {
         let v = self.get_json("/sessions").await?;
-        Ok(serde_json::from_value(v).unwrap_or_default())
+        // An answer that is not the list (one cut short, say) is a failed
+        // read, not an empty fleet.
+        Ok(serde_json::from_value(v)?)
     }
 
     /// Parsed conversation (`{ items: [...] }`) — richer than `/transcript`
