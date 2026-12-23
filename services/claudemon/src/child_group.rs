@@ -39,30 +39,69 @@ pub fn verify_anchor(pid: u32) -> io::Result<bool> {
             "invalid child group anchor",
         ));
     }
-    let mut exited = observe_exit(pid)?;
-    if unsafe { libc::getpgid(pid as i32) } == pid as i32 {
-        return Ok(exited);
-    }
-    // XNU getpgid/getsid omit zombies. A process can exit between spawn's
-    // exec acknowledgement and this check, or between the two observations.
-    if !exited {
-        exited = observe_exit(pid)?;
-    }
-    if exited {
-        if let Some(info) = process_info(pid as i32) {
-            if info.pbi_pid == pid
-                && info.pbi_ppid == unsafe { libc::getpid() } as u32
-                && info.pbi_pgid == pid
-                && info.pbi_status == libc::SZOMB
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Err(io::Error::new(
+    settle(
+        || anchor_state(pid),
+        100,
+        || std::thread::sleep(std::time::Duration::from_millis(1)),
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn unowned() -> io::Error {
+    io::Error::new(
         io::ErrorKind::PermissionDenied,
         "child does not own a verified separate process group",
-    ))
+    )
+}
+
+/// Observe until the child is known to be live or exited. `None` is a child
+/// passing through exit; one that stays there is refused, as is any error.
+#[cfg(any(target_os = "macos", test))]
+fn settle(
+    mut observe: impl FnMut() -> io::Result<Option<bool>>,
+    retries: usize,
+    mut pause: impl FnMut(),
+) -> io::Result<bool> {
+    for attempt in 0..=retries {
+        if let Some(exited) = observe()? {
+            return Ok(exited);
+        }
+        if attempt < retries {
+            pause();
+        }
+    }
+    Err(unowned())
+}
+
+/// Whether the child has exited, once its group is proven to be its own; an
+/// error when the group is another one. `None` while XNU says neither: a fast
+/// command (a short `git`) leaves the process lookup when it starts to exit,
+/// before `waitid` reports it and its record becomes a zombie.
+#[cfg(target_os = "macos")]
+fn anchor_state(pid: u32) -> io::Result<Option<bool>> {
+    let exited = observe_exit(pid)?;
+    let group = unsafe { libc::getpgid(pid as i32) };
+    if group == pid as i32 {
+        return Ok(Some(exited));
+    }
+    if group >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+        return Err(unowned());
+    }
+    // XNU getpgid/getsid omit zombies, so ask for the record itself. The child
+    // can also have exited between the two observations.
+    if !exited && !observe_exit(pid)? {
+        return Ok(None);
+    }
+    let Some(info) = process_info(pid as i32) else {
+        return Ok(None);
+    };
+    if info.pbi_pid != pid
+        || info.pbi_ppid != unsafe { libc::getpid() } as u32
+        || info.pbi_pgid != pid
+    {
+        return Err(unowned());
+    }
+    Ok((info.pbi_status == libc::SZOMB).then_some(true))
 }
 #[cfg(target_os = "macos")]
 fn observe_exit(pid: u32) -> io::Result<bool> {
@@ -145,6 +184,50 @@ mod tests {
                 signal(group, 0).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
             );
+        }
+    }
+    #[test]
+    fn a_child_passing_through_exit_is_observed_again_but_never_assumed() {
+        // Neither running nor finished at first, then a zombie.
+        let mut states = [None, None, Some(true)].into_iter();
+        let mut pauses = 0;
+        let exited = settle(|| Ok(states.next().unwrap()), 5, || pauses += 1);
+        assert!(exited.unwrap());
+        assert_eq!(pauses, 2);
+
+        // A known answer, live included, needs no wait.
+        assert!(!settle(|| Ok(Some(false)), 5, || panic!("no pause")).unwrap());
+
+        // One that never settles is refused, after a bounded wait.
+        let mut looks = 0;
+        let stuck = settle(
+            || {
+                looks += 1;
+                Ok(None)
+            },
+            5,
+            || {},
+        );
+        assert_eq!(stuck.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(looks, 6);
+
+        // Another group, or a reaped child, is refused at once.
+        assert!(settle(|| Err(unowned()), 5, || panic!("no pause")).is_err());
+    }
+    /// Verified right after spawn, as the hub does, so some are caught exiting.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_that_ends_at_once_is_verified_whenever_it_is_looked_at() {
+        use std::{os::unix::process::CommandExt, process::Command, time::Duration};
+        for round in 0..400u64 {
+            let mut child = Command::new("/usr/bin/true")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            std::thread::sleep(Duration::from_micros(round % 40 * 100));
+            let verified = verify_anchor(child.id());
+            assert!(child.wait().unwrap().success());
+            verified.unwrap_or_else(|error| panic!("round {round}: {error}"));
         }
     }
     #[cfg(target_os = "macos")]
