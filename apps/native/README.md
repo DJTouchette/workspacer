@@ -433,6 +433,8 @@ running sessions are never changed, and paired/remote dispatch does not take
 it. Workspacer's approval gate, tool access and tokens are unaffected. The
 Rust hub (`--local`, `workspacer serve`) and the desktop app's launchers both
 honor it; Fleet Manager workers follow the separate `agents.fleetFullAccess`.
+The assistant (Juno) and the sessions it starts follow
+`agents.lookout.fullAccess`, on unless `config.yaml` sets it to `false`.
 
 The launch targets connect to an existing hub by default; use `--local` to own a
 local backend.

@@ -74,7 +74,8 @@ fn status_is_off_until_recorded_and_counts_blocked_sessions() {
     assert_eq!(lookout.status()["state"], "idle");
     assert_eq!(lookout.status()["counts"]["working"], 1);
     finish(&lookout, "b", "b", "B");
-    assert_eq!(lookout.status()["state"], "noticing");
+    // Unread events are counted for the digest, never a state to clear.
+    assert_eq!(lookout.status()["state"], "idle");
     assert_eq!(lookout.status()["unread"], 1);
     lookout.observe(&row("a", "approval", "A"), "a");
     let status = lookout.status();
