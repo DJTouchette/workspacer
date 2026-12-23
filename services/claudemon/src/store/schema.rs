@@ -127,8 +127,27 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS sessions_history ON sessions(last_event_at DESC, id DESC)",
     )?;
+    // Counting a session's prompts and trimming its other events both pick
+    // rows by type. `events_session_time` has no type, so each of them read
+    // every event of every session it asked about, payloads included: most of
+    // the table, at every start. Unversioned for the rollback reason above.
+    //
+    // Built here rather than in the background: it takes one pass over the
+    // table, which the restore right after this used to make anyway, so the
+    // start that builds it is no slower than the ones before it. The answers
+    // are the same without it, so a disk too full to hold it (or a writer in
+    // another process) must not stop the daemon from starting.
+    if let Err(err) = conn.execute_batch(EVENTS_SESSION_TYPE) {
+        tracing::warn!(
+            ?err,
+            "indexing events by type failed; will retry at the next start"
+        );
+    }
     Ok(())
 }
+
+const EVENTS_SESSION_TYPE: &str =
+    "CREATE INDEX IF NOT EXISTS events_session_type ON events(session_id, event_type)";
 
 /// Nullable columns the permanent history (`store::history`) records for
 /// sessions whose rows hooks never describe (stream and managed providers),
@@ -573,6 +592,39 @@ mod tests {
         let read_only = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("open fully migrated database read-only");
         migrate(&read_only).expect("steady-state migration makes no write attempt");
+    }
+
+    /// A database from before the events-by-type index gets it on the next
+    /// open, under the version stamp the prior daemon still accepts; one that
+    /// cannot take it opens all the same.
+    #[test]
+    fn events_by_type_index_is_added_without_a_version_bump() {
+        let path = crate::testtmp::db_path("schema-events-type");
+        let conn = Connection::open(&path).unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch("DROP INDEX events_session_type")
+            .unwrap();
+        let indexed = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'events_session_type'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        let read_only =
+            Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        migrate(&read_only).expect("a database that refuses the index still opens");
+        assert_eq!(indexed(&read_only), 0);
+        drop(read_only);
+
+        migrate(&conn).unwrap();
+        assert_eq!(indexed(&conn), 1);
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 8, "a prior v8 daemon must still accept the DB");
     }
 
     #[test]

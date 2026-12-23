@@ -189,6 +189,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- A resumed or long Claude chat that used subagents shows its messages again.
+  The newest page could be empty, "No messages yet" on a phone, because the
+  subagents' token counts filled it. Costs and token totals are unchanged. In
+  the session API, conversation `usage` items no longer include subagents'.
+- Searching what was said in past chats is much faster for a rare word.
+- The first start after a reboot no longer takes seconds for people with a long
+  history of terminal agents. The first start after this update can still be
+  slow, once.
 - Native app: a diff in Changes stays where you were reading when the agent
   finishes a turn, instead of going back to the top.
 - Native app: Changes reads its diff again after a reconnect, instead of saying
