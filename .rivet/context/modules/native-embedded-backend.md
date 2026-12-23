@@ -50,12 +50,12 @@ the supported HTTP/WebSocket interfaces; embedding removes private backend
 process hops, not every network interface or third-party provider process.
 
 The app and both hub binaries run the engine on glibc's allocator on Linux, so
-their `main` first calls `claudemon::memory::limit_arenas` (two arenas, before
-any thread exists) and then `keep_trimmed`, a thread that runs `malloc_trim`
-after the engine calls `memory::release_soon` (a log forgotten, a large
-transcript read) or once the process goes idle. A trim holds an arena's lock,
-which the UI thread may want, so nothing else should call it. The standalone
-`claudemon` uses mimalloc and neither.
+their `main` starts `claudemon::memory::keep_trimmed`, a thread that runs
+`malloc_trim` after the engine calls `memory::release_soon` (a log forgotten, a
+large transcript read) or once the process goes idle. A trim holds an arena's
+lock, which the UI thread may want, so nothing else should call it. Limiting
+the arenas was measured and left out: it slows many streaming agents. The
+standalone `claudemon` uses mimalloc and none of this.
 
 The embedded engine uses explicit shutdown rather than installing process
 signal handlers or Windows job confinement for the host UI process. Spawn

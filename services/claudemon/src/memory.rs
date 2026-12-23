@@ -5,22 +5,22 @@
 //! On Linux, glibc keeps what a thread freed in that thread's arena, up to
 //! eight arenas a core, and gives an arena's middle back only when asked to
 //! (`malloc_trim`). An ended chat's log, or a large transcript read once,
-//! then stays resident for good. So those programs call [`limit_arenas`]
-//! before anything else, start the trimming thread with [`keep_trimmed`], and
-//! the engine says [`release_soon`] after freeing something large.
+//! then stays resident for good. So those programs start the trimming thread
+//! with [`keep_trimmed`], and the engine says [`release_soon`] after freeing
+//! something large.
 //!
-//! A trim holds each arena's lock while it walks it, and with few arenas any
-//! thread may need that one, the window's included. So it runs on a thread of
-//! its own, a while after the last request, and rests in proportion to how
-//! long it took.
+//! A trim holds each arena's lock while it walks it, so a thread that needs
+//! that arena waits, the window's included. So it runs on a thread of its own,
+//! a while after the last request, and rests in proportion to how long it took.
+//!
+//! Do not limit the number of arenas (`M_ARENA_MAX`) as well: with two, many
+//! agents streaming at once took about 60% more processor time, for no less
+//! memory once trimmed, and a trim held up the window for longer.
 //!
 //! Everything here does nothing on macOS, Windows and musl.
 
 use std::time::Duration;
 
-/// Arenas shared by all threads.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-const ARENAS: libc::c_int = 2;
 /// From a request to its trim: what is being let go is let go by then, and
 /// chats that end together are one trim.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -36,22 +36,6 @@ const IDLE_LOOK: Duration = Duration::from_secs(60);
 const IDLE_CPU: Duration = Duration::from_millis(1200);
 /// ...and worth a trim after this much of it since the last one.
 const WORKED_CPU: Duration = Duration::from_secs(5);
-
-/// Have all threads share two arenas. Call first thing in `main`: only
-/// arenas not made yet are prevented. A limit the user set in the environment
-/// stands.
-pub fn limit_arenas() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        let set = std::env::var_os("MALLOC_ARENA_MAX").is_some()
-            || std::env::var_os("GLIBC_TUNABLES")
-                .is_some_and(|v| v.to_string_lossy().contains("glibc.malloc.arena_max"));
-        if !set {
-            // SAFETY: sets one allocator parameter; no other thread exists.
-            unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENAS) };
-        }
-    }
-}
 
 /// Start the thread that trims. Once per process; only a program that runs
 /// on the system allocator should.

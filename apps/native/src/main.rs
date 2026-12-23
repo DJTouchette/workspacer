@@ -354,9 +354,6 @@ fn login_shell_path() -> Option<String> {
 }
 
 fn main() -> Result<()> {
-    // Before anything starts a thread.
-    #[cfg(feature = "rust-hub")]
-    claudemon::memory::limit_arenas();
     // The update watcher is this executable started by an updating app
     // (see `shell::updates::relaunch`); it never becomes the app.
     #[cfg(unix)]
