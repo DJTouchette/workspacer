@@ -119,14 +119,79 @@ fn read_psi(root: &Path, name: &str) -> Option<f64> {
 
 const MB: u64 = 1024 * 1024;
 
-/// Owns the sysinfo handle (CPU usage is a difference between two refreshes)
-/// and the latest sample. `sample()` blocks briefly on file reads; call it
-/// from a blocking context.
+/// CPU time since boot, in any unit, summed over every core.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CpuTimes {
+    idle: u64,
+    /// Idle time included.
+    total: u64,
+}
+#[cfg(any(windows, test))]
+impl CpuTimes {
+    /// The busy share between two readings, in percent; `None` when no time
+    /// passed between them.
+    fn usage_since(self, earlier: Self) -> Option<f64> {
+        let total = self.total.checked_sub(earlier.total).filter(|t| *t > 0)?;
+        let idle = self.idle.saturating_sub(earlier.idle).min(total);
+        Some((total - idle) as f64 / total as f64 * 100.0)
+    }
+}
+#[cfg(windows)]
+fn cpu_times() -> Option<CpuTimes> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+    let mut times = [FILETIME::default(); 3];
+    let [idle, kernel, user] = &mut times;
+    // SAFETY: three valid, distinct out pointers.
+    if unsafe { GetSystemTimes(idle, kernel, user) } == 0 {
+        return None;
+    }
+    let [idle, kernel, user] =
+        times.map(|t| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime));
+    // Kernel time includes idle time.
+    Some(CpuTimes {
+        idle,
+        total: kernel + user,
+    })
+}
+
+/// What reading the CPU keeps between samples: usage is a difference between
+/// two readings.
+#[derive(Default)]
+struct Readings {
+    system: Option<sysinfo::System>,
+    #[cfg(windows)]
+    cpu: Option<CpuTimes>,
+}
+impl Readings {
+    /// CPU usage in percent; `None` on the first reading.
+    ///
+    /// Not sysinfo's: that opens a performance-counter (PDH) query, and the
+    /// first one in a process loads every counter provider on the machine,
+    /// which can take seconds and cannot be interrupted by a shutdown.
+    #[cfg(windows)]
+    fn cpu_usage(&mut self) -> Option<f64> {
+        let now = cpu_times()?;
+        self.cpu.replace(now).and_then(|last| now.usage_since(last))
+    }
+    /// CPU usage in percent; `None` on the first reading.
+    #[cfg(not(windows))]
+    fn cpu_usage(&mut self) -> Option<f64> {
+        let first = self.system.is_none();
+        let system = self.system.get_or_insert_with(sysinfo::System::new);
+        system.refresh_cpu_usage();
+        let usage = f64::from(system.global_cpu_usage());
+        (!first && !system.cpus().is_empty() && usage.is_finite()).then_some(usage)
+    }
+}
+
+/// Owns what a sample needs from the last one, and the latest sample.
+/// `sample()` blocks briefly on file reads; call it from a blocking context.
 pub struct Monitor {
     disk_path: PathBuf,
     psi_root: PathBuf,
     host: String,
-    system: Mutex<Option<sysinfo::System>>,
+    readings: Mutex<Readings>,
     latest: Mutex<Sample>,
 }
 impl Monitor {
@@ -144,7 +209,7 @@ impl Monitor {
             disk_path,
             psi_root: PathBuf::from("/proc/pressure"),
             host,
-            system: Mutex::new(None),
+            readings: Mutex::default(),
         }
     }
     /// This machine's name, reported as `host` on the wire.
@@ -163,10 +228,9 @@ impl Monitor {
             ..Default::default()
         };
         {
-            let mut guard = self.system.lock().unwrap();
-            let first = guard.is_none();
-            let system = guard.get_or_insert_with(sysinfo::System::new);
-            system.refresh_cpu_usage();
+            let mut readings = self.readings.lock().unwrap();
+            sample.usage_pct = readings.cpu_usage();
+            let system = readings.system.get_or_insert_with(sysinfo::System::new);
             system.refresh_memory();
             let cores = system.cpus().len() as u64;
             sample.cores = (cores > 0).then_some(cores).or_else(|| {
@@ -174,11 +238,6 @@ impl Monitor {
                     .ok()
                     .map(|n| n.get() as u64)
             });
-            // The first refresh has nothing to diff against.
-            if !first && cores > 0 {
-                let usage = system.global_cpu_usage() as f64;
-                sample.usage_pct = usage.is_finite().then_some(usage);
-            }
             let total = system.total_memory();
             if total > 0 {
                 sample.memory_total_mb = Some(total / MB);
@@ -318,6 +377,28 @@ mod tests {
             min_free_disk_mb: u64::MAX,
         };
         assert!(gate_reasons(&Sample::default(), &strict).is_empty());
+    }
+
+    #[test]
+    fn cpu_usage_is_the_busy_share_between_two_readings() {
+        let at = |idle, total| CpuTimes { idle, total };
+        assert_eq!(at(175, 300).usage_since(at(100, 200)), Some(25.0));
+        assert_eq!(at(100, 300).usage_since(at(100, 200)), Some(100.0));
+        assert_eq!(at(200, 300).usage_since(at(100, 200)), Some(0.0));
+        // Counters read a moment apart may disagree slightly; never below 0.
+        assert_eq!(at(201, 300).usage_since(at(100, 200)), Some(0.0));
+        assert_eq!(at(100, 200).usage_since(at(100, 200)), None);
+        assert_eq!(at(0, 0).usage_since(at(100, 200)), None);
+    }
+
+    #[test]
+    fn later_samples_report_cpu_usage() {
+        let directory = tempfile::tempdir().unwrap();
+        let monitor = Monitor::new(directory.path().to_owned());
+        monitor.sample();
+        std::thread::sleep(Duration::from_millis(300));
+        let usage = monitor.sample().usage_pct.expect("a second sample");
+        assert!((0.0..=100.5).contains(&usage), "{usage}");
     }
 
     #[test]
