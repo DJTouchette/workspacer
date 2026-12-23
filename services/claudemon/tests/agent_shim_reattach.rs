@@ -2078,8 +2078,12 @@ fn a_failed_adoption_starts_cold(sid: &str, sabotage: fn(&Path)) {
             !lines(&fx.dir.join("graceful")).contains(&warmed),
             "killed outright"
         );
+        // The shim outlives its CLI for as long as its cleanup takes.
+        assert!(
+            settles(|| agent_shim::discover(&settings).len() == 1).await,
+            "only the cold start's shim"
+        );
         let found = agent_shim::discover(&settings);
-        assert_eq!(found.len(), 1, "only the cold start's shim");
         assert!(!found[0].record.is_prewarm());
         assert!(!found[0].dir.join(workspacer_shim::PREWARM_FILE).exists());
         store.terminate_managed(sid);
