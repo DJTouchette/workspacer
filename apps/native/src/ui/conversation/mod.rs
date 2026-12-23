@@ -6,6 +6,7 @@ pub(super) mod plan;
 pub(super) mod quotes;
 pub(super) mod tools;
 pub(super) mod transcript;
+pub(super) mod turn_rail;
 pub(super) mod work;
 use super::*;
 use crate::ui::sessions::attachments;
@@ -251,7 +252,10 @@ impl Workspace {
                 d.child(self.render_child_only(window, cx))
             })
             .when(!empty, |d| {
-                d.child(transcript).child(self.wheel_smoother(cx))
+                d.child(transcript)
+                    .child(self.wheel_smoother(cx))
+                    // After the list: it marks what this frame laid out.
+                    .children(self.render_turn_rail(cx))
             })
             .child(header)
             .when(

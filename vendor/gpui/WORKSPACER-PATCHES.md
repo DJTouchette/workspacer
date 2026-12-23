@@ -197,3 +197,13 @@ gpui-component's `LazyBlock` uses it. Native tests:
 `apps/native/src/ui/tests/switched_chat.rs`. Test support only:
 `Window::clear_debug_bounds()`, since a frame never forgets the bounds of an
 element that is gone.
+
+`src/elements/list.rs`, `ListState::item_at(y)` (2026-12-23): the item the
+last layout put at a window height. The chat's turn rail marks the turns in
+view with it, painting after the list in the same frame. Upstream has only
+`bounds_for_item`, which knows no item while a bottom-aligned list sits at its
+end (`logical_scroll_top` is then the item count), so the list now keeps the
+scroll top its layout resolved (`last_scroll_top`). `shows_everything()` says
+whether that layout left nothing to scroll to, counting the padding and rows
+not measured yet. Pinned by `the_turn_rail_marks_what_is_in_view` and
+`a_tall_dock_over_a_fresh_chat_keeps_the_marks` (apps/native UI tests).

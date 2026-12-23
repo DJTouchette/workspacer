@@ -63,6 +63,9 @@ impl std::fmt::Debug for ListState {
 struct StateInner {
     last_layout_bounds: Option<Bounds<Pixels>>,
     last_padding: Option<Edges<Pixels>>,
+    /// Workspacer patch: where the last layout really put the top, which
+    /// `logical_scroll_top` does not say while the list sits at its end.
+    last_scroll_top: ListOffset,
     items: SumTree<ListItem>,
     logical_scroll_top: Option<ListOffset>,
     /// The top of the last frame, unless the list was told to go elsewhere
@@ -235,6 +238,7 @@ impl ListState {
         let this = Self(Rc::new(RefCell::new(StateInner {
             last_layout_bounds: None,
             last_padding: None,
+            last_scroll_top: ListOffset::default(),
             items: SumTree::default(),
             logical_scroll_top: None,
             last_top: None,
@@ -440,6 +444,37 @@ impl ListState {
             }
         }
         None
+    }
+
+    /// Workspacer patch: the item the last layout put at window height `y`,
+    /// clamped to the first and last; also at the end of a bottom-aligned
+    /// list, where [`Self::bounds_for_item`] knows no item. Meant for what is
+    /// painted after the list in the same frame.
+    pub fn item_at(&self, y: Pixels) -> Option<usize> {
+        let state = &*self.0.borrow();
+        let count = state.items.summary().count;
+        let bounds = state.last_layout_bounds?;
+        let padding = state.last_padding.unwrap_or_default();
+        let height = state.scroll_top(&state.last_scroll_top) + y - bounds.top() - padding.top;
+        let (start, ..) = state.items.find::<ListItemSummary, _>(
+            (),
+            &Height(height.max(px(0.))),
+            Bias::Right,
+        );
+        (count > 0).then(|| start.count.min(count - 1))
+    }
+
+    /// Workspacer patch: whether the last layout showed every item whole.
+    /// [`Self::max_offset_for_scrollbar`] cannot say: items not laid out yet
+    /// have no height, and it leaves the list's padding out.
+    pub fn shows_everything(&self) -> bool {
+        let state = &*self.0.borrow();
+        let bounds = state.last_layout_bounds.unwrap_or_default();
+        let padding = state.last_padding.unwrap_or_default();
+        let top = state.last_scroll_top;
+        top.item_ix == 0
+            && top.offset_in_item <= px(0.)
+            && state.items.summary().height + padding.top + padding.bottom <= bounds.size.height
     }
 
     /// Call this method when the user starts dragging the scrollbar.
@@ -1156,6 +1191,7 @@ impl Element for List {
         window.list_item_width = outer_width;
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
+        state.last_scroll_top = layout.scroll_top;
         ListPrepaintState { hitbox, layout }
     }
 

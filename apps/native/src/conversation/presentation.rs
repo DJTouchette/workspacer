@@ -875,10 +875,9 @@ pub struct Fleet {
     pub reports: Vec<(String, String)>,
     pub text: String,
 }
-pub fn fleet(text: &str) -> Option<Fleet> {
-    let mut lines = text.lines();
-    let header = lines.next()?;
-    let (kind, title) = match header {
+/// What a wake's first line says it is.
+fn fleet_header(header: &str) -> Option<(FleetKind, &'static str)> {
+    Some(match header {
         "[fleet] Worker finished:" => (FleetKind::Finished, "Worker finished"),
         "[fleet] Worker FAILED — did not complete:" => (FleetKind::Failed, "Worker failed"),
         "[fleet] Worker escalated — blocked and did not complete:" => {
@@ -897,7 +896,18 @@ pub fn fleet(text: &str) -> Option<Fleet> {
             (FleetKind::Progress, "Worker progress · still running")
         }
         _ => return None,
-    };
+    })
+}
+
+/// Whether a user turn opens as a fleet or supervisor wake, without reading
+/// the rest of it: cheap enough to ask of every row.
+pub fn is_fleet(text: &str) -> bool {
+    text.lines().next().and_then(fleet_header).is_some()
+}
+
+pub fn fleet(text: &str) -> Option<Fleet> {
+    let mut lines = text.lines();
+    let (kind, title) = fleet_header(lines.next()?)?;
     let mut entries = vec![];
     let mut summaries = vec![];
     for line in lines.skip_while(|l| l.is_empty()) {
