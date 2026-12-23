@@ -249,6 +249,7 @@ pub(super) async fn forget_session(
         }
     };
     let owned = id.clone();
+    let checkpoints_db = db.clone();
     let result =
         tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool, Option<String>)> {
             let Some(row) = db.forget_history(&owned)? else {
@@ -267,13 +268,21 @@ pub(super) async fn forget_session(
         _ => None,
     });
     if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-        let store = store.clone();
-        let id = id.clone();
+        let (store, id, db) = (store.clone(), id.clone(), checkpoints_db);
         tokio::spawn(async move {
-            let _ = store
-                .checkpoints()
-                .prune_at(&store, std::path::Path::new(&cwd), &id, true)
-                .await;
+            // Where other sessions ran: its repository may be one of theirs
+            // when its own folder is gone.
+            let others = tokio::task::spawn_blocking(move || {
+                let rows = db.history_rows(None, 200).map(|(rows, _)| rows);
+                rows.unwrap_or_default()
+                    .into_iter()
+                    .map(|row| row.cwd.into())
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+            let cwd = std::path::Path::new(&cwd);
+            store.checkpoints().forget(&store, cwd, &id, others).await;
         });
     }
     let result = result.map(|r| r.map(|(row, copy, _)| (row, copy)));
@@ -2513,5 +2522,59 @@ mod history_api_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = call(&state, "POST", "/sessions/..%2Fx/forget").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    /// Its worktree is gone, the repository is not: the checkpoints go too,
+    /// found through where another session ran, or a folder above.
+    #[tokio::test]
+    async fn forgetting_a_session_whose_worktree_is_gone_drops_its_checkpoints() {
+        use crate::session::checkpoints::tests_support::{refs_of, Fixture};
+        let fx = Fixture::new();
+        let state = state();
+        let history = |id: &str, cwd: &std::path::Path| {
+            let mut s = SessionState::new(id.into(), cwd.to_str().map(str::to_owned));
+            s.mode = SessionMode::Stopped;
+            let facts = crate::store::history::HistoryFacts::from_state(&s);
+            state.db.record_history(&[(facts, true)]).unwrap();
+        };
+        let beside = fx.root.join("beside");
+        let inside = fx.top.join("ignored/inside");
+        for (id, folder) in [("beside", &beside), ("inside", &inside)] {
+            fx.git(&[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                folder.to_str().unwrap(),
+            ]);
+            for phase in ["start", "end"] {
+                let name = format!("refs/workspacer/checkpoints/{id}/1/{phase}");
+                fx.git(&["update-ref", &name, "HEAD^{tree}"]);
+            }
+            history(id, folder);
+            fx.git(&["worktree", "remove", "--force", folder.to_str().unwrap()]);
+        }
+        let until = |left: &'static [&'static str]| {
+            let fx = &fx;
+            async move {
+                for _ in 0..500 {
+                    if refs_of(fx) == left {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                panic!("expected {left:?}, left {:?}", refs_of(fx));
+            }
+        };
+        let (status, _) = call(&state, "POST", "/sessions/inside/forget").await;
+        assert_eq!(status, StatusCode::OK);
+        until(&[
+            "refs/workspacer/checkpoints/beside/1/end",
+            "refs/workspacer/checkpoints/beside/1/start",
+        ])
+        .await;
+        history("another", &fx.top);
+        let (status, _) = call(&state, "POST", "/sessions/beside/forget").await;
+        assert_eq!(status, StatusCode::OK);
+        until(&[]).await;
     }
 }

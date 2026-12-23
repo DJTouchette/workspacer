@@ -18,17 +18,31 @@
 //!
 //! **Refs.** `refs/workspacer/checkpoints/<session>/<turn>/{start,end}`, and
 //! `refs/workspacer/checkpoints/<session>/restore/<ms>` for the safety
-//! snapshot a restore takes first. Each is a commit whose parent is HEAD at
-//! capture time; the session, turn, phase and times ride in its message (see
-//! [`git::Meta`]). Session ids must match [`valid_session_ref`] to be named
-//! in a ref. A turn that changed nothing keeps no refs. Refs are bounded per
-//! session, not per repository, by `maxPerSession` turns and
-//! [`MAX_RESTORE_SNAPSHOTS`] (so N sessions in one repository keep up to N
-//! times that); `git gc`
-//! packs them into `packed-refs` and keeps their objects reachable, and
+//! snapshot a restore takes first. Each points at a small tree holding the
+//! snapshot and its metadata (see [`git`]; not a commit, which would slow
+//! every `git fetch` down). Session ids must match [`valid_session_ref`] to be
+//! named in a ref. A turn that changed nothing keeps no refs. `git gc` packs
+//! them into `packed-refs` and keeps their objects reachable, and
 //! `fetch --prune` only prunes the remote-tracking namespace, so neither
 //! drops them. A plain branch push does not send them; a `--mirror` push or a
 //! `refs/*` push refspec would.
+//!
+//! **Bounds.** A session keeps its newest `maxPerSession` turns and
+//! [`MAX_RESTORE_SNAPSHOTS`] restores. A repository, all its sessions
+//! together, ended ones and ones whose folder is gone included, keeps
+//! [`MAX_PER_REPOSITORY`] of them, none older than [`MAX_AGE`]; but the
+//! newest [`RECENT_KEPT`] turns of a session in use always stay ([`expired`]).
+//! [`Checkpoints::sweep`] applies that after a recorded turn, at most once per
+//! [`SWEEP_EVERY`] and repository, from whichever work tree the turn ran in
+//! (all of a repository's work trees share its refs). It also rewrites
+//! checkpoints an earlier version stored as commits.
+//!
+//! **More than one engine** can work in one repository. Each knows only its
+//! own live sessions, so "in use" also covers any session with a checkpoint
+//! newer than [`IN_USE_FOR`]. The sweep deletes and rewrites a ref only if it
+//! still points where it did when it was read, so two sweeps at once cannot
+//! undo each other's work. A restore never depends on the ref it started
+//! from: its safety snapshot holds the target's tree too.
 //!
 //! **Capture** never touches the user's index, HEAD, branch or stash (see
 //! [`git`]) and is skipped, with the reason recorded, outside a git work
@@ -84,7 +98,7 @@ pub(crate) mod tests_support {
     }
 }
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -96,7 +110,8 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tokio::time::Instant;
 
 use self::git::{
-    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Snapshot, Untracked, REF_ROOT,
+    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Save, Skip, Snapshot, Stored,
+    Untracked, REF_ROOT,
 };
 use super::conversation::ConversationStore;
 use super::state::{SessionMode, SessionState};
@@ -106,6 +121,30 @@ use super::store::SessionStore;
 pub const MAX_RESTORE_SNAPSHOTS: usize = 10;
 /// Longest patch a turn diff returns.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
+/// Turns and restore snapshots kept per repository, all its sessions together
+/// (more if `maxPerSession` is set higher): ten sessions' worth at the default
+/// 50 turns each. A checkpoint is at most two refs, so about a thousand, which
+/// git still reads in milliseconds.
+pub const MAX_PER_REPOSITORY: usize = 500;
+/// Oldest checkpoint kept. An undo is for what an agent just did; after a
+/// month the files have moved on, and the work is in a commit or abandoned.
+pub const MAX_AGE: Duration = Duration::from_secs(30 * DAY);
+/// The newest turns of a session in use that the repository's bounds never
+/// take.
+pub const RECENT_KEPT: usize = 10;
+/// A session with a checkpoint newer than this counts as in use, whether or
+/// not this engine runs it.
+const IN_USE_FOR: Duration = Duration::from_secs(7 * DAY);
+/// Old-format checkpoints are rewritten once they are this old: until then an
+/// older version running beside this one can still undo with them.
+const CONVERT_AFTER: Duration = Duration::from_secs(DAY);
+/// How often one repository is swept, and how long a sweep may take. What it
+/// does not get to is left for the next.
+const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
+const SWEEP_BUDGET: Duration = Duration::from_secs(60);
+/// Refs deleted per transaction, which holds git's lock on its packed refs.
+const SWEEP_BATCH: usize = 500;
+const DAY: u64 = 24 * 60 * 60;
 /// Skip records kept per session.
 const MAX_SKIPS: usize = 20;
 /// Captures skipped in a row before the list reports checkpoints as stalled.
@@ -364,6 +403,8 @@ struct Inner {
     source: RwLock<Option<CheckpointSettingsSource>>,
     slots: DashMap<String, Arc<Slot>>,
     timing: RwLock<Timing>,
+    /// When each repository (its common git dir) was last swept.
+    swept: Mutex<HashMap<PathBuf, Instant>>,
 }
 
 /// The turn checkpoint service, owned by the [`SessionStore`].
@@ -520,17 +561,19 @@ impl Checkpoints {
                 started_at: Some(at),
                 ..Meta::default()
             };
-            let commit = repo
-                .commit(
-                    &snapshot.tree,
-                    head.as_deref(),
-                    &meta,
-                    Some(&snapshot.untracked),
-                    deadline,
-                )
-                .await?;
             let start_ref = turn_ref(id, turn, "start");
-            repo.set_ref(&start_ref, &commit, deadline).await?;
+            repo.save(
+                Save {
+                    name: &start_ref,
+                    tree: &snapshot.tree,
+                    meta: &meta.to_json(),
+                    untracked: snapshot.record.as_deref(),
+                    restored: None,
+                    replaces: None,
+                },
+                deadline,
+            )
+            .await?;
             Ok::<_, Skip>(ActiveTurn {
                 turn,
                 repo,
@@ -555,10 +598,28 @@ impl Checkpoints {
         }
     }
 
-    async fn end_turn(&self, conv: &ConversationStore, id: &str, slot: &Slot) {
-        let Some(active) = slot.state.lock().unwrap().active.take() else {
-            return;
-        };
+    async fn end_turn(
+        &self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        id: &str,
+        slot: &Slot,
+    ) {
+        let active = slot.state.lock().unwrap().active.take();
+        if let Some(active) = active {
+            let repo = active.repo.clone();
+            self.capture_end(conv, id, slot, active).await;
+            self.sweep_soon(store, repo);
+        }
+    }
+
+    async fn capture_end(
+        &self,
+        conv: &ConversationStore,
+        id: &str,
+        slot: &Slot,
+        active: ActiveTurn,
+    ) {
         let settings = self.settings();
         let timing = self.timing();
         let _guard = slot.lock.lock().await;
@@ -603,7 +664,7 @@ impl Checkpoints {
                 phase: "end".into(),
                 at: now_ms(),
                 worktree: repo.top.to_string_lossy().into_owned(),
-                head: head.clone(),
+                head,
                 started_at: Some(active.started_at),
                 ended_at: active.ended_at,
                 start_head: active.start_head.clone(),
@@ -613,11 +674,18 @@ impl Checkpoints {
                 anchor_at: anchor(conv, id, active.conv_seq, active.ended_at),
                 restored_tree: None,
             };
-            let commit = repo
-                .commit(&tree, head.as_deref(), &meta, None, deadline)
-                .await?;
-            repo.set_ref(&turn_ref(id, active.turn, "end"), &commit, deadline)
-                .await?;
+            repo.save(
+                Save {
+                    name: &turn_ref(id, active.turn, "end"),
+                    tree: &tree,
+                    meta: &meta.to_json(),
+                    untracked: None,
+                    restored: None,
+                    replaces: None,
+                },
+                deadline,
+            )
+            .await?;
             Ok::<_, Skip>(Some(()))
         }
         .await;
@@ -695,7 +763,7 @@ impl Checkpoints {
                 ));
             }
         };
-        let records = repo.refs(&session_prefix(id), deadline).await?;
+        let records = repo.refs(&session_prefix(id), false, deadline).await?;
         let (turns, restores) = group(id, &records);
         let turns: Vec<Value> = turns
             .iter()
@@ -736,7 +804,7 @@ impl Checkpoints {
         let repo = Repo::discover(&cwd, deadline).await?;
         // Only this turn's refs.
         let prefix = format!("{}/{turn}", session_prefix(id));
-        let records = repo.refs(&prefix, deadline).await?;
+        let records = repo.refs(&prefix, true, deadline).await?;
         let (turns, _) = group(id, &records);
         let pair = turns
             .get(&turn)
@@ -746,6 +814,7 @@ impl Checkpoints {
                 "turn {turn} has not finished recording"
             )));
         };
+        let (start, end) = (start.readable()?, end.readable()?);
         let (files, (patch, truncated)) = tokio::try_join!(
             repo.changes(&start.tree, &end.tree, true, deadline),
             repo.patch(&start.tree, &end.tree, MAX_PATCH_BYTES, deadline),
@@ -808,7 +877,7 @@ impl Checkpoints {
                 "{reason}; finish it first"
             )));
         }
-        let records = repo.refs(&session_prefix(id), deadline).await?;
+        let records = repo.refs(&session_prefix(id), true, deadline).await?;
         let (turns, restores) = group(id, &records);
         let (target, from_turn) = match (request.turn, undo_at) {
             (Some(turn), _) => {
@@ -828,7 +897,7 @@ impl Checkpoints {
             ),
             _ => unreachable!("checked above"),
         };
-        let target_meta = target.meta.clone().unwrap_or_default();
+        let target_meta = target.readable()?.meta.clone().unwrap_or_default();
         if !same_dir(Path::new(&target_meta.worktree), &repo.top) {
             return Err(CheckpointError::Conflict(format!(
                 "this checkpoint was taken in another work tree ({}); the session now works in {}",
@@ -836,7 +905,7 @@ impl Checkpoints {
                 repo.top.display()
             )));
         }
-        let target_untracked = repo.untracked(&target.commit, deadline).await?;
+        let target_untracked = repo.untracked(&target, deadline).await?;
         let budget = budget(&settings, deadline);
         let snapshot = repo
             .snapshot_tree(
@@ -904,21 +973,25 @@ impl Checkpoints {
             phase: "restore".into(),
             at,
             worktree: repo.top.to_string_lossy().into_owned(),
-            head: head.clone(),
+            head,
             restored_tree: Some(target.tree.clone()),
             ..Meta::default()
         };
-        let commit = repo
-            .commit(
-                &current,
-                head.as_deref(),
-                &meta,
-                Some(&snapshot.untracked),
-                deadline,
-            )
-            .await?;
-        repo.set_ref(&restore_ref(id, at), &commit, deadline)
-            .await?;
+        // It keeps the target's tree too: the target may be pruned, and
+        // collected, by another engine while this restore writes from it, and
+        // Undo compares with it.
+        repo.save(
+            Save {
+                name: &restore_ref(id, at),
+                tree: &current,
+                meta: &meta.to_json(),
+                untracked: snapshot.record.as_deref(),
+                restored: Some(&target.tree),
+                replaces: None,
+            },
+            deadline,
+        )
+        .await?;
         let undo = at.to_string();
         // Last look before writing: a turn that began meanwhile wins.
         if store.get(id).is_some_and(|s| is_working(s.mode)) {
@@ -1011,6 +1084,178 @@ impl Checkpoints {
         }
         Ok(json!({"deleted": deleted}))
     }
+
+    /// Drop every checkpoint of a session being forgotten. When its folder
+    /// `cwd` is gone or no longer a work tree (a removed worktree), its refs
+    /// are still in the repository the folder belonged to: they are looked
+    /// for in each of the repositories `others` are in, whatever work tree of
+    /// it that is.
+    pub async fn forget(&self, store: &SessionStore, cwd: &Path, id: &str, others: Vec<PathBuf>) {
+        let deadline = Instant::now() + SWEEP_BUDGET;
+        if Repo::discover(cwd, deadline).await.is_ok() {
+            let _ = self.prune_at(store, cwd, id, true).await;
+            return;
+        }
+        let live = store.list().into_iter().filter_map(|s| s.cwd);
+        // The nearest folder above it that is left: a worktree inside its
+        // repository's main checkout.
+        let above = cwd.ancestors().skip(1).find(|dir| dir.is_dir());
+        let mut looked = HashSet::new();
+        let folders = above
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(live.map(PathBuf::from))
+            .chain(others)
+            .filter(|folder| looked.insert(folder.clone()) && folder.is_dir());
+        let mut repositories = HashSet::new();
+        for folder in folders {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let Ok(repo) = Repo::discover(&folder, deadline).await else {
+                continue;
+            };
+            if repositories.insert(repo.common_dir) {
+                let _ = self.prune_at(store, &folder, id, true).await;
+            }
+        }
+    }
+
+    /// [`Self::sweep`] `repo` in the background, unless it was swept lately.
+    fn sweep_soon(&self, store: &SessionStore, repo: Repo) {
+        {
+            let mut swept = self.inner.swept.lock().unwrap();
+            let last = swept.get(&repo.common_dir);
+            if last.is_some_and(|last| last.elapsed() < SWEEP_EVERY) {
+                return;
+            }
+            swept.insert(repo.common_dir.clone(), Instant::now());
+        }
+        let (checkpoints, store) = (self.clone(), store.clone());
+        tokio::spawn(async move {
+            match checkpoints.sweep(&store, &repo, now_ms()).await {
+                Ok(done) => tracing::debug!(?done, repo = %repo.top.display(), "swept checkpoints"),
+                Err(skip) => tracing::debug!(reason = %skip, "checkpoint sweep stopped"),
+            }
+        });
+    }
+
+    /// Bring every session's checkpoints in `repo` within the repository's
+    /// bounds as of `now` (see [`expired`]), then rewrite those still in the
+    /// old format.
+    async fn sweep(&self, store: &SessionStore, repo: &Repo, now: i64) -> Result<Swept, Skip> {
+        let deadline = Instant::now() + SWEEP_BUDGET;
+        let stored = repo.stored(deadline).await?;
+        let live = |id: &str| {
+            store
+                .get(id)
+                .is_some_and(|s| s.mode != SessionMode::Stopped)
+        };
+        let cap = MAX_PER_REPOSITORY.max(self.settings().max_per_session);
+        let mut doomed = expired(&stored, live, cap, now);
+        // Not under a capture or a restore: a session busy with one keeps
+        // its checkpoints until the next sweep, and none starts meanwhile.
+        let slots: BTreeMap<&str, Arc<Slot>> = doomed
+            .iter()
+            .filter_map(|one| split_ref(&one.name))
+            .filter_map(|(id, _)| Some((id, self.inner.slots.get(id)?.value().clone())))
+            .collect();
+        let mut held = Vec::new();
+        let mut busy = HashSet::new();
+        for (id, slot) in &slots {
+            match slot.lock.try_lock() {
+                Ok(guard) => held.push(guard),
+                Err(_) => drop(busy.insert(*id)),
+            }
+        }
+        doomed.retain(|one| split_ref(&one.name).is_some_and(|(id, _)| !busy.contains(id)));
+        let mut done = Swept::default();
+        // Each write has time of its own: a git stopped while it writes a ref
+        // leaves its lock files behind.
+        let write_by = || Instant::now() + READ_BUDGET;
+        for batch in doomed.chunks(SWEEP_BATCH) {
+            match repo.delete_stored(batch, write_by()).await {
+                Ok(()) => done.deleted += batch.len(),
+                // One changed since it was read: another engine is at it.
+                Err(skip) => tracing::debug!(reason = %skip, "checkpoints not deleted"),
+            }
+        }
+        drop(held);
+        let gone: HashSet<&str> = doomed.iter().map(|one| one.name.as_str()).collect();
+        let settled = now - CONVERT_AFTER.as_millis() as i64;
+        for old in &stored {
+            if !old.commit || old.at.is_none_or(|at| at > settled) || gone.contains(&*old.name) {
+                continue;
+            }
+            if Instant::now() >= deadline {
+                return Err(Skip::new("old checkpoints are left to rewrite"));
+            }
+            match repo.convert(old, write_by()).await {
+                Ok(()) => done.converted += 1,
+                Err(skip) => {
+                    tracing::debug!(name = old.name, reason = %skip, "old checkpoint kept as it is")
+                }
+            }
+        }
+        Ok(done)
+    }
+}
+
+/// What a sweep did, in refs.
+#[derive(Debug, Default, PartialEq)]
+struct Swept {
+    deleted: usize,
+    converted: usize,
+}
+
+/// The refs a repository no longer keeps: every checkpoint (a turn's start
+/// and end, or a restore snapshot) older than [`MAX_AGE`], then the oldest
+/// ones until `cap` are left. Never taken: the newest [`RECENT_KEPT`] turns
+/// and the restore snapshots of a session in use (`live`, or with a checkpoint
+/// newer than [`IN_USE_FOR`]), and a checkpoint whose age cannot be read,
+/// which a newer version may have written.
+fn expired(stored: &[Stored], live: impl Fn(&str) -> bool, cap: usize, now: i64) -> Vec<&Stored> {
+    #[derive(Default)]
+    struct Session<'a> {
+        turns: BTreeMap<u64, Vec<&'a Stored>>,
+        restores: Vec<&'a Stored>,
+    }
+    let mut sessions: BTreeMap<&str, Session> = BTreeMap::new();
+    for one in stored {
+        let Some((id, kind)) = split_ref(&one.name) else {
+            continue;
+        };
+        let session = sessions.entry(id).or_default();
+        match kind {
+            RefKind::Turn(turn, _) => session.turns.entry(turn).or_default().push(one),
+            RefKind::Restore(_) => session.restores.push(one),
+        }
+    }
+    let older = |at: i64, than: Duration| now.saturating_sub(at) > than.as_millis() as i64;
+    let mut kept = 0;
+    // (when, refs)
+    let mut spare: Vec<(i64, Vec<&Stored>)> = Vec::new();
+    for (id, session) in sessions {
+        let mut all = session.turns.values().flatten().chain(&session.restores);
+        let in_use = live(id) || all.any(|r| r.at.is_some_and(|at| !older(at, IN_USE_FOR)));
+        let turns = session.turns.into_values().rev().enumerate();
+        let restores = session.restores.into_iter().map(|one| (0, vec![one]));
+        for (nth, refs) in turns.chain(restores) {
+            let ages: Option<Vec<i64>> = refs.iter().map(|one| one.at).collect();
+            match ages.and_then(|ages| ages.into_iter().max()) {
+                Some(at) if !(in_use && nth < RECENT_KEPT) => spare.push((at, refs)),
+                _ => kept += 1,
+            }
+        }
+    }
+    spare.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let room = cap.saturating_sub(kept);
+    spare
+        .into_iter()
+        .enumerate()
+        .filter(|(nth, (at, _))| *nth >= room || older(*at, MAX_AGE))
+        .flat_map(|(_, (_, refs))| refs)
+        .collect()
 }
 
 fn working_conflict() -> CheckpointError {
@@ -1118,6 +1363,13 @@ fn parse_ref(id: &str, name: &str) -> Option<RefKind> {
     }
 }
 
+/// The session a checkpoint ref belongs to, and which of its refs it is.
+fn split_ref(name: &str) -> Option<(&str, RefKind)> {
+    let id = name.strip_prefix(REF_ROOT)?.strip_prefix('/')?;
+    let id = id.split_once('/')?.0;
+    Some((id, parse_ref(id, name)?))
+}
+
 /// The highest turn number the session's refs name, 0 for none.
 async fn highest_turn(repo: &Repo, id: &str, deadline: Instant) -> Result<u64, Skip> {
     let names = repo.ref_names(&session_prefix(id), deadline).await?;
@@ -1173,8 +1425,6 @@ fn turn_json(turn: u64, pair: &TurnPair) -> Value {
         "deletions": end.as_ref().and_then(|e| e.deletions).unwrap_or(0),
         "headMoved": end.as_ref().is_some_and(|e| e.head != e.start_head),
         "complete": complete,
-        "startCommit": pair.start.as_ref().map(|r| r.commit.clone()),
-        "endCommit": pair.end.as_ref().map(|r| r.commit.clone()),
     })
 }
 
@@ -1727,7 +1977,7 @@ async fn worker(
             tokio::select! {
                 obs = rx.recv() => obs,
                 _ = tokio::time::sleep_until(quiet.min(hard)) => {
-                    checkpoints.end_turn(&conv, &id, &slot).await;
+                    checkpoints.end_turn(&store, &conv, &id, &slot).await;
                     slot.set_phase(Phase::Idle);
                     continue;
                 }
@@ -1754,7 +2004,7 @@ async fn worker(
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                 }
                 Phase::Settling if message => {
-                    checkpoints.end_turn(&conv, &id, &slot).await;
+                    checkpoints.end_turn(&store, &conv, &id, &slot).await;
                     slot.set_phase(Phase::Active);
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                 }

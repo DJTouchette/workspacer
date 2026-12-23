@@ -431,13 +431,19 @@ turn's file changes can be shown as a diff and put back.
   turn.
 - **Refs.** `refs/workspacer/checkpoints/<session>/<turn>/{start,end}`, and
   `refs/workspacer/checkpoints/<session>/restore/<ms>` for a restore's safety
-  snapshot. Each is a commit whose parent is HEAD at capture time; one JSON
-  line in its message carries the session, turn, phase, times, HEAD, counts
-  and the anchor below. A session id must pass `valid_session_ref`
+  snapshot. Each points at a small wrapper tree: `meta` (a blob, one JSON
+  object with the session, turn, phase, times, HEAD, counts and the anchor
+  below), `snapshot` (the work tree's tree), `untracked` (a blob, below) and,
+  for a safety snapshot, `restored` (the tree that restore put back, so Undo
+  outlives the turn). A tree and not a commit because `git fetch` offers the
+  commit of every ref to the server, which knows none of these: 1,000 of them
+  cost six round trips instead of one. HEAD is recorded by name only, so an
+  amended-away one is not kept alive; nothing reads it. A session id must pass
+  `valid_session_ref`
   (`[A-Za-z0-9._-]`, no `..`, git refname rules) to be named in a ref; any
   other session gets no checkpoints. A turn that changed nothing keeps no
   refs, nor does one whose end capture was skipped. A start snapshot and a
-  restore's safety snapshot also carry, on a later line of the message, the
+  restore's safety snapshot also carry the
   `untracked` record: the paths git ignored then (a wholly ignored folder as
   `dir/`) and the untracked folders that were empty. Neither list is ever
   cut short: when either is longer than `maxFiles` (an in-tree build's
@@ -446,15 +452,16 @@ turn's file changes can be shown as a diff and put back.
   instead: the bytes of `info/exclude`, of the `core.excludesFile` git
   read (by default `~/.config/git/ignore`), and of every `.gitignore` that
   was itself ignored (outside a wholly ignored folder), so never in a tree.
-  Over 1 MiB, or when one cannot be read, it keeps none. `for-each-ref` reads only the first three
-  message lines; the record is read with `cat-file` for the one commit a
-  restore targets. A record that is there but cannot be read in full (bad
+  Over 1 MiB, or when one cannot be read, it keeps none. Listing reads only
+  `meta`; the record is read for the one snapshot a restore targets. A record
+  that is there but cannot be read in full (bad
   JSON, a bad hex name, more than 32 MiB) refuses the restore ("cannot
   restore to this snapshot"); it is never taken as empty.
 - **Capture** copies the index to a temporary file in the git directory
   (waiting up to 10 × 100 ms while another git process holds `index.lock`,
-  then skipping), runs `add -A`/`write-tree` against the copy, and commits the
-  tree with `commit-tree`: the user's index, HEAD, branch and stash are never
+  then skipping), runs `add -A`/`write-tree` against the copy, and wraps the
+  tree (`hash-object`, `mktree`, `update-ref`, the last two started early so
+  they cost no extra start-up): the user's index, HEAD, branch and stash are never
   touched. The copy keeps the real index's mtime: git trusts an entry's
   cached stat only when the file is older than the index, so a fresh mtime
   would hide a same-size edit made in the same second as the last index
@@ -520,14 +527,28 @@ turn's file changes can be shown as a diff and put back.
   refused. A restore that stops part way answers 422 with its `undo`.
 - **Bounds.** After each recorded turn the session keeps its newest
   `maxPerSession` turns and 10 restore snapshots, and unfinished starts are
-  dropped. The bounds are per session, not per repository: N sessions in one
-  repository keep up to N times as many refs.
+  dropped. A repository, all its sessions together, keeps 500 turns and
+  restore snapshots (`MAX_PER_REPOSITORY`, more if `maxPerSession` is higher),
+  none older than 30 days (`MAX_AGE`), oldest dropped first. The newest 10
+  turns and the restores of a session in use are never dropped by that; in use
+  means live in this engine, or with a checkpoint under 7 days old, since
+  another engine's live sessions are unknown here. `Checkpoints::sweep` applies
+  it in the background after a turn ends, at most hourly per repository (keyed
+  by the common git dir), from any work tree, so a session whose worktree is
+  gone is covered. It skips a session whose capture lock is held (an undo) and
+  deletes only refs that still point where they did.
+- **Old format.** Versions up to 0.171 stored a commit (HEAD as parent, `meta`
+  and `untracked` as lines of its message). Everything reads both. The sweep
+  rewrites commits more than a day old with a compare-and-swap per ref; one it
+  cannot read in full stays. Those versions show a new checkpoint as a turn
+  with no counts and refuse to diff or restore it.
 - **Two sessions in one work tree.** A snapshot is of the whole work tree,
   so while two sessions work in it at once, each one's turn also holds what
   the other changed during it, and restoring one turn puts back the other's
   files too (the preview lists them). The hub prunes a session it hides (`sessionArchive.set`/`setMany`,
   `sessionOpen.cleanup`) when it is not live; forgetting a session
-  (`sessions.forget`) drops all of its refs.
+  (`sessions.forget`) drops all of its refs, also when its worktree is gone:
+  they are then looked for in the repositories other sessions ran in.
 - **What git does with the refs.** They are outside `refs/heads`,
   `refs/tags` and `refs/remotes`: `git gc` packs them and keeps their objects,
   `git fetch --prune` leaves them, and a plain `git push` of a branch does
