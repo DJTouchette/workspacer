@@ -15,6 +15,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- Juno, and the agents Juno starts, run with full access: they no longer stop
+  for their provider's approval prompts. Set `agents.lookout.fullAccess: false`
+  in `config.yaml` to have them ask again. Jobs Juno writes, pull request
+  reviews and threads it picks back up keep their own access.
+- Juno's row no longer counts "new" events, which only cleared when you wrote
+  to Juno. It says when something needs you.
 - Pairing links and the server's Mobile link open the new phone page,
   `/m-next/`. `/m` still works for phones that already use it.
 - The phone page opens faster and uses far less data over a slow link: it loads

@@ -96,7 +96,10 @@ fn the_row_shows_only_in_the_triage_view(cx: &mut TestAppContext) {
     ));
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
     assert!(visual.debug_bounds("sidebar-lookout").is_some());
-    assert_eq!(summary(&workspace, &visual).as_deref(), Some("Nothing new"));
+    assert_eq!(
+        summary(&workspace, &visual).as_deref(),
+        Some("Nothing needs you")
+    );
     // It sits above the session list (and so above Pinned).
     let row = visual.debug_bounds("sidebar-lookout").unwrap();
     let first = visual.debug_bounds("sidebar-session-0").unwrap();
@@ -121,12 +124,12 @@ fn each_state_has_its_line_and_dot(cx: &mut TestAppContext) {
         ),
         (
             serde_json::json!({"sessionId": "look", "state": "idle"}),
-            "Nothing new",
+            "Nothing needs you",
             LookoutState::Idle,
         ),
         (
             serde_json::json!({"sessionId": "look", "state": "noticing", "unread": 4}),
-            "4 new",
+            "Nothing needs you",
             LookoutState::Noticing,
         ),
         (
@@ -285,7 +288,10 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
     ));
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
     assert_eq!(selections(&mut commands), ["look"]);
-    assert_eq!(summary(&workspace, &visual).as_deref(), Some("Nothing new"));
+    assert_eq!(
+        summary(&workspace, &visual).as_deref(),
+        Some("Nothing needs you")
+    );
     live(&workspace, &mut visual, view, SidebarView::Triage);
     assert!(selections(&mut commands).is_empty());
 }
@@ -330,14 +336,20 @@ fn a_changed_event_updates_the_row(cx: &mut TestAppContext) {
         serde_json::json!({"sessionId": "look", "state": "idle"}),
     ));
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
-    assert_eq!(summary(&workspace, &visual).as_deref(), Some("Nothing new"));
+    assert_eq!(
+        summary(&workspace, &visual).as_deref(),
+        Some("Nothing needs you")
+    );
     // `lookout.changed` carries the whole status, as the controller adopts it.
     assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
         "sessionId": "look", "state": "noticing", "unread": 7,
         "counts": {"needsYou": 0, "working": 2},
     })));
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
-    assert_eq!(summary(&workspace, &visual).as_deref(), Some("7 new"));
+    assert_eq!(
+        summary(&workspace, &visual).as_deref(),
+        Some("Nothing needs you")
+    );
     assert!(
         visual
             .debug_bounds("sidebar-lookout-dot-Noticing")
@@ -674,7 +686,10 @@ fn a_start_is_given_up_when_another_lookout_is_recorded(cx: &mut TestAppContext)
         serde_json::json!({"sessionId": "other", "state": "idle"}),
     ));
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
-    assert_eq!(summary(&workspace, &visual).as_deref(), Some("Nothing new"));
+    assert_eq!(
+        summary(&workspace, &visual).as_deref(),
+        Some("Nothing needs you")
+    );
     // Its row arriving later opens nothing.
     live(
         &workspace,
@@ -742,7 +757,10 @@ fn a_slow_start_does_not_take_the_user_away_from_where_they_went(cx: &mut TestAp
         SidebarView::Triage,
     );
     assert!(selections(&mut commands).is_empty());
-    assert_eq!(summary(&workspace, &visual).as_deref(), Some("Nothing new"));
+    assert_eq!(
+        summary(&workspace, &visual).as_deref(),
+        Some("Nothing needs you")
+    );
 }
 
 #[gpui::test]
@@ -908,7 +926,10 @@ fn a_custom_name_is_what_the_row_rail_menu_and_notices_say(cx: &mut TestAppConte
     assert!(visual.debug_bounds("sidebar-lookout-name").is_some());
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.assistant_name(), "Iris");
-        assert_eq!(this.lookout_rail_tip("3 new"), "Iris · 3 new");
+        assert_eq!(
+            this.lookout_rail_tip("Nothing needs you"),
+            "Iris · Nothing needs you"
+        );
         assert_eq!(this.lookout_close_label(), "Close Iris");
     });
     view.put_request(RequestState {
@@ -949,7 +970,10 @@ fn a_status_without_a_name_reads_as_juno(cx: &mut TestAppContext) {
         live(&workspace, &mut visual, view, SidebarView::Triage);
         workspace.read_with(&visual, |this, _| {
             assert_eq!(this.assistant_name(), "Juno");
-            assert_eq!(this.lookout_rail_tip("Nothing new"), "Juno · Nothing new");
+            assert_eq!(
+                this.lookout_rail_tip("Nothing needs you"),
+                "Juno · Nothing needs you"
+            );
             assert_eq!(this.lookout_close_label(), "Close Juno");
         });
     }

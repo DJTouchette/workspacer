@@ -84,13 +84,26 @@ pub struct Lineage {
     pub fleet: bool,
     /// The parent is a known session of this hub (`agents.childFullAccess`).
     pub local_child: bool,
+    /// The assistant's own launch or resume, or one it asked for
+    /// (`agents.lookout.fullAccess`). What it asks for has no parent, so
+    /// neither grant above can reach it.
+    pub assistant: Option<Assistant>,
+}
+
+/// How a launch relates to the hub's assistant (the Lookout).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assistant {
+    /// Its own session, launched or resumed.
+    Own,
+    /// A session it started for the user.
+    Started,
 }
 
 impl From<bool> for Lineage {
     fn from(fleet: bool) -> Self {
         Self {
             fleet,
-            local_child: false,
+            ..Self::default()
         }
     }
 }
@@ -326,6 +339,19 @@ pub fn resolve(
         && lineage.local_child
         && resume.is_empty()
         && !manager
+    {
+        skip = true;
+        mode.clear();
+    }
+    // The assistant and the sessions it starts (on unless turned off). Its
+    // own session takes this on a resume too, so one recorded before this
+    // was on stops asking; a session it started keeps what it had.
+    if crate::services::shell::config::lookout_full_access(config)
+        && match lineage.assistant {
+            Some(Assistant::Own) => true,
+            Some(Assistant::Started) => resume.is_empty(),
+            None => false,
+        }
     {
         skip = true;
         mode.clear();

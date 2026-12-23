@@ -703,7 +703,10 @@ impl ServerHandler for Adapter {
                     .await?
             } else if spawning {
                 // Sessions the Lookout starts belong to the user, not to it.
-                if is_lookout(&client, &identity.session_id).await {
+                // This hub's launcher drops the claim itself, and needs it to
+                // know who asked (`agents.lookout.fullAccess`); a Peer's
+                // cannot tell, so it goes here.
+                if method.starts_with("hub:") && is_lookout(&client, &identity.session_id).await {
                     spawn::unparent(&mut params);
                 }
                 spawn::call(&client, &method, params.clone()).await?
