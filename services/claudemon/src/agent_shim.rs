@@ -2020,10 +2020,21 @@ pub mod shim {
                 std::fs::write(found.dir.join(JOURNAL_FILE), file).unwrap();
             }
             let listener = std::os::unix::net::UnixListener::bind(&found.info.socket).unwrap();
+            // A client that never comes is a failed assertion, not a hang.
+            listener.set_nonblocking(true).unwrap();
             let server = std::thread::spawn(move || {
                 let mut asked = Vec::new();
-                for _ in 0..clients {
-                    let (mut conn, _) = listener.accept().unwrap();
+                let limit = std::time::Instant::now() + Duration::from_secs(20);
+                while asked.len() < clients {
+                    let mut conn = match listener.accept() {
+                        Ok((conn, _)) => conn,
+                        Err(_) if std::time::Instant::now() < limit => {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    conn.set_nonblocking(false).unwrap();
                     let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
                     let mut hello = String::new();
                     reader.read_line(&mut hello).unwrap();
