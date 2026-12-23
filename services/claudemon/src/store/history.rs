@@ -1357,6 +1357,28 @@ mod tests {
         assert_eq!(restored(&long, 2), "a\n");
     }
 
+    /// The same through a resume: the file put back has no half line.
+    #[test]
+    fn a_resume_restores_a_copy_cut_inside_a_line_without_the_half_line() {
+        let db = db();
+        let (_dir, original) = transcript_fixture(&two_turn_rows());
+        let original = PathBuf::from(original);
+        let id = uuid::Uuid::new_v4().to_string();
+        record(&db, &state(&id, "claude", SessionMode::Stopped, 1), true);
+        let copied = copy_transcript(&db, &id, "claude", &original)
+            .unwrap()
+            .unwrap();
+        let whole = std::fs::read_to_string(&original).unwrap();
+        let torn = format!("{whole}{{\"row\":1}}\n{{\"ro");
+        std::fs::write(&copied.copy, torn).unwrap();
+        std::fs::remove_file(&original).unwrap();
+        restore_before_resume(&db, &id).unwrap().expect("restored");
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            format!("{whole}{{\"row\":1}}\n")
+        );
+    }
+
     /// The transcript is written all the while it is copied: the copy is
     /// always a beginning of it, and its record says how long a one.
     #[cfg(unix)]
