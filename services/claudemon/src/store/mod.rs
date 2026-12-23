@@ -52,6 +52,18 @@ pub struct HeartbeatRow {
     pub error: Option<String>,
 }
 
+/// [`Db::load_recent_sessions`]'s query.
+const RECENT_SESSIONS: &str =
+    "SELECT s.id, s.cwd, s.tool_call_count, s.created_at, s.last_event_at,
+            MAX(COALESCE(s.user_prompt_count, 0),
+                (SELECT COUNT(*) FROM events e
+                   WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
+            s.model, s.requested_model, s.transcript_path, s.config_root,
+            s.requested_model_identity, s.requested_context_window,
+            s.provider, s.transport,
+            (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> '')
+     FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1";
+
 impl Db {
     /// Same SQLite owner as session history. Kept separate because native
     /// managed sessions can be admitted before their first hook creates a row.
@@ -278,17 +290,7 @@ impl Db {
         // agents' hooks; `trim_archived_events` always keeps
         // `UserPromptSubmit` rows) and the recorder's column (stream sessions,
         // whose prompts never arrive as hooks).
-        let mut stmt = guard.prepare(
-            "SELECT s.id, s.cwd, s.tool_call_count, s.created_at, s.last_event_at,
-                    MAX(COALESCE(s.user_prompt_count, 0),
-                        (SELECT COUNT(*) FROM events e
-                           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-                    s.model, s.requested_model, s.transcript_path, s.config_root,
-                    s.requested_model_identity, s.requested_context_window,
-                    s.provider, s.transport,
-                    (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> '')
-             FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1",
-        )?;
+        let mut stmt = guard.prepare(RECENT_SESSIONS)?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             let cwd: String = r.get(1)?;
             let requested_model = r.get::<_, Option<String>>(7)?.filter(|m| !m.is_empty());
@@ -2086,6 +2088,35 @@ mod tests {
             .unwrap()
             .query_row(sql, [], |r| r.get(0))
             .unwrap()
+    }
+
+    /// Neither query may walk a session's events row by row: the restore at
+    /// start and the hourly trim did, and read most of the table.
+    #[test]
+    fn prompt_counts_and_the_trim_find_events_by_type() {
+        let db = Db::open(tempfile_path()).unwrap();
+        let plan = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> String {
+            let conn = db.conn.lock().unwrap();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let steps = stmt
+                .query_map(params, |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            steps.join("\n")
+        };
+        let restore = plan(RECENT_SESSIONS, &[&100]);
+        assert!(
+            restore.contains(
+                "e USING COVERING INDEX events_session_type (session_id=? AND event_type=?)"
+            ),
+            "{restore}"
+        );
+        let trim = plan(history::TRIM_ARCHIVED_EVENTS, &[&0, &100]);
+        assert!(
+            trim.contains("events USING COVERING INDEX events_session_type (session_id=?)"),
+            "{trim}"
+        );
     }
 
     #[test]

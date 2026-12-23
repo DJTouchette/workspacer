@@ -28,13 +28,13 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
-pub(crate) use replay::{cached_replay, remember_replay};
+pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
 pub use replay::{
     items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
     transcript_parent_of, ReplayedLog,
 };
 pub(crate) use rows::compaction_item;
-pub use rows::{items_from_row, plan_from_row, sidechain_usage_from_row, ApiErrorMarking};
+pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 /// A replayed file's (path, length, mtime).
 pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
@@ -147,18 +147,17 @@ pub enum ConversationItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
-    /// Token usage riding on an assistant message. `message_id` lets clients
-    /// dedup the per-block repetition of one streamed message. `sidechain`
-    /// marks usage from a sub-agent (isSidechain) row: real spend that belongs
-    /// in the session's totals, but not in the main thread's context gauge.
+    /// Token usage riding on one of the main thread's assistant messages.
+    /// `message_id` lets clients dedup the per-block repetition of one
+    /// streamed message. A sub-agent's usage never becomes an item: a chat with
+    /// a few finished children would hold more of those than messages. Its
+    /// spend is folded from the transcripts instead (`session::usage`).
     Usage {
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         usage: Value,
         #[serde(skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        sidechain: bool,
     },
     /// The agent's current plan / checklist (Claude's `TodoWrite`, Codex's
     /// `update_plan`). Last-write-wins full replacement — clients keep the
@@ -296,9 +295,6 @@ struct TailLog {
     /// Bytes after the last newline — kept as raw bytes so a UTF-8 sequence
     /// split across reads survives intact.
     partial: Vec<u8>,
-    /// Cursors for the session's sub-agent transcripts
-    /// (`<transcript-stem>/subagents/*.jsonl`), keyed by absolute path.
-    side: std::collections::HashMap<String, SideCursor>,
     items: Vec<ConversationItem>,
     seq: u64,
     /// The sequence space `seq` currently counts in; new with every rebuild.
@@ -332,8 +328,9 @@ struct TailLog {
     /// incremental (unlike TodoWrite's full rewrites).
     tasks: TaskFold,
     main_backlog: bool,
-    side_files: Vec<String>,
-    side_scanned_at: Option<std::time::Instant>,
+    /// When this session's sub-agent transcripts were last looked over for
+    /// their cards.
+    children_scanned_at: Option<std::time::Instant>,
 }
 
 impl TailLog {
@@ -375,11 +372,8 @@ impl TailLog {
         self.seq = 0;
         self.epoch = LogEpoch::default();
         self.history_truncated = false;
-        // Sub-agent usage was cleared with the items — rewind those cursors so
-        // the next subagent pass re-emits it into the new log.
-        self.side.clear();
-        self.side_files.clear();
-        self.side_scanned_at = None;
+        // Another transcript has other children.
+        self.children_scanned_at = None;
     }
 
     /// The sequence of the first retained item, or `seq` when nothing is
@@ -430,14 +424,6 @@ impl TailLog {
             _ => false,
         }
     }
-}
-
-#[derive(Default, Clone)]
-struct SideCursor {
-    offset: u64,
-    partial: Vec<u8>,
-    backlog: bool,
-    next_check: Option<std::time::Instant>,
 }
 
 /// Shared handle: the tailer task writes, API handlers read/subscribe.

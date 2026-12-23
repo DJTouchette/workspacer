@@ -100,6 +100,14 @@ the provider's own transcript holds that message, whatever the live log echoed.
 said: no ids stamped, no readable transcript, the uuid named some other way, or
 a session that still runs and has not written it.
 
+A conversation's `usage` items are the parent's own API requests. A child
+agent's are never items, in a page or a delta: they outnumbered messages and
+evicted them from the log. `session::usage` counts child spend from the files.
+
+`GET /search` parses a stopped session's transcript only when its raw rows could
+match (`daemon/api/search/prefilter.rs`). Text an item adds, joins or rewrites
+relative to its row must be accounted for in `Prefilter::doubtful`.
+
 Approval and answer endpoints still require their corresponding pending mode
 and can reject stale actions with 409. Treat each endpoint's response contract
 separately rather than applying a blanket Input-mode gate.
