@@ -449,7 +449,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.nav_menu.take().is_some() {
+        if self.nav_menu.take().is_some() || self.review.branch.menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -665,6 +665,7 @@ impl Workspace {
             .children(self.render_link_menu(cx))
             .children(self.render_status_menu(window, cx))
             .children(self.render_nav_menu(cx))
+            .children(self.render_base_menu(cx))
             .children(self.render_session_menu(cx))
             .children(self.render_lookout_menu(cx))
             .children(self.render_model_menu(window, cx))

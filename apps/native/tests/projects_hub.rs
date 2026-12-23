@@ -848,3 +848,117 @@ async fn title_settings_round_trip_through_the_hub() {
     host.shutdown().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Changes' Branch view against the hub's own git handlers: the base it
+/// picks, every kind of file, and each file's diff as the view asks for it.
+#[tokio::test]
+async fn a_branch_is_reviewed_against_its_base_through_the_hub() {
+    let root = std::env::temp_dir().join(format!(
+        "wks-native-branch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut options = RustOptions::isolated(root.join("state")).unwrap();
+    options.home_dir = root.join("home");
+    options.usage_poll_on_boot = Some(false);
+    let repo = options.home_dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "fixture"]);
+    git(&repo, &["config", "user.email", "fixture@example.invalid"]);
+    let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(repo.join("old.txt"), &old).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "wks/fix"]);
+    git(&repo, &["mv", "old.txt", "new.txt"]);
+    std::fs::write(repo.join("new.txt"), format!("{old}committed\n")).unwrap();
+    git(&repo, &["commit", "-q", "-am", "agent"]);
+    std::fs::write(repo.join("new.txt"), format!("{old}committed\nnot yet\n")).unwrap();
+    std::fs::write(repo.join("notes.md"), "note\n").unwrap();
+
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), host.ready())
+        .await
+        .unwrap()
+        .unwrap();
+    let controller = host.controller();
+    let mut views = controller.views.clone();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !views.borrow_and_update().shell.connected {
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let cwd = repo.to_string_lossy().into_owned();
+    let changes = |base: Option<&str>| WorkspaceRequest::BranchChanges {
+        cwd: cwd.clone(),
+        base: base.map(str::to_owned),
+    };
+    // The first roster picks a session, which drops what Review is reading:
+    // ask again if that happened to this one.
+    let mut first = None;
+    for _ in 0..5 {
+        let read = run_view(&controller, changes(None));
+        if let Ok(view) = tokio::time::timeout(Duration::from_secs(4), read).await {
+            first = Some(view);
+            break;
+        }
+    }
+    let view = first.expect("the branch was never answered");
+    let slot = &view.workspace.branch_changes;
+    assert_eq!(slot.error, None);
+    let branch = slot.ready().unwrap();
+    let base = branch.base.clone().unwrap();
+    assert_eq!((base.name.as_deref(), base.ahead), (Some("main"), 1));
+    assert_eq!(branch.branch.as_deref(), Some("wks/fix"));
+    let files: Vec<_> = branch
+        .files
+        .iter()
+        .map(|f| (f.letter, f.path.as_str(), f.old_path.as_deref(), f.added))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ('R', "new.txt", Some("old.txt"), Some(2)),
+            ('?', "notes.md", None, None)
+        ]
+    );
+    assert!(branch.files.iter().all(|f| f.uncommitted));
+    for (file, expected) in branch.files.iter().zip([
+        ["rename from old.txt", "+committed", "+not yet"],
+        ["new file", "+note", "notes.md"],
+    ]) {
+        let diff = WorkspaceRequest::BranchDiff {
+            cwd: cwd.clone(),
+            commit: base.commit.clone(),
+            path: file.path.clone(),
+            old_path: file.old_path.clone(),
+            untracked: file.untracked,
+        };
+        let view = run_view(&controller, diff).await;
+        assert_eq!(view.workspace.diff.error, None);
+        let text = &view.workspace.diff.ready().unwrap().0;
+        for part in expected {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+    // Every base on offer is taken back as it is asked for.
+    for choice in &branch.bases {
+        let view = run_view(&controller, changes(Some(choice.asked()))).await;
+        let slot = &view.workspace.branch_changes;
+        assert_eq!(slot.error, None);
+        assert_eq!(slot.ready().unwrap().problem, None);
+    }
+    let view = run_view(&controller, changes(Some("gone"))).await;
+    let gone = view.workspace.branch_changes.ready().unwrap();
+    assert!(gone.base.is_none() && gone.problem.is_some());
+    drop(views);
+    drop(controller);
+    host.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

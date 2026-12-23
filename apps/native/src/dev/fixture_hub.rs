@@ -586,6 +586,8 @@ impl Fixture {
                     {"path": "tests/session.rs", "staged": "?", "unstaged": "?"},
                 ],
             }),
+            methods::GIT_BRANCH_CHANGES => fixture_branch(params),
+            methods::GIT_BRANCH_DIFF => fixture_branch_diff(params),
             methods::GIT_STAGE | methods::GIT_UNSTAGE => json!({"ok": true, "output": ""}),
             methods::GIT_COMMIT => {
                 json!({"ok": true, "output": "[feature/native-basics 1a2b3c4] fixture commit"})
@@ -1555,6 +1557,78 @@ pub fn rich_items() -> Vec<Value> {
 
 /// `sessions.checkpoints` for the rich conversation: its first turn changed
 /// several files, its last one two.
+/// `git.branchChanges`: a branch with commits, an unfinished edit and a new
+/// file, against whichever base is asked for.
+fn fixture_branch(params: &Value) -> Value {
+    let bases = json!([
+        {"name": "origin/main", "ref": "refs/remotes/origin/main", "commit": "5dfbc77a".repeat(5), "ahead": 3},
+        {"name": "main", "ref": "refs/heads/main", "commit": "5dfbc77a".repeat(5), "ahead": 3},
+        {"name": null, "ref": null, "commit": "9c41e02b".repeat(5), "ahead": 2},
+    ]);
+    let asked = params["base"].as_str();
+    let found = bases
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|b| match asked {
+            Some(asked) => ["name", "ref", "commit"].iter().any(|k| b[k] == asked),
+            None => true,
+        });
+    let mut base = found.cloned().unwrap_or(Value::Null);
+    if !base.is_null() {
+        base["source"] = json!(if asked.is_some() { "chosen" } else { "closest" });
+    }
+    let file = |path: &str, status: &str, added: Option<u64>, deleted: Option<u64>| {
+        json!({"path": path, "oldPath": null, "status": status, "added": added,
+            "deleted": deleted, "uncommitted": false, "untracked": false})
+    };
+    let mut files = vec![
+        file("README.md", "M", Some(4), Some(1)),
+        file("assets/layout.png", "A", None, None),
+        file("src/main.rs", "M", Some(2), Some(1)),
+        file("src/workspace/layout.rs", "A", Some(75), Some(0)),
+        file("src/workspace/session.rs", "R", Some(1), Some(1)),
+        file("tests/session.rs", "?", None, None),
+    ];
+    files[2]["uncommitted"] = json!(true);
+    files[4]["oldPath"] = json!("src/session.rs");
+    files[5]["uncommitted"] = json!(true);
+    files[5]["untracked"] = json!(true);
+    json!({
+        "root": params["cwd"],
+        "branch": "feature/native-basics",
+        "head": "1a2b3c4d".repeat(5),
+        "problem": base.is_null().then(|| format!("Base {} is neither on a remote nor local", asked.unwrap_or(""))),
+        "files": if base.is_null() { json!([]) } else { json!(files) },
+        "base": base,
+        "bases": bases,
+        "truncated": false,
+    })
+}
+
+/// `git.branchDiff` for one of [`fixture_branch`]'s files.
+fn fixture_branch_diff(params: &Value) -> Value {
+    let path = params["path"].as_str().unwrap_or("");
+    let turn = fixture_turn_diff("", &json!({}));
+    let main = turn["patch"].as_str().unwrap_or("");
+    let of = |name: &str| {
+        main.split_inclusive('\n')
+            .skip_while(|line| !line.starts_with(&format!("diff --git a/{name} ")))
+            .enumerate()
+            .take_while(|(ix, line)| *ix == 0 || !line.starts_with("diff --git "))
+            .map(|(_, line)| line)
+            .collect::<String>()
+    };
+    let diff = match path {
+        "src/main.rs" | "src/workspace/layout.rs" => of(path),
+        "assets/layout.png" => "diff --git a/assets/layout.png b/assets/layout.png\nnew file mode 100644\nBinary files /dev/null and b/assets/layout.png differ\n".into(),
+        "src/workspace/session.rs" => "diff --git a/src/session.rs b/src/workspace/session.rs\nsimilarity index 92%\nrename from src/session.rs\nrename to src/workspace/session.rs\n--- a/src/session.rs\n+++ b/src/workspace/session.rs\n@@ -1,3 +1,3 @@\n //! One agent's session.\n-use crate::layout;\n+use super::layout;\n \n".into(),
+        "tests/session.rs" => "diff --git a/tests/session.rs b/tests/session.rs\nnew file mode 100644\n--- /dev/null\n+++ b/tests/session.rs\n@@ -0,0 +1,4 @@\n+#[test]\n+fn restores() {\n+    assert!(restore_workspace());\n+}\n".into(),
+        _ => format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,6 @@\n # Fixture\n \n-Sessions start empty.\n+Sessions restore where you left them.\n+\n+## Checks\n+Unit tests and a smoke run.\n"),
+    };
+    json!({"diff": diff})
+}
+
 fn fixture_checkpoints(items: &[Value], session: &str) -> Value {
     let anchor = |item: Option<&Value>| {
         item.and_then(|i| i["timestamp"].as_str())

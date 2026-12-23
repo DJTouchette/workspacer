@@ -35,7 +35,74 @@ pub struct StatusFile {
     pub unstaged: String,
 }
 
-/// A unified diff (`git.diff`, `git.commitDiff`).
+/// `git.branchChanges`: everything a branch changes compared with its base,
+/// committed or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchChanges {
+    /// The work tree's root, which the paths hang from.
+    pub root: String,
+    /// `None` with a detached HEAD.
+    pub branch: Option<String>,
+    /// What it is compared with; `None` with a [`Self::problem`].
+    pub base: Option<BranchBase>,
+    /// The bases on offer.
+    pub bases: Vec<BaseChoice>,
+    /// At most 5,000 changed files.
+    pub files: Vec<BranchFile>,
+    /// There were more.
+    pub truncated: bool,
+    /// Why there is no base to compare with.
+    pub problem: Option<String>,
+}
+
+/// The base a branch is compared with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchBase {
+    /// `origin/main`; `None` for a commit (where the branch started).
+    pub name: Option<String>,
+    pub reference: Option<String>,
+    /// The full hash of the commit the diff starts from (the merge base).
+    pub commit: String,
+    /// Commits on the branch the base lacks.
+    pub ahead: u64,
+}
+
+/// One base on offer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BaseChoice {
+    pub name: Option<String>,
+    pub reference: Option<String>,
+    /// The commit it is at.
+    pub commit: String,
+    pub ahead: u64,
+}
+
+impl BaseChoice {
+    /// What `git.branchChanges` is asked for to compare with this one.
+    pub fn asked(&self) -> &str {
+        self.reference.as_deref().unwrap_or(&self.commit)
+    }
+}
+
+/// One file a branch changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchFile {
+    /// Relative to the work tree's root.
+    pub path: String,
+    /// What a renamed file was called.
+    pub old_path: Option<String>,
+    /// `M A D R T`, `U` conflicted, `?` untracked.
+    pub letter: char,
+    /// Lines; none for a binary or untracked file.
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
+    /// Some of the change is not committed yet.
+    pub uncommitted: bool,
+    /// Git does not track the file as it is on disk.
+    pub untracked: bool,
+}
+
+/// A unified diff (`git.diff`, `git.commitDiff`, `git.branchDiff`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffText(pub String);
 

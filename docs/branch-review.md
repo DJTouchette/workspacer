@@ -1,7 +1,7 @@
 # Branch review and line comments
 
-Status: in progress (2026-12-23). The hub part (step 1 of the work plan) is
-built; the native app does not use it yet.
+Status: in progress (2026-12-23). The Branch view (steps 1 and
+2 of the work plan) is built; line comments are not.
 
 Two additions to the native app's Changes page:
 
@@ -178,16 +178,18 @@ exists, and no common history with the base.
 
 - **Branch** is a new first segment beside Changed, Files and Commits.
 - `vs main ▾` names the base and opens a menu of `bases`, plus a field for
-  another branch. A recorded start reads "since the agent started · 5dfbc77".
+  another branch. A recorded start reads "since the agent started". The menu's
+  first row, **Automatic**, goes back to the open pull request's target or the
+  hub's choice.
 - A dot marks files with uncommitted changes. Staging, discarding and committing
   stay in Changed.
 - The page opens on Branch when the branch has commits its base lacks, otherwise
-  on Changed. Your last choice for that session wins while the app runs.
+  on Changed. The view and the base you pick for a folder win while the app runs.
 - The page re-reads after a turn ends and after a git action, as Changed does.
 
-**Fix first:** `sync_review` calls `show_diff` on every refresh, and `show_diff`
-always scrolls to the top. An agent finishing a turn would throw you out of the
-place you are reading. It should scroll only when the file changes.
+A refresh of the diff you are reading keeps it on screen and keeps your place.
+Before this, every refresh scrolled to the top, so an agent finishing a turn threw
+you out of the place you were reading.
 
 ## Part 2: line comments
 
@@ -305,8 +307,8 @@ Each step is one pull request and is useful by itself.
    and `git.branchDiff` are in `git/branch_review.rs`. It does not share
    `create::default_branch`: that one asks a single remote and then the provider,
    while this one weighs every remote's default branch.
-2. **Native: Branch view.** The scroll fix, the segment, the base menu, fixture
-   data for captures.
+2. **Native: Branch view (done).** `ui/workspace/review/branch.rs`: the segment,
+   the base menu and the scroll fix, with fixture data for captures.
 3. **Native: comments.** The model and message format (no UI, fully unit
    tested), then the gutter, popover, list, composer card and transcript card.
 4. **Native: finding lines again** after a reload, sent and outdated states.

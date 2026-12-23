@@ -55,6 +55,8 @@ pub(in crate::ui) struct Extras {
     pub name: Entity<InputState>,
     /// Review's commit message; cleared once the commit lands.
     pub commit_message: Entity<InputState>,
+    /// The Branch view's field for another base.
+    pub review_base: super::super::workspace::review::BaseInput,
     /// Review's Create pull request form: title, description and base.
     pub pr_title: Entity<InputState>,
     pub pr_body: Entity<InputState>,
@@ -400,6 +402,7 @@ impl Extras {
                     .auto_grow(1, 4)
                     .placeholder("Commit message (Ctrl+Enter to commit)")
             }),
+            review_base: super::super::workspace::review::BaseInput::new(window, cx),
             pr_title: cx.new(|cx| InputState::new(window, cx).placeholder("Title")),
             pr_body: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -767,12 +770,8 @@ impl Workspace {
             Screen::Hosts => self.open_hosts(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
-                    self.request(
-                        WorkspaceRequest::Changes {
-                            cwd: s.cwd.to_string(),
-                        },
-                        cx,
-                    );
+                    let cwd = s.cwd.to_string();
+                    self.open_review(&cwd, cx);
                 }
                 self.refresh_pr_lookup(cx);
             }
@@ -985,6 +984,7 @@ impl Workspace {
             // An armed Discard never carries over to another session's
             // Changes screen, where the same path could be a different file.
             self.review.confirm_discard = None;
+            self.review.branch.menu = None;
             if matches!(
                 self.screen,
                 Screen::Changes

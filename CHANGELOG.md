@@ -64,6 +64,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   setting lives.
 
 ### Added
+- Native app: Changes has a Branch view with everything the branch changes
+  compared with its base, committed or not, so an agent that commits as it goes
+  can still be reviewed as a whole. The base is the open pull request's target,
+  the default branch, or the commit the agent's worktree started from, whichever
+  fits; pick another from the menu. Changes opens on it when the branch has
+  commits of its own.
 - An agent is told what other people change on the Jira tickets you attach to
   its session: comments, status changes and description edits, as a Workspacer
   card. Mute a ticket in Session details or on its page; one the agent attached
@@ -145,6 +151,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Native app: a diff in Changes stays where you were reading when the agent
+  finishes a turn, instead of going back to the top.
+- Native app: Changes reads its diff again after a reconnect, instead of saying
+  "Loading the diff…" until you clicked something.
 - macOS: reviewing a pull request, and other steps that run a short command,
   no longer fail now and then with "child does not own a verified separate
   process group".

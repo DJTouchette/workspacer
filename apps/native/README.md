@@ -1102,7 +1102,15 @@ be expanded, and attachment controls share the composer action row.
   an agent or delete history.
 - **Changes** is a Git-style review: the diff fills the page with old and new
   line numbers, hunk headers, added/removed tints and +/− counts, and the
-  repository's files sit on the right. **Changed** lists `git status` with
+  repository's files sit on the right. **Branch** lists everything the branch
+  changes compared with its base, committed or not (`git.branchChanges`,
+  `git.branchDiff`); a dot marks a file with uncommitted changes. The base is
+  the open pull request's target, else the closest of the default branches and
+  the commit the agent's worktree started from; **vs main ▾** picks another.
+  Changes opens here when the branch has commits its base lacks, otherwise on
+  Changed, and on the view you picked for that folder after that. A hub that
+  cannot compare branches shows no Branch view. A diff read again after a turn
+  keeps your place in it. **Changed** lists `git status` with
   status letters (M, A, D, R, ?, U); choosing one shows its diff (the working
   tree when it has unstaged changes, with an Unstaged/Staged switch when it has
   both; untracked files diff against nothing). **Files** shows the whole
@@ -1664,6 +1672,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/ui/workspace/file_viewer.rs` | Link routing and the file editor / image / Markdown viewer (docked, sheet, popped-out window), saves and unsaved-edit guards |
 | `src/ui/workspace/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
 | `src/ui/workspace/review.rs` | Git-style Changes review with the file explorer on the right |
+| `src/ui/workspace/review/branch.rs` | Its Branch view: the whole branch against its base |
 | `src/conversation/diff.rs` | Unified diff parsing into numbered rows |
 | `src/sessions/terminal.rs` | Per-agent shell protocol: output feed, emulator and its background parser, key encoding, remembered shells |
 | `src/ui/sessions/terminal.rs` | Terminal panel and popped-out terminal window |

@@ -21,7 +21,7 @@ fn review(
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let mut view = state("a");
+            let mut view = before_branch_review(state("a"));
             Arc::make_mut(&mut view.sessions.roster)[0].cwd = CWD.into();
             view.shell.methods =
                 methods.map(|m| Arc::new(m.into_iter().map(str::to_owned).collect()));

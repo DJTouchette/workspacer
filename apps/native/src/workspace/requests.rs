@@ -340,6 +340,21 @@ pub enum Request {
         staged: bool,
         untracked: bool,
     },
+    /// Everything the branch changes compared with `base`, or with the base
+    /// the hub picks (`git.branchChanges`).
+    BranchChanges {
+        cwd: String,
+        base: Option<String>,
+    },
+    /// One of those files against `commit`, the merge base they were listed
+    /// from (`git.branchDiff`). Shares the `diff` slot.
+    BranchDiff {
+        cwd: String,
+        commit: String,
+        path: String,
+        old_path: Option<String>,
+        untracked: bool,
+    },
     /// The repository's recent commits (`git.log`, newest first).
     Log {
         cwd: String,
@@ -446,6 +461,8 @@ impl Policy for Request {
             | Self::Diff { .. }
             | Self::Log { .. }
             | Self::CommitDiff { .. }
+            | Self::BranchChanges { .. }
+            | Self::BranchDiff { .. }
             | Self::Git(_)
             | Self::ListDir { .. }
             | Self::DocumentImages { .. } => Vec::new(),
@@ -497,7 +514,8 @@ impl Policy for Request {
             Self::TicketAttachment { .. } => "ticket-attachment",
             Self::SaveTicketAttachment { .. } => "ticket-attachment-save",
             Self::Changes { .. } => "changes",
-            Self::Diff { .. } | Self::CommitDiff { .. } => "diff",
+            Self::BranchChanges { .. } => "branch-changes",
+            Self::Diff { .. } | Self::CommitDiff { .. } | Self::BranchDiff { .. } => "diff",
             Self::Log { .. } => "git-log",
             Self::Git(_) => "git-action",
             Self::TurnChanges { .. } => "turn-changes",
@@ -608,12 +626,43 @@ impl Policy for Request {
             // Project links stay on screen while a re-read (a refresh, a link
             // change) is running.
             (Self::ProjectLinks, _) => !before_failed,
-            _ => false,
+            // The diff being read stays on screen when the same one is asked
+            // for again (a turn ended, a git action finished).
+            _ => !before_failed && self.same_diff(before),
         }
     }
 }
 
 impl Request {
+    /// Both ask for the same diff, so a reader keeps their place in it.
+    pub fn same_diff(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Diff {
+                    cwd, path, staged, ..
+                },
+                Self::Diff {
+                    cwd: c,
+                    path: p,
+                    staged: s,
+                    ..
+                },
+            ) => cwd == c && path == p && staged == s,
+            // The merge base moves when the base is merged in: still the
+            // same file being read.
+            (
+                Self::BranchDiff { cwd, path, .. },
+                Self::BranchDiff {
+                    cwd: c, path: p, ..
+                },
+            ) => cwd == c && path == p,
+            (Self::CommitDiff { cwd, hash }, Self::CommitDiff { cwd: c, hash: h }) => {
+                cwd == c && hash == h
+            }
+            _ => false,
+        }
+    }
+
     /// Make the wire calls that answer this request.
     pub async fn run(&self, backend: &Backend) -> Result<Value> {
         match self {
@@ -881,6 +930,27 @@ impl Request {
                     .await?;
                 ensure!(lists(&value, "commits"), "The hub returned no commits.");
                 Ok(value)
+            }
+            Self::BranchChanges { cwd, base } => {
+                let mut params = json!({"cwd":cwd});
+                if let Some(base) = base {
+                    params["base"] = json!(base);
+                }
+                backend.call(methods::GIT_BRANCH_CHANGES, params).await
+            }
+            Self::BranchDiff {
+                cwd,
+                commit,
+                path,
+                old_path,
+                untracked,
+            } => {
+                let mut params =
+                    json!({"cwd":cwd,"commit":commit,"path":path,"untracked":untracked});
+                if let Some(old) = old_path {
+                    params["oldPath"] = json!(old);
+                }
+                backend.call(methods::GIT_BRANCH_DIFF, params).await
             }
             Self::CommitDiff { cwd, hash } => {
                 backend

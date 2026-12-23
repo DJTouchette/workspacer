@@ -40,7 +40,7 @@ Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.
 
-## Branch review (Rust hub)
+## Branch review (Rust hub and native app)
 
 `git.branchChanges` and `git.branchDiff`
 (`services/hub-rs/src/services/workspace/git/branch_review.rs`, design in
@@ -59,6 +59,19 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
 - A rename's diff needs both pathspecs, or git reports the whole file as added.
 - A file deleted in a commit and written again untracked is `D` in the diff and
   `??` in the status: one row, whose diff is `git diff <commit>:<path> -- <file>`.
+- Native (`apps/native/src/ui/workspace/review/branch.rs`): an owner's hello
+  lists `*` and the in-process hub lists nothing (`methods` is `None`), so
+  `may_call` cannot tell that a hub is too old for a method. The view is also
+  hidden once the answer is "no provider for …".
+- Every connect re-selects the session (`Controller::select`), which clears and
+  aborts Review's slots. Review reads again when `shell.connection` changes.
+- Review's `diff` slot is shared by Changed, Branch and Commits. Ask through
+  `read_diff`, which scrolls to the top only for another diff
+  (`WorkspaceRequest::same_diff`); the slot keeps its text through a re-read of
+  the same one, so the parsed rows are cached by text and not by answer number.
+- The open pull request's target is asked for as the base. When the checkout
+  never fetched that branch the hub answers a `problem`, and Review asks again
+  without it (`unusable`), once.
 
 ## Pull requests from Review (Rust hub and native app)
 

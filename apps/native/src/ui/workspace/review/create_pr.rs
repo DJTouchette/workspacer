@@ -150,7 +150,7 @@ impl Workspace {
 
     /// The reviewed branch's open pull request: the lookup's answer when it
     /// is newer than the last create, else what that create returned.
-    fn branch_pull_request(&self) -> Option<Link> {
+    pub(super) fn branch_pull_request(&self) -> Option<Link> {
         let (cwd, branch) = self.reviewed_branch()?;
         let slot = &self.view.workspace.review_pr_branch;
         let fresh = matches!(&slot.request, Some(WorkspaceRequest::ReviewPrBranch { cwd: asked }) if asked == &cwd)
@@ -295,12 +295,7 @@ impl Workspace {
         if self.review.pr.open == Some((create.cwd.clone(), create.branch.clone())) {
             self.review.pr.open = None;
         }
-        self.request(
-            WorkspaceRequest::Changes {
-                cwd: create.cwd.clone(),
-            },
-            cx,
-        );
+        self.reread_review(&create.cwd, cx);
         let Some(opened) = opened else {
             self.extras.notice = "The hub opened the pull request but did not say which.".into();
             return;
