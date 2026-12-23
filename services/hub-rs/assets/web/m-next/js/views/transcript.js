@@ -2,6 +2,8 @@
 // prose (markdown, response cards, worker results), a work row per run of
 // tool calls (expandable), spawn-agent cards with their live child, the
 // files a turn changed, and "Took 1m 12s" under each finished turn.
+// In Simple mode a turn's calls and the short notes between them are one line
+// (native tool_preview.rs `Grouping::Simple`).
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName } from '../util.js';
 import { renderMarkdown, assistantBlocks } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
@@ -15,6 +17,7 @@ const SEARCH = new Set(['grep', 'glob', 'search', 'find', 'ls']);
 const SPAWN = new Set(['agent', 'task']);
 
 const lower = (n) => String(n || '').toLowerCase().replace(/^mcp__[^_]+__/, '');
+const isWorkflow = (tc) => /workflow/.test(lower(tc.name));
 const isSpawn = (tc) => SPAWN.has(lower(tc.name)) || /spawn_agent$/.test(String(tc.name || ''));
 function firstString(input) {
   if (!input || typeof input !== 'object') return typeof input === 'string' ? input : '';
@@ -149,8 +152,52 @@ function workHtml(calls, key, open) {
     (isOpen ? `<div class="tools">${calls.map((c) => toolRow(c, key, open)).join('')}</div>` : '') + '</div>';
 }
 
-/** Spawn agent: the native tool card with its live child row. */
-function spawnHtml(tc, s) {
+/** A passing remark ("Now the tests."), which Simple mode may fold away. An
+ *  answer, a card, an error or a usage limit stays in view wherever it comes
+ *  (native tool_preview.rs `is_aside`). */
+export function isAside(content) {
+  const text = String(content || '').trim();
+  return new TextEncoder().encode(text).length <= 280 && text.split('\n').length <= 3
+    && !text.startsWith('⚠️') && !text.includes('```') && !text.endsWith('?')
+    && !/\b(hit|reached) your .*limit|limit reached/i.test(text)
+    && assistantBlocks(text).every((b) => b.kind !== 'card' && b.kind !== 'result');
+}
+
+/** Simple mode: a turn's work as one line, "4 steps · 1 file changed · read 2".
+ *  While the turn runs it says what is running now. `items` are its calls and
+ *  the notes between them, in order. */
+function workLineHtml(items, key, open, live) {
+  const calls = items.filter((it) => it.tc).map((it) => it.tc);
+  const n = (count, one, many = one + 's') => `${count} ${count === 1 ? one : many}`;
+  const edited = editedFiles(calls);
+  let added = 0, removed = 0;
+  for (const e of edited.values()) { added += e.added; removed += e.removed; }
+  const count = (set) => calls.filter((c) => set.has(lower(c.name))).length;
+  const reads = count(READ), shells = count(SHELL), searches = count(SEARCH);
+  const other = calls.filter((c) => ![EDIT, READ, SHELL, SEARCH].some((set) => set.has(lower(c.name)))).length;
+  const failed = calls.filter((c) => c.status === 'failed').length;
+  const current = calls.findLast((c) => c.status === 'running');
+  const running = live || !!current;
+  const now = current && toolInfo(current);
+  const head = now ? now.verb : running ? 'Working' : n(calls.length, 'step');
+  const detail = now ? now.arg : [edited.size && `${n(edited.size, 'file')} changed`, reads && `read ${reads}`,
+    shells && n(shells, 'command'), searches && n(searches, 'search', 'searches'), other && n(other, 'other tool')].filter(Boolean).join(' · ');
+  const start = Math.min(...calls.map((c) => c.startedAt || Infinity));
+  const end = Math.max(...calls.map((c) => c.completedAt || c.startedAt || 0));
+  const right = [added || removed ? `<span class="t-success">+${added}</span><span class="t-error">−${removed}</span>` : '',
+    failed ? `<span class="t-error">${failed} failed</span>` : '',
+    !running && Number.isFinite(start) && end > start ? `<span>${esc(fmtElapsed(end - start))}</span>` : ''].join('');
+  const isOpen = open.has(key);
+  const rows = isOpen ? items.map((it) => (it.tc ? toolRow(it.tc, key, open) : `<div class="prose aside">${md(it.text)}</div>`)).join('') : '';
+  return `<div class="workline${isOpen ? ' open' : ''}"><button data-toggle="${esc(key)}" aria-expanded="${isOpen}">` +
+    `${running ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}<span class="h">${esc(head)}</span>` +
+    `<span class="d${now ? ' mono' : ''}">${esc(detail)}</span><span class="r">${right}</span></button>` +
+    (isOpen ? `<div class="work"><div class="tools">${rows}</div></div>` : '') + '</div>';
+}
+
+/** Spawn agent: the native tool card with its live child row. In Simple mode
+ *  the brief waits until the card's title is tapped. */
+function spawnHtml(tc, s, { simple, open, key }) {
   const i = tc.input || {};
   const target = String(i.description ?? i.label ?? i.title ?? '');
   const prompt = String(i.prompt ?? i.message ?? i.task ?? '');
@@ -173,8 +220,12 @@ function spawnHtml(tc, s) {
     const st = status(spawned);
     row = `<button class="childrow" data-open="${esc(spawned.sessionId)}"><span class="a">${mark(providerOf(spawned))}<span>${esc(titleOf(spawned))}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span></button>`;
   }
-  return `<div class="toolcard"><div class="h">${ic('bot', 's14 t-accent')}<b>Spawn agent</b><span class="tg">${esc(target)}</span>${badge}</div>` +
-    (prompt ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + row + '</div>';
+  const title = `${ic('bot', 's14 t-accent')}<b>Spawn agent</b><span class="tg">${esc(target)}</span>${badge}`;
+  const folds = simple && prompt;
+  return `<div class="toolcard">` + (folds
+    ? `<button class="h" data-toggle="${esc(key)}" aria-expanded="${open.has(key)}">${title}${ic(open.has(key) ? 'chevron-down' : 'chevron-right', 's14')}</button>`
+    : `<div class="h">${title}</div>`) +
+    (prompt && (!folds || open.has(key)) ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + row + '</div>';
 }
 
 function filesHtml(edited, cwd, key) {
@@ -199,27 +250,38 @@ export function transcriptHtml(turns, ctx) {
 }
 
 /** Render turns as a list of blocks, each one element's markup, in order.
- *  `ctx`: { s, open:Set, resolved:[], pending:[], editedByKey:Map, readOnly } */
+ *  `ctx`: { s, open:Set, resolved:[], pending:[], editedByKey:Map, readOnly,
+ *  working, simple } */
 export function transcriptBlocks(turns, ctx) {
-  const { s, open } = ctx;
+  const { s, open, simple } = ctx;
   if (!turns.length) return [];
   const out = [];
-  let work = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
+  // `work` is the run of calls so far; in Simple mode also the notes between
+  // them, and `notes` those not yet known to have a call after them.
+  let work = [], notes = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
   const anchors = new Map();
   for (const r of ctx.resolved || []) {
     const a = Math.max(0, Math.min(r.anchorLen, turns.length));
     if (!anchors.has(a)) anchors.set(a, []);
     anchors.get(a).push(r);
   }
-  const flushWork = () => {
+  const flushWork = (live = false) => {
     if (!work.length) return;
-    const key = `${s.sessionId}:w:${work[0].id || group + '.' + seq}`;
+    const first = simple ? work[0].tc : work[0];
+    const key = `${s.sessionId}:w:${first.id || group + '.' + seq}`;
     seq++;
-    out.push(workHtml(work, key, open));
+    out.push(simple ? workLineHtml(work, key, open, live && !notes.length) : workHtml(work, key, open));
     work = [];
+    for (const note of notes) out.push(...assistantHtml(note.text, { key: keyFor(note.i), open }));
+    notes = [];
+  };
+  const addWork = (tc) => {
+    if (!simple) { work.push(tc); return; }
+    work.push(...notes, { tc });
+    notes = [];
   };
   const flushGroup = (last) => {
-    flushWork();
+    flushWork(last && !!ctx.working);
     const edited = editedFiles(groupCalls);
     if (edited.size) {
       const key = `${s.sessionId}:g:${group}`;
@@ -248,12 +310,14 @@ export function transcriptBlocks(turns, ctx) {
     sawAssistant = true;
     if (t.timestamp) groupEnd = Math.max(groupEnd, t.timestamp);
     const text = String(t.content || '').trim();
-    if (text) { flushWork(); out.push(...assistantHtml(t.content, { key: keyFor(i), open })); }
+    if (text && simple && work.length && isAside(text)) notes.push({ text: t.content, i });
+    else if (text) { flushWork(); out.push(...assistantHtml(t.content, { key: keyFor(i), open })); }
     for (const tc of t.toolCalls || []) {
       groupCalls.push(tc);
       if (tc.completedAt) groupEnd = Math.max(groupEnd, tc.completedAt);
-      if (isSpawn(tc)) { flushWork(); out.push(spawnHtml(tc, s)); continue; }
-      work.push(tc);
+      if (isSpawn(tc)) { flushWork(); out.push(spawnHtml(tc, s, { simple, open, key: `${s.sessionId}:a:${tc.id || i}` })); continue; }
+      if (simple && isWorkflow(tc)) { flushWork(); out.push(workHtml([tc], `${s.sessionId}:w:${tc.id || i}`, open)); continue; }
+      addWork(tc);
     }
   }
   flushGroup(true);

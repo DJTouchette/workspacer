@@ -10,7 +10,7 @@ import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triag
   userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet } from '../ui.js';
-import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
+import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, simpleChat, setSimpleChat, resolved } from '../theme.js';
 import * as push from '../push.js';
 import * as tickets from '../tickets.js';
 
@@ -129,6 +129,7 @@ export function mount(root, ctx) {
         <div class="gi"><span class="tx">Match the phone<span class="s">Dark and Light follow the system setting</span></span>${toggle(p.match, 'data-match', 'Match the phone')}</div>
         <button class="gi" data-size><span class="tx">Text size<span class="s">Conversation text</span></span><span class="v">${textSize()} ${ic('chevron-right', 's14')}</span></button>
         <div class="gi"><span class="tx">Reduce motion<span class="s">Sheets and the island change at once</span></span>${toggle(reduceMotion(), 'data-motion', 'Reduce motion')}</div>
+        <div class="gi"><span class="tx">Simple mode<span class="s">Each turn’s tool calls and short notes as one line you can open</span></span>${toggle(simpleChat(), 'data-simple', 'Simple mode')}</div>
         ${triageSupported ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebarView() === 'triage' ? 'Your pins, Later and Done, shared with your other devices' : 'What each session is doing right now'}</span></span>
           <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebarView() === v}" class="${sidebarView() === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
         ${assistantRow()}
@@ -183,6 +184,7 @@ export function mount(root, ctx) {
       const v = await pick('Text size', [14, 15, 16, 17, 18, 20].map((n) => ({ value: n, label: `${n}${n === 16 ? ' (default)' : ''}`, on: textSize() === n })));
       if (v) setTextSize(v);
     } else if (b.hasAttribute('data-motion')) setReduceMotion(!reduceMotion());
+    else if (b.hasAttribute('data-simple')) setSimpleChat(!simpleChat());
     else if (b.dataset.sidebarView) setSidebarView(b.dataset.sidebarView);
     else if (b.hasAttribute('data-assistant-name')) renameSheet();
     else if (b.hasAttribute('data-summaries')) {

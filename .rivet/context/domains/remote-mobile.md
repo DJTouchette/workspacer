@@ -251,6 +251,10 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   sources, so run it with `--write` after ANY edit under `m-next/`; that needs
   `bun`, the check only Node (each bundle's first line hashes its sources). On
   a merge conflict in a generated file, take either side and rerun it.
+- `scripts/test-mobile-next-transcript.mjs` covers Simple mode
+  (`js/views/transcript.js`, `localStorage` key `wks.mnext.simpleChat`). Its
+  folding rules mirror `Grouping::Simple` and `is_aside` in the native
+  `tool_preview.rs`; change both together.
 - `scripts/test-mobile-next-tickets.mjs` covers proposed ticket changes
   (`js/tickets.js`, `js/views/tickets.js`; docs/tickets.md). `can()` cannot tell
   whether this device may decide them (an operator hello says `*`), so the

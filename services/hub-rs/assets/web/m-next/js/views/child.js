@@ -5,6 +5,7 @@
 import { sessions, childrenOf, childStatus, childActive, childConvOf, fetchChild, titleOf, providerOf } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, modelName } from '../util.js';
 import { transcriptBlocks } from './transcript.js';
+import { simpleChat } from '../theme.js';
 import { stickToBottom, patchBlocks } from '../ui.js';
 
 export function mount(root, ctx, parentId, agentId) {
@@ -46,7 +47,7 @@ export function mount(root, ctx, parentId, agentId) {
     const crumb = `<button class="crumb" data-goparent><span class="peer">${ic('bot', 's12')}Subagent</span>of <b>${esc(parent ? titleOf(parent) : 'its parent')}</b>${ic('chevron-right', 's12')}</button>`;
     const task = child && (child.prompt || child.description)
       ? `<div class="toolcard"><div class="overline">Task from parent</div><div class="quote big">${esc(child.prompt || child.description)}</div></div>` : '';
-    const body = transcriptBlocks(conv.turns, { s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd }, open, editedByKey: new Map(), working: child && childActive(child) });
+    const body = transcriptBlocks(conv.turns, { s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd }, open, editedByKey: new Map(), working: child && childActive(child), simple: simpleChat() });
     if (!body.length) body.push(conv.loaded ? `<div class="empty"><p>${esc(conv.error || 'Nothing to show yet.')}</p></div>` : `<div class="empty">${spinner()}<p>Loading…</p></div>`);
     patchBlocks($('[data-tx]'), [crumb, task, ...body].filter(Boolean));
     pin.after();

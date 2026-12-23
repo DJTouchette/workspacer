@@ -69,6 +69,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   them. The line says what is running now, then the steps, files and failures,
   and opens into the steps. Replies, questions, errors and subagents stay in
   view, and a subagent's brief waits behind its card.
+- Phone page (`/m-next/`): Simple mode (Settings, Appearance; off by default)
+  shows a turn's tool calls and short notes as one line that says what is
+  running now and opens into the steps. It is saved on each phone.
 - An agent is told what other people change on the Jira tickets you attach to
   its session: comments, status changes and description edits, as a Workspacer
   card. Mute a ticket in Session details or on its page; one the agent attached
