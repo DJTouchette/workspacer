@@ -909,3 +909,428 @@ async fn push_publishes_the_branch_under_its_own_name_never_its_upstreams() {
         .to_string();
     assert!(error.contains("detached"), "{error}");
 }
+
+/// Write `path`, then commit everything as `subject`.
+fn commit_file(root: &std::path::Path, path: &str, text: &str, subject: &str) -> String {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", subject]);
+    fixture_git(root, &["rev-parse", "HEAD"])
+}
+
+/// A repository whose `main` is one unpushed commit ahead of `origin/main`,
+/// with the agent's branch `wks/x` started from it, as a worktree launch
+/// leaves it. Returns the start.
+fn agent_branch(root: &std::path::Path) -> String {
+    fixture_git(root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    commit_file(root, "base.txt", "1\n2\n3\n", "base");
+    fixture_git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let start = commit_file(root, "unpushed.txt", "mine\n", "unpushed");
+    fixture_git(root, &["checkout", "--quiet", "-b", "wks/x"]);
+    fixture_git(root, &["config", "branch.wks/x.workspacerBase", &start]);
+    start
+}
+
+/// A commit on `origin/main` made by somebody else.
+fn upstream_moves(root: &std::path::Path) {
+    let branch = fixture_git(root, &["symbolic-ref", "--short", "HEAD"]);
+    fixture_git(root, &["checkout", "--quiet", "--detach", "origin/main"]);
+    let tip = commit_file(root, "upstream.txt", "theirs\n", "upstream");
+    fixture_git(root, &["update-ref", "refs/remotes/origin/main", &tip]);
+    fixture_git(root, &["checkout", "--quiet", &branch]);
+}
+
+async fn branch_changes(root: &std::path::Path, base: Option<&str>) -> serde_json::Value {
+    call("git.branchChanges", json!({"cwd":root,"base":base}))
+        .await
+        .unwrap()
+}
+
+/// `M path`, in the order reported.
+fn listed(reply: &serde_json::Value) -> Vec<String> {
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+    reply["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("{} {}", text(&f["status"]), text(&f["path"])))
+        .collect()
+}
+
+fn picked(reply: &serde_json::Value) -> (&str, Option<&str>, u64) {
+    assert_eq!(reply["problem"], json!(null), "{reply}");
+    let base = &reply["base"];
+    (
+        base["source"].as_str().unwrap(),
+        base["ref"].as_str(),
+        base["ahead"].as_u64().unwrap(),
+    )
+}
+
+/// The table in docs/branch-review.md: the base the branch left last.
+#[tokio::test]
+async fn a_branch_is_compared_with_the_base_it_left_last() {
+    if isolated("a_branch_is_compared_with_the_base_it_left_last") {
+        return;
+    }
+    // One commit: not `origin/main`, which would add the user's own.
+    let directory = setup();
+    let root = directory.path();
+    let start = agent_branch(root);
+    commit_file(root, "agent.txt", "a\n", "agent");
+    let reply = branch_changes(root, None).await;
+    assert_eq!(picked(&reply), ("closest", Some("refs/heads/main"), 1));
+    assert_eq!(listed(&reply), ["A agent.txt"]);
+    assert_eq!(reply["base"]["name"], "main");
+    assert_eq!(reply["base"]["commit"], json!(start));
+    assert_eq!(reply["branch"], "wks/x");
+    let offered: Vec<_> = reply["bases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["name"].as_str(), b["ahead"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        offered,
+        [(Some("origin/main"), 2), (Some("main"), 1), (None, 1)]
+    );
+
+    // Rebased onto a newer upstream: not the start, which would add theirs.
+    upstream_moves(root);
+    fixture_git(
+        root,
+        &["rebase", "--quiet", "--onto", "origin/main", &start],
+    );
+    let reply = branch_changes(root, None).await;
+    assert_eq!(
+        picked(&reply),
+        ("closest", Some("refs/remotes/origin/main"), 1)
+    );
+    assert_eq!(listed(&reply), ["A agent.txt"]);
+
+    // Upstream merged in instead: a tie, which the remote's branch wins.
+    let directory = setup();
+    let root = directory.path();
+    agent_branch(root);
+    commit_file(root, "agent.txt", "a\n", "agent");
+    upstream_moves(root);
+    fixture_git(root, &["merge", "--quiet", "-m", "merge", "origin/main"]);
+    let reply = branch_changes(root, None).await;
+    assert_eq!(
+        picked(&reply),
+        ("closest", Some("refs/remotes/origin/main"), 3)
+    );
+    assert_eq!(listed(&reply), ["A agent.txt", "A unpushed.txt"]);
+
+    // Merged into the local main: nothing is left to show.
+    fixture_git(root, &["checkout", "--quiet", "main"]);
+    fixture_git(root, &["merge", "--quiet", "--no-ff", "-m", "in", "wks/x"]);
+    fixture_git(root, &["checkout", "--quiet", "wks/x"]);
+    let reply = branch_changes(root, None).await;
+    assert_eq!(picked(&reply), ("closest", Some("refs/heads/main"), 0));
+    assert!(listed(&reply).is_empty());
+}
+
+#[tokio::test]
+async fn the_recorded_start_isolates_a_branch_made_from_another() {
+    if isolated("the_recorded_start_isolates_a_branch_made_from_another") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    agent_branch(root);
+    // A second agent starts from the first one's branch.
+    let start = commit_file(root, "first.txt", "1\n", "first");
+    fixture_git(root, &["checkout", "--quiet", "-b", "wks/y"]);
+    fixture_git(root, &["config", "branch.wks/y.workspacerBase", &start]);
+    commit_file(root, "second.txt", "2\n", "second");
+    let reply = branch_changes(root, None).await;
+    assert_eq!(picked(&reply), ("start", None, 1));
+    assert_eq!(reply["base"]["name"], json!(null));
+    assert_eq!(listed(&reply), ["A second.txt"]);
+    // The start can be asked for as it is offered, by its commit.
+    let reply = branch_changes(root, Some(&start)).await;
+    assert_eq!(picked(&reply), ("chosen", None, 1));
+
+    // It follows a rename.
+    fixture_git(root, &["branch", "-m", "wks/z"]);
+    assert_eq!(picked(&branch_changes(root, None).await).0, "start");
+    // Anything in the config that is not a whole commit hash is passed over.
+    for bad in ["HEAD", "--output=x", &"0".repeat(40), &start[..12]] {
+        fixture_git(root, &["config", "branch.wks/z.workspacerBase", bad]);
+        assert_eq!(
+            picked(&branch_changes(root, None).await),
+            ("closest", Some("refs/heads/main"), 2),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_base_is_found_on_main_a_fork_and_a_detached_head() {
+    if isolated("a_base_is_found_on_main_a_fork_and_a_detached_head") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    agent_branch(root);
+    // On main itself: what is not pushed yet.
+    fixture_git(root, &["checkout", "--quiet", "main"]);
+    let reply = branch_changes(root, None).await;
+    assert_eq!(
+        picked(&reply),
+        ("closest", Some("refs/remotes/origin/main"), 1)
+    );
+    assert_eq!(listed(&reply), ["A unpushed.txt"]);
+
+    // A fork's stale main loses to the real one, whose default is `develop`.
+    fixture_git(
+        root,
+        &["update-ref", "refs/remotes/upstream/develop", "main"],
+    );
+    fixture_git(
+        root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/upstream/HEAD",
+            "refs/remotes/upstream/develop",
+        ],
+    );
+    fixture_git(root, &["checkout", "--quiet", "-b", "feature"]);
+    fixture_git(root, &["branch", "--quiet", "-D", "main", "wks/x"]);
+    commit_file(root, "f.txt", "f\n", "feature");
+    let reply = branch_changes(root, None).await;
+    assert_eq!(
+        picked(&reply),
+        ("closest", Some("refs/remotes/upstream/develop"), 1)
+    );
+    // Named without its remote, with it, and in full.
+    for base in ["main", "origin/main", "refs/remotes/origin/main"] {
+        assert_eq!(
+            picked(&branch_changes(root, Some(base)).await),
+            ("chosen", Some("refs/remotes/origin/main"), 2),
+            "{base}"
+        );
+    }
+    fixture_git(root, &["checkout", "--quiet", "--detach"]);
+    let reply = branch_changes(root, None).await;
+    assert_eq!(reply["branch"], json!(null));
+    assert_eq!(listed(&reply), ["A f.txt"]);
+}
+
+#[tokio::test]
+async fn no_base_to_compare_with_is_said_and_not_an_error() {
+    if isolated("no_base_to_compare_with_is_said_and_not_an_error") {
+        return;
+    }
+    let problem = |reply: &serde_json::Value| {
+        assert_eq!(reply["base"], json!(null), "{reply}");
+        assert_eq!(reply["files"], json!([]), "{reply}");
+        reply["problem"].as_str().unwrap().to_owned()
+    };
+    let directory = setup();
+    let root = directory.path();
+    fixture_git(root, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+    assert!(problem(&branch_changes(root, None).await).contains("no commits yet"));
+    commit_file(root, "a.txt", "a\n", "a");
+    assert!(problem(&branch_changes(root, None).await).contains("No base branch"));
+    let reply = branch_changes(root, Some("topic")).await;
+    assert!(problem(&reply).contains("its own base"));
+    let reply = branch_changes(root, Some("gone")).await;
+    assert!(problem(&reply).contains("neither on a remote nor local"));
+
+    fixture_git(root, &["checkout", "--quiet", "--orphan", "main"]);
+    commit_file(root, "b.txt", "b\n", "b");
+    fixture_git(root, &["checkout", "--quiet", "topic"]);
+    assert!(problem(&branch_changes(root, None).await).contains("no commit in common"));
+    let reply = branch_changes(root, Some("main")).await;
+    assert!(problem(&reply).contains("no commit in common"));
+}
+
+#[tokio::test]
+async fn branch_files_cover_committed_staged_unstaged_and_untracked_work() {
+    if isolated("branch_files_cover_committed_staged_unstaged_and_untracked_work") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    fixture_git(root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let body: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    for (path, text) in [
+        ("old name.rs", body.as_str()),
+        ("again.txt", "before\n"),
+        ("gone.txt", "x\n"),
+        ("partly.txt", "1\n2\n3\n4\n5\n6\n7\n8\n"),
+        ("[a].ts", "a\n"),
+        ("a.ts", "a\n"),
+    ] {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    commit_file(root, "same.txt", "same\n", "base");
+    fixture_git(root, &["checkout", "--quiet", "-b", "wks/x"]);
+
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::rename(root.join("old name.rs"), root.join("src/né.rs")).unwrap();
+    std::fs::write(root.join("src/né.rs"), format!("{body}added\n")).unwrap();
+    std::fs::remove_file(root.join("again.txt")).unwrap();
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    std::fs::write(root.join("image.bin"), [0u8, 1, 2, 0]).unwrap();
+    std::fs::write(root.join("[a].ts"), "changed\n").unwrap();
+    std::fs::write(root.join("a.ts"), "also\n").unwrap();
+    let head = commit_file(root, "partly.txt", "one\n2\n3\n4\n5\n6\n7\n8\n", "agent");
+
+    std::fs::write(root.join("partly.txt"), "one\n2\n3\n4\n5\n6\n7\neight\n").unwrap();
+    std::fs::write(root.join("staged.txt"), "s\n").unwrap();
+    fixture_git(root, &["add", "staged.txt"]);
+    std::fs::write(root.join("again.txt"), "after\n").unwrap();
+    std::fs::write(root.join("new.txt"), "n\n").unwrap();
+
+    let sub = root.join("src");
+    let reply = branch_changes(&sub, None).await;
+    assert_eq!(
+        listed(&reply),
+        [
+            "M [a].ts",
+            "M a.ts",
+            "M again.txt",
+            "D gone.txt",
+            "A image.bin",
+            "? new.txt",
+            "M partly.txt",
+            "R src/né.rs",
+            "A staged.txt",
+        ]
+    );
+    assert_eq!(reply["head"], json!(head));
+    assert_eq!(reply["truncated"], false);
+    let file = |path: &str| {
+        let files = reply["files"].as_array().unwrap();
+        files.iter().find(|f| f["path"] == path).unwrap().clone()
+    };
+    assert_eq!(
+        file("src/né.rs"),
+        json!({"path":"src/né.rs","oldPath":"old name.rs","status":"R",
+            "added":1,"deleted":0,"uncommitted":false,"untracked":false})
+    );
+    // Both edits, though only one of them is committed.
+    assert_eq!(
+        file("partly.txt"),
+        json!({"path":"partly.txt","oldPath":null,"status":"M",
+            "added":2,"deleted":2,"uncommitted":true,"untracked":false})
+    );
+    assert_eq!(file("image.bin")["added"], json!(null));
+    assert_eq!(
+        (
+            &file("again.txt")["untracked"],
+            &file("staged.txt")["uncommitted"]
+        ),
+        (&json!(true), &json!(true))
+    );
+
+    let diff = async |path: &str| {
+        let row = file(path);
+        let reply = call(
+            "git.branchDiff",
+            json!({"cwd":sub,"commit":reply["base"]["commit"],"path":path,
+                "oldPath":row["oldPath"],"untracked":row["untracked"]}),
+        );
+        reply.await.unwrap()["diff"].as_str().unwrap().to_owned()
+    };
+    let renamed = diff("src/né.rs").await;
+    assert!(renamed.contains("rename from old name.rs"), "{renamed}");
+    assert!(renamed.contains("+added") && !renamed.contains("+line 1\n"));
+    let partly = diff("partly.txt").await;
+    assert!(partly.contains("+one") && partly.contains("+eight"));
+    let again = diff("again.txt").await;
+    assert!(
+        again.contains("-before") && again.contains("+after"),
+        "{again}"
+    );
+    assert!(diff("gone.txt").await.contains("-x"));
+    assert!(diff("staged.txt").await.contains("+s"));
+    assert!(diff("new.txt").await.contains("+n"));
+    // A name with pattern characters is that file only.
+    let literal = diff("[a].ts").await;
+    assert!(literal.contains("+changed") && !literal.contains("+also"));
+}
+
+#[tokio::test]
+async fn an_unresolved_merge_shows_its_files_as_conflicted() {
+    if isolated("an_unresolved_merge_shows_its_files_as_conflicted") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    fixture_git(root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    commit_file(root, "a.txt", "a\n", "base");
+    fixture_git(root, &["checkout", "--quiet", "-b", "wks/x"]);
+    commit_file(root, "a.txt", "ours\n", "ours");
+    fixture_git(root, &["checkout", "--quiet", "main"]);
+    commit_file(root, "a.txt", "theirs\n", "theirs");
+    fixture_git(root, &["checkout", "--quiet", "wks/x"]);
+    let merge = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["merge", "--quiet", "main"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    assert_eq!(listed(&branch_changes(root, None).await), ["U a.txt"]);
+}
+
+#[tokio::test]
+async fn branch_reads_refuse_options_escapes_and_short_hashes() {
+    if isolated("branch_reads_refuse_options_escapes_and_short_hashes") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let start = agent_branch(root);
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    for base in [
+        "--output=x",
+        "-x",
+        "main~1",
+        "HEAD@{1}",
+        "ma*n",
+        "refs/heads/--x",
+        "a..b",
+        "refs/heads/",
+    ] {
+        let reply = call("git.branchChanges", json!({"cwd":root,"base":base})).await;
+        assert!(reply.is_err(), "{base}: {reply:?}");
+    }
+    for bad in [
+        json!({"commit":&start[..12]}),
+        json!({"commit":"HEAD"}),
+        json!({"commit":"--output=x"}),
+        json!({"commit":"0".repeat(40)}),
+        json!({"path":""}),
+        json!({"path":"../outside"}),
+        json!({"path":"../outside","untracked":true}),
+        json!({"path":"/etc/hostname","untracked":true}),
+        json!({"oldPath":"../outside"}),
+        json!({"oldpath":"a.txt"}),
+        json!({"untracked":"true"}),
+        json!({"path":17}),
+    ] {
+        let mut params = json!({"cwd":root,"commit":start,"path":"a.txt"});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        let reply = call("git.branchDiff", params).await;
+        assert!(reply.is_err(), "{bad}: {reply:?}");
+    }
+    assert!(!root.join("x").exists());
+    // An untracked link out of the repository is not followed.
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("private"), "private").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("private"), root.join("link")).unwrap();
+        let params = json!({"cwd":root,"commit":start,"path":"link","untracked":true});
+        assert!(call("git.branchDiff", params).await.is_err());
+    }
+}

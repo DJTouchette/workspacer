@@ -183,3 +183,38 @@ async fn a_failure_part_way_leaves_neither_worktree_nor_branch() {
     assert!(!fixture.tree().exists());
     assert_eq!(fixture.state(), before);
 }
+
+#[tokio::test]
+async fn a_review_records_no_start_but_a_worktree_made_from_it_does() {
+    let fixture = Fixture::new();
+    let review = fixture.review().await.unwrap();
+    assert_eq!(review.result["ok"], true, "{}", review.result);
+    let recorded = || {
+        let listed = git(&fixture.project, &["config", "--local", "--list"]);
+        let mut found = listed.lines().filter(|l| l.contains("workspacerbase"));
+        let first = found.next().map(str::to_owned);
+        assert_eq!(found.next(), None);
+        first
+    };
+    assert_eq!(recorded(), None);
+    // So Review compares it with the default branch: the whole pull request.
+    let reply =
+        crate::services::workspace::git::call("git.branchChanges", json!({"cwd":fixture.tree()}))
+            .await
+            .unwrap();
+    assert_eq!(reply["base"]["source"], "closest", "{reply}");
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply["files"][0]["path"], "theirs.txt");
+    drop(review);
+    let created = fixture
+        .service
+        .create_reserved(json!({"repoCwd":fixture.tree(),"name":"Follow"}))
+        .await
+        .unwrap();
+    assert_eq!(created.result["ok"], true, "{}", created.result);
+    let head = git(&fixture.tree(), &["rev-parse", "HEAD"]);
+    assert_eq!(
+        recorded(),
+        Some(format!("branch.wks/follow.workspacerbase={head}"))
+    );
+}

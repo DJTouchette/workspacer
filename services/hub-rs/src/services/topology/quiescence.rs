@@ -608,6 +608,8 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "git.status"
             | "git.diff"
             | "git.numstat"
+            | "git.branchChanges"
+            | "git.branchDiff"
             | "git.branch"
             | "git.branches"
             | "fs.listDir"

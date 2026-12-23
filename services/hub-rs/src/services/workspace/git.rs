@@ -10,6 +10,8 @@ use std::{
 };
 use workspacer_kernel::{ProjectPath, methods};
 
+pub(crate) mod branch_review;
+
 /// Register one git method: the raw-parameter checks ([`admit`]), then the
 /// typed parameters.
 fn route<P, F, Fut>(registrar: &mut Registrar, method: &'static str, handler: F)
@@ -31,6 +33,12 @@ pub(crate) fn install(registrar: &mut Registrar) {
     route(registrar, methods::GIT_DIFF, diff);
     route(registrar, methods::GIT_NUMSTAT, numstat_files);
     route(registrar, methods::GIT_COMMIT_DIFF, commit_diff);
+    route(
+        registrar,
+        methods::GIT_BRANCH_CHANGES,
+        branch_review::changes,
+    );
+    route(registrar, methods::GIT_BRANCH_DIFF, branch_review::diff);
     route(registrar, methods::GIT_STAGE, |p| stage(p, true));
     route(registrar, methods::GIT_UNSTAGE, |p| stage(p, false));
     route(registrar, methods::GIT_COMMIT, commit);
@@ -688,12 +696,16 @@ fn admit(method: &str, params: &Value) -> Result<()> {
         "git.diff" | "git.stage" | "git.unstage" | "git.discard" => &["cwd", "path"],
         "git.commitDiff" => &["cwd", "hash", "path"],
         "git.commit" => &["cwd", "message"],
+        "git.branchChanges" => &["cwd", "base"],
+        "git.branchDiff" => &["cwd", "commit", "path", "oldPath"],
         _ => &["cwd"],
     };
     let booleans: &[&str] = if method == "git.diff" {
         &["staged", "untracked"]
     } else if method == "git.numstat" {
         &["staged"]
+    } else if method == "git.branchDiff" {
+        &["untracked"]
     } else {
         &[]
     };
@@ -752,6 +764,8 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
         methods::GIT_DIFF => diff(parse(params)?).await,
         methods::GIT_NUMSTAT => numstat_files(parse(params)?).await,
         methods::GIT_COMMIT_DIFF => commit_diff(parse(params)?).await,
+        methods::GIT_BRANCH_CHANGES => branch_review::changes(parse(params)?).await,
+        methods::GIT_BRANCH_DIFF => branch_review::diff(parse(params)?).await,
         methods::GIT_DISCARD => discard(parse(params)?).await,
         methods::GIT_STAGE => stage(parse(params)?, true).await,
         methods::GIT_UNSTAGE => stage(parse(params)?, false).await,

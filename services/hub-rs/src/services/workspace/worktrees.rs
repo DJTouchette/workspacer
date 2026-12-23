@@ -308,6 +308,11 @@ impl Worktrees {
                         });
                     }
                 };
+                // A review starts at its author's last commit, so comparing
+                // with that would show nothing of the pull request.
+                if review.is_none() {
+                    record_start(&project, &branch).await;
+                }
                 let mut result = json!({"ok":true,"path":destination,"branch":branch});
                 if let Some(commit) = review {
                     result["commit"] = json!(commit);
@@ -330,6 +335,9 @@ impl Worktrees {
                     reservation: None,
                 });
             }
+            // Before the allocation lock goes: git refuses, rather than waits
+            // for, a config another worktree is being recorded in.
+            record_start(&project, &branch).await;
             let (own, reservation) = reserve(&destination).await?;
             // The path now exists and has the daemon-shared reservation. Slow
             // checkouts and setup hooks need not serialize allocations in
@@ -539,6 +547,22 @@ async fn empty_commit(project: &Path, guard: &[String]) -> Result<String> {
         "Empty start of a worktree",
     ])
     .await
+}
+
+/// Remember the commit the new `branch` starts from, which nothing else does:
+/// a project can have any branch checked out. Review compares with it
+/// (`git.branchChanges`). Not being able to is no reason to fail a launch.
+async fn record_start(project: &Path, branch: &str) {
+    let recorded = async {
+        let reference = format!("refs/heads/{branch}^{{commit}}");
+        let commit = git_text(project, &["rev-parse", "--verify", &reference]).await?;
+        let key = format!("branch.{branch}.{}", super::git::branch_review::START_KEY);
+        git_text(project, &["config", "--local", &key, &commit]).await
+    }
+    .await;
+    if let Err(error) = recorded {
+        tracing::warn!(%error, branch, "where a worktree's branch starts was not recorded");
+    }
 }
 
 /// Remove a worktree and its branch that [`Worktrees::add_foreign`] just made.

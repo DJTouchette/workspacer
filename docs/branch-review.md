@@ -1,6 +1,7 @@
 # Branch review and line comments
 
-Status: proposed (2026-12-23). Nothing here is built yet.
+Status: in progress (2026-12-23). The hub part (step 1 of the work plan) is
+built; the native app does not use it yet.
 
 Two additions to the native app's Changes page:
 
@@ -51,7 +52,7 @@ uncommitted, and an agent has often committed only part of its work.
 
 Always comparing with `origin/main` gives wrong answers. `worktrees.rs` starts
 an agent's branch at whatever the project folder has checked out, which can be
-an unpushed `main` or another feature branch. Nothing records that commit today.
+an unpushed `main` or another feature branch, and git does not record which.
 
 **Record it.** After making a `wks/…` branch, the hub writes its starting commit
 to the repository's config:
@@ -74,8 +75,9 @@ nothing: they start at the author's last commit, so the view would be empty.
    remote's default branch, the local default branch, and the recorded start.
    On a tie, prefer the remote branch, then the local one, then the start.
 
-The checked-out branch itself is never a candidate, and neither is its own
-upstream. On `main`, the view therefore shows what is not on `origin/main` yet.
+The checked-out branch itself is never a candidate. On `main`, the view
+therefore shows what is not on `origin/main` yet. A pushed copy of a feature
+branch is not one either, because only default branches are.
 
 Tested with git 2.43 in scratch repositories. The branch starts from a local
 `main` that is one commit ahead of `origin/main`:
@@ -103,8 +105,9 @@ Two alternatives were rejected:
 
 Both are reads, open to the same callers as `git.diff`.
 
-**`git.branchChanges { cwd, base? }`**: `base` is a branch name (remote first,
-then local) or a full `refs/heads/…` or `refs/remotes/…`.
+**`git.branchChanges { cwd, base? }`**: `base` is a branch name (looked for on
+every remote, then locally), a full `refs/heads/…` or `refs/remotes/…`, or a full
+commit hash, which is how the recorded start is asked for.
 
 ```jsonc
 {
@@ -112,15 +115,20 @@ then local) or a full `refs/heads/…` or `refs/remotes/…`.
   "branch": "wks/fix-login",          // null when HEAD is detached
   "head": "9c1f…",
   "base": {
-    "name": "main",
-    "ref": "refs/heads/main",         // null for the recorded start
+    "name": "main",                   // name and ref are null for the
+    "ref": "refs/heads/main",         // recorded start
     "source": "closest",              // chosen | closest | start
     "commit": "5dfb…",                // the merge base, full hash
     "ahead": 3                        // commits in base..HEAD
   },
-  "bases": [{ "name": "origin/main", "ref": "refs/remotes/origin/main", "ahead": 4 }],
+  "bases": [{                         // what the menu offers
+    "name": "origin/main", "ref": "refs/remotes/origin/main",
+    "commit": "1ee2…",                // where it is now, not the merge base
+    "ahead": 4
+  }],
   "files": [{
-    "path": "src/new.rs", "oldPath": "src/old.rs", "status": "R",
+    "path": "src/new.rs", "oldPath": "src/old.rs",
+    "status": "R",                    // M A D R T, U conflicted, ? untracked
     "added": 12, "deleted": 3,        // null for binary and untracked files
     "uncommitted": true, "untracked": false
   }],
@@ -142,10 +150,11 @@ then local) or a full `refs/heads/…` or `refs/remotes/…`.
   (`git diff <commit>:<path> <path>`).
 
 Both go through the existing `run`, so review worktrees keep their guard against
-hooks, filters and text conversion. Paths go through `operand`. `base` goes
-through `check_name` so it cannot be read as an option. The recorded start comes
-from the repository's config, so it is used only when it is a full hex hash that
-names a commit.
+hooks, filters and text conversion. Paths must be plain and relative, and reach
+git as literal pathspecs; an untracked file, which git reads by name, also goes
+through `operand`. `base` goes through `check_name` so it cannot be read as an
+option. The recorded start comes from the repository's config, so it is used
+only when it is a full hex hash that names a commit.
 
 `problem` covers: no commits yet, no base found, a chosen base that no longer
 exists, and no common history with the base.
@@ -292,9 +301,10 @@ opened on, even if the diff reloads behind it.
 
 Each step is one pull request and is useful by itself.
 
-1. **Hub.** Record the start in `worktrees.rs`; add `git.branchChanges` and
-   `git.branchDiff` in `git.rs`. Take the branch lookup that needs no network
-   out of `create::default_branch` so both use it.
+1. **Hub (done).** The start is recorded in `worktrees.rs`; `git.branchChanges`
+   and `git.branchDiff` are in `git/branch_review.rs`. It does not share
+   `create::default_branch`: that one asks a single remote and then the provider,
+   while this one weighs every remote's default branch.
 2. **Native: Branch view.** The scroll fix, the segment, the base menu, fixture
    data for captures.
 3. **Native: comments.** The model and message format (no UI, fully unit
@@ -304,10 +314,10 @@ Each step is one pull request and is useful by itself.
 A new bus method must also be added to `hub-vocabulary.json`,
 `brain-capabilities.json`, `contracts/backend-capabilities.json`,
 `authorization-compositions.json`, the kernel constants, the parameter policy in
-`tools/capability-source-check`, and the read-only list in `quiescence.rs`.
-Missing the last one makes a read count as activity, which could keep a
-server-mode host awake. The list in `provider_relay/methods.rs` is opt-in: it
-decides whether a remote provider may serve the methods, and is left alone here.
+`tools/capability-source-check`, the list in `provider_relay/methods.rs` (which a
+test compares with `brain-capabilities.json`), and the read-only list in
+`quiescence.rs`. Missing the last one makes a read count as activity, which could
+keep a server-mode host awake.
 
 ### Tests
 
@@ -334,9 +344,11 @@ decides whether a remote provider may serve the methods, and is left alone here.
 - **Send to another session**, such as a fresh agent to do the fixes.
 - **Comments on "Changes in this turn"** in the chat, which draws the same rows.
 
-## Decisions to confirm
+## Decisions
 
-| Question | Proposed | Alternative |
+These are the defaults the work goes ahead with.
+
+| Question | Chosen | Alternative |
 |---|---|---|
 | Which view opens first? | Branch, when it has commits | Always Changed, as today |
 | Where are unsent comments kept? | On this device | On the hub, so the phone could see them. Needs new methods and sync |

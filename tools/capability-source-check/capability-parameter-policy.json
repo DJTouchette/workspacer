@@ -55,6 +55,8 @@
     "git.status": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
     "git.log": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
     "git.numstat": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "git.branchChanges": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "git.branchDiff": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
     "git.commitDiff": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
     "git.commitNumstat": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
     "git.stage": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
@@ -555,6 +557,38 @@
       "path": {
         "kind": "path",
         "reason": "Optional file operand in the shared diff/numstat implementation, passed after -- only after operand canonicalizes and contains it within the selected work-tree root."
+      }
+    },
+    "git.branchChanges": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      },
+      "base": {
+        "kind": "argv",
+        "reason": "resolved with git for-each-ref or rev-parse only: a full 40/64-digit hash, or a name (with or without refs/heads/ or refs/remotes/) that passes check_name, which refuses a leading '-', revision syntax and wildcards; the hub adds the ref prefix"
+      }
+    },
+    "git.branchDiff": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      },
+      "commit": {
+        "kind": "argv",
+        "reason": "lands in git diff argv: refused unless it is a full 40 or 64 digit hex hash"
+      },
+      "path": {
+        "kind": "path",
+        "reason": "relative with plain components only; a literal pathspec after --, or for an untracked file contained by operand within the selected work-tree root before git reads it"
+      },
+      "oldPath": {
+        "kind": "path",
+        "reason": "a rename's former name: relative with plain components only, passed as a literal pathspec after --"
+      },
+      "untracked": {
+        "kind": "inert",
+        "reason": "selects which fixed read-only git diff form runs"
       }
     },
     "git.commitDiff": {
@@ -1594,6 +1628,12 @@
     },
     "git.numstat": {
       "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd/path/hash and other named reads retain their individual decisions."
+    },
+    "git.branchChanges": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd/base and other named reads retain their individual decisions."
+    },
+    "git.branchDiff": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd/commit/path/oldPath/untracked and other named reads retain their individual decisions."
     },
     "git.commitDiff": {
       "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd/path/hash and other named reads retain their individual decisions."
