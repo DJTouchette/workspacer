@@ -244,7 +244,7 @@ fn first_frames(first: &str) -> Option<Vec<Frame>> {
 async fn connected(
     socket: WebSocket,
     mut connection: Connection,
-    wire: wire::Wire,
+    mut wire: wire::Wire,
     first: Option<Vec<Frame>>,
 ) {
     connection.mark_network_transport();

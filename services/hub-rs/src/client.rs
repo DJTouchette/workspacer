@@ -1,27 +1,32 @@
 //! Typed caller with in-process and optional remote transports. Calls are never replayed.
 use crate::{
     Connection, Handle,
+    federation::parts,
     protocol::{Event, Frame},
+    socket::{self, Check, Life, Patience, Socket, Watch},
 };
 use anyhow::{Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream,
-    tungstenite::{Message, client::IntoClientRequest},
-};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 pub const MACHINE_STOP_CLOSE_CODE: u16 = 4001;
 /// A received machine-stop close is a pause, not an invitation to retry a dial.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DisconnectReason {
-    RemoteClose { code: Option<u16>, reason: String },
+    RemoteClose {
+        code: Option<u16>,
+        reason: String,
+    },
     TransportLost,
+    /// Nothing came from the peer for too long, a ping's answer included.
+    Silent,
     InvalidFrame,
     LocalClosed,
 }
@@ -43,6 +48,7 @@ impl std::fmt::Display for DisconnectReason {
                 write!(f, "peer closed connection ({code:?}): {reason}")
             }
             Self::TransportLost => f.write_str("peer transport lost"),
+            Self::Silent => f.write_str("peer stopped answering"),
             Self::InvalidFrame => f.write_str("peer sent an invalid protocol frame"),
             Self::LocalClosed => f.write_str("local caller closed connection"),
         }
@@ -52,19 +58,54 @@ impl std::error::Error for DisconnectReason {}
 
 enum Transport {
     Embedded(Connection),
-    Socket(Box<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>),
+    Socket(Box<Remote>),
+}
+struct Remote {
+    socket: Socket,
+    life: Arc<Life>,
+    /// The bulk of the peer's session rows, sent once (`rows=parts`).
+    held: parts::Held,
+}
+impl Remote {
+    async fn send(&mut self, message: Message) -> Result<()> {
+        let budget = socket::budget(&self.life, &message);
+        tokio::time::timeout(budget, self.socket.send(message))
+            .await
+            .map_err(|_| anyhow!("peer write timed out; outcome is unknown"))?
+            .map_err(|_| anyhow!("peer connection lost; outcome is unknown"))
+    }
+    /// A received frame as the peer's hub published it.
+    fn whole(&mut self, frame: Result<Frame>) -> std::result::Result<Frame, DisconnectReason> {
+        let mut frame = frame.map_err(|_| DisconnectReason::InvalidFrame)?;
+        if let (Some(parts), Some(event)) = (frame.parts.take(), &mut frame.event) {
+            self.held
+                .restore(event, parts)
+                .map_err(|_| DisconnectReason::InvalidFrame)?;
+        }
+        Ok(frame)
+    }
 }
 impl Transport {
     async fn send(&mut self, frame: Frame) -> Result<()> {
         match self {
             Self::Embedded(connection) => connection.send(frame),
-            Self::Socket(socket) => tokio::time::timeout(
-                Duration::from_secs(5),
-                socket.send(Message::Text(serde_json::to_string(&frame)?)),
-            )
-            .await
-            .map_err(|_| anyhow!("peer write timed out; outcome is unknown"))?
-            .map_err(|_| anyhow!("peer connection lost; outcome is unknown")),
+            Self::Socket(remote) => {
+                remote
+                    .send(Message::Text(serde_json::to_string(&frame)?))
+                    .await
+            }
+        }
+    }
+    fn life(&self) -> Option<Arc<Life>> {
+        match self {
+            Self::Embedded(_) => None,
+            Self::Socket(remote) => Some(remote.life.clone()),
+        }
+    }
+    async fn ping(&mut self) -> bool {
+        match self {
+            Self::Embedded(_) => true,
+            Self::Socket(remote) => remote.send(socket::ping()).await.is_ok(),
         }
     }
     fn failure_reason(&self) -> DisconnectReason {
@@ -89,15 +130,13 @@ impl Transport {
                 Some(frame) => Ok(frame),
                 None => Err(self.failure_reason()),
             },
-            Self::Socket(socket) => loop {
-                match socket.next().await {
+            Self::Socket(remote) => loop {
+                match remote.socket.next().await {
                     Some(Ok(Message::Text(text))) => {
-                        return serde_json::from_str(&text)
-                            .map_err(|_| DisconnectReason::InvalidFrame);
+                        return remote.whole(Frame::decode(text.as_bytes()));
                     }
                     Some(Ok(Message::Binary(bytes))) => {
-                        return serde_json::from_slice(&bytes)
-                            .map_err(|_| DisconnectReason::InvalidFrame);
+                        return remote.whole(socket::unpack(&bytes));
                     }
                     Some(Ok(Message::Close(frame))) => {
                         let reason = DisconnectReason::RemoteClose {
@@ -111,12 +150,14 @@ impl Transport {
                         };
                         // Preserve the close reason even if the final acknowledgement
                         // cannot flush; importantly, never convert4001 to generic loss.
-                        let _ = tokio::time::timeout(Duration::from_secs(1), socket.flush()).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(1), remote.socket.flush())
+                            .await;
                         return Err(reason);
                     }
                     Some(Ok(Message::Ping(_))) => {
                         if !matches!(
-                            tokio::time::timeout(Duration::from_secs(5), socket.flush()).await,
+                            tokio::time::timeout(Duration::from_secs(5), remote.socket.flush())
+                                .await,
                             Ok(Ok(()))
                         ) {
                             return Err(DisconnectReason::TransportLost);
@@ -136,6 +177,8 @@ pub struct Client {
     events: broadcast::Sender<Event>,
     stop: watch::Sender<bool>,
     disconnected: watch::Receiver<Option<DisconnectReason>>,
+    /// When a remote peer was last heard; an embedded hub is always there.
+    life: Option<Arc<Life>>,
 }
 enum Request {
     Call {
@@ -162,9 +205,10 @@ impl Client {
         Ok(Self::from_connection(connection))
     }
     pub fn from_connection(connection: Connection) -> Self {
-        Self::from_transport(Transport::Embedded(connection), true)
+        Self::from_transport(Transport::Embedded(connection), true, None)
     }
-    fn from_transport(connection: Transport, cancel_calls: bool) -> Self {
+    fn from_transport(connection: Transport, cancel_calls: bool, watch: Option<Watch>) -> Self {
+        let life = connection.life();
         let (tx, rx) = mpsc::channel(256);
         let (events, _) = broadcast::channel(256);
         let (stop, mut stopped) = watch::channel(false);
@@ -172,7 +216,7 @@ impl Client {
         let sink = events.clone();
         tokio::spawn(async move {
             let reason = tokio::select! {
-                reason = run(connection, rx, sink, cancel_calls) => reason,
+                reason = run(connection, rx, sink, cancel_calls, watch) => reason,
                 _ = stopped.changed() => DisconnectReason::LocalClosed,
             };
             finished.send_replace(Some(reason));
@@ -182,7 +226,12 @@ impl Client {
             events,
             stop,
             disconnected,
+            life,
         }
+    }
+    /// When a remote peer last sent anything, in epoch milliseconds.
+    pub(crate) fn last_heard(&self) -> Option<i64> {
+        self.life.as_ref().map(|life| life.last_seen())
     }
     /// Close this connection and every clone, including in-flight calls.
     pub fn close(&self) {
@@ -191,7 +240,7 @@ impl Client {
     /// Establish one authenticated remote connection. The owner decides when
     /// to reconnect and reassert subscriptions; pending mutations are not retried.
     pub async fn connect_remote(address: &str, token: &str) -> Result<Self> {
-        Self::connect_remote_inner(address, token, false)
+        Self::connect_remote_inner(address, token, false, Patience::default())
             .await
             .map(|(client, _)| client)
     }
@@ -203,7 +252,7 @@ impl Client {
         token: &str,
     ) -> Result<(Self, Option<crate::protocol::ProviderCaller>)> {
         let (client, (identity, _)) =
-            Self::connect_remote_with_identity_hello(address, token).await?;
+            Self::connect_remote_with_identity_hello(address, token, Patience::default()).await?;
         Ok((client, identity))
     }
     /// Connect to another hub (a federation peer, or the hub a Node's relay
@@ -216,10 +265,20 @@ impl Client {
         who: &str,
         identity: bool,
     ) -> Result<(Self, Option<crate::protocol::ProviderCaller>)> {
+        Self::connect_hub_with(address, token, who, identity, Patience::default()).await
+    }
+    pub(crate) async fn connect_hub_with(
+        address: &str,
+        token: &str,
+        who: &str,
+        identity: bool,
+        patience: Patience,
+    ) -> Result<(Self, Option<crate::protocol::ProviderCaller>)> {
         let (client, proof) = if identity {
-            Self::connect_remote_with_identity_hello(address, token).await?
+            Self::connect_remote_with_identity_hello(address, token, patience).await?
         } else {
-            let (client, hello) = Self::connect_remote_inner(address, token, false).await?;
+            let (client, hello) =
+                Self::connect_remote_inner(address, token, false, patience).await?;
             (client, (None, hello))
         };
         let (proof, hello) = proof;
@@ -232,6 +291,7 @@ impl Client {
     async fn connect_remote_with_identity_hello(
         address: &str,
         token: &str,
+        patience: Patience,
     ) -> Result<(
         Self,
         (
@@ -250,7 +310,8 @@ impl Client {
             .query_pairs_mut()
             .extend_pairs(pairs)
             .append_pair("identity", "1");
-        let (client, hello) = Self::connect_remote_inner(address.as_str(), token, true).await?;
+        let (client, hello) =
+            Self::connect_remote_inner(address.as_str(), token, true, patience).await?;
         let identity = if hello.caller_context_version == 1 {
             hello
                 .provider_caller
@@ -265,6 +326,7 @@ impl Client {
         address: &str,
         token: &str,
         negotiated: bool,
+        patience: Patience,
     ) -> Result<(Self, Frame)> {
         let mut request = address
             .into_client_request()
@@ -275,20 +337,15 @@ impl Client {
                 .parse()
                 .map_err(|_| anyhow!("invalid peer credential"))?,
         );
-        let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-            max_message_size: Some(64 * 1024 * 1024),
-            max_frame_size: Some(64 * 1024 * 1024),
-            ..Default::default()
-        };
-        let socket = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio_tungstenite::connect_async_with_config(request, Some(limits), true),
-        )
-        .await
-        .map_err(|_| anyhow!("peer handshake timed out"))?
-        .map_err(|_| anyhow!("peer handshake failed"))?
-        .0;
-        let mut transport = Transport::Socket(Box::new(socket));
+        let (socket, life) = tokio::time::timeout(Duration::from_secs(10), socket::dial(request))
+            .await
+            .map_err(|_| anyhow!("peer handshake timed out"))?
+            .map_err(|_| anyhow!("peer handshake failed"))?;
+        let mut transport = Transport::Socket(Box::new(Remote {
+            socket,
+            life: life.clone(),
+            held: Default::default(),
+        }));
         let hello = tokio::time::timeout(Duration::from_secs(5), transport.recv())
             .await
             .map_err(|_| anyhow!("peer hello timed out"))??;
@@ -296,7 +353,9 @@ impl Client {
             bail!("peer did not send hello");
         }
         let cancel_calls = negotiated && hello.caller_context_version == 1;
-        Ok((Self::from_transport(transport, cancel_calls), hello))
+        let watch = Watch::new(life, patience, hello.sleeps_when_idle);
+        let client = Self::from_transport(transport, cancel_calls, Some(watch));
+        Ok((client, hello))
     }
     pub fn disconnect_reason(&self) -> Option<DisconnectReason> {
         self.disconnected.borrow().clone()
@@ -378,7 +437,9 @@ async fn run(
     mut commands: mpsc::Receiver<Request>,
     events: broadcast::Sender<Event>,
     cancel_calls: bool,
+    mut watch: Option<Watch>,
 ) -> DisconnectReason {
+    let mut pulse = watch.as_ref().map(Watch::pulse);
     let mut pending = HashMap::<String, oneshot::Sender<Result<Value>>>::new();
     let mut sequence = 0u64;
     let mut topics = BTreeSet::new();
@@ -415,6 +476,12 @@ async fn run(
                     if let Some(reply)=pending.remove(&frame.id){let _=reply.send(if frame.op=="error" {Err(frame.failed())} else {Ok(frame.result.unwrap_or(Value::Null))});}
                 }
                 Ok(_)=>(),Err(reason)=>break reason,
+            },
+            // After the read above, so an answer already here is counted.
+            _=async{pulse.as_mut().unwrap().tick().await}, if pulse.is_some()=>match watch.as_mut().unwrap().check(!pending.is_empty()) {
+                Check::Fine=>(),
+                Check::Ping=>if !connection.ping().await {break connection.failure_reason();},
+                Check::Dead=>break DisconnectReason::Silent,
             },
             request=commands.recv()=>match request {
                 Some(Request::Call {method,params,reply})=>{

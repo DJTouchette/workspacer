@@ -4,6 +4,9 @@ tags: [hub, rust, federation, event-bus, remote, multi-machine, security]
 related_paths:
   - "services/hub-rs/src/federation.rs"
   - "services/hub-rs/src/federation/config.rs"
+  - "services/hub-rs/src/federation/parts.rs"
+  - "services/hub-rs/src/federation/link_tests.rs"
+  - "services/hub-rs/src/socket.rs"
   - "services/hub-rs/src/client.rs"
   - "services/hub-rs/src/runtime/federation_routing_tests.rs"
   - "services/hub-rs/tests/federation.rs"
@@ -15,7 +18,7 @@ related_paths:
   - "apps/native/tests/federation_hub.rs"
   - "docs/hub-federation.md"
 owner: Damien Touchette
-last_reviewed: 2026-09-30
+last_reviewed: 2026-12-23
 ---
 
 # Hub federation: peer events and qualified calls
@@ -124,6 +127,58 @@ the supplied hub routing field; preserve that provenance on follow-up actions.
 
 The hello method surface is not a complete live provider inventory. Do not infer
 that an advertised/allowed method necessarily has a healthy registered provider.
+
+## What a link carries
+
+`Peer::link_url` asks the peer for `z=deflate` and `rows=parts`
+(`server/wire.rs`), also on a loopback address, which is usually the end of a
+tunnel. Existing `peer`, `hubProtocol`, `z` and `rows` parameters in the URL are
+replaced, because Go's decoder reads the first value. A hub that knows neither
+sends whole rows as text; the link reads both.
+
+`rows=parts` (`federation/parts.rs`) takes the detail that hardly changes
+(`FLEET_OMITS`, and the capability inventory in both copies of the status line)
+out of `sessions.snapshot` and `sessions.statusline`, sends each distinct value
+once per connection and names it by hash after that. The receiving hub puts it
+back in `client.rs` before the event reaches anyone, so every consumer of a
+peer's rows gets the row the peer published, key for key. Do not switch a link
+to `rows=fleet`: native fills a remote session's composer from what that view
+leaves out, and `Session::merge` reads a key missing from a full row as cleared.
+Each end holds about 4 MB per link; the sender says when to forget. The restore
+runs before the event broadcast on purpose: a consumer that lags loses events,
+never the values later rows refer to. A deflated frame may inflate to 64 MB,
+the limit a text frame has.
+
+Not covered: a Node's provider relay publishes whole rows as text to its
+central hub, and chats watched at the peer still cross under `sessions.*`.
+
+## Silent peers
+
+A machine that sleeps or loses its network closes nothing. `socket.rs` counts
+every byte read from an outgoing hub link (a Peer link, a Node's relay and its
+caller link, any `Client::connect_remote`): after 10 seconds of silence it sends
+a WebSocket ping, and 35 seconds after the last byte the link is dropped with
+`DisconnectReason::Silent`. Calls in flight then fail at once ("outcome is
+unknown") and the ordinary redial starts. Part of a large frame counts as
+life, a link nobody read for a while is asked before it is dropped, and a ping
+queued behind a large send gets the time that send needs at 64 KiB/s (at most
+55 seconds more). Any WebSocket peer answers pings, however old its hub.
+
+A ping is not a bus frame. The peer's `/bus` reader skips it, so it moves
+neither `activity_seq` nor `idle_active_ms` (quiescence, `machine.stop`), and
+only HTTP requests wake `IdleHost`. Answering one is still a packet out, and a
+server-mode host is put to sleep by its platform once it sends none: a peer
+whose hello says `sleepsWhenIdle` is pinged only while it owes a call's answer.
+So a link to one that vanished shows connected until something is asked of it.
+A machine stop still closes with 4001 and is not redialled.
+
+`lastSeen` is when the peer last sent anything (at most about 10 seconds old on
+a healthy idle link).
+
+The hub does not ping connections made *to* it. The remote-dispatch observer
+reconciles peers one after another, and `Origin` holds its delivery lock during
+a replay call, so a peer that just went silent can delay other peers' dispatch
+updates until its link is dropped, about 35 seconds, once per outage.
 
 ## Reconnection, snapshots, and conversations
 

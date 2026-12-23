@@ -231,6 +231,8 @@ every such client still reads:
   events used to carry the whole row, capability inventory included, however
   slim the list read was. The native app must not ask: it reads
   `slashCommands`, `mcpServers` and the inventory's skills.
+- `rows=parts`: only a hub's own link to a peer asks (with `z=deflate`); see
+  "What a link carries" in [hub-federation](../modules/hub-federation.md).
 
 `sessions.transcript` takes `view: "chat"` (no raw rows, tool results or long
 inputs) and `known` (`{same: true}` when the held copy is current); no shipped

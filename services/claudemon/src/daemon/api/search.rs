@@ -3,9 +3,14 @@
 //!
 //! A stopped session's transcript is parsed once and its searchable text
 //! kept, keyed by the file's length and mtime, so each keystroke of a search
-//! scans text in memory instead of re-reading every file. Live logs are
-//! searched where they are.
+//! scans text in memory instead of re-reading every file. One whose text is
+//! not held is parsed only when its raw bytes could match (see
+//! [`prefilter`]): a rare word would otherwise parse, and flush from the
+//! cache, every transcript there is. Live logs are searched where they are.
 
+mod prefilter;
+
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -14,6 +19,7 @@ use axum::{extract::Query, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use self::prefilter::{Prefilter, Rows};
 use super::*;
 use crate::providers::adapter::{adapter_for, session_adapter};
 use crate::session::conversation::ConversationItem;
@@ -83,32 +89,9 @@ pub(super) async fn get_search(
         return Json(json!({ "query": query, "results": [], "scanned": 0 })).into_response();
     }
     let limit = p.limit.unwrap_or(DEFAULT_RESULTS).clamp(1, MAX_RESULTS);
-    let candidates = candidates(&store, &db).await;
     let needle = needle_of(&query);
-    let mut results = Vec::new();
-    let mut scanned = 0;
-    for candidate in &candidates {
-        if results.len() >= limit {
-            break;
-        }
-        scanned += 1;
-        let Some(entries) = entries_for(&conv, &db, candidate).await else {
-            continue;
-        };
-        let room = PER_SESSION.min(limit - results.len());
-        results.extend(
-            matches(&entries, &needle, room)
-                .into_iter()
-                .map(|entry| Hit {
-                    session_id: candidate.id.clone(),
-                    cwd: candidate.cwd.clone(),
-                    title: candidate.title.clone(),
-                    kind: entry.kind,
-                    snippet: snippet(entry, &needle),
-                    timestamp: entry.timestamp.clone(),
-                }),
-        );
-    }
+    let prefilter = Prefilter::new(&needle).map(Arc::new);
+    let (results, scanned) = find(&store, &conv, &db, &needle, limit, prefilter).await;
     Json(json!({
         "query": query,
         "results": results,
@@ -116,6 +99,44 @@ pub(super) async fn get_search(
         "truncated": results.len() >= limit,
     }))
     .into_response()
+}
+
+/// Up to `limit` matches for `needle`, and how many sessions were looked at.
+/// The matches are the same with and without a `prefilter`.
+async fn find(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    needle: &str,
+    limit: usize,
+    prefilter: Option<Arc<Prefilter>>,
+) -> (Vec<Hit>, usize) {
+    let candidates = candidates(store, db).await;
+    let mut results = Vec::new();
+    let mut scanned = 0;
+    for candidate in &candidates {
+        if results.len() >= limit {
+            break;
+        }
+        scanned += 1;
+        let Some(entries) = entries_for(conv, db, candidate, prefilter.as_ref()).await else {
+            continue;
+        };
+        let room = PER_SESSION.min(limit - results.len());
+        results.extend(
+            matches(&entries, needle, room)
+                .into_iter()
+                .map(|entry| Hit {
+                    session_id: candidate.id.clone(),
+                    cwd: candidate.cwd.clone(),
+                    title: candidate.title.clone(),
+                    kind: entry.kind,
+                    snippet: snippet(entry, needle),
+                    timestamp: entry.timestamp.clone(),
+                }),
+        );
+    }
+    (results, scanned)
 }
 
 /// Live sessions (newest activity first), then history rows the store does
@@ -185,8 +206,14 @@ fn row_title(row: &crate::store::history::HistoryRow) -> Option<String> {
         .find(|t| !t.is_empty())
 }
 
-/// What a session said: its live log, else its transcript (cached).
-async fn entries_for(conv: &ConversationStore, db: &Db, c: &Candidate) -> Option<Arc<Vec<Entry>>> {
+/// What a session said: its live log, else its transcript (cached). `None`
+/// when that is nothing, or nothing `prefilter`'s query matches.
+async fn entries_for(
+    conv: &ConversationStore,
+    db: &Db,
+    c: &Candidate,
+    prefilter: Option<&Arc<Prefilter>>,
+) -> Option<Arc<Vec<Entry>>> {
     if let Some((_, items)) = conv.snapshot(&c.id).filter(|(_, items)| !items.is_empty()) {
         return Some(Arc::new(extract(&items)));
     }
@@ -198,6 +225,15 @@ async fn entries_for(conv: &ConversationStore, db: &Db, c: &Candidate) -> Option
     let key = (source.path.clone(), meta.len(), meta.modified().ok()?);
     if let Some(hit) = cached(&c.id, &key) {
         return Some(hit);
+    }
+    if let Some((prefilter, rows)) = prefilter.zip(source.rows()) {
+        let (prefilter, path) = (prefilter.clone(), source.path.clone());
+        let may_match = tokio::task::spawn_blocking(move || prefilter.may_match(&path, rows))
+            .await
+            .unwrap_or(true);
+        if !may_match {
+            return None;
+        }
     }
     let items = match source.kind {
         SourceKind::CodexRollout => {
@@ -233,6 +269,18 @@ enum SourceKind {
 struct Source {
     path: PathBuf,
     kind: SourceKind,
+}
+
+impl Source {
+    /// How its rows read, for a format the prefilter knows.
+    fn rows(&self) -> Option<Rows> {
+        match self.kind {
+            SourceKind::CodexRollout => Some(Rows::CodexRollout),
+            SourceKind::Adapter(adapter) => {
+                adapter.writes_claude_transcript().then_some(Rows::Claude)
+            }
+        }
+    }
 }
 
 /// The transcript a stopped session's conversation is replayed from, found
@@ -294,52 +342,65 @@ async fn locate(c: &Candidate) -> Option<Source> {
 
 /// The searchable text of a conversation, oldest first.
 fn extract(items: &[ConversationItem]) -> Vec<Entry> {
-    let entry = |kind, text: &str, timestamp: &Option<String>| {
-        let text: String = text.chars().take(MAX_ENTRY_CHARS).collect();
-        (!text.trim().is_empty()).then(|| Entry {
-            kind,
-            lower: text.to_lowercase(),
-            text,
-            timestamp: timestamp.clone(),
-        })
-    };
     items
         .iter()
-        .filter_map(|item| match item {
-            ConversationItem::UserMessage {
-                text, timestamp, ..
-            } => entry("user", text, timestamp),
-            ConversationItem::AssistantText { text, timestamp }
-            | ConversationItem::AssistantQuestions {
-                text, timestamp, ..
-            }
-            | ConversationItem::AssistantNotice {
-                text, timestamp, ..
-            } => entry("assistant", text, timestamp),
-            ConversationItem::ToolUse {
-                name,
-                input,
-                timestamp,
-                ..
-            } => entry("tool", &format!("{name} {}", tool_text(input)), timestamp),
-            ConversationItem::ToolResult {
-                content, timestamp, ..
-            } => entry("result", content, timestamp),
-            ConversationItem::CommandOutput {
-                output, timestamp, ..
-            } => entry("command", output, timestamp),
-            ConversationItem::SlashCommand {
-                name,
-                args,
-                timestamp,
-            } => entry(
-                "user",
-                &format!("/{name} {}", args.as_deref().unwrap_or_default()),
-                timestamp,
-            ),
-            _ => None,
+        .filter_map(searchable)
+        .filter_map(|(kind, text, timestamp)| {
+            let text: String = text.chars().take(MAX_ENTRY_CHARS).collect();
+            (!text.trim().is_empty()).then(|| Entry {
+                kind,
+                lower: text.to_lowercase(),
+                text,
+                timestamp: timestamp.clone(),
+            })
         })
         .collect()
+}
+
+/// An item's kind, whole text and time, when it is one a search looks in.
+///
+/// [`prefilter`] relies on a run of ASCII letters and digits in this text
+/// being one in the transcript row it came from: join parts with something
+/// else, and add what a new source does differently to `Prefilter::doubtful`.
+fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &Option<String>)> {
+    Some(match item {
+        ConversationItem::UserMessage {
+            text, timestamp, ..
+        } => ("user", text.into(), timestamp),
+        ConversationItem::AssistantText { text, timestamp }
+        | ConversationItem::AssistantQuestions {
+            text, timestamp, ..
+        }
+        | ConversationItem::AssistantNotice {
+            text, timestamp, ..
+        } => ("assistant", text.into(), timestamp),
+        ConversationItem::ToolUse {
+            name,
+            input,
+            timestamp,
+            ..
+        } => (
+            "tool",
+            format!("{name} {}", tool_text(input)).into(),
+            timestamp,
+        ),
+        ConversationItem::ToolResult {
+            content, timestamp, ..
+        } => ("result", content.into(), timestamp),
+        ConversationItem::CommandOutput {
+            output, timestamp, ..
+        } => ("command", output.into(), timestamp),
+        ConversationItem::SlashCommand {
+            name,
+            args,
+            timestamp,
+        } => (
+            "user",
+            format!("/{name} {}", args.as_deref().unwrap_or_default()).into(),
+            timestamp,
+        ),
+        _ => return None,
+    })
 }
 
 /// A tool input as words: its string values, not its JSON punctuation.
@@ -458,6 +519,15 @@ struct TextCache {
     bytes: usize,
 }
 
+impl TextCache {
+    fn forget(&mut self, id: &str) {
+        if let Some((.., size)) = self.entries.remove(id) {
+            self.bytes -= size;
+            self.order.retain(|held| held != id);
+        }
+    }
+}
+
 static CACHE: LazyLock<Mutex<TextCache>> = LazyLock::new(Default::default);
 
 fn cached(id: &str, key: &CacheKey) -> Option<Arc<Vec<Entry>>> {
@@ -475,10 +545,7 @@ fn remember(id: &str, key: CacheKey, entries: Arc<Vec<Entry>>) {
         return;
     }
     let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((.., old)) = cache.entries.remove(id) {
-        cache.bytes -= old;
-        cache.order.retain(|held| held != id);
-    }
+    cache.forget(id);
     while cache.bytes + size > CACHE_BYTES {
         let Some(oldest) = cache.order.pop_front() else {
             break;
@@ -649,6 +716,182 @@ mod tests {
                 "new mention of cargo",
                 "old mention of cargo",
                 "Bash cargo test"
+            ]
+        );
+    }
+
+    /// Every match and its order, with the prefilter and without it.
+    async fn both_ways(state: &ApiState, query: &str) -> (Vec<Hit>, Vec<Hit>) {
+        let needle = needle_of(query);
+        let mut found = Vec::new();
+        for prefilter in [Prefilter::new(&needle).map(Arc::new), None] {
+            // A cached text is searched without asking the prefilter.
+            for row in state.db.history_rows(None, 100).unwrap().0 {
+                CACHE.lock().unwrap().forget(&row.id);
+            }
+            let (hits, _) = find(
+                &state.store,
+                &state.conv,
+                &state.db,
+                &needle,
+                100,
+                prefilter,
+            )
+            .await;
+            found.push(hits);
+        }
+        let whole = found.pop().unwrap();
+        (found.pop().unwrap(), whole)
+    }
+
+    /// Stopped sessions whose words are escaped, joined, folded, cut and
+    /// clipped in every way a transcript may hold them are found (and quoted)
+    /// exactly as when each file is parsed.
+    #[tokio::test]
+    async fn the_prefilter_changes_no_result() {
+        let state = test_state();
+        let text = |text: &str| json!({"type":"text","text":text});
+        let said = |role: &str, content: Value| {
+            json!({"type":role,"timestamp":"2026-10-07T10:00:00Z",
+                "message":{"id":"m","role":role,"content":content}})
+            .to_string()
+        };
+        let long = format!("{}1234 tail", "x".repeat(MAX_ENTRY_CHARS - 2));
+        let transcripts: Vec<Vec<String>> = vec![
+            vec![said("user", json!("Fix the FLAKY   parser\nand C:\\temp\\new \"quoted\" a/b"))],
+            // Letters, a slash and spaces written as escapes.
+            vec![said("assistant", json!([text("PLACE")]))
+                .replace("PLACE", r"\u0066laky\u0020pars\u0065r a\/b caf\u00C9 na\u00efve \u212A8s")],
+            // Kelvin sign, dotted I, sharp s, final sigma, accents, Chinese.
+            vec![said("assistant", json!([text("\u{212a}elvin \u{130}stanbul STRASSE stra\u{df}e \u{391}\u{3a3} CAF\u{c9} \u{65e5}\u{672c}\u{8a9e} \u{1f600}")]))],
+            // Two blocks of one message, and a match only across them.
+            vec![said("user", json!([text("ends flaky"), text("parser starts")]))],
+            // A tool's name meets its input; inputs that are no object.
+            vec![
+                said("assistant", json!([{"type":"tool_use","id":"1","name":"Bash","input":{"command":"cargo test","cwd":"/repo"}}])),
+                said("assistant", json!([{"type":"tool_use","id":"2","name":"Odd","input":["a\tb"]}]))
+                    .replace(r"a\tb", r"a\u0009bell"),
+                said("assistant", json!([{"type":"tool_use","id":"3","name":"Num","input":0}]))
+                    .replace("\"input\":0", "\"input\":1e3"),
+                said("assistant", json!([{"type":"tool_use","id":"4","name":"None"}])),
+            ],
+            // Colour codes inside a word of a slash command's output.
+            vec![
+                said("user", json!("<command-name>/my srv:do-it (MCP)</command-name><command-args>PROJ-7 now</command-args>")),
+                said("user", json!("<local-command-stdout>Set fla\u{1b}[1mky\u{1b}[22m Opus</local-command-stdout>")),
+            ],
+            // Whole numbers, and a text clipped inside one.
+            vec![said("user", json!("see #42, PROJ-71 and 1423")), said("assistant", json!([text(&long)]))],
+            // An API failure's marker is added, not written.
+            vec![json!({"type":"assistant","isApiErrorMessage":true,
+                "message":{"role":"assistant","content":[text("credit too low")]}}).to_string()],
+            // Rows that are no conversation, a broken one, and bad UTF-8.
+            vec![
+                json!({"type":"user","isMeta":true,"message":{"content":"hidden zebra"}}).to_string(),
+                json!({"type":"assistant","isSidechain":true,"message":{"content":[text("child zebra")]}}).to_string(),
+                "{\"type\":\"user\", zebra".into(),
+                said("user", json!("half INVALID row")),
+            ],
+        ];
+        let mut dirs = Vec::new();
+        for (n, rows) in transcripts.iter().enumerate() {
+            let (dir, path) = crate::session::conversation::tests::transcript_fixture(&[]);
+            crate::session::transcript::allow_root(dir.0.join(".claude/projects"));
+            let mut body = rows.join("\n").into_bytes();
+            if let Some(at) = body.windows(7).position(|w| w == b"INVALID") {
+                body[at] = 0xff;
+            }
+            std::fs::write(&path, body).unwrap();
+            let mut session = SessionState::new(format!("prefilter-{n}"), Some("/work".into()));
+            session.provider = Provider::from("claude");
+            session.transport = Transport::Stream;
+            session.transcript_path = Some(path);
+            let facts = crate::store::history::HistoryFacts {
+                title: Some(format!("Zebra title {n}")),
+                updated_at: 1000 + n as i64,
+                ..crate::store::history::HistoryFacts::from_state(&session)
+            };
+            state.db.record_history(&[(facts, true)]).unwrap();
+            dirs.push(dir);
+        }
+
+        let mut empty = Vec::new();
+        for query in [
+            "flaky parser",
+            "FLAKY",
+            "flaky   parser",
+            "ends flaky",
+            "parser starts",
+            "flaky\nparser",
+            "a/b",
+            "temp\\new",
+            "\"quoted\"",
+            "\\n",
+            "k8s",
+            "kelvin",
+            "istanbul",
+            "i\u{307}stanbul",
+            "strasse",
+            "stra\u{df}e",
+            "\u{3b1}\u{3c2}",
+            "\u{3b1}\u{3c3}",
+            "caf\u{e9}",
+            "CAF\u{c9}",
+            "na\u{ef}ve",
+            "\u{65e5}\u{672c}",
+            "\u{1f600}",
+            "bash cargo",
+            "cargo test /repo",
+            "tbell",
+            "1000",
+            "1e3",
+            "num 1000.0",
+            "none null",
+            "null",
+            "mcp__my_srv__do-it",
+            "proj-7",
+            "proj-7 now",
+            "#42",
+            "42",
+            "1423",
+            "12",
+            "1234",
+            "set flaky opus",
+            "error",
+            "error: credit",
+            "\u{26a0}\u{fe0f} error",
+            "zebra",
+            "hidden",
+            "nvalid row",
+            "usage",
+            "message",
+            "tool_use",
+            "toolu",
+            "no such words",
+            "--",
+        ] {
+            let (filtered, whole) = both_ways(&state, query).await;
+            assert_eq!(filtered, whole, "{query:?}");
+            if whole.is_empty() {
+                empty.push(query);
+            }
+        }
+        // Most of these queries are there to be found; the rest to be not.
+        assert_eq!(
+            empty,
+            [
+                "istanbul",
+                "\u{3b1}\u{3c3}",
+                "1e3",
+                "1234",
+                "zebra",
+                "hidden",
+                "usage",
+                "message",
+                "tool_use",
+                "toolu",
+                "no such words",
+                "--"
             ]
         );
     }

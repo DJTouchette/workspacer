@@ -8,6 +8,7 @@ use crate::{
     Handle,
     client::{Client, DisconnectReason},
     protocol::{Event, Frame, ProviderCaller},
+    socket::{self, Check, Life, Patience, Socket, Watch},
 };
 use anyhow::{Result, anyhow, bail};
 pub use caller::UpstreamCaller;
@@ -25,10 +26,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream,
-    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
-};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -94,6 +92,8 @@ pub(crate) struct Relay {
     status: Mutex<Status>,
     last_exit: Option<crate::services::topology::nodes::ExitRecord>,
     pub(crate) caller: Option<Arc<UpstreamCaller>>,
+    /// When a silent upstream is pinged and given up.
+    patience: Patience,
 }
 struct LocalCaller {
     client: Client,
@@ -162,7 +162,6 @@ struct Reply {
     id: String,
     result: Result<Value>,
 }
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 impl Relay {
     fn new(
         config: Config,
@@ -203,6 +202,7 @@ impl Relay {
             status: Mutex::new(status),
             last_exit,
             caller,
+            patience: Patience::default(),
         }))
     }
     pub fn close(&self) {
@@ -225,7 +225,7 @@ impl Relay {
     fn status(&self) -> Value {
         serde_json::to_value(self.status.lock().unwrap().clone()).unwrap()
     }
-    async fn dial(&self) -> Result<Socket> {
+    async fn dial(&self) -> Result<(Socket, Arc<Life>)> {
         let mut request = self
             .config
             .url
@@ -237,19 +237,10 @@ impl Relay {
             .map_err(|_| anyhow!("invalid upstream provider credential"))?;
         token.set_sensitive(true);
         request.headers_mut().insert("authorization", token);
-        let config = WebSocketConfig {
-            max_message_size: Some(64 << 20),
-            max_frame_size: Some(64 << 20),
-            ..WebSocketConfig::default()
-        };
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio_tungstenite::connect_async_with_config(request, Some(config), true),
-        )
-        .await
-        .map_err(|_| anyhow!("upstream provider connection timed out"))?
-        .map(|(socket, _)| socket)
-        .map_err(|_| anyhow!("upstream provider connection failed"))
+        tokio::time::timeout(Duration::from_secs(10), socket::dial(request))
+            .await
+            .map_err(|_| anyhow!("upstream provider connection timed out"))?
+            .map_err(|_| anyhow!("upstream provider connection failed"))
     }
     async fn caller(
         &self,
@@ -349,7 +340,7 @@ impl Relay {
     }
     async fn session(
         &self,
-        socket: &mut Socket,
+        (socket, life): (&mut Socket, Arc<Life>),
         generation: u64,
         offered: &BTreeMap<String, String>,
         events: &Client,
@@ -394,6 +385,8 @@ impl Relay {
         let mut stop = self.stop.subscribe();
         let mut caller_state = self.caller.as_ref().map(|caller| caller.state());
         let mut sweep = tokio::time::interval(Duration::from_secs(30));
+        let mut watch = Watch::new(life, self.patience, hello.sleeps_when_idle);
+        let mut pulse = watch.pulse();
         // Retry only missing grants, on this connection, at the retained Go cadence.
         let retry_period = Duration::from_secs(5);
         let mut registration_retry =
@@ -426,6 +419,9 @@ impl Relay {
     }
    },
    event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots")&& let Ok(rows)=events.call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS,Value::Null).await&& let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("sessions.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
+   // After `incoming`, so an answer already here is counted. This socket
+   // asks nothing of the upstream, so one that sleeps on idle is let be.
+   _=pulse.tick()=>match watch.check(false){Check::Fine=>{},Check::Ping=>write(socket,socket::ping()).await?,Check::Dead=>return Err(DisconnectReason::Silent.into())},
    _=sweep.tick()=>{let now=Instant::now();callers.retain(|_,caller|caller.retained(now))},
   }}}.await;
         // Close cached identities even while active calls hold Arc clones. Local
@@ -497,10 +493,10 @@ impl Relay {
             let started = Instant::now();
             let result = tokio::select! {_=stop.changed()=>break,result=self.dial()=>result};
             let result = match result {
-                Ok(mut socket) => {
+                Ok((mut socket, life)) => {
                     let result = self
                         .session(
-                            &mut socket,
+                            (&mut socket, life),
                             generation,
                             &offered,
                             &events,
@@ -572,13 +568,13 @@ impl Relay {
     }
 }
 async fn send(socket: &mut Socket, frame: &Frame) -> Result<()> {
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        socket.send(Message::Text(serde_json::to_string(frame)?)),
-    )
-    .await
-    .map_err(|_| anyhow!("provider write timed out; outcome unknown"))?
-    .map_err(|_| anyhow!("provider connection lost; outcome unknown"))
+    write(socket, Message::Text(serde_json::to_string(frame)?)).await
+}
+async fn write(socket: &mut Socket, message: Message) -> Result<()> {
+    tokio::time::timeout(socket::write_budget(message.len()), socket.send(message))
+        .await
+        .map_err(|_| anyhow!("provider write timed out; outcome unknown"))?
+        .map_err(|_| anyhow!("provider connection lost; outcome unknown"))
 }
 async fn receive(socket: &mut Socket) -> Result<Frame> {
     loop {

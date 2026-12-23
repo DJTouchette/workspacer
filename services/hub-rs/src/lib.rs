@@ -18,6 +18,7 @@ pub mod retired;
 mod runtime;
 pub mod server;
 pub mod services;
+mod socket;
 pub(crate) use runtime::LaunchPermit;
 pub use runtime::{Caller, Connection, Handle, Hub, Options, Registrar, Status};
 

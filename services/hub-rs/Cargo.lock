@@ -563,6 +563,7 @@ dependencies = [
  "directories",
  "futures",
  "futures-util",
+ "memchr",
  "mimalloc",
  "nix 0.29.0",
  "once_cell",
