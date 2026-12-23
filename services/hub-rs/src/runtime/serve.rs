@@ -471,7 +471,7 @@ pub(super) async fn run(
     if let Some(open) = &session_open {
         open.begin_close();
     }
-    close_command_channel(commands);
+    close_command_channel(commands).await;
     if let Some(service) = &core.services.workflow_artifacts {
         service.close().await;
     }
@@ -603,8 +603,12 @@ pub(super) async fn run(
     result
 }
 
-pub(super) fn close_command_channel(mut commands: mpsc::Receiver<Command>) {
+/// Refuse new commands and drop every one already accepted, which fails its
+/// waiting caller. `try_recv` is not enough: it reports an empty queue while a
+/// sender has its slot but has not pushed yet, and that command, with the reply
+/// its caller waits for, would then live as long as any `Handle` does.
+pub(super) async fn close_command_channel(mut commands: mpsc::Receiver<Command>) {
     commands.close();
-    while commands.try_recv().is_ok() {}
+    while commands.recv().await.is_some() {}
     // Drop the receiver here as well, rather than retaining it during joins.
 }

@@ -25,7 +25,7 @@ async fn closing_actor_queue_releases_pending_connection_replies() {
     })
     .await
     .expect("connection was not queued");
-    close_command_channel(commands);
+    close_command_channel(commands).await;
     let error = tokio::time::timeout(Duration::from_secs(2), pending)
         .await
         .expect("queued connection was stranded")
@@ -35,4 +35,24 @@ async fn closing_actor_queue_releases_pending_connection_replies() {
     assert_eq!(error.to_string(), "hub stopped while connecting");
     assert!(handle.connect().await.is_err());
     assert!(handle.health().await.is_err());
+}
+
+#[tokio::test]
+async fn closing_actor_queue_releases_a_command_still_being_sent() {
+    let (tx, commands) = mpsc::channel(4);
+    // A sender between taking its slot and pushing its command.
+    let sending = tx.reserve().await.unwrap();
+    let closing = tokio::spawn(close_command_channel(commands));
+    tokio::time::timeout(Duration::from_secs(2), tx.closed())
+        .await
+        .expect("the queue never closed");
+    let (reply, result) = oneshot::channel();
+    sending.send(Command::Health(reply));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), result)
+            .await
+            .expect("the late command was stranded")
+            .is_err()
+    );
+    closing.await.unwrap();
 }
