@@ -20,7 +20,7 @@ pub struct Library {
     directory: PathBuf,
     /// Starters are seeded once; after that the marker is the record, so
     /// reads (the library watcher lists every few seconds) skip the lock file.
-    seeded: std::sync::atomic::AtomicBool,
+    seeded: std::sync::Mutex<bool>,
 }
 fn validate(input: &Value) -> Result<()> {
     if !input.is_object() && !input.is_null() {
@@ -243,7 +243,7 @@ impl Library {
     pub fn new(directory: PathBuf) -> Self {
         Self {
             directory,
-            seeded: std::sync::atomic::AtomicBool::new(false),
+            seeded: std::sync::Mutex::new(false),
         }
     }
     fn global(&self) -> PathBuf {
@@ -445,10 +445,15 @@ impl Library {
         } else {
             Some(paths::canonicalize(Path::new(string(params, "cwd")))?)
         };
-        if !self.seeded.load(std::sync::atomic::Ordering::Acquire) {
-            self.seed()?;
-            self.seeded
-                .store(true, std::sync::atomic::Ordering::Release);
+        {
+            // The watcher lists too, right at startup: a second caller waits
+            // for the first to finish seeding. On a slow disk that can outlast
+            // the file lock's own wait, which would refuse the list.
+            let mut seeded = self.seeded.lock().unwrap_or_else(|e| e.into_inner());
+            if !*seeded {
+                self.seed()?;
+                *seeded = true;
+            }
         }
         let mut items = BTreeMap::new();
         for item in self.read_dir(&self.global(), "global", cwd.as_deref()) {

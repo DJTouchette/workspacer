@@ -160,6 +160,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Opening the library right after the hub's first start no longer fails with
+  "config.yaml is locked by another process" on a slow disk.
 - Phone page: a chat opened from a notification could stay on "Loading the
   conversation…" until its agent did something, and an open chat could miss
   messages for up to 15 seconds after a reconnect.
