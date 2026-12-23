@@ -81,6 +81,11 @@ history. Catalog-only composition leaves those capabilities to the desktop;
 an unavailable local engine must not shadow that provider. The Rust observer
 also records terminal session evidence without waiting for an analytics query.
 Missing or failed source reads remain availability errors, never measured zeros.
+One session's transcripts are different: when they cannot be read (deleted, or
+under a Claude folder no profile names any more, which is never read), the pass
+keeps that session's recorded usage and model split, logs why once, and saves
+every other session. A session never recorded gets no row, so it does not read
+as measured zeros. Folding resumes when the folder is configured again.
 
 Legacy analytics columns defaulted to zero without recording whether a sample
 was measured. Consumers such as `useSessionAnalytics` treat those stored zeros

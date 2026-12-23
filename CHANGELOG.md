@@ -166,6 +166,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Removing a Claude profile no longer stops usage history from being saved.
+  Sessions of the removed profile keep the usage recorded so far, and the rest
+  is saved as usual instead of being re-read every 30 seconds.
 - Native app: a diff in Changes stays where you were reading when the agent
   finishes a turn, instead of going back to the top.
 - Native app: Changes reads its diff again after a reconnect, instead of saying
