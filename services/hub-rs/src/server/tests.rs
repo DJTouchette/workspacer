@@ -415,6 +415,42 @@ async fn a_client_that_asks_gets_deflated_frames_and_fleet_rows_and_others_do_no
 }
 
 #[tokio::test]
+async fn first_reads_in_the_dial_url_are_answered_unasked_and_nothing_else_is() {
+    let (hub, url, server) = bus_fixture(json!({})).await;
+    let dialled = |first: serde_json::Value| {
+        let mut url = reqwest::Url::parse(&url).unwrap();
+        url.query_pairs_mut()
+            .append_pair("first", &first.to_string());
+        dial(url.to_string())
+    };
+    let subscribe = json!({"op":"subscribe","topics":["fixture.*"]});
+    let read = json!({"op":"call","id":"f1","method":"sessions.snapshots","params":{}});
+    let mut socket = dialled(json!([subscribe, read])).await;
+    // Said first, then the hello, then the answers, with nothing sent.
+    let message = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    assert_eq!(message, r#"{"op":"first"}"#);
+    next(&mut socket, "hello").await;
+    next(&mut socket, "subscribed").await;
+    // No provider here, but it was asked, and under the caller's own id.
+    assert_eq!(next(&mut socket, "error").await.0["id"], "f1");
+    // A URL may not do anything: one such frame and none of them is taken.
+    for refused in [
+        json!({"op":"call","id":"f2","method":"fixture.big","params":{}}),
+        json!({"op":"publish","event":{"type":"fixture.x","data":{}}}),
+    ] {
+        let mut socket = dialled(json!([subscribe, refused])).await;
+        next(&mut socket, "hello").await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), socket.next())
+                .await
+                .is_err()
+        );
+    }
+    server.abort();
+    hub.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn a_call_is_taken_while_a_large_reply_is_still_being_written() {
     // Far more than the kernel buffers of an unread socket hold.
     let (hub, url, server) = bus_fixture(json!({"text":"x".repeat(12 << 20)})).await;

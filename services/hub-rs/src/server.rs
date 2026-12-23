@@ -80,6 +80,9 @@ struct Credential {
     z: String,
     #[serde(default)]
     rows: String,
+    /// What the client asks before it is connected: see [`first_frames`].
+    #[serde(default)]
+    first: String,
 }
 
 /// The bearer a header or query token presented. A query token that is a
@@ -205,16 +208,56 @@ async fn bus(
         return (StatusCode::CONFLICT, mismatch.to_string()).into_response();
     }
     let wire = wire::Wire::asked(&query.z, &query.rows);
+    let first = first_frames(&query.first);
     ws.max_message_size(64 << 20)
         .max_frame_size(64 << 20)
-        .on_upgrade(move |socket| connected(socket, connection, wire))
+        .on_upgrade(move |socket| connected(socket, connection, wire, first))
         .into_response()
 }
 
-async fn connected(socket: WebSocket, mut connection: Connection, wire: wire::Wire) {
+/// The reads `/bus?first=` may carry. Reads only: a URL must not change
+/// anything, whoever wrote it.
+const FIRST_READS: &[&str] = &[
+    "federation.peers",
+    "sessionArchive.get",
+    "sessionOpen.get",
+    "sessions.conversation",
+    "sessions.snapshots",
+];
+const FIRST_MOST: usize = 8;
+
+/// The frames a client put in its dial URL (`first`, a JSON array): what it
+/// will ask the moment it is connected, handled as if sent then, so the
+/// answers leave with the handshake instead of a round trip later. `None`
+/// when there are none, or when one is anything but a subscription or one of
+/// [`FIRST_READS`]: the client then sends them all itself.
+fn first_frames(first: &str) -> Option<Vec<Frame>> {
+    let frames: Vec<Frame> = serde_json::from_str(first).ok()?;
+    let allowed = |frame: &Frame| {
+        frame.op == "subscribe"
+            || (frame.op == "call" && FIRST_READS.contains(&frame.method.as_str()))
+    };
+    (!frames.is_empty() && frames.len() <= FIRST_MOST && frames.iter().all(allowed))
+        .then_some(frames)
+}
+
+async fn connected(
+    socket: WebSocket,
+    mut connection: Connection,
+    wire: wire::Wire,
+    first: Option<Vec<Frame>>,
+) {
     connection.mark_network_transport();
     let inbound = connection.inbound();
     let (mut writer, mut reader) = socket.split();
+    if let Some(frames) = first {
+        // Said before anything else, so the client knows not to ask again.
+        let taken = Message::Text(r#"{"op":"first"}"#.into());
+        let said = tokio::time::timeout(Duration::from_secs(5), writer.send(taken)).await;
+        if !matches!(said, Ok(Ok(()))) || frames.into_iter().any(|f| inbound.send(f).is_err()) {
+            return;
+        }
+    }
     // Read and write side by side: a large reply crossing a slow link must
     // not hold back an approval or a stop arriving on the same socket. The
     // socket answers pings itself while it is read.
