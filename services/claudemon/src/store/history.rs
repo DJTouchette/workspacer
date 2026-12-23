@@ -247,6 +247,14 @@ fn parse_cursor(raw: &str) -> Result<(i64, String)> {
     Ok((ts, id.to_owned()))
 }
 
+/// [`Db::trim_archived_events`]'s statement.
+pub(super) const TRIM_ARCHIVED_EVENTS: &str = "DELETE FROM events
+      WHERE event_type <> 'UserPromptSubmit'
+        AND session_id IN (
+          SELECT id FROM sessions
+           WHERE last_event_at < ?1 AND id NOT IN
+             (SELECT id FROM sessions ORDER BY last_event_at DESC, id DESC LIMIT ?2))";
+
 const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title, s.model,
     s.requested_model, s.requested_model_identity, s.requested_context_window,
     s.transcript_path, s.config_root, s.created_at, s.last_event_at, s.ended_at,
@@ -502,15 +510,7 @@ impl Db {
 
     pub(crate) fn trim_archived_events_before(&self, keep: usize, cutoff: i64) -> Result<usize> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let trimmed = guard.execute(
-            "DELETE FROM events
-              WHERE event_type <> 'UserPromptSubmit'
-                AND session_id IN (
-                  SELECT id FROM sessions
-                   WHERE last_event_at < ?1 AND id NOT IN
-                     (SELECT id FROM sessions ORDER BY last_event_at DESC, id DESC LIMIT ?2))",
-            params![cutoff, keep as i64],
-        )?;
+        let trimmed = guard.execute(TRIM_ARCHIVED_EVENTS, params![cutoff, keep as i64])?;
         Ok(trimmed)
     }
 }
