@@ -764,7 +764,38 @@ await Promise.all([act.send('lk', 'refused'), settle(200)]);
 check('a refused send says it was not sent', /Not sent: session is gone/.test(shown || ''), String(shown));
 document.getElementById = findEl;
 
+// ── Simple mode: the hub's `ui.simpleChat` ────────────────────────────────
+const simple = await import(pathToFileURL(path.join(JS, 'simple.js')).href);
+const SIMPLE = 'wks.mnext.simpleChat';
+config = {};
+reply('config.get', () => JSON.parse(JSON.stringify(config)));
+reply('config.save', (p) => { config = { ...config, ui: { ...(config.ui || {}), ...p.ui } }; return JSON.parse(JSON.stringify(config)); });
+helloScope = 'operator';
+helloMethods = ['sessions.snapshots', 'config.get', 'config.save'];
+localStorage.setItem(SIMPLE, '1');
+await reconnect();
+check('simple: this phone keeps its own until someone chose', simple.simpleShared() && simple.simpleChat() === true);
+config = { ui: { simpleChat: false } };
+check('simple: the subscription asks for config.changed', socket.topics.includes('config.changed'));
+event('config.changed', {}, 'peer');
+await settle();
+check('simple: a linked machine\'s config is not this hub\'s', simple.simpleChat() === true);
+event('config.changed', {});
+await settle();
+check('simple: a change on another device shows here', simple.simpleChat() === false && localStorage.getItem(SIMPLE) === '0');
+err = await Promise.all([simple.setSimpleChat(true), settle()]).then((r) => r[0]);
+check('simple: switched here, saved on the hub', err === '' && simple.simpleChat() === true && config.ui.simpleChat === true, err);
+reply('config.save', () => ({ ui: { simpleChat: true } }));
+err = await Promise.all([simple.setSimpleChat(false), settle()]).then((r) => r[0]);
+check('simple: a save the hub did not keep is reported', /did not save/.test(err) && simple.simpleChat() === true, err);
+helloScope = 'phone';
+helloMethods = ['sessions.snapshots', 'config.get'];
+await reconnect();
+const sent = callsOf('config.save').length;
+await simple.setSimpleChat(false);
+check('simple: a token that may not save keeps its own', simple.simpleChat() === false && callsOf('config.save').length === sent);
+
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simple mode shared through the hub`);
 process.exit(0);

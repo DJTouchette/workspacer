@@ -71,7 +71,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   view, and a subagent's brief waits behind its card.
 - Phone page (`/m-next/`): Simple mode (Settings, Appearance; off by default)
   shows a turn's tool calls and short notes as one line that says what is
-  running now and opens into the steps. It is saved on each phone.
+  running now and opens into the steps.
+- Simple mode follows you: switch it in the native app or on a phone and every
+  device on that hub changes (`ui.simpleChat`). A device whose token may not
+  save the hub's settings keeps its own. The hub publishes `config.changed`
+  when its shared settings change.
 - An agent is told what other people change on the Jira tickets you attach to
   its session: comments, status changes and description edits, as a Workspacer
   card. Mute a ticket in Session details or on its page; one the agent attached

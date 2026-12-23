@@ -1002,17 +1002,10 @@ impl Workspace {
             S::Chat,
             "simple-mode",
             "Simple mode",
-            "Show a turn's work as one line: tool calls, thinking and the short notes between them. Click the line to see the steps. Replies, questions, errors and subagents stay in view.",
+            "Show a turn's work as one line: tool calls, thinking and the short notes between them. Click the line to see the steps. Replies, questions, errors and subagents stay in view. Shared with every device on this hub.",
             "simple minimal compact quiet clean chat transcript hide tools thinking steps focus",
             Layout::Row,
-            Switch::new("settings-simple-chat")
-                .checked(self.settings.simple_chat)
-                .tooltip("Simple mode")
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    this.settings.simple_chat = *checked;
-                    this.regroup_chat();
-                    this.save_settings(cx);
-                })),
+            self.render_simple_mode(cx),
         ));
         entries.push(Entry::new(
             S::Chat,

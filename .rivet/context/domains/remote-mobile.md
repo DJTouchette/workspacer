@@ -252,7 +252,8 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   `bun`, the check only Node (each bundle's first line hashes its sources). On
   a merge conflict in a generated file, take either side and rerun it.
 - `scripts/test-mobile-next-transcript.mjs` covers Simple mode
-  (`js/views/transcript.js`, `localStorage` key `wks.mnext.simpleChat`). Its
+  (`js/views/transcript.js`). The choice is the hub's `ui.simpleChat`
+  (`js/simple.js`; `localStorage` keeps a copy). Its
   folding rules mirror `Grouping::Simple` and `is_aside` in the native
   `tool_preview.rs`; change both together.
 - `scripts/test-mobile-next-tickets.mjs` covers proposed ticket changes

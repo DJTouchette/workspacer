@@ -9,7 +9,7 @@ import {
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks } from './transcript.js';
-import { simpleChat } from '../theme.js';
+import { simpleChat } from '../simple.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openDiff } from './island.js';

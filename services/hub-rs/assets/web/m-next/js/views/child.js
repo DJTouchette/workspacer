@@ -5,7 +5,7 @@
 import { sessions, childrenOf, childStatus, childActive, childConvOf, fetchChild, titleOf, providerOf } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, modelName } from '../util.js';
 import { transcriptBlocks } from './transcript.js';
-import { simpleChat } from '../theme.js';
+import { simpleChat } from '../simple.js';
 import { stickToBottom, patchBlocks } from '../ui.js';
 
 export function mount(root, ctx, parentId, agentId) {

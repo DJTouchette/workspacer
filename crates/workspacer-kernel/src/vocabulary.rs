@@ -291,6 +291,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "sessionOpen.changed",
     "sessionSeen.changed",
     "tickets.proposalsChanged",
+    "config.changed",
     "lookout.changed",
     "sessionTriage.changed",
     "sessions.conversation.*",
@@ -864,6 +865,8 @@ pub mod events {
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
     /// `tickets.proposalsChanged`
     pub const TICKETS_PROPOSALS_CHANGED: &str = "tickets.proposalsChanged";
+    /// `config.changed`
+    pub const CONFIG_CHANGED: &str = "config.changed";
     /// `lookout.changed`
     pub const LOOKOUT_CHANGED: &str = "lookout.changed";
     /// `sessionTriage.changed`

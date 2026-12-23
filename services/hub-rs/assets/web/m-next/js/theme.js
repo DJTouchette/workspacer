@@ -7,7 +7,6 @@ import { THEMES } from './themes.js';
 const KEY = 'wks.mnext.theme';
 const SIZE_KEY = 'wks.mnext.textSize';
 const MOTION_KEY = 'wks.mnext.reduceMotion';
-const SIMPLE_KEY = 'wks.mnext.simpleChat';
 const media = window.matchMedia ? matchMedia('(prefers-color-scheme: light)') : null;
 
 export function pref() {
@@ -20,10 +19,6 @@ export const textSize = () => { const n = Number(localStorage.getItem(SIZE_KEY))
 export function setTextSize(n) { localStorage.setItem(SIZE_KEY, String(n)); apply(); }
 export const reduceMotion = () => localStorage.getItem(MOTION_KEY) === '1';
 export function setReduceMotion(on) { localStorage.setItem(MOTION_KEY, on ? '1' : '0'); apply(); }
-/** Simple mode: a turn's work as one line (views/transcript.js). */
-export const simpleChat = () => localStorage.getItem(SIMPLE_KEY) === '1';
-export function setSimpleChat(on) { localStorage.setItem(SIMPLE_KEY, on ? '1' : '0'); }
-
 export function apply() {
   const slug = resolved();
   const root = document.documentElement;
