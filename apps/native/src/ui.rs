@@ -838,6 +838,8 @@ pub struct Workspace {
     /// Which rows share a work card, for the view and grouping it was worked
     /// out from.
     groups: Groups,
+    /// The marks at the chat's left edge, one per message sent.
+    turn_rail: conversation::turn_rail::TurnRail,
     /// Work-card summaries, step previews and turn file lists, derived from
     /// rows that rarely change between the frames that draw them.
     work_summaries: memo::RowMemo<wks_native::conversation::tool_preview::WorkSummary>,
@@ -1314,6 +1316,7 @@ impl Workspace {
             island_motion: Default::default(),
             loop_ticker: Default::default(),
             groups: Default::default(),
+            turn_rail: Default::default(),
             work_summaries: Default::default(),
             step_previews: Default::default(),
             turn_files: Default::default(),
