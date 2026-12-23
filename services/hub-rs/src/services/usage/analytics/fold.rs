@@ -32,7 +32,12 @@ pub fn files(main: &Path, roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
         for entry in entries {
             let p = entry?.path();
             if p.extension().is_some_and(|e| e == "jsonl") {
-                sub.push(path_allowed(&p, roots)?);
+                let path = path_allowed(&p, roots)?;
+                // A link to nothing (or one deleted since the listing) must
+                // not hide the rest of the session.
+                if path.exists() {
+                    sub.push(path);
+                }
             }
         }
         sub.sort();

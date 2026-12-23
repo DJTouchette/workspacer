@@ -245,7 +245,7 @@ fn persistent_headless_analytics_retains_deduplicated_model_splits_and_filters()
     );
 }
 #[test]
-fn malformed_database_and_outside_transcript_are_errors_not_measured_empty_history() {
+fn a_malformed_database_is_an_error_and_an_outside_transcript_is_not_measured_empty_history() {
     let dir = tempfile::tempdir().unwrap();
     let pricing = Arc::new(Pricing::new(dir.path().into()));
     let path = dir.path().join("broken.sqlite");
@@ -254,20 +254,112 @@ fn malformed_database_and_outside_transcript_are_errors_not_measured_empty_histo
     let db = Analytics::open(dir.path().join("history.sqlite"), pricing).unwrap();
     let outside = dir.path().join("outside.jsonl");
     std::fs::write(&outside, "{}").unwrap();
-    assert!(
-        db.observe_and_read(
+    let summary = db
+        .observe_and_read(
             "analytics.summary",
             &json!({}),
             &[json!({"session_id":"one","transcript_path":outside})],
             &[dir.path().join("allowed")],
-            0
+            0,
         )
-        .is_err()
-    );
+        .unwrap();
+    assert_eq!(summary["totals"]["sessions"], 0);
+}
+#[test]
+fn a_transcript_under_a_removed_profile_keeps_its_usage_and_the_pass_saves_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = |id: &str, input: u64| {
+        json!({"type":"assistant","message":{"id":id,"model":"claude-sonnet","usage":{"input_tokens":input,"output_tokens":1}}})
+            .to_string()
+            + "\n"
+    };
+    let kept = dir.path().join("kept/projects");
+    let removed = dir.path().join("removed/projects");
+    let (one, two) = (kept.join("p/one.jsonl"), removed.join("p/two.jsonl"));
+    for (path, id) in [(&one, "a"), (&two, "b")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, turn(id, 100)).unwrap();
+    }
+    let service = Analytics::open(
+        dir.path().join("history.sqlite"),
+        Arc::new(Pricing::new(dir.path().into())),
+    )
+    .unwrap();
+    // The removed profile's session is listed first: it must not stop the
+    // one after it.
+    let rows = |mode: &str| {
+        vec![
+            json!({"session_id":"two","provider":"claude","mode":mode,"transcript_path":two}),
+            json!({"session_id":"one","provider":"claude","mode":mode,"transcript_path":one}),
+        ]
+    };
+    let usage = |reply: &Value, id: &str| {
+        let row = reply
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["sessionId"] == id)
+            .unwrap();
+        (row["inputTokens"].clone(), row["status"].clone())
+    };
+    let read = |rows: &[Value], roots: &[std::path::PathBuf], now| {
+        service
+            .observe_and_read("analytics.recent", &json!({}), rows, roots, now)
+            .unwrap()
+    };
+    let both = [kept.clone(), removed.clone()];
+    let first = read(&rows("input"), &both, 1_000);
+    assert_eq!(usage(&first, "two"), (100.into(), "active".into()));
+    // Its profile is gone, and both files grew.
+    std::fs::write(&one, turn("a", 100) + &turn("c", 50)).unwrap();
+    std::fs::write(&two, turn("b", 100) + &turn("d", 7)).unwrap();
+    let roots = std::slice::from_ref(&kept);
+    let after = read(&rows("stopped"), roots, 2_000);
+    assert_eq!(usage(&after, "one"), (150.into(), "ended".into()));
+    // Never read outside the configured folders, never forgotten.
+    assert_eq!(usage(&after, "two"), (100.into(), "ended".into()));
+    let summary = service.read("analytics.summary", &json!({})).unwrap();
     assert_eq!(
-        db.read("analytics.summary", &json!({})).unwrap()["totals"]["sessions"],
-        0
+        summary["byModel"][0]["tokens"], 253,
+        "its model split stays too"
     );
+    // The profile is back: what was missed counts again.
+    assert_eq!(usage(&read(&rows("stopped"), &both, 3_000), "two").0, 107);
+}
+#[cfg(unix)]
+#[test]
+fn a_subagent_link_out_of_the_claude_folder_or_to_nothing_costs_only_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projects");
+    let outside = dir.path().join("outside.jsonl");
+    let turn = |id: &str| {
+        json!({"type":"assistant","message":{"id":id,"model":"claude-sonnet","usage":{"input_tokens":10,"output_tokens":1}}})
+            .to_string()
+            + "\n"
+    };
+    std::fs::write(&outside, turn("secret")).unwrap();
+    let mut rows = Vec::new();
+    for (id, target) in [("linked", &outside), ("dangling", &root.join("gone"))] {
+        let sub = root.join("p").join(id).join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::os::unix::fs::symlink(target, sub.join("agent-1.jsonl")).unwrap();
+        let main = root.join("p").join(format!("{id}.jsonl"));
+        std::fs::write(&main, turn(id)).unwrap();
+        rows.push(
+            json!({"session_id":id,"provider":"claude","mode":"input","transcript_path":main}),
+        );
+    }
+    let service = Analytics::open(
+        dir.path().join("history.sqlite"),
+        Arc::new(Pricing::new(dir.path().into())),
+    )
+    .unwrap();
+    let reply = service
+        .observe_and_read("analytics.recent", &json!({}), &rows, &[root], 1_000)
+        .unwrap();
+    assert_eq!(reply.as_array().unwrap().len(), 1);
+    assert_eq!(reply[0]["sessionId"], "dangling");
+    assert_eq!(reply[0]["inputTokens"], 10);
 }
 #[test]
 fn pricing_roundtrip_and_shared_cost_contract() {

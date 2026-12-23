@@ -40,6 +40,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - An approval or a stop sent from a slow connection is acted on at once, also
   while a long transcript is still loading, and a long reply is no longer cut
   off after five seconds.
+- Linked machines use far less data between their hubs, so their sessions stay
+  current and answer quickly over a home upload or a phone hotspot while many
+  agents work. Both machines need this release; an older one still links.
 - The native app notices a dead connection to a remote hub in about 35 seconds
   instead of 60 to 80, and within seconds of waking from sleep.
 - A linked pull request also reports reviews, CI and its end. The agent is told
@@ -178,6 +181,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- A linked machine that goes to sleep or loses its network is shown as offline
+  after about 35 seconds instead of 15 minutes or more, with the time it was
+  really last heard from, and what was asked of it fails then instead of hanging.
+- Removing a Claude profile no longer stops usage history from being saved.
+  Sessions of the removed profile keep the usage recorded so far, and the rest
+  is saved as usual instead of being re-read every 30 seconds.
 - A resumed or long Claude chat that used subagents shows its messages again.
   The newest page could be empty, "No messages yet" on a phone, because the
   subagents' token counts filled it. Costs and token totals are unchanged. In
