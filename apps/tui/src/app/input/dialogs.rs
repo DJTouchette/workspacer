@@ -360,6 +360,7 @@ impl App {
             initial_prompt.clone(),
             rides,
         );
+        let roster = self.roster();
         let tx = self.tx.clone();
         let deadline = self.launch_deadline;
         tokio::spawn(async move {
@@ -382,7 +383,7 @@ impl App {
                     let _ = tx.send(AppMsg::Toast(format!("Spawned {provider} agent")));
                     // The roster first, so the confirmation finds the
                     // daemon's own row (and its transport) already listed.
-                    fetch_agents(&drv.claudemon, &tx).await;
+                    roster.read().await;
                     // To claudemon directly, the first message is sent by the
                     // app once it has the confirmation, ahead of anything
                     // held for the launch (see `App::send_in_order`).
@@ -440,6 +441,7 @@ impl App {
             Some(sid) => self.driver_on(self.respawn_transport(sid)),
             None => self.driver(),
         };
+        let roster = self.roster();
         let tx = self.tx.clone();
         // A fresh launch is shown, Starting, before the daemon answers. A
         // resume already has its row.
@@ -468,7 +470,7 @@ impl App {
                 Ok(sid) => {
                     let verb = if resume { "Resumed" } else { "Spawned" };
                     let _ = tx.send(AppMsg::Toast(format!("{verb} agent")));
-                    fetch_agents(&drv.claudemon, &tx).await;
+                    roster.read().await;
                     if let Some(proposed) = proposed {
                         let _ = tx.send(AppMsg::Spawned {
                             proposed,
@@ -491,7 +493,7 @@ impl App {
                 }
             };
             if let Some(prompt) = initial_prompt {
-                seed_prompt(&drv.claudemon, &tx, sid.as_str(), &prompt).await;
+                seed_prompt(&drv.claudemon, &roster, sid.as_str(), &prompt).await;
             }
         });
     }

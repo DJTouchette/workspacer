@@ -368,9 +368,7 @@ impl App {
             ));
             // The roster may already name it, or will soon: read it now.
             self.resolve_late_launches();
-            let cm = self.claudemon.clone();
-            let tx = self.tx.clone();
-            tokio::spawn(async move { tasks::fetch_agents(&cm, &tx).await });
+            self.refresh();
         } else {
             self.set_toast(format!(
                 "Launch in {cwd} failed: {error} — its text is kept in its chat; S relaunches, X dismisses"
