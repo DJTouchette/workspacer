@@ -441,7 +441,7 @@ async fn withheld_registration_recovers_after_other_owner_eviction_without_recon
     request
         .headers_mut()
         .insert("Authorization", "Bearer central-fixture".parse().unwrap());
-    let (mut predecessor, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (mut predecessor, _) = socket::dial(request).await.unwrap();
     assert_eq!(receive(&mut predecessor).await.unwrap().op, "hello");
     send(
         &mut predecessor,
@@ -1017,4 +1017,71 @@ fn a_prewarm_keeps_its_callers_connection_for_its_ttl() {
         None,
         "left alone"
     );
+}
+
+#[tokio::test]
+async fn a_silent_upstream_is_given_up_and_redialled_and_a_quiet_one_is_kept() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    // Registers the relay and leaves the connection open.
+    let accept = async || {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let hello = json!({"op":"hello","hubProtocol":crate::protocol::HUB_PROTOCOL});
+        socket.send(Message::Text(hello.to_string())).await.unwrap();
+        let Some(Ok(Message::Text(text))) = socket.next().await else {
+            panic!("no registration")
+        };
+        let methods = Frame::decode(text.as_bytes()).unwrap().methods;
+        let registered = json!({"op":"registered","methods":methods,"callerContextVersion":1});
+        socket
+            .send(Message::Text(registered.to_string()))
+            .await
+            .unwrap();
+        socket
+    };
+    let hub = crate::Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let mut relay = Relay::new(
+        Config {
+            url: format!("ws://{address}/bus"),
+            token: "fixture".into(),
+            scope: Scope::Catalog,
+            node_id: String::new(),
+            last_exit_file: None,
+            caller_token: None,
+        },
+        hub.handle(),
+        None,
+    )
+    .unwrap();
+    let patience = Patience {
+        ping: Duration::from_millis(100),
+        silent: Duration::from_millis(400),
+    };
+    Arc::get_mut(&mut relay).unwrap().patience = patience;
+    let running = tokio::spawn(relay.clone().run());
+    let mut socket = accept().await;
+    // Reading answers pings; for three times the limit nothing else is said.
+    let quiet = tokio::time::timeout(patience.silent * 3, async {
+        while let Some(Ok(message)) = socket.next().await {
+            assert!(matches!(message, Message::Ping(_)), "{message:?}");
+        }
+    });
+    assert!(quiet.await.is_err(), "a quiet upstream was dropped");
+    assert_eq!(relay.status()["connected"], true);
+    // It stops reading, closing nothing; the relay dials again.
+    let again = tokio::time::timeout(Duration::from_secs(5), accept()).await;
+    assert!(again.is_ok(), "a silent upstream kept its relay");
+    drop(socket);
+    relay.close();
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::task::spawn_blocking(move || hub.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
 }

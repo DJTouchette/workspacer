@@ -4,6 +4,7 @@ use crate::{
     Handle,
     client::{Client, DisconnectReason},
     protocol::{CALL_BUDGET, Event, forwarded_timeout, matches},
+    socket::Patience,
 };
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,7 @@ pub const FORWARD_TOPICS: [&str; 5] = [
 ];
 
 pub mod config;
+pub mod parts;
 
 /// The peers in `path` (`peers.json`). A row may name its credential by
 /// `tokenFile` (a file in the same directory) instead of an inline `token`;
@@ -94,20 +96,26 @@ impl Peer {
         }
         Ok(())
     }
+    /// Where the link dials. It asks for deflated frames and for session rows
+    /// without their repeated bulk (`server/wire.rs`), wherever the peer is:
+    /// one on a loopback address is usually the end of a tunnel. A hub that
+    /// knows neither sends whole rows as text, which the link reads too.
     pub fn link_url(&self) -> Result<String> {
         self.validate()?;
         let mut url = url::Url::parse(&self.url).map_err(|_| anyhow!("invalid peer URL"))?;
         // Replace existing peer flags: Go's query decoder uses the first value.
         let pairs: Vec<_> = url
             .query_pairs()
-            .filter(|(key, _)| key != "peer" && key != "hubProtocol")
+            .filter(|(key, _)| !matches!(key.as_ref(), "peer" | "hubProtocol" | "z" | "rows"))
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
         url.set_query(None);
         url.query_pairs_mut()
             .extend_pairs(pairs)
             .append_pair("peer", "1")
-            .append_pair("hubProtocol", &crate::protocol::HUB_PROTOCOL.to_string());
+            .append_pair("hubProtocol", &crate::protocol::HUB_PROTOCOL.to_string())
+            .append_pair("z", "deflate")
+            .append_pair("rows", "parts");
         Ok(url.into())
     }
 }
@@ -151,6 +159,8 @@ struct Shared {
     hub: Handle,
     routes: Routes,
     workers: Mutex<Workers>,
+    /// When a silent peer is pinged and given up.
+    patience: Patience,
 }
 #[derive(Default)]
 struct Workers {
@@ -326,6 +336,9 @@ impl Manager {
         self.routes.clone()
     }
     pub fn start(hub: Handle, peers: Vec<Peer>) -> Result<Self> {
+        Self::start_with(hub, peers, Patience::default())
+    }
+    pub(crate) fn start_with(hub: Handle, peers: Vec<Peer>, patience: Patience) -> Result<Self> {
         let routes = Routes::default();
         let mut manager = Self {
             routes: routes.clone(),
@@ -333,6 +346,7 @@ impl Manager {
                 hub,
                 routes,
                 workers: Mutex::default(),
+                patience,
             }),
         };
         manager.replace(peers)?;
@@ -430,9 +444,10 @@ impl Shared {
                 resume: tokio::sync::watch::channel(0).0,
                 peer,
             });
-            let worker = workers
-                .tasks
-                .spawn(run_link(self.hub.clone(), link.clone()));
+            let worker =
+                workers
+                    .tasks
+                    .spawn(run_link(self.hub.clone(), link.clone(), self.patience));
             workers.by_name.insert(link.peer.name.clone(), worker);
             next.push(link);
         }
@@ -480,9 +495,17 @@ fn forward_event(peer: &str, mut event: Event) -> Option<Event> {
     Some(event)
 }
 
+/// `lastSeen` is when the peer last sent anything, not when we last looked.
+fn note_heard(state: &mut State) {
+    if let Some(heard) = state.client.as_ref().and_then(Client::last_heard) {
+        state.info.last_seen = heard;
+    }
+}
+
 async fn pause(hub: &Handle, link: &Link) -> bool {
     let last_seen = {
         let mut state = link.state.lock().unwrap();
+        note_heard(&mut state);
         if state.stopped {
             return false;
         }
@@ -525,7 +548,7 @@ async fn wait_unpaused(link: &Link) -> bool {
         }
     }
 }
-async fn run_link(hub: Handle, link: Arc<Link>) {
+async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
     let address = link.peer.link_url().expect("validated peer URL");
     let mut backoff = Duration::from_millis(250);
     loop {
@@ -533,7 +556,9 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
             return;
         }
         let who = format!("peer {}", link.peer.name);
-        let client = match Client::connect_hub(&address, &link.peer.token, &who, false).await {
+        let token = &link.peer.token;
+        let dialled = Client::connect_hub_with(&address, token, &who, false, patience).await;
+        let client = match dialled {
             Ok((client, _)) => {
                 link.state.lock().unwrap().info.error = None;
                 client
@@ -596,7 +621,7 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
             }
             state.client = Some(client.clone());
             state.info.connected = true;
-            state.info.last_seen = chrono::Utc::now().timestamp_millis();
+            note_heard(&mut state);
         }
         if hub
             .publish_wait(Event::new(
@@ -625,7 +650,7 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Closed)=>break client.disconnect_reason().unwrap_or(DisconnectReason::TransportLost),
                 },
-                _=heartbeat.tick()=>{link.state.lock().unwrap().info.last_seen=chrono::Utc::now().timestamp_millis();}
+                _=heartbeat.tick()=>note_heard(&mut link.state.lock().unwrap()),
             }
         };
         if reason.is_power_paused() {
@@ -635,8 +660,12 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
             client.close();
             continue;
         }
+        if reason == DisconnectReason::Silent {
+            eprintln!("federation: dropped the link to {who}: {reason}");
+        }
         let last_seen = {
             let mut state = link.state.lock().unwrap();
+            note_heard(&mut state);
             state.client = None;
             state.info.connected = false;
             chrono::DateTime::from_timestamp_millis(state.info.last_seen)
@@ -1020,3 +1049,6 @@ mod pause_tests {
         local.shutdown().unwrap();
     }
 }
+
+#[cfg(test)]
+mod link_tests;

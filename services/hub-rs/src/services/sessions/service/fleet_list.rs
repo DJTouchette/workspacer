@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 /// Keys the fleet view leaves out: per-session detail no fleet or chat
 /// screen of the phone client renders. Everything else, including keys this
 /// list does not know about yet, is sent.
-const FLEET_OMITS: &[&str] = &[
+pub(crate) const FLEET_OMITS: &[&str] = &[
     "activeHooks",
     "configRoot",
     "executionEngine",
@@ -38,6 +38,15 @@ const FLEET_OMITS: &[&str] = &[
     "windowsSandbox",
 ];
 
+/// Where a row holds the status line's capability inventory: every MCP
+/// server, skill, plugin and agent of the Claude Code install (~40K per
+/// Claude row). `compat` copies `capabilities` into `statusLine` and leaves
+/// `status_line` in place, so it is there twice.
+pub(crate) const INVENTORIES: &[&str] = &[
+    "/statusLine/capabilities/inventory",
+    "/status_line/capabilities/inventory",
+];
+
 /// Also the MCP `list_agents` overview (`mcp::agent_rows`), so the phone and
 /// the fleet tools agree on what a fleet row is.
 pub(crate) fn fleet_view(mut row: Value) -> Value {
@@ -45,10 +54,7 @@ pub(crate) fn fleet_view(mut row: Value) -> Value {
         for key in FLEET_OMITS {
             object.remove(*key);
         }
-        // The status line's capability inventory lists every MCP server,
-        // skill, plugin and agent of the Claude Code install (~40K per Claude
-        // row). The counts beside it stay. `compat` copies `capabilities`
-        // into `statusLine` and leaves `status_line` in place, so both go.
+        // The counts beside the inventory stay.
         for key in ["statusLine", "status_line"] {
             if let Some(capabilities) = object
                 .get_mut(key)
