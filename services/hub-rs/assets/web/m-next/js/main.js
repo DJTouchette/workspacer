@@ -114,7 +114,11 @@ if (pendingAgent || pendingTicket) {
   // Drop ?agent= and ?ticket= so a reload does not reopen it.
   qs.delete('agent');
   qs.delete('ticket');
-  history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + location.hash);
+  // The screen it names is where this start opens, so what that screen shows
+  // is read with the first connection rather than after it.
+  const at = pendingTicket ? '#/tickets/' + encodeURIComponent(pendingTicket) : '#/s/' + encodeURIComponent(pendingAgent);
+  pendingAgent = pendingTicket = '';
+  history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + at);
 }
 
 // ── viewport (ported from /m) ─────────────────────────────────────────────

@@ -355,6 +355,35 @@ check('and stops when the hub says this browser is not paired', eager.bus.token 
 packed.bus.machinePaused = eager.bus.machinePaused = true;
 }
 
+// 11. What a page asks on every open travels in the dial URL. A hub that took
+//     it is not asked again; an older one is asked in the ordinary way.
+for (const takes of [true, false]) {
+for (const s of sockets) s.readyState = 3; // the clients above are done
+globalThis.location = { search: '', hash: '', pathname: '/m-next/', protocol: 'https:', host: 'first.example' };
+const ahead = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?first' + takes);
+ahead.setFirstReads(() => [['sessions.snapshots', { view: 'fleet' }]]);
+let reply = null;
+ahead.on('open', () => { ahead.call('sessions.snapshots', { view: 'fleet', known: {} }).then((r) => { reply = r; }); });
+ahead.connect();
+const sock = sockets[sockets.length - 1];
+const asked = JSON.parse(new URL(sock.url).searchParams.get('first'));
+check('subscribed first, then the reads', asked[0].op === 'subscribe' && asked[1].method === 'sessions.snapshots' && asked.length === 2, JSON.stringify(asked));
+const sent = [];
+sock.send = (text) => sent.push(JSON.parse(text));
+sock.open();
+const calls = () => sent.filter((f) => f.method === 'sessions.snapshots');
+check('nothing is asked twice before the hub has spoken', calls().length === 0);
+if (takes) sock.frame({ op: 'first' });
+sock.frame({ op: 'hello', scope: 'operator', methods: [] });
+check(takes ? 'a hub that took it is not asked again' : 'an older hub is asked now', calls().length === (takes ? 0 : 1));
+sock.frame({ op: 'result', id: asked[1].id, result: 'rows' });
+await new Promise((r) => setTimeout(r, 1));
+check('the caller gets the answer', reply === 'rows');
+ahead.call('sessions.snapshots', { view: 'fleet', known: {} }).catch(() => {});
+check('a later call is a new question', calls().length === (takes ? 1 : 2) && calls().at(-1).id !== asked[1].id);
+ahead.bus.machinePaused = true;
+}
+
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold, sleep-on-idle detach and waking');
 process.exit(0); // section 10 runs on real timers; its clients would keep redialling

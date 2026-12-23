@@ -460,7 +460,7 @@ impl Conversation {
     }
 }
 
-/// `sessions.subagentConversation { sessionId, agentId }`.
+/// `sessions.subagentConversation { sessionId, agentId, resultChars?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SubagentConversation {
@@ -468,6 +468,42 @@ struct SubagentConversation {
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
     agent_id: Option<String>,
+    /// Clip each tool result and command output to this many characters.
+    #[serde(deserialize_with = "lenient")]
+    result_chars: Option<u64>,
+    /// The `hash` of the reply the caller holds (`""` for none yet): a
+    /// transcript that still reads the same is answered `{same: true, hash}`.
+    /// Absent: a plain reply, without a hash.
+    #[serde(deserialize_with = "lenient")]
+    known: Option<String>,
+}
+
+/// A sub-agent's conversation for a caller on a slow link, which reads it
+/// every second or two while the agent works.
+fn child_view(mut reply: Value, chars: Option<u64>, known: Option<&str>) -> Value {
+    if let Some(chars) = chars.filter(|n| *n > 0)
+        && let Some(items) = reply.get_mut("items").and_then(Value::as_array_mut)
+    {
+        for item in items {
+            for key in ["content", "output"] {
+                if let Some(Value::String(text)) = item.get_mut(key)
+                    && let Some((at, _)) = text.char_indices().nth(chars as usize)
+                {
+                    text.truncate(at);
+                }
+            }
+        }
+    }
+    if let Some(known) = known {
+        let hash = super::fleet_list::row_hash(&reply);
+        if hash == known {
+            return json!({"same":true,"hash":hash});
+        }
+        if let Some(object) = reply.as_object_mut() {
+            object.insert("hash".into(), hash.into());
+        }
+    }
+    reply
 }
 
 /// `sessions.taskOutput { sessionId, taskId, offset?, maxBytes?, source? }`
@@ -924,12 +960,16 @@ impl Sessions {
     async fn subagent_conversation(self: Arc<Self>, params: SubagentConversation) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let agent = segment(params.agent_id.as_deref().unwrap_or(""))?;
-        self.request(
-            "GET",
-            format!("{root}/subagents/{agent}/conversation"),
-            None,
-        )
-        .await
+        let path = format!("{root}/subagents/{agent}/conversation");
+        let reply = self.request("GET", path, None).await?;
+        if params.result_chars.is_none() && params.known.is_none() {
+            return Ok(reply);
+        }
+        let known = params.known;
+        Ok(tokio::task::spawn_blocking(move || {
+            child_view(reply, params.result_chars, known.as_deref())
+        })
+        .await?)
     }
 
     /// A background task's log, read by claudemon from the CLI-named output
@@ -1415,6 +1455,27 @@ mod tests {
 
     fn task(params: Value) -> Task {
         parse(params).unwrap()
+    }
+
+    #[test]
+    fn a_child_conversation_is_clipped_and_not_sent_twice() {
+        let reply = json!({"seq":2,"items":[
+            {"kind":"assistant_text","text":"a long answer stays whole"},
+            {"kind":"tool_result","tool_use_id":"t","content":"\u{e9}".repeat(50)},
+        ]});
+        let sent = child_view(reply.clone(), Some(4), Some(""));
+        assert_eq!(sent["items"][0], reply["items"][0]);
+        assert_eq!(sent["items"][1]["content"], "\u{e9}".repeat(4));
+        let hash = sent["hash"].as_str().unwrap();
+        assert_eq!(
+            child_view(reply.clone(), Some(4), Some(hash)),
+            json!({"same":true,"hash":hash})
+        );
+        let mut longer = reply.clone();
+        longer["seq"] = json!(3);
+        assert_eq!(child_view(longer, Some(4), Some(hash))["seq"], 3);
+        // Without `known` the reply keeps its old shape.
+        assert_eq!(child_view(reply.clone(), Some(0), None), reply);
     }
 
     #[test]

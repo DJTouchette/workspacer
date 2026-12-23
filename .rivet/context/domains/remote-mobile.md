@@ -239,6 +239,21 @@ deprecated in favour of `/m-next`. The hub reads and writes a socket side by sid
 reply on a slow link does not hold back an approval sent meanwhile, and a write
 gets time in proportion to its size.
 
+`first=<JSON frames>`: what `/m-next` asks on every open (subscribe, the fleet,
+peers, the sidebar set, the archive, the open chat's page) travels in the dial
+URL, and the hub (`server.rs` `first_frames`) answers with the handshake, one
+round trip sooner. It says `{"op":"first"}` before the hello when it took
+them; an older hub says hello first and `bus.js` then sends them as calls.
+`call()` hands a matching caller the reply already on its way, so `store.js`
+does not know; the pairs come from `setFirstReads`. A URL must not change
+anything: only `FIRST_READS` (reads) and `subscribe` are taken, and one other
+frame refuses them all. A read asked on every open belongs in both lists.
+
+What a load costs `/m-next` (measured by fitting time against round-trip time):
+about 2 round trips plus 40 to 100 ms from a cached shell, over plain HTTP. A
+TLS link adds its own. A chat tapped from the list costs one. Tailscale is the
+length of a round trip; the count is ours.
+
 Generated, drift-checked in `make check-hub-rust-assets`:
 - `tokens.css` + `js/themes.js` from `apps/native/src/shell/appearance.rs` (palettes)
   and `apps/native/src/ui/kit/syntax.rs` (code colours) by
@@ -317,8 +332,15 @@ and the client reads aged-out kept rows by id with `sessions.snapshot`. A
 missing file is an empty set. Without the method, stopped sessions show as
 Ended and are still resumable by sending.
 
+A chat can be opened before the first fleet read (a notification tap:
+`main.js` puts it in the hash before the first dial). `fetchConv` then asks
+without the row (`st.blind`), and `settleConversation` refolds once the row
+says how its items fold, or asks its own hub if it is a linked one. Every bus
+`open` rereads the open chat; nothing polls while offline.
+
 Chat loading and scrolling: the first `sessions.conversation` read is a small
 page (`limit` 50; native opens on 200); follow-ups poll `sinceSeq`, every
+300 ms while each read brings more text, every
 second while the agent works (`isWorking`), every 15 s otherwise, at once
 (after the 1 s throttle) when the session's snapshot event arrives, and not at
 all while the page is hidden. Every read

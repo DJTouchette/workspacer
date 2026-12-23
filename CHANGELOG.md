@@ -22,6 +22,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   shows, and chats are compressed on the way. The native app asks a hub on
   another machine for the same compression. `/m` and `/remote` are also sent
   compressed, and not re-sent when unchanged.
+- The phone page opens, and catches up after a dropped connection, a network
+  round trip sooner. Replies being written appear about three times as often,
+  and sessions on this machine no longer wait for a slow linked machine.
 - An approval or a stop sent from a slow connection is acted on at once, also
   while a long transcript is still loading, and a long reply is no longer cut
   off after five seconds.
@@ -157,6 +160,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Phone page: a chat opened from a notification could stay on "Loading the
+  conversation…" until its agent did something, and an open chat could miss
+  messages for up to 15 seconds after a reconnect.
 - macOS: reviewing a pull request, and other steps that run a short command,
   no longer fail now and then with "child does not own a verified separate
   process group".
