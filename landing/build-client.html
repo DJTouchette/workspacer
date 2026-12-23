@@ -343,7 +343,7 @@ events.addEventListener('session.update', (e) =&gt; {
 <tr><td><code>assistant_text</code></td><td><code>text</code>, <code>timestamp</code></td></tr>
 <tr><td><code>tool_use</code></td><td><code>id</code>, <code>name</code>, <code>input</code> (raw JSON), <code>timestamp</code></td></tr>
 <tr><td><code>tool_result</code></td><td><code>tool_use_id</code>, <code>content</code>, <code>is_error</code>, <code>timestamp</code></td></tr>
-<tr><td><code>usage</code></td><td><code>model</code>, <code>usage</code>, <code>message_id</code>, <code>sidechain</code> (true for subagent turns)</td></tr>
+<tr><td><code>usage</code></td><td><code>model</code>, <code>usage</code>, <code>message_id</code>, for the main thread only; subagent spend is in the session row's <code>usage</code></td></tr>
 <tr><td><code>plan</code></td><td><code>steps</code>, <code>updatedAt</code>, the agent's checklist</td></tr>
 <tr><td><code>slash_command</code></td><td><code>name</code>, <code>args</code>, <code>timestamp</code></td></tr>
 <tr><td><code>reasoning</code></td><td><code>item_id</code>, <code>text</code>, <code>timestamp</code>, the model's thinking where the provider exposes it</td></tr>

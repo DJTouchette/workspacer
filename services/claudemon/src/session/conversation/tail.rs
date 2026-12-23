@@ -1,5 +1,5 @@
 //! The background transcript tailer: incremental reads of each live session's
-//! JSONL transcript (and its sub-agent transcripts) into the conversation log.
+//! JSONL transcript into the conversation log.
 
 use std::io::SeekFrom;
 use std::time::Duration;
@@ -12,9 +12,9 @@ use crate::session::state::{Plan, SessionState, Transport};
 use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
-use super::rows::{items_from_row, plan_from_row, sidechain_usage_from_row, ApiErrorMarking};
+use super::rows::{items_from_row, plan_from_row, ApiErrorMarking};
 use super::tasks::TaskFold;
-use super::{ConversationDelta, ConversationStore, SideCursor};
+use super::{ConversationDelta, ConversationStore};
 
 const TAIL_INTERVAL: Duration = Duration::from_millis(400);
 pub(super) const MAX_TAIL_READ_BYTES: u64 = 256 * 1024;
@@ -24,8 +24,7 @@ const TAIL_CONCURRENCY: usize = 8;
 /// interval, so a pass with any number of sessions behind still ends close to
 /// when the next one is due.
 const CATCH_UP_BUDGET: Duration = Duration::from_millis(250);
-const SIDE_SCAN_INTERVAL: Duration = Duration::from_secs(2);
-const SIDE_IDLE_INTERVAL: Duration = Duration::from_secs(5);
+const CHILD_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// Keep draining a stopped session's transcript briefly — the final
 /// assistant message can flush to disk after the Stop/SessionEnd hook fires.
 pub(super) const STOPPED_DRAIN_SECS: i64 = 30;
@@ -237,9 +236,10 @@ async fn tail_session(
             // stream is finished. Idempotent.
             // Bounded reads may still be draining a resumed large
             // transcript; don't discard its unread final chunks.
-            let backlog = conv.logs.get(&state.session_id).is_some_and(|log| {
-                log.main_backlog || log.side.values().any(|cursor| cursor.backlog)
-            });
+            let backlog = conv
+                .logs
+                .get(&state.session_id)
+                .is_some_and(|log| log.main_backlog);
             if stopped_drain_finished(age.whole_seconds(), backlog) {
                 conv.forget(&state.session_id);
                 return;
@@ -254,11 +254,16 @@ async fn tail_session(
             tracing::debug!(?err, session = %state.session_id, "transcript tail failed");
         }
     }
+    // A child's own transcript is read for its card here and for the session's
+    // spend in `session::usage`; nothing of it enters the parent's log.
     let scan_children = conv.logs.get(&state.session_id).is_none_or(|log| {
-        log.side_scanned_at
-            .is_none_or(|at| at.elapsed() >= SIDE_SCAN_INTERVAL)
+        log.children_scanned_at
+            .is_none_or(|at| at.elapsed() >= CHILD_SCAN_INTERVAL)
     });
-    if scan_children && state.provider.is_claude() {
+    if !scan_children {
+        return;
+    }
+    if state.provider.is_claude() {
         // `state` is this pass's own copy: nothing below reads its
         // transcript path, and the enrich reads only its id, epoch
         // and children — so no second clone of the whole session.
@@ -268,8 +273,12 @@ async fn tail_session(
             .unwrap_or_default();
         sessions.enrich_claude_artifacts(&state, &path, children);
     }
-    if let Err(err) = tail_subagents(conv, &state.session_id, &path).await {
-        tracing::debug!(?err, session = %state.session_id, "subagent tail failed");
+    // A path outside every known root never gets a log, not even an empty one.
+    if path_is_allowed(std::path::Path::new(&path)) {
+        conv.logs
+            .entry(state.session_id)
+            .or_default()
+            .children_scanned_at = Some(std::time::Instant::now());
     }
 }
 
@@ -474,151 +483,5 @@ pub(super) async fn tail_one(
     if let Some(plan) = latest_plan {
         store.set_plan(conv, session_id, plan);
     }
-    Ok(())
-}
-
-/// Tail the session's sub-agent transcripts. Current Claude Code writes each
-/// sub-agent (Task tool / teammate) to its own JSONL under
-/// `<transcript-stem>/subagents/`, so their spend never appears in the main
-/// file. Only usage is extracted — tagged `sidechain: true` — and pushed into
-/// the same per-session delta stream/snapshot the main tailer feeds.
-pub(super) async fn tail_subagents(
-    conv: &ConversationStore,
-    session_id: &str,
-    main_path: &str,
-) -> std::io::Result<()> {
-    // The sidechain dir is derived from the same untrusted path, so it inherits
-    // the same bound. Quiet here — `tail_one` already reported the refusal for
-    // this session on this tick.
-    if !path_is_allowed(std::path::Path::new(main_path)) {
-        return Ok(());
-    }
-    let Some(stem) = main_path.strip_suffix(".jsonl") else {
-        return Ok(());
-    };
-    let refresh = conv.logs.get(session_id).is_none_or(|log| {
-        log.side_scanned_at
-            .is_none_or(|at| at.elapsed() >= SIDE_SCAN_INTERVAL)
-    });
-    if refresh {
-        let dir = format!("{stem}/subagents");
-        let mut files = Vec::new();
-        match tokio::fs::read_dir(&dir).await {
-            Ok(mut rd) => {
-                while let Some(ent) = rd.next_entry().await? {
-                    let p = ent.path();
-                    if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                        if let Some(s) = p.to_str() {
-                            files.push(s.to_owned());
-                        }
-                    }
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-        files.sort();
-        let mut log = conv.logs.entry(session_id.to_string()).or_default();
-        // Removed side files cannot make progress and must not keep a stopped
-        // session alive through a stale backlog flag or retain dead cursors.
-        log.side.retain(|file, _| files.binary_search(file).is_ok());
-        log.side_files = files;
-        log.side_scanned_at = Some(std::time::Instant::now());
-    }
-    let files = conv
-        .logs
-        .get(session_id)
-        .map(|log| log.side_files.clone())
-        .unwrap_or_default();
-
-    let mut items = Vec::new();
-    for file in files {
-        // Copy the cursor out; never hold the DashMap guard across an await.
-        let cursor = conv
-            .logs
-            .get(session_id)
-            .and_then(|l| l.side.get(&file).cloned())
-            .unwrap_or_default();
-        if cursor
-            .next_check
-            .is_some_and(|at| at > std::time::Instant::now())
-        {
-            continue;
-        }
-        let (mut offset, partial) = (cursor.offset, cursor.partial);
-        let Ok(meta) = tokio::fs::metadata(&file).await else {
-            continue;
-        };
-        let len = meta.len();
-        let mut buf = partial;
-        if len < offset {
-            // Truncated/replaced — re-read from the top. (Duplicate usage from
-            // the re-read is deduped client-side by message id.)
-            offset = 0;
-            buf.clear();
-        }
-        if len == offset {
-            if let Some(mut log) = conv.logs.get_mut(session_id) {
-                let cursor = log.side.entry(file).or_default();
-                cursor.backlog = false;
-                cursor.next_check = Some(std::time::Instant::now() + SIDE_IDLE_INTERVAL);
-            }
-            continue;
-        }
-        let mut f = tokio::fs::File::open(&file).await?;
-        f.seek(SeekFrom::Start(offset)).await?;
-        let read_len = (len - offset).min(MAX_TAIL_READ_BYTES);
-        let mut chunk = Vec::with_capacity(read_len as usize);
-        (&mut f).take(read_len).read_to_end(&mut chunk).await?;
-        offset += chunk.len() as u64;
-        buf.extend_from_slice(&chunk);
-
-        let new_partial = match buf.iter().rposition(|&b| b == b'\n') {
-            Some(idx) => buf.split_off(idx + 1),
-            None => std::mem::take(&mut buf),
-        };
-        for line in String::from_utf8_lossy(&buf).lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
-                items.extend(sidechain_usage_from_row(&value));
-            }
-        }
-        conv.logs
-            .entry(session_id.to_string())
-            .or_default()
-            .side
-            .insert(
-                file,
-                SideCursor {
-                    offset,
-                    partial: new_partial,
-                    backlog: offset < len,
-                    next_check: None,
-                },
-            );
-        // Parsing remains ordered within a file, but a backlog must not monopolize
-        // the async runtime while other sessions have ready work.
-        tokio::task::yield_now().await;
-    }
-
-    if items.is_empty() {
-        return Ok(());
-    }
-    let delta = {
-        let mut entry = conv.logs.entry(session_id.to_string()).or_default();
-        let first_of = entry.seq + 1;
-        entry.seq += items.len() as u64;
-        entry.extend_bounded(items.iter().cloned(), first_of);
-        ConversationDelta {
-            session_id: session_id.to_string(),
-            seq: entry.seq,
-            epoch: entry.epoch.0,
-            reset: false,
-            items,
-        }
-    };
-    let _ = conv.tx.send(delta);
     Ok(())
 }
