@@ -375,7 +375,7 @@ fn the_title_chip_names_what_the_pull_request_needs(cx: &mut TestAppContext) {
     assert_eq!(chip(merged), ("#12 · Merged".into(), p.accent));
 }
 
-/// Settings → Workspace writes the hub's switches for pull requests and
+/// Settings → Integrations writes the hub's switches for pull requests and
 /// ticket updates.
 #[gpui::test]
 fn pull_request_and_ticket_switches_write_the_hubs_settings(cx: &mut TestAppContext) {
@@ -399,7 +399,10 @@ fn pull_request_and_ticket_switches_write_the_hubs_settings(cx: &mut TestAppCont
             this.settings_path = None;
             this.update_view(Arc::new(view), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Workspace, cx);
+            this.enter_settings_section(
+                crate::ui::shell::settings::SettingsSection::Integrations,
+                cx,
+            );
         })
     });
     visual.update(|window, _| window.refresh());

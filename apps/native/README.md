@@ -19,7 +19,7 @@ starts as its rail. Rail marks show each session's initials in a ring colored by
 state (working, waiting on you), with nested children threaded beneath their parent.
 Resting the pointer on the rail opens the full list beside it; Ctrl/Cmd+K opens it
 with the session search focused (Enter opens the match, Esc closes). Settings →
-Appearance → Window layout chooses Auto (follows the window's shape), Wide or Tall.
+General → Window layout chooses Auto (follows the window's shape), Wide or Tall.
 
 ## Windows installer
 
@@ -476,7 +476,7 @@ from Omarchy's stock themes (Tokyo Night, Catppuccin Mocha, Catppuccin Latte,
 Gruvbox, Everforest), selected in **Settings → Appearance** and saved on this
 device. **Settings → Custom themes** forks the theme in use so you can change any
 palette color and the corner shape; see [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) for the
-tokens and components every screen uses (Settings → Appearance → Design system shows
+tokens and components every screen uses (Settings → Custom themes → Design system shows
 them live). Floating composer and approval
 surfaces use palette-specific shadows. Native palettes are independent of the
 Electron client's custom-theme registry.
@@ -502,7 +502,7 @@ Space** to activate a focused button. Focus uses the palette accent without
 moving the control. Buttons, panels and the composer share softer rounded
 corners; hover and pressed colors follow the active palette.
 
-Open **Settings → Typography** to choose searchable interface and code fonts
+Open **Settings → Appearance** to choose searchable interface and code fonts
 from the bundled defaults and fonts installed on your device. Inter and
 JetBrains Mono are embedded, so they work on a fresh installation. Text size,
 font selections and Reset typography apply immediately and persist locally.
@@ -1014,9 +1014,11 @@ when agents already run there; nothing launches until you confirm the form.
 The sidebar search matches session names/paths and project paths. Keyboard
 navigation follows the filtered list and keeps the highlighted row in view.
 
-**Settings** has a category rail (Appearance, Typography, Workspace, Remote,
-Agents, Chat, Keyboard, About) beside grouped cards, and a search box (`/`) that filters
-every preference across categories by title, description and keywords; `j` / `k`
+**Settings** has a category rail in three groups: this app (General, Appearance,
+Custom themes, Chat, Keyboard), agents (Providers, Assistant, Background) and
+connections (Integrations, Remote), then About. The rail and the search box (`/`)
+stay in view while the cards scroll. Most cards say whether their
+settings are kept on this device or in the hub. Search filters every preference across categories by title, description and keywords; `j` / `k`
 step through categories in Normal mode. Keyboard preferences, default
 provider, and older device-only project bookmarks persist in `workspacer/native-settings.json`
 next to `native-theme.json`. These are local client preferences; the shared hub
@@ -1192,7 +1194,7 @@ be expanded, and attachment controls share the composer action row.
   per-cell glyph cache (no text is shaped or laid out per key), a delivered
   key does not republish the app's view, and the rest of the window is reused
   while only the docked terminal changes (see `MainView` in `src/ui.rs`).
-  **Settings → Workspace → Default terminal shell** picks what new agent
+  **Settings → General → Default terminal shell** picks what new agent
   terminals start: the hub's default, or one of the shells installed on the
   hub's host as the hub lists them (`terminals.shells`): PowerShell,
   PowerShell 7, Command Prompt, WSL and Git Bash on Windows; bash, zsh and fish
@@ -1262,7 +1264,7 @@ be expanded, and attachment controls share the composer action row.
   with **Open link** and **Decline**. The link opens in the system browser
   only after the hub has accepted the Open answer, once per card, exactly as
   shown; only an `http(s)` link of at most 4,096 characters is offered.
-- **Settings → Workspace** includes notifications and a persistent keep-running
+- **Settings → General** includes notifications and a persistent keep-running
   preference. Closing can minimize while local agents continue; explicit Quit
   still stops the owned backend. Completion, approval and question transitions
   notify when the window is inactive, without replaying historical alerts on
@@ -1668,7 +1670,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/sessions/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
 | `src/ui/sessions/background_tasks.rs` | Background-task chip, task list and live log panel |
 | `src/ui/shell/settings.rs` | Categorized, searchable settings |
-| `src/ui/sessions/default_shell.rs` | Settings → Workspace default terminal shell (hub's `terminal.shell`) |
+| `src/ui/sessions/default_shell.rs` | Settings → General default terminal shell (hub's `terminal.shell`) |
 | `src/topology/remote.rs` | Tailscale sharing and pairing state, phone links, QR modules |
 | `src/ui/topology/remote.rs` | Settings → Remote panel |
 | `src/shell/navigation.rs` | Project grouping and persistent native preferences |

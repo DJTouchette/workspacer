@@ -855,6 +855,13 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             assert!(Instant::now() < deadline, "control plane readiness timeout");
             std::thread::sleep(Duration::from_millis(25));
         }
+        // The short timeout is for polling. A page's first request also
+        // compresses it, which a debug build on a busy runner can take longer
+        // than that to do (`/m` is over 300 KB).
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
         assert!(
             client
                 .get(format!("http://127.0.0.1:{port}/health"))

@@ -984,7 +984,7 @@ fn a_search_finds_the_row_by_its_name_or_by_lookout(cx: &mut TestAppContext) {
     }
 }
 
-/// Settings → Appearance → "Assistant name": filled from the hub's name,
+/// Settings → Assistant → "Assistant name": filled from the hub's name,
 /// saved as `agents.lookout.name` through the hub settings write.
 #[gpui::test]
 fn the_assistant_name_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
@@ -1010,10 +1010,7 @@ fn the_assistant_name_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
             this.settings_path = None;
             this.update_view(Arc::new(view.clone()), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.enter_settings_section(
-                crate::ui::shell::settings::SettingsSection::Appearance,
-                cx,
-            );
+            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Assistant, cx);
         })
     });
     redraw(&mut visual);
@@ -1074,7 +1071,7 @@ fn the_assistant_name_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
     )));
 }
 
-/// Settings → Appearance → "Running summaries": the hub's
+/// Settings → Assistant → "Running summaries": the hub's
 /// `agents.lookout.summaries` (on unless false), switched through the hub
 /// settings write.
 #[gpui::test]
@@ -1101,10 +1098,7 @@ fn the_running_summaries_setting_saves_to_the_hub_config(cx: &mut TestAppContext
             this.settings_path = None;
             this.update_view(Arc::new(view.clone()), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.enter_settings_section(
-                crate::ui::shell::settings::SettingsSection::Appearance,
-                cx,
-            );
+            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Assistant, cx);
         })
     });
     redraw(&mut visual);
@@ -1283,7 +1277,7 @@ fn a_conversation_the_hub_replaced_is_followed_from_the_old_one(cx: &mut TestApp
     assert!(selections(&mut commands).is_empty());
 }
 
-/// Settings → Appearance → "Assistant folder" and "Fresh conversation
+/// Settings → Assistant → "Assistant folder" and "Fresh conversation
 /// after": saved as `agents.lookout.cwd` and
 /// `agents.lookout.freshAfterIdleHours` through the hub settings write.
 #[gpui::test]
@@ -1310,10 +1304,7 @@ fn the_assistant_folder_and_idle_reset_settings_save_to_the_hub_config(cx: &mut 
             this.settings_path = None;
             this.update_view(Arc::new(view.clone()), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.enter_settings_section(
-                crate::ui::shell::settings::SettingsSection::Appearance,
-                cx,
-            );
+            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Assistant, cx);
         })
     });
     redraw(&mut visual);
@@ -1364,7 +1355,7 @@ fn the_assistant_folder_and_idle_reset_settings_save_to_the_hub_config(cx: &mut 
     assert_eq!(sent[0].value, 24);
 }
 
-/// Settings → Appearance → "Skills": the user's own skills as the hub
+/// Settings → Assistant → "Skills": the user's own skills as the hub
 /// lists them, each with its author, and a delete that takes a second
 /// click and answers with the refreshed list.
 #[gpui::test]
@@ -1382,10 +1373,7 @@ fn settings_lists_the_users_skills_and_deletes_one_on_a_second_click(cx: &mut Te
             this.settings_path = None;
             this.update_view(Arc::new(view.clone()), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.enter_settings_section(
-                crate::ui::shell::settings::SettingsSection::Appearance,
-                cx,
-            );
+            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Assistant, cx);
         })
     });
     redraw(&mut visual);

@@ -286,7 +286,7 @@ approval does. The hub keeps that as shared view state too, in
 
 ### 8. Pinned, Later and Done (`sessionTriage`)
 
-The native **Triage view** (Settings → Appearance → Sidebar view) lets the
+The native **Triage view** (Settings → General → Sidebar view) lets the
 user decide where a lineage sits. The hub keeps that as shared view state in
 `session-triage.json`:
 `{version, pinned: {id: {order, at}}, later: {id: {until, at}}, done: {id: {at}}, resurfaced: {id: at}}`,
