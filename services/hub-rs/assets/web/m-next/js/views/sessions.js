@@ -15,7 +15,7 @@ import {
 } from '../store.js';
 import * as tickets from '../tickets.js';
 import { esc, ic, mark, spinner, brand, modelName, resetsIn } from '../util.js';
-import { notice, pick } from '../ui.js';
+import { notice, pick, patchRows } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
 import { nodesHtml, bindNodes } from './nodes.js';
 
@@ -180,8 +180,8 @@ function firstTidyHtml(list, now) {
   return `<div class="card banner" data-first-tidy>${ic('inbox', 's18 t-accent')}<div class="tx"><b>${roots.length} sessions have been idle for more than a week. Move them to Done?</b>` +
     `<span class="acts-inline"><button class="btn sm primary" data-tidy>Move to Done</button><button class="btn sm" data-tidy-not-now>Not now</button></span></div></div>`;
 }
-/** The Triage view's list: `list` is every visible session. */
-function triageHtml(list, now = Date.now()) {
+/** The Triage view's list, one block per row: `list` is every visible session. */
+function triageBlocks(list, now = Date.now()) {
   const own = lookoutSession();
   const mine = list.filter((s) => s.sessionId !== own);
   const shown = lineageFilter(mine, matchesQuery);
@@ -190,7 +190,7 @@ function triageHtml(list, now = Date.now()) {
   if (!sections.length) {
     const msg = query ? ['No matching sessions', 'Try a different search.'] : ['No sessions yet', 'Start an agent with the button below.'];
     parts.push(`<div class="empty">${ic('inbox', 's20 muted')}<b>${esc(msg[0])}</b><p>${esc(msg[1])}</p></div>`);
-    return parts.join('');
+    return parts;
   }
   for (const sec of sections) {
     const fold = sec.id === 'later' || sec.id === 'done';
@@ -215,7 +215,7 @@ function triageHtml(list, now = Date.now()) {
       parts.push(`<button class="more" data-more-done>Show ${Math.min(DONE_MORE, sec.lineages.length - doneShown)} more</button>`);
     }
   }
-  return parts.join('');
+  return parts;
 }
 
 /** Do later's choices for `root`, then send the one picked. */
@@ -281,6 +281,12 @@ function usageHtml() {
   }).join('');
   return `<div class="card usage" aria-label="Usage">${rows}</div>`;
 }
+
+/** The same row across updates: a session's (or subagent's), a section that
+ *  folds, the Lookout's. Anything else is redrawn whole when it changes. */
+const rowKey = ({ dataset: d }) => (d.id ? 'row ' + d.id : d.fold ? 'fold ' + d.fold : d.lookout ? 'lookout' : '');
+/** Set markup only when it changed. */
+function setHtml(el, html) { if (el.__html !== html) { el.__html = html; el.innerHTML = html; } }
 
 function hubName() {
   const h = location.hostname;
@@ -407,8 +413,11 @@ export function mount(root, ctx) {
     const row = d.wrap.querySelector('.row');
     if (d.dx < -d.width / 2) { row.style.transform = `translateX(${-d.width}px)`; d.wrap.classList.add('open'); openSwipe = d.wrap; }
     else { row.style.transform = ''; d.wrap.classList.remove('open'); if (openSwipe === d.wrap) openSwipe = null; }
-    // Swallow the click that ends a drag.
-    d.wrap.addEventListener('click', (ev) => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
+    // Swallow the click that ends a drag. It comes at once or, from a finger,
+    // not at all: then the next tap on the row is meant.
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    d.wrap.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => d.wrap.removeEventListener('click', swallow, { capture: true }), 50);
   };
   list.addEventListener('pointerup', end);
   list.addEventListener('pointercancel', end);
@@ -417,16 +426,16 @@ export function mount(root, ctx) {
     // header
     const hub = $('[data-hub]');
     const n = peers.length;
-    hub.innerHTML = bus.connected
+    setHtml(hub, bus.connected
       ? `<span class="dot t-success"></span>${esc(hubName())}${n ? `<span class="faint">· +${n} peer${n === 1 ? '' : 's'}</span>` : ''}`
-      : `<span class="dot t-warning"></span><span class="t-warning">${offlineLabel()}</span>`;
+      : `<span class="dot t-warning"></span><span class="t-warning">${offlineLabel()}</span>`);
     const jb = $('[data-jobs]');
     jb.hidden = !can('jobs.list');
     jb.classList.toggle('pip', proposals().length > 0);
 
     const tk = $('[data-tickets]'), waits = tickets.waiting();
     tk.hidden = !waits;
-    if (waits) tk.innerHTML = `${ic('ticket', 's16 t-warning')}<span>${waits} ticket change${waits === 1 ? '' : 's'} wait${waits === 1 ? 's' : ''} for ${tickets.mayDecide() ? 'you' : 'a decision'}</span>${ic('chevron-right', 's14 muted')}`;
+    if (waits) setHtml(tk, `${ic('ticket', 's16 t-warning')}<span>${waits} ticket change${waits === 1 ? '' : 's'} wait${waits === 1 ? 's' : ''} for ${tickets.mayDecide() ? 'you' : 'a decision'}</span>${ic('chevron-right', 's14 muted')}`);
 
     const all = [...sessions.values()].filter((s) => !isArchived(s.sessionId));
     const counts = {
@@ -435,9 +444,9 @@ export function mount(root, ctx) {
       working: all.filter(isWorking).length,
       paused: all.filter(pausedNow).length,
     };
-    root.querySelector('.seg').innerHTML = FILTERS.map((f) =>
+    setHtml(root.querySelector('.seg'), FILTERS.map((f) =>
       `<button role="tab" aria-selected="${filter === f.id}" class="${filter === f.id ? 'on' : ''}" data-filter="${f.id}">` +
-      `${f.id === 'needs' && counts.needs ? '<span class="dot t-warning"></span>' : ''}${esc(f.label)} <span class="n">${counts[f.id]}</span></button>`).join('');
+      `${f.id === 'needs' && counts.needs ? '<span class="dot t-warning"></span>' : ''}${esc(f.label)} <span class="n">${counts[f.id]}</span></button>`).join(''));
 
     const tri = triageView();
     root.querySelector('.segrow').hidden = tri;
@@ -453,7 +462,7 @@ export function mount(root, ctx) {
     if (!archiveReady && sessions.size) {
       parts.push(`<div class="empty">${spinner()}<p>Loading sessions…</p></div>`);
     } else if (tri) {
-      parts.push(triageHtml(all));
+      parts.push(...triageBlocks(all));
     } else if (!rows.length) {
       const msg = !bus.connected && !seeded ? ['Connecting to your workspace', 'Sessions appear here once the hub answers.']
         : query ? ['No matching sessions', 'Try a different search.']
@@ -464,17 +473,17 @@ export function mount(root, ctx) {
       parts.push(`<div class="empty">${ic(filter === 'needs' ? 'circle-check' : 'inbox', 's20 muted')}<b>${esc(msg[0])}</b><p>${esc(msg[1])}</p></div>`);
     } else {
       parts.push(`<div class="secthead"><span class="overline">${filter === 'all' ? 'Sessions' : esc(FILTERS.find((f) => f.id === filter).label)}</span><span class="overline">${shown.length}</span></div>`);
-      parts.push(rows.map((r) => (r.child ? childRow(r.child, r.parent, r.depth) : sessionRow(r.s, r.depth))).join(''));
+      parts.push(...rows.map((r) => (r.child ? childRow(r.child, r.parent, r.depth) : sessionRow(r.s, r.depth))));
     }
     parts.push(usageHtml());
-    const prevTop = list.scrollTop;
-    const keepOpen = openSwipe && openSwipe.dataset.id;
-    openSwipe = null;
-    list.innerHTML = parts.join('');
-    list.scrollTop = prevTop;
-    if (keepOpen) {
-      const w = [...list.querySelectorAll('[data-swipe]')].find((x) => x.dataset.id === keepOpen);
-      if (w) { w.classList.add('open'); w.querySelector('.row').style.transform = `translateX(${-w.querySelector('.acts').offsetWidth}px)`; openSwipe = w; }
+    patchRows(list, parts.filter(Boolean), rowKey);
+    // A row being swiped can have gone, or have other actions now.
+    if (drag && !drag.wrap.isConnected) drag = null;
+    if (openSwipe && !openSwipe.isConnected) openSwipe = null;
+    if (openSwipe && !drag) {
+      const width = openSwipe.querySelector('.acts').offsetWidth;
+      if (width) openSwipe.querySelector('.row').style.transform = `translateX(${-width}px)`;
+      else closeSwipe();
     }
   }
   loadUsage();
