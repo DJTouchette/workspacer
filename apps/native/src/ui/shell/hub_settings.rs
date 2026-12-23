@@ -5,6 +5,7 @@
 //! and verified on readback like child access (see `wks_native::shell::hub_settings`).
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
+use wks_native::kernel::methods;
 use wks_native::requests::{ShellRequest, WorkspaceRequest};
 use wks_native::shell::hub_settings::{
     DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, JIRA_APIS, JiraSettings,
@@ -1017,6 +1018,54 @@ impl Workspace {
             .children(
                 self.hub_note(&["/sessions/prewarmResume"], None)
                     .map(|note| note.debug_selector(|| "prewarm-resume-status".into())),
+            )
+    }
+
+    /// Follow the hub's Simple mode. Where this client may not save the hub's
+    /// config, or nobody has chosen yet, it keeps its own.
+    pub(in crate::ui) fn adopt_simple_chat(&mut self, next: &View, cx: &mut Context<Self>) {
+        let shared = self.hub_value().and_then(|hub| hub.simple_chat);
+        if let Some(on) = shared
+            && next.may_call(methods::CONFIG_SAVE)
+            && on != self.settings.simple_chat
+        {
+            self.settings.simple_chat = on;
+            self.regroup_chat_of(next);
+            self.save_settings(cx);
+        }
+    }
+
+    /// Settings' "Simple mode": `ui.simpleChat`, with the hub's answer under
+    /// it, or this device's own where the hub's config may not be saved.
+    pub(in crate::ui) fn render_simple_mode(&self, cx: &mut Context<Self>) -> Div {
+        let own =
+            self.demo || (self.view.shell.connected && !self.view.may_call(methods::CONFIG_SAVE));
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div().debug_selector(|| "simple-mode-switch".into()).child(
+                    Switch::new("settings-simple-chat")
+                        .checked(self.settings.simple_chat)
+                        .disabled(!own && !self.hub_writable())
+                        .tooltip("Simple mode")
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            if own {
+                                this.settings.simple_chat = *checked;
+                                this.regroup_chat();
+                                this.save_settings(cx);
+                            } else {
+                                this.change_hub(HubChange::new("/ui/simpleChat", *checked), cx);
+                            }
+                        })),
+                ),
+            )
+            .children(
+                (!own)
+                    .then(|| self.hub_note(&["/ui/simpleChat"], None))
+                    .flatten(),
             )
     }
 

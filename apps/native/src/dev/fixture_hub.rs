@@ -780,6 +780,7 @@ impl Fixture {
         // Settings → Background and the Fleet rows (`shell::hub_settings::HubChange`).
         for (section, key) in [
             ("agents", "fleetFullAccess"),
+            ("ui", "simpleChat"),
             ("agents", "managerProvider"),
             ("agents", "checkProviderOnStartup"),
             ("usage", "pollOnBoot"),

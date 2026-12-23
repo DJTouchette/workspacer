@@ -16,6 +16,7 @@ pub mod provider_utilities;
 pub mod stores;
 pub mod ui_assets;
 
+use crate::protocol::Event;
 use crate::{
     Registrar,
     services::{Services, namespaces::Context},
@@ -76,10 +77,38 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             provider_utilities::install(registrar, utilities);
             ui_assets::install(registrar, home, directory);
         }
+        announce_changes(&config, services.handle.clone());
         install_config(registrar, config);
     }
     html_card::install(registrar, services);
     registrar.leave();
+}
+
+/// Publish `config.changed` when a save through this hub changes the shared
+/// config, so another client's open window follows it. A write by another
+/// process shows on the next read.
+fn announce_changes(config: &Arc<config::Config>, hub: crate::runtime::Handle) {
+    let shared = Arc::downgrade(config);
+    let last = std::sync::Mutex::new(config.get());
+    config.on_save(move || {
+        let Some(config) = shared.upgrade() else {
+            return;
+        };
+        let now = config.get();
+        let mut last = last.lock().unwrap();
+        if *last == now {
+            return;
+        }
+        *last = now;
+        let event = Event::new(
+            workspacer_kernel::events::CONFIG_CHANGED,
+            "hub",
+            serde_json::json!({}),
+        );
+        if let Err(error) = hub.publish(event) {
+            eprintln!("config: could not queue its change event: {error}");
+        }
+    });
 }
 
 /// `config.*` over the shared file.

@@ -82,6 +82,15 @@ settings. Consult the concrete lists and their shared contract before adding a
 key. The owner `config.save` service is a separate surface; do not infer
 identical filtering merely because both end at configuration storage.
 
+## Telling other clients
+
+A save through the hub that changes the config publishes `config.changed` with
+no content (the config can hold secrets), and clients re-read `config.get`. It
+is not forwarded to linked hubs. A write by another process is not announced.
+`ui.simpleChat` (Simple mode, native and `/m-next`) is deliberately absent from
+`config-defaults.json`: absent means nobody has chosen, and each device then
+keeps its own. Clients that may not call `config.save` always keep their own.
+
 ## Failure outcomes
 
 Distinguish malformed existing data from a transient write problem:

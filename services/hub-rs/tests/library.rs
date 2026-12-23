@@ -936,3 +936,26 @@ async fn bus_library_remove_checks_basename_before_deriving_any_recursive_target
     drop(client);
     hub.shutdown().unwrap();
 }
+
+/// The library watcher lists right at startup, so a user's first list can
+/// meet it. Whoever comes second waits for the starters; it is not refused.
+#[test]
+fn first_lists_at_the_same_time_all_see_every_starter() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::new(dir.path().join("config"));
+    let start = std::sync::Barrier::new(4);
+    let counts: Vec<usize> = std::thread::scope(|scope| {
+        let lists: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    let items = library.list(&json!({})).unwrap();
+                    items.as_array().unwrap().len()
+                })
+            })
+            .collect();
+        lists.into_iter().map(|list| list.join().unwrap()).collect()
+    });
+    assert!(counts[0] > 0);
+    assert_eq!(counts, [counts[0]; 4]);
+}

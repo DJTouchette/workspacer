@@ -94,7 +94,9 @@ pub struct Settings {
     pub twelve_hour_clock: bool,
     /// One work card per turn: assistant notes between tool calls join it.
     pub merge_turn_tools: bool,
-    /// Simple mode: a turn's work is one closed line in the chat.
+    /// Simple mode: a turn's work is one closed line in the chat. The hub's
+    /// `ui.simpleChat` as last read, or this device's own where the hub has
+    /// none or may not be written.
     pub simple_chat: bool,
     /// Interface size in percent, on top of the OS display scale.
     pub interface_scale: u16,

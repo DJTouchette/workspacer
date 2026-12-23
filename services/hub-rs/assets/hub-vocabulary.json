@@ -1441,6 +1441,13 @@
       "Publisher": ""
     },
     {
+      "Pattern": "config.changed",
+      "Disposition": "guarded-by-capability",
+      "Method": "config.get",
+      "Reason": "a refetch signal with an empty payload: a save through the hub changed the shared config. The config can name accounts, folders and commands, so neither it nor the changed keys are sent; a receiver reads config.get, and only a caller that may read it is told it changed. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge it",
+      "Publisher": ""
+    },
+    {
       "Pattern": "lookout.changed",
       "Disposition": "open-by-decision",
       "Method": "",

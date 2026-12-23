@@ -90,8 +90,13 @@ impl Workspace {
     /// end of the group it is in now, and every row is measured again.
     pub(in crate::ui) fn regroup_chat(&mut self) {
         let view = self.view.clone();
+        self.regroup_chat_of(&view);
+    }
+
+    /// [`Self::regroup_chat`] for a view about to be shown.
+    pub(in crate::ui) fn regroup_chat_of(&mut self, view: &View) {
         let agents = self.child_ui.agents.clone();
-        self.child_ui.overview = self.overview_groups(&agents, &view);
+        self.child_ui.overview = self.overview_groups(&agents, view);
         self.remeasure_chat();
     }
 
