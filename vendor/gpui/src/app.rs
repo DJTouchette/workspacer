@@ -35,13 +35,14 @@ use util::{ResultExt, debug_panic};
 use crate::InspectorElementRegistry;
 use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
-    AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
-    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext,
-    Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PromptBuilder,
-    PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
-    Reservation, ScreenCaptureSource, SharedString, SubscriberSet, Subscription, SvgRenderer, Task,
-    TextSystem, Window, WindowAppearance, WindowHandle, WindowId, WindowInvalidator,
+    AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DecodedImages,
+    DispatchPhase, DisplayId, EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global,
+    KeyBinding, KeyContext, Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu,
+    PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, Point, PromptBuilder, PromptButton, PromptHandle, PromptLevel, Render,
+    RenderImage, RenderablePromptHandle, Reservation, ScreenCaptureSource, SharedString,
+    SubscriberSet, Subscription, SvgRenderer, Task, TextSystem, Window, WindowAppearance,
+    WindowHandle, WindowId, WindowInvalidator,
     colors::{Colors, GlobalColors},
     current_platform, hash, init_app_menus,
 };
@@ -546,6 +547,7 @@ pub struct App {
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     pub(crate) loading_assets: FxHashMap<(TypeId, u64), Box<dyn Any>>,
+    pub(crate) decoded_images: DecodedImages,
     asset_source: Arc<dyn AssetSource>,
     pub(crate) svg_renderer: SvgRenderer,
     http_client: Arc<dyn HttpClient>,
@@ -623,6 +625,7 @@ impl App {
                 foreground_executor,
                 svg_renderer: SvgRenderer::new(asset_source.clone()),
                 loading_assets: Default::default(),
+                decoded_images: Default::default(),
                 asset_source,
                 http_client,
                 globals_by_type: FxHashMap::default(),
@@ -1253,6 +1256,39 @@ impl App {
                 }
             }
         }
+        self.release_unused_images();
+    }
+
+    /// Release decoded images that no window shows, once they take more than
+    /// their budget (Workspacer patch).
+    fn release_unused_images(&mut self) {
+        if !self.decoded_images.settle() {
+            return;
+        }
+        // A frame that was drawn but not presented can have replaced one the
+        // GPU still reads, or still have tiles to upload; and a window that
+        // is being updated cannot be asked. Wait for the next update then.
+        // The test platform draws and never presents.
+        let settled = self.windows.values().all(|window| {
+            window.as_ref().is_some_and(|window| {
+                cfg!(any(test, feature = "test-support")) || !window.needs_present.get()
+            })
+        });
+        if !settled {
+            return;
+        }
+        for (asset, image) in self.decoded_images.take_unused() {
+            self.loading_assets.remove(&asset);
+            if let Some(image) = image {
+                self.drop_image(image, None);
+            }
+        }
+    }
+
+    /// How many decoded [`Image`](crate::Image)s are held, and their bytes.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decoded_images(&self) -> (usize, usize) {
+        self.decoded_images.held()
     }
 
     /// Repeatedly called during `flush_effects` to release any entities whose

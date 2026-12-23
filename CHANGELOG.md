@@ -70,6 +70,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   is laid out, so a long reply no longer slows down as it streams in, a chat
   continued in another provider no longer redraws everything said before the
   switch on every frame, and scrolling back does not format messages again.
+- Native app: a chat continued in another provider opens, and follows a window
+  resize, without a pause of about half a second.
+- Native app: selecting text in a long code block no longer lags behind the
+  pointer.
+- Native app: memory used by pictures you looked at (in the file viewer, or in
+  a chat) is given back once they are off screen, all but the most recent.
 - Native app: Settings is easier to find your way around. Categories sit in three
   groups (this app, agents, connections). The assistant has its own page, Jira
   and pull requests are under Integrations, and fonts are part of Appearance.

@@ -777,6 +777,13 @@ pub(crate) trait PlatformAtlas: Send + Sync {
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>>;
     fn remove(&self, key: &AtlasKey);
+
+    /// How many images have a tile. Only the test atlas counts them
+    /// (Workspacer patch).
+    #[cfg(any(test, feature = "test-support"))]
+    fn image_tiles(&self) -> usize {
+        0
+    }
 }
 
 struct AtlasTextureList<T> {

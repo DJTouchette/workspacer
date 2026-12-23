@@ -15,6 +15,7 @@ use crate::{
 };
 use collections::VecDeque;
 use refineable::Refineable as _;
+use smallvec::SmallVec;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 use sum_tree::{Bias, Dimensions, SumTree};
 
@@ -64,6 +65,9 @@ struct StateInner {
     last_padding: Option<Edges<Pixels>>,
     items: SumTree<ListItem>,
     logical_scroll_top: Option<ListOffset>,
+    /// The top of the last frame, unless the list was told to go elsewhere
+    /// since (Workspacer patch).
+    last_top: Option<ListOffset>,
     alignment: ListAlignment,
     overdraw: Pixels,
     reset: bool,
@@ -146,6 +150,20 @@ struct ItemLayout {
     size: Size<Pixels>,
 }
 
+/// Why the items must be laid out again before they are painted (Workspacer
+/// patch; upstream only knew the first).
+enum LayoutAgain {
+    /// An element asked to be scrolled into view: with this at the top.
+    At(ListOffset),
+    /// These items had other heights than they were laid out with
+    /// ([`Window::relayout_list_item`]).
+    Shifted(SmallVec<[(usize, Pixels); 1]>),
+}
+
+/// How often items may correct their heights in one frame. A pass uncovers
+/// more unmeasured content only where the last one shrank what it showed.
+const MAX_RELAYOUTS: usize = 12;
+
 /// Frame state used by the [List] element after layout.
 pub struct ListPrepaintState {
     hitbox: Hitbox,
@@ -219,6 +237,7 @@ impl ListState {
             last_padding: None,
             items: SumTree::default(),
             logical_scroll_top: None,
+            last_top: None,
             alignment,
             overdraw,
             scroll_handler: None,
@@ -275,6 +294,7 @@ impl ListState {
         focus_handles: impl IntoIterator<Item = Option<FocusHandle>>,
     ) {
         let state = &mut *self.0.borrow_mut();
+        state.last_top = None;
 
         let mut old_items = state.items.cursor::<Count>(());
         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
@@ -357,6 +377,7 @@ impl ListState {
         }
 
         state.logical_scroll_top = Some(scroll_top);
+        state.last_top = None;
     }
 
     /// Scroll the list to the given item, such that the item is fully visible.
@@ -786,10 +807,11 @@ impl StateInner {
         bounds: Bounds<Pixels>,
         padding: Edges<Pixels>,
         autoscroll: bool,
+        may_relayout: bool,
         render_item: &mut RenderItemFn,
         window: &mut Window,
         cx: &mut App,
-    ) -> Result<LayoutItemsResponse, ListOffset> {
+    ) -> Result<LayoutItemsResponse, LayoutAgain> {
         window.transact(|window| {
             match self.measuring_behavior {
                 ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
@@ -813,20 +835,27 @@ impl StateInner {
             // Only paint the visible items, if there is actually any space for them (taking padding into account)
             if bounds.size.height > padding.top + padding.bottom {
                 let mut item_origin = bounds.origin + Point::new(px(0.), padding.top);
+                window.list_item_relayout = None;
+                window.list_held_line = may_relayout
+                    .then(|| item_origin.y + self.held_below(&layout_response.scroll_top, &bounds));
+                let mut shifts = SmallVec::<[(usize, Pixels); 1]>::new();
                 item_origin.y -= layout_response.scroll_top.offset_in_item;
                 for item in &mut layout_response.item_layouts {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         item.element.prepaint_at(item_origin, window, cx);
                     });
+                    if let Some(shift) = window.list_item_relayout.take() {
+                        shifts.push((item.index, shift));
+                    }
 
                     if let Some(autoscroll_bounds) = window.take_autoscroll()
                         && autoscroll
                     {
                         if autoscroll_bounds.top() < bounds.top() {
-                            return Err(ListOffset {
+                            return Err(LayoutAgain::At(ListOffset {
                                 item_ix: item.index,
                                 offset_in_item: autoscroll_bounds.top() - item_origin.y,
-                            });
+                            }));
                         } else if autoscroll_bounds.bottom() > bounds.bottom() {
                             let mut cursor = self.items.cursor::<Count>(());
                             cursor.seek(&Count(item.index), Bias::Right);
@@ -849,18 +878,21 @@ impl StateInner {
                                 height -= size.height;
                             }
 
-                            return Err(ListOffset {
+                            return Err(LayoutAgain::At(ListOffset {
                                 item_ix: cursor.start().0,
                                 offset_in_item: if height < Pixels::ZERO {
                                     -height
                                 } else {
                                     Pixels::ZERO
                                 },
-                            });
+                            }));
                         }
                     }
 
                     item_origin.y += item.size.height;
+                }
+                if may_relayout && !shifts.is_empty() {
+                    return Err(LayoutAgain::Shifted(shifts));
                 }
             } else {
                 layout_response.item_layouts.clear();
@@ -868,6 +900,37 @@ impl StateInner {
 
             Ok(layout_response)
         })
+    }
+
+    /// How far below the top of the content now at `top` the top of the last
+    /// frame is, while that is still in view; else zero (Workspacer patch).
+    fn held_below(&self, top: &ListOffset, bounds: &Bounds<Pixels>) -> Pixels {
+        self.last_top
+            .map(|last| self.scroll_top(&last) - self.scroll_top(top))
+            .filter(|below| (px(0.)..bounds.size.height).contains(below))
+            .unwrap_or_default()
+    }
+
+    /// Move `top` along with what an item's corrected heights moved
+    /// (Workspacer patch).
+    fn shift_top(&self, top: &mut ListOffset, shifts: &[(usize, Pixels)]) {
+        for (index, shift) in shifts {
+            if *index == top.item_ix {
+                top.offset_in_item += *shift;
+            }
+        }
+        if top.offset_in_item < px(0.) {
+            // Past the item's start: into the ones above it, or at the start
+            // of the list.
+            let target = self.scroll_top(top).max(px(0.));
+            let (start, ..) =
+                self.items
+                    .find::<ListItemSummary, _>((), &Height(target), Bias::Right);
+            *top = ListOffset {
+                item_ix: start.count,
+                offset_in_item: target - start.height,
+            };
+        }
     }
 
     // Scrollbar support
@@ -1044,16 +1107,51 @@ impl Element for List {
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
         let outer_width = window.list_item_width.replace(bounds.size.width);
-        let layout =
-            match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
-                Ok(layout) => layout,
-                Err(autoscroll_request) => {
-                    state.logical_scroll_top = Some(autoscroll_request);
-                    state
-                        .prepaint_items(bounds, padding, false, &mut self.render_item, window, cx)
-                        .unwrap()
-                }
+        let outer_line = window.list_held_line.take();
+        let outer_relayout = window.list_item_relayout.take();
+        let mut top = state.logical_scroll_top;
+        let mut autoscroll = true;
+        let mut relayouts = 0;
+        let layout = loop {
+            let again = match state.prepaint_items(
+                bounds,
+                padding,
+                autoscroll,
+                relayouts < MAX_RELAYOUTS,
+                &mut self.render_item,
+                window,
+                cx,
+            ) {
+                Ok(layout) => break layout,
+                Err(again) => again,
             };
+            match again {
+                LayoutAgain::At(requested) => {
+                    autoscroll = false;
+                    top = Some(requested);
+                    state.last_top = None;
+                }
+                LayoutAgain::Shifted(shifts) => {
+                    relayouts += 1;
+                    if let Some(top) = &mut top {
+                        state.shift_top(top, &shifts);
+                    }
+                    if let Some(mut last) = state.last_top {
+                        state.shift_top(&mut last, &shifts);
+                        state.last_top = Some(last);
+                    }
+                }
+            }
+            // Not what the abandoned pass clamped it to.
+            state.logical_scroll_top = top;
+        };
+        if relayouts == MAX_RELAYOUTS {
+            let view = window.current_view();
+            cx.defer(move |cx| cx.notify(view));
+        }
+        window.list_held_line = outer_line;
+        window.list_item_relayout = outer_relayout;
+        state.last_top = Some(layout.scroll_top);
 
         window.list_item_width = outer_width;
         state.last_layout_bounds = Some(bounds);
