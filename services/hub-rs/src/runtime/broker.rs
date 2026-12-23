@@ -251,13 +251,16 @@ impl Core {
             {
                 continue;
             }
-            if peer.events.try_send(shared.clone()).is_err()
-                && (event.topic.starts_with("pty.bytes.")
-                    || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation.")))
-            {
-                let mut topics = peer.desynced.lock().unwrap();
-                if topics.len() < 64 {
-                    topics.insert(event.topic.clone());
+            // Marked under the lock the reader drains its backlog under, so
+            // what is told in place of this event comes after every older one.
+            let mut marks = peer.desynced.lock().unwrap();
+            if peer.events.try_send(shared.clone()).is_err() {
+                let repaired = event.topic.starts_with("pty.bytes.")
+                    || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation."));
+                if repaired && (marks.len() < 64 || marks.contains(&event.topic)) {
+                    marks.insert(event.topic.clone());
+                } else {
+                    marks.insert(MISSED.to_owned());
                 }
             }
         }

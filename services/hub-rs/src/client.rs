@@ -1,15 +1,17 @@
 //! Typed caller with in-process and optional remote transports. Calls are never replayed.
+pub use crate::runtime::EVENTS_MISSED;
 use crate::{
     Connection, Handle,
     federation::parts,
     protocol::{Event, Frame},
+    runtime::Room,
     socket::{self, Check, Life, Patience, Socket, Watch},
 };
 use anyhow::{Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -86,15 +88,27 @@ impl Remote {
     }
 }
 impl Transport {
-    async fn send(&mut self, frame: Frame) -> Result<()> {
-        match self {
-            Self::Embedded(connection) => connection.send(frame),
-            Self::Socket(remote) => {
-                remote
-                    .send(Message::Text(serde_json::to_string(&frame)?))
-                    .await
+    /// Sends what `outbox` holds, in order. An embedded hub whose command
+    /// queue is full leaves the rest there, and `Some` is the wait for room:
+    /// a busy hub is not a lost connection.
+    async fn flush(&mut self, outbox: &mut VecDeque<Unsent>) -> Result<Option<Room>> {
+        while let Some(Unsent { frame, reply }) = outbox.pop_front() {
+            match self {
+                Self::Embedded(connection) => {
+                    if let Some(frame) = connection.try_submit(frame)? {
+                        outbox.push_front(Unsent { frame, reply });
+                        return Ok(Some(connection.room()));
+                    }
+                }
+                Self::Socket(remote) => {
+                    remote
+                        .send(Message::Text(serde_json::to_string(&frame)?))
+                        .await?;
+                }
             }
+            submitted(reply);
         }
+        Ok(None)
     }
     fn life(&self) -> Option<Arc<Life>> {
         match self {
@@ -126,7 +140,7 @@ impl Transport {
     }
     async fn recv(&mut self) -> std::result::Result<Frame, DisconnectReason> {
         match self {
-            Self::Embedded(connection) => match connection.recv().await {
+            Self::Embedded(connection) => match connection.recv_or_missed().await {
                 Some(frame) => Ok(frame),
                 None => Err(self.failure_reason()),
             },
@@ -168,6 +182,18 @@ impl Transport {
                 }
             },
         }
+    }
+}
+
+/// A frame on its way to the hub, and who waits to hear that it was sent.
+/// (One dropped unsent tells them that the connection was lost.)
+struct Unsent {
+    frame: Frame,
+    reply: Option<oneshot::Sender<Result<()>>>,
+}
+fn submitted(reply: Option<oneshot::Sender<Result<()>>>) {
+    if let Some(reply) = reply {
+        let _ = reply.send(Ok(()));
     }
 }
 
@@ -445,6 +471,11 @@ async fn run(
     let mut topics = BTreeSet::new();
     let mut sweep = tokio::time::interval(Duration::from_millis(25));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // What the hub had no room for yet. No request is taken while there is
+    // any, so this holds one request's frames and the cancels at most, and
+    // reading goes on meanwhile.
+    let mut outbox = VecDeque::<Unsent>::new();
+    let mut room: Option<Room> = None;
     let reason = 'connection: loop {
         let abandoned: Vec<_> = pending
             .iter()
@@ -453,23 +484,44 @@ async fn run(
             .collect();
         for id in abandoned {
             pending.remove(&id);
-            if cancel_calls
-                && connection
-                    .send(Frame {
+            // One the hub never took has nothing to cancel.
+            let unsent = |next: &Unsent| next.frame.op == "call" && next.frame.id == id;
+            if let Some(at) = outbox.iter().position(unsent) {
+                outbox.remove(at);
+            } else if cancel_calls {
+                outbox.push_back(Unsent {
+                    frame: Frame {
                         id,
                         caller_context_version: 1,
                         ..Frame::op("cancel")
-                    })
-                    .await
-                    .is_err()
-            {
-                break 'connection connection.failure_reason();
+                    },
+                    reply: None,
+                });
+            }
+        }
+        if room.is_none() {
+            match connection.flush(&mut outbox).await {
+                Ok(wait) => room = wait,
+                Err(_) => break 'connection connection.failure_reason(),
             }
         }
         tokio::select! {
             biased;
             // Abandoned calls are the only thing to sweep for.
             _=sweep.tick(), if !pending.is_empty()=>(),
+            place=async{room.as_mut().unwrap().await}, if room.is_some()=>{
+                room=None;
+                let Some(place)=place else {break connection.failure_reason();};
+                if let Some(Unsent{frame,reply})=outbox.pop_front(){
+                    // Given up on while it waited, a call is not made at all.
+                    if frame.op=="call" && pending.get(&frame.id).is_some_and(|reply|reply.is_closed()){
+                        pending.remove(&frame.id);
+                        continue;
+                    }
+                    place.send(frame);
+                    submitted(reply);
+                }
+            }
             frame=connection.recv()=>match frame {
                 Ok(frame) if frame.op=="event"=>{if let Some(event)=frame.event{let _=events.send(event);}},
                 Ok(frame) if frame.op=="result" || frame.op=="error"=>{
@@ -483,32 +535,27 @@ async fn run(
                 Check::Ping=>if !connection.ping().await {break connection.failure_reason();},
                 Check::Dead=>break DisconnectReason::Silent,
             },
-            request=commands.recv()=>match request {
+            request=commands.recv(), if outbox.is_empty()=>match request {
                 Some(Request::Call {method,params,reply})=>{
                     if reply.is_closed(){continue;}
                     if pending.len()>=256 {let _=reply.send(Err(anyhow!("too many pending calls; call was not submitted")));continue;}
                     sequence+=1;let id=sequence.to_string();
-                    match connection.send(Frame {id:id.clone(),method,params:Some(params),..Frame::op("call")}).await{
-                        Ok(())=>{pending.insert(id,reply);},Err(error)=>{let _=reply.send(Err(error));break connection.failure_reason();}
-                    }
+                    pending.insert(id.clone(),reply);
+                    outbox.push_back(Unsent{frame:Frame {id,method,params:Some(params),..Frame::op("call")},reply:None});
                 }
                 Some(Request::Publish{event,reply})=>{
                     if reply.is_closed(){continue;}
-                    let result=connection.send(Frame{event:Some(event),..Frame::op("publish")}).await;
-                    let failed=result.is_err();let _=reply.send(result);
-                    if failed {break connection.failure_reason();}
+                    outbox.push_back(Unsent{frame:Frame{event:Some(event),..Frame::op("publish")},reply:Some(reply)});
                 },
                 Some(Request::Topics {topics:new,reply})=>{
                     let remove:Vec<_>=topics.difference(&new).cloned().collect();let add:Vec<_>=new.difference(&topics).cloned().collect();
-                    let result=async {
-                        if !remove.is_empty(){connection.send(Frame {topics:remove,..Frame::op("unsubscribe")}).await?;}
-                        if !add.is_empty(){connection.send(Frame {topics:add,..Frame::op("subscribe")}).await?;}
-                        anyhow::Ok(())
-                    }.await;
-                    if result.is_ok(){topics=new;}
-                    let failed=result.is_err();
-                    let _=reply.send(result);
-                    if failed { break connection.failure_reason(); }
+                    topics=new;
+                    let mut frames=Vec::new();
+                    if !remove.is_empty(){frames.push(Frame {topics:remove,..Frame::op("unsubscribe")});}
+                    if !add.is_empty(){frames.push(Frame {topics:add,..Frame::op("subscribe")});}
+                    let Some(last)=frames.pop() else {let _=reply.send(Ok(()));continue;};
+                    outbox.extend(frames.into_iter().map(|frame|Unsent{frame,reply:None}));
+                    outbox.push_back(Unsent{frame:last,reply:Some(reply)});
                 }
                 None=>break DisconnectReason::LocalClosed,
             },
@@ -521,6 +568,9 @@ async fn run(
     }
     reason
 }
+
+#[cfg(test)]
+mod busy_hub_tests;
 
 #[cfg(test)]
 mod cancellation_tests {

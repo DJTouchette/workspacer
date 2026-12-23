@@ -43,6 +43,15 @@ listener is never adopted as the local owner's engine. Local provider accounts
 and configured manual Claude hook integration still use the selected home;
 isolated backend stores do not mean every external integration is isolated.
 
+The controller loop ends when its event stream does, and its owner then shuts
+the hub and the agents down. So `forward_embedded` (`wire/backend.rs`) ends that
+stream only when the hub has stopped. A view that falls behind gets
+`Event::Missed` over the same connection: events are held to fixed numbers (64 in
+the hub, 256 in the client, 256 for the controller), and the controller reads
+everything events keep current again (`resync_missed`), once a second at most and
+always after the last loss. A document newly followed by events belongs in that
+resync. If the hub closes the in-process connection, it is replaced.
+
 The claudemon library has its own named thread/runtime, readiness/status watch,
 bounded command/reply API and exclusive store/listener ownership. UI commands
 travel through the controller off GPUI's thread. External clients may still use

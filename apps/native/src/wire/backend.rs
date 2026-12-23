@@ -134,7 +134,23 @@ async fn timed<T>(method: &str, call: impl Future<Output = Result<T>>) -> Result
 enum HubClient {
     Remote(Client),
     #[cfg(feature = "rust-hub")]
-    Embedded(workspacer_hub::client::Client),
+    Embedded(EmbeddedClient),
+}
+
+/// The in-process hub client every clone of a [`Backend`] shares. The hub may
+/// close one connection and stay up; the next one takes its place here.
+#[cfg(feature = "rust-hub")]
+#[derive(Clone)]
+struct EmbeddedClient(Arc<std::sync::RwLock<workspacer_hub::client::Client>>);
+
+#[cfg(feature = "rust-hub")]
+impl EmbeddedClient {
+    fn current(&self) -> workspacer_hub::client::Client {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn replace(&self, client: workspacer_hub::client::Client) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = client;
+    }
 }
 
 impl HubClient {
@@ -148,6 +164,7 @@ impl HubClient {
             Self::Remote(client) => client.call(&routed.method, routed.params).await,
             #[cfg(feature = "rust-hub")]
             Self::Embedded(client) => {
+                let client = client.current();
                 timed(&routed.method, client.call(&routed.method, routed.params)).await
             }
         }?;
@@ -168,6 +185,7 @@ impl HubClient {
             }
             #[cfg(feature = "rust-hub")]
             Self::Embedded(client) => {
+                let client = client.current();
                 timed(
                     &routed.method,
                     client.call_with_timeout(&routed.method, routed.params, timeout),
@@ -181,7 +199,7 @@ impl HubClient {
         match self {
             Self::Remote(client) => client.topics(topics).await,
             #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => client.topics(topics).await,
+            Self::Embedded(client) => client.current().topics(topics).await,
         }
     }
 }
@@ -403,63 +421,19 @@ impl Backend {
     pub async fn in_process(
         handle: &workspacer_hub::Handle,
     ) -> Result<(Self, async_channel::Receiver<Event>)> {
-        use tokio::sync::broadcast::error::RecvError;
         let client = workspacer_hub::client::Client::connect(handle).await?;
-        let mut incoming = client.events();
-        let mut status = handle.status();
         let (sender, events) = async_channel::bounded(256);
         sender.send(Event::Connected).await?;
-        let close_client = client.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = sender.closed() => break,
-                    reason = close_client.disconnected_reason() => {
-                        forward_embedded_close(&sender, &mut status, reason).await;
-                        break;
-                    }
-                    changed = status.changed() => {
-                        let ready = matches!(*status.borrow(), workspacer_hub::Status::Ready { .. });
-                        if changed.is_err() || !ready {
-                            let stopped = Event::Disconnected("Local Rust backend stopped".into());
-                            let _ = sender.send(stopped).await;
-                            break;
-                        }
-                    }
-                    event = incoming.recv() => match event {
-                        Ok(event) => {
-                            let data = Event::Data {
-                                topic: event.topic,
-                                data: event.data.unwrap_or(Value::Null),
-                                hub: (!event.hub.is_empty()).then_some(event.hub),
-                            };
-                            if sender.send(data).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => {
-                            // Reuse the controller's reconnect reconciliation;
-                            // a lost snapshot must not leave an ended row live.
-                            let lagged =
-                                Event::Disconnected("Local event stream requires reconciliation".into());
-                            if sender.send(lagged).await.is_err()
-                                || sender.send(Event::Connected).await.is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Err(RecvError::Closed) => {
-                            let reason = close_client.disconnected_reason().await;
-                            forward_embedded_close(&sender, &mut status, reason).await;
-                            break;
-                        }
-                    },
-                }
-            }
-        });
+        let shared = EmbeddedClient(Arc::new(std::sync::RwLock::new(client.clone())));
+        tokio::spawn(forward_embedded(
+            handle.clone(),
+            client,
+            shared.clone(),
+            sender,
+        ));
         Ok((
             Self {
-                hub: HubClient::Embedded(client),
+                hub: HubClient::Embedded(shared),
                 // An owned hub has exactly one in-process backend.
                 project_writes: Default::default(),
                 loopback: true,
@@ -773,27 +747,91 @@ fn effort_after_model(outcome: String) -> Value {
     })
 }
 
+/// Carries the in-process hub's events to the controller until the hub stops
+/// or the controller is gone. The controller takes the end of this stream for
+/// the end of the backend, and its owner then shuts down the hub and every
+/// agent: a view that fell behind, or a connection the hub closed, must not
+/// end it.
 #[cfg(feature = "rust-hub")]
-async fn forward_embedded_close(
-    sender: &async_channel::Sender<Event>,
-    status: &mut tokio::sync::watch::Receiver<workspacer_hub::Status>,
-    reason: workspacer_hub::client::DisconnectReason,
+async fn forward_embedded(
+    handle: workspacer_hub::Handle,
+    mut client: workspacer_hub::client::Client,
+    shared: EmbeddedClient,
+    sender: async_channel::Sender<Event>,
 ) {
-    if !reason.is_power_paused() {
-        let _ = sender
-            .send(Event::Disconnected("Local hub connection closed".into()))
-            .await;
-        return;
-    }
-    if sender.send(Event::PowerPaused).await.is_err() {
-        return;
-    }
-    // A paused viewer is not a request to shut down its embedded engine. Keep
-    // the controller channel alive without polling or constructing a new peer.
+    use tokio::sync::broadcast::error::RecvError;
+    use workspacer_hub::{Status, client::EVENTS_MISSED};
+    let mut status = handle.status();
+    let mut incoming = client.events();
+    let stopped = |status: &mut tokio::sync::watch::Receiver<Status>| {
+        !matches!(*status.borrow_and_update(), Status::Ready { .. })
+    };
     loop {
-        tokio::select! {
-            _=sender.closed()=>return,
-            changed=status.changed()=>{if changed.is_err()||!matches!(*status.borrow(),workspacer_hub::Status::Ready{..}){return;}}
+        // `None`: this connection is over.
+        let event = tokio::select! {
+            _ = sender.closed() => return,
+            changed = status.changed() => {
+                if changed.is_err() || stopped(&mut status) {
+                    let _ = sender
+                        .send(Event::Disconnected("Local Rust backend stopped".into()))
+                        .await;
+                    return;
+                }
+                continue;
+            }
+            _ = client.disconnected() => None,
+            event = incoming.recv() => match event {
+                Ok(event) if event.topic == EVENTS_MISSED => Some(Event::Missed),
+                Ok(event) => Some(Event::Data {
+                    topic: event.topic,
+                    data: event.data.unwrap_or(Value::Null),
+                    hub: (!event.hub.is_empty()).then_some(event.hub),
+                }),
+                // The oldest events went to make room; what follows is newer.
+                Err(RecvError::Lagged(_)) => Some(Event::Missed),
+                Err(RecvError::Closed) => None,
+            },
+        };
+        if let Some(event) = event {
+            if sender.send(event).await.is_err() {
+                return;
+            }
+            continue;
+        }
+        if client.disconnected_reason().await.is_power_paused() {
+            if sender.send(Event::PowerPaused).await.is_err() {
+                return;
+            }
+            // A paused viewer is not a request to shut down its embedded
+            // engine. Keep the controller channel alive without polling or
+            // constructing a new peer.
+            loop {
+                tokio::select! {
+                    _ = sender.closed() => return,
+                    changed = status.changed() => if changed.is_err() || stopped(&mut status) {
+                        return;
+                    }
+                }
+            }
+        }
+        let closed = Event::Disconnected("Local hub connection closed".into());
+        if sender.send(closed).await.is_err() {
+            return;
+        }
+        client = loop {
+            if stopped(&mut status) {
+                return;
+            }
+            match workspacer_hub::client::Client::connect(&handle).await {
+                Ok(client) => break client,
+                Err(error) => tracing::warn!("could not rejoin the local hub: {error:#}"),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        incoming = client.events();
+        shared.replace(client.clone());
+        if sender.send(Event::Connected).await.is_err() {
+            return;
         }
     }
 }

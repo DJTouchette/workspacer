@@ -85,8 +85,9 @@ mod serve;
 use broker::{Command, ConnectMode};
 #[cfg(test)]
 use broker::{Core, Peer, Pending, REVALIDATE_EVERY};
-pub use connection::Connection;
-pub(crate) use connection::{Outgoing, SharedEvent};
+use connection::MISSED;
+pub use connection::{Connection, EVENTS_MISSED};
+pub(crate) use connection::{Outgoing, Room, SharedEvent};
 pub use registrar::Registrar;
 #[cfg(test)]
 use serve::close_command_channel;
@@ -465,11 +466,12 @@ impl Handle {
         let decider = proof.ticket_decider.clone();
         let identity = Identity::from_provider_caller(proof)?;
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Connect(
+        self.ask(Command::Connect(
             None,
             ConnectMode::Delegated(identity, scope, decider),
             reply,
-        ))?;
+        ))
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting provider caller"))?
@@ -477,7 +479,8 @@ impl Handle {
 
     pub(crate) async fn provider_connection(&self, method: &str) -> Result<Option<u64>> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::ProviderConnection(method.into(), reply))?;
+        self.ask(Command::ProviderConnection(method.into(), reply))
+            .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped during provider observation"))
@@ -488,11 +491,12 @@ impl Handle {
         expected_connection: u64,
     ) -> Result<bool> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::EvictProvider(
+        self.ask(Command::EvictProvider(
             method.into(),
             expected_connection,
             reply,
-        ))?;
+        ))
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped during provider eviction"))
@@ -500,7 +504,7 @@ impl Handle {
 
     pub(crate) async fn disconnect_for_machine_stop(&self) -> Result<()> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::MachineStop(reply))?;
+        self.ask(Command::MachineStop(reply)).await?;
         let clients = result
             .await
             .map_err(|_| anyhow!("hub stopped before client drain"))?;
@@ -521,7 +525,8 @@ impl Handle {
 
     pub(crate) async fn connect_service(&self) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Connect(None, ConnectMode::Service, reply))?;
+        self.ask(Command::Connect(None, ConnectMode::Service, reply))
+            .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting service"))?
@@ -530,7 +535,7 @@ impl Handle {
         &self,
     ) -> Result<Vec<crate::services::topology::quiescence::ClientInfo>> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::QuiescenceClients(reply))?;
+        self.ask(Command::QuiescenceClients(reply)).await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while reading client activity"))
@@ -540,11 +545,12 @@ impl Handle {
     /// authenticated-host administration. This never accepts wire metadata.
     pub(crate) async fn connect_facade(&self, token: String) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Connect(
+        self.ask(Command::Connect(
             Some((token, false)),
             ConnectMode::Facade,
             reply,
-        ))?;
+        ))
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting facade"))?
@@ -554,11 +560,12 @@ impl Handle {
         lease: crate::mcp::access::Lease,
     ) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Connect(
+        self.ask(Command::Connect(
             None,
             ConnectMode::EphemeralFacade(lease),
             reply,
-        ))?;
+        ))
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting facade"))?
@@ -570,12 +577,13 @@ impl Handle {
         plugin_id: String,
     ) -> Result<LaunchPermit> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::BeginLaunch(
+        self.ask(Command::BeginLaunch(
             caller.clone(),
             session_id,
             plugin_id,
             reply,
-        ))?;
+        ))
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped during launch preparation"))?
@@ -586,7 +594,8 @@ impl Handle {
         finish: bool,
     ) -> Result<()> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::CheckLaunch(permit.clone(), finish, reply))?;
+        self.ask(Command::CheckLaunch(permit.clone(), finish, reply))
+            .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped during launch preparation"))?
@@ -613,7 +622,8 @@ impl Handle {
     /// transport before it obtains this handle's connection.
     pub async fn connect(&self) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Connect(None, ConnectMode::User, reply))?;
+        self.ask(Command::Connect(None, ConnectMode::User, reply))
+            .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting"))?
@@ -633,7 +643,7 @@ impl Handle {
         identity: bool,
     ) -> Result<Connection> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Connect(
+        self.ask(Command::Connect(
             Some((token, federated)),
             if identity {
                 ConnectMode::UserIdentity
@@ -641,21 +651,22 @@ impl Handle {
                 ConnectMode::User
             },
             reply,
-        ))?;
+        ))
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting"))?
     }
     pub async fn health(&self) -> Result<Value> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Health(reply))?;
+        self.ask(Command::Health(reply)).await?;
         result.await.map_err(|_| anyhow!("hub stopped"))
     }
     /// The host-owned handler of every local method, keyed by method, with the
     /// `file:line` that registered it. Socket providers are not included.
     pub async fn registered_handlers(&self) -> Result<BTreeMap<String, String>> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::RegisteredHandlers(reply))?;
+        self.ask(Command::RegisteredHandlers(reply)).await?;
         result.await.map_err(|_| anyhow!("hub stopped"))
     }
     /// The context whose install registered each local method (see
@@ -665,7 +676,7 @@ impl Handle {
         &self,
     ) -> Result<BTreeMap<String, Option<crate::services::namespaces::Context>>> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::RegisteredContexts(reply))?;
+        self.ask(Command::RegisteredContexts(reply)).await?;
         result.await.map_err(|_| anyhow!("hub stopped"))
     }
     /// Plugin lifecycle is host-owned; no bus frame can mint or revoke identity.
@@ -680,22 +691,24 @@ impl Handle {
             "plugin identity must not be empty"
         );
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Plugin {
+        self.ask(Command::Plugin {
             token,
             identity: Some((id, provides)),
             reply,
-        })?;
+        })
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while registering plugin"))?
     }
     pub async fn revoke_plugin(&self, token: String) -> Result<()> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::Plugin {
+        self.ask(Command::Plugin {
             token,
             identity: None,
             reply,
-        })?;
+        })
+        .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while revoking plugin"))?
@@ -703,7 +716,8 @@ impl Handle {
     /// HTTP settings entitlement uses the same live registry as bus admission.
     pub(crate) async fn plugin_token_matches(&self, token: String, id: String) -> Result<bool> {
         let (reply, result) = oneshot::channel();
-        self.submit(Command::PluginTokenMatches(token, id, reply))?;
+        self.ask(Command::PluginTokenMatches(token, id, reply))
+            .await?;
         result
             .await
             .map_err(|_| anyhow!("hub stopped while checking plugin identity"))
@@ -728,6 +742,15 @@ impl Handle {
             .await
             .map(PublishSlot)
             .map_err(|_| anyhow!("hub stopped before publishing event"))
+    }
+    /// Submits a command whose reply the caller then waits for. While the
+    /// queue is full it waits here as well: that says the hub is busy, and
+    /// services that end the hub when they fail ask through this.
+    async fn ask(&self, command: Command) -> Result<()> {
+        self.tx
+            .send(command)
+            .await
+            .map_err(|_| anyhow!("hub stopped; command was not submitted"))
     }
     fn submit(&self, command: Command) -> Result<()> {
         self.tx.try_send(command).map_err(|e| match e {

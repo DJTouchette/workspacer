@@ -199,6 +199,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Many agents streaming at once no longer stop the native app's backend, and
+  every agent with it, while the window stays open. A busy hub now makes the
+  window (and phones and other clients) wait instead of cutting it off, and a
+  window that fell behind reads again what it missed.
 - A linked machine that goes to sleep or loses its network is shown as offline
   after about 35 seconds instead of 15 minutes or more, with the time it was
   really last heard from, and what was asked of it fails then instead of hanging.

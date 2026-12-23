@@ -185,7 +185,7 @@ async fn main() -> Result<()> {
                         Event::PowerPaused => anyhow::bail!(
                             "Server requested a reconnect pause; probe did not wake it"
                         ),
-                        Event::Data { .. } => {}
+                        Event::Missed | Event::Data { .. } => {}
                     }
                 }
                 anyhow::Ok(())

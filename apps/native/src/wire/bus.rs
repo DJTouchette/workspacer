@@ -104,6 +104,9 @@ pub enum Event {
     /// The server requested an intentional pause; reconnecting may wake it.
     PowerPaused,
     Disconnected(String),
+    /// Still connected, but this client fell behind and some events are gone:
+    /// what it follows by events must be read again.
+    Missed,
     Data {
         topic: String,
         data: Value,
