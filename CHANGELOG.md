@@ -40,6 +40,17 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - An approval or a stop sent from a slow connection is acted on at once, also
   while a long transcript is still loading, and a long reply is no longer cut
   off after five seconds.
+- Turn checkpoints (the undo points for an agent's file changes) no longer slow
+  down `git fetch` and `git pull` in the repository. Existing ones are converted
+  in the background once they are a day old. An older Workspacer cannot diff or
+  restore the new ones.
+- Old undo points now go away. A repository keeps its newest 500 turns and
+  restore snapshots across all sessions, none older than 30 days, including
+  those of ended sessions and removed worktrees. The newest 10 turns of a
+  session in use always stay. `sessions.checkpoints.maxPerSession` still limits
+  each session.
+- Deleting a session from History also drops its undo points when its worktree
+  is already gone.
 - The native app notices a dead connection to a remote hub in about 35 seconds
   instead of 60 to 80, and within seconds of waking from sleep.
 - A linked pull request also reports reviews, CI and its end. The agent is told
