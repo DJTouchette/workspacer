@@ -237,13 +237,22 @@ fn a_streaming_reply_follows_only_at_the_bottom(cx: &mut TestAppContext) {
     let last = visual.debug_bounds("last-transcript-row").unwrap();
     let mut seen = 0;
     for n in 0..30 {
-        stream(&mut view, "The next step checks the callers.\n\n");
-        if n % 10 == 5 {
-            visual.simulate_resize(size(px(1000. - n as f32 * 8.), px(700.)));
+        if n % 10 == 1 {
+            // Looked at before the next update, which goes to the end anyway.
+            visual.update(|window, _| window.clear_debug_bounds());
+            visual.simulate_resize(size(px(980. - n as f32 * 8.), px(700.)));
+            visual.run_until_parked();
+            let resized = visual.debug_bounds("last-transcript-row").unwrap();
+            assert!(
+                (resized.bottom() - last.bottom()).abs() <= px(1.),
+                "resize {n}: {resized:?}, was {last:?}"
+            );
         }
+        stream(&mut view, "The next step checks the callers.\n\n");
+        visual.update(|window, _| window.clear_debug_bounds());
         show(&workspace, &mut visual, &view);
-        let earlier = visual.debug_bounds("earlier-parts").unwrap();
-        seen += usize::from(earlier.bottom() > px(0.));
+        let earlier = visual.debug_bounds("earlier-parts");
+        seen += usize::from(earlier.is_some_and(|earlier| earlier.bottom() > px(0.)));
         let now = visual.debug_bounds("last-transcript-row").unwrap();
         assert!(
             (now.bottom() - last.bottom()).abs() <= px(1.),
