@@ -1,4 +1,4 @@
-//! Settings → Workspace → Default terminal shell. Agent terminals are started
+//! Settings → General → Default terminal shell. Agent terminals are started
 //! by the hub (`terminals.create`), so the choice is the hub's shared
 //! `terminal.shell` (desktop's Settings → Terminal edits the same key) and the
 //! offered shells are the ones installed on the hub's host

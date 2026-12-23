@@ -228,7 +228,7 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     });
 }
 
-/// Settings → Workspace offers the hub host's shells for new terminals,
+/// Settings → General offers the hub host's shells for new terminals,
 /// marks the hub's configured one, saves a pick to the hub, and keeps the
 /// last confirmed choice when the hub refuses.
 #[gpui::test]
@@ -243,7 +243,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Workspace;
+            this.settings_section = settings::SettingsSection::General;
         })
     });
     let read = std::iter::from_fn(|| commands.try_effect().ok()).any(|c| {
@@ -511,22 +511,22 @@ fn settings_categories_and_search_filter_preferences(cx: &mut TestAppContext) {
     });
     visual.simulate_keystrokes("g s");
     visual.run_until_parked();
-    // One category at a time; Appearance first.
-    assert!(visual.debug_bounds("setting-theme").is_some());
+    // One category at a time; General first.
+    assert!(visual.debug_bounds("setting-notifications").is_some());
     assert!(visual.debug_bounds("setting-vim").is_none());
-    // j / k step through categories in Normal mode: Custom themes, then
-    // Typography.
+    // j / k step through categories in Normal mode: Appearance, then
+    // Custom themes.
+    visual.simulate_keystrokes("j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("setting-theme").is_some());
     visual.simulate_keystrokes("j");
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-custom-themes").is_some());
-    visual.simulate_keystrokes("j");
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("setting-interface-font").is_some());
     // Debug bounds can linger a frame after a category with few rows, so
     // pin the category itself rather than a selector's absence.
     assert_eq!(
         workspace.read_with(&visual, |this, _| this.settings_section),
-        settings::SettingsSection::Typography
+        settings::SettingsSection::Themes
     );
     let keyboard = visual.debug_bounds("settings-nav-Keyboard").unwrap();
     visual.simulate_click(keyboard.center(), gpui::Modifiers::default());
@@ -565,6 +565,63 @@ fn settings_categories_and_search_filter_preferences(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, cx| {
         assert!(this.settings_search.read(cx).value().is_empty())
     });
+}
+
+/// A preference no group lists still shows, but in a leftover "Other" card:
+/// every one shipped has a place of its own.
+#[gpui::test]
+fn every_setting_belongs_to_a_group_of_its_category(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    let ungrouped = visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            // A theme in use adds the editor's rows.
+            this.create_custom_theme(window, cx);
+            this.ungrouped_settings(cx)
+        })
+    });
+    assert!(ungrouped.is_empty(), "{ungrouped:?}");
+}
+
+/// The rail and the search box stay in place while a long category scrolls,
+/// and the next category opens at its top.
+#[gpui::test]
+fn settings_rail_stays_put_and_each_category_opens_at_its_top(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(700.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(settings::SettingsSection::Appearance, cx);
+        })
+    });
+    visual.run_until_parked();
+    let nav = visual.debug_bounds("settings-nav-About").unwrap();
+    let search = visual.debug_bounds("settings-search").unwrap();
+    let theme = visual.debug_bounds("setting-theme").unwrap();
+    let page = visual.debug_bounds("settings-page").unwrap();
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: page.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-200.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        visual.debug_bounds("setting-theme").unwrap().top(),
+        theme.top() - px(200.),
+        "the cards scroll"
+    );
+    assert_eq!(visual.debug_bounds("settings-nav-About").unwrap(), nav);
+    assert_eq!(visual.debug_bounds("settings-search").unwrap(), search);
+    visual.simulate_keystrokes("k j");
+    visual.run_until_parked();
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert_eq!(
+        visual.debug_bounds("setting-theme").unwrap().top(),
+        theme.top(),
+        "a category opens at its top"
+    );
 }
 
 #[gpui::test]

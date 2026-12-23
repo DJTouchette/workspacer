@@ -19,7 +19,7 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
 `Appearance` or a user `CustomTheme`), theme-independent tokens in `src/ui/kit/tokens.rs`
 (`scale`, `icon_size`, `radius`, `control`, `alpha`), and shared components in
 `chrome.rs` / `Workspace::button*`. `apps/native/DESIGN_SYSTEM.md` is the human guide;
-`Screen::DesignSystem` (`g y`, Settings → Appearance) renders it live.
+`Screen::DesignSystem` (`g y`, Settings → Custom themes) renders it live.
 
 ## Gotchas
 - Read colors with `Workspace::palette()`; `self.appearance.palette()` ignores the
@@ -28,6 +28,10 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
 - `tokens_are_used_instead_of_literals` scans `src/ui` source text: numeric
   `text_size(px(`, `rounded(px(`, `tonal(p, ` and icon/svg `.size(px(` fail the build.
   Layout box sizes (`div().size(px(28.))`) and `#[cfg(test)]` tails are not checked.
+- Settings: an `Entry`'s category is its `S::` tag, but its card and order come from the
+  id table in `SettingsSection::groups` (`settings.rs`). An unlisted id falls into an "Other"
+  card and fails `every_setting_belongs_to_a_group_of_its_category`. Category order and the
+  provider tabs' position are also hard-coded in `scripts/windows-settings-smoke.ps1`.
 - Custom themes persist only changed colors in `native-custom-themes.json`; the
   editor's hex fields resync through `InputEvent::Change`, and an unchanged parse is a
   no-op, which is what prevents a feedback loop.

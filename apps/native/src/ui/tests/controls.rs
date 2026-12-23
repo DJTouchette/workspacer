@@ -437,6 +437,7 @@ fn theme_picker_offers_all_eight_palettes_within_a_narrow_window(cx: &mut TestAp
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(settings::SettingsSection::Appearance, cx);
         })
     });
     visual.run_until_parked();

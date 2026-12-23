@@ -4,7 +4,7 @@ How the GPUI client looks and how to build UI that stays consistent with it. Whe
 add or touch a screen, use what is here; when you make a deliberate exception, write it
 down in this file.
 
-The live reference is in the app: **Settings → Appearance → Design system** (or `g y` in
+The live reference is in the app: **Settings → Custom themes → Design system** (or `g y` in
 Normal mode). It draws every token and component below with the real helpers, in the
 active theme, so it is also the preview for a custom theme.
 
@@ -55,7 +55,7 @@ caption close button's `0xc42b1c` hover (platform convention); syntax colors in
 | `CAPTION` | 11 | Chips, hints, dense metadata |
 | `OVERLINE` | 10 | Uppercase overlines (`overline()`) |
 
-Chat prose is the exception: it follows Settings → Typography → Conversation text size.
+Chat prose is the exception: it follows Settings → Appearance → Conversation text size.
 
 ## 3. Icons (`icon_size::`)
 
@@ -100,7 +100,8 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 | Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |
 | Page | `page_view` + `page_header` | Back action, overline, title, description, trailing actions |
-| Settings row | `Entry` in `settings.rs` | `Layout::Row` or `Layout::Block` |
+| Page with parts that stay put | `page_fixed` | Settings: the title, search and category rail stay while the cards scroll |
+| Settings row | `Entry` in `settings.rs` | `Layout::Row` or `Layout::Block`. List its id in `SettingsSection::groups`, which sets its card, order and where it is saved (this device or the hub); a test fails for one left out |
 | Shortcut hint | `keycap` | |
 
 All interactive controls go through `chrome::interactive_control`, which reserves the

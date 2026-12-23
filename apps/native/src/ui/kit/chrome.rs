@@ -1461,6 +1461,26 @@ impl Workspace {
         )
     }
 
+    /// [`Self::page_view`] that does not scroll itself: `content` fills it and
+    /// scrolls its own parts, so a header or a rail can stay put.
+    pub(in crate::ui) fn page_fixed(
+        &self,
+        id: &'static str,
+        max_width: f32,
+        short: bool,
+        content: impl IntoElement,
+    ) -> Div {
+        self.page_frame(
+            Self::page_inset(id, short).child(
+                div()
+                    .size_full()
+                    .max_w(px(max_width))
+                    .mx_auto()
+                    .child(content),
+            ),
+        )
+    }
+
     /// [`Self::page_view`] whose items are the scroll container's own
     /// children, so `scroll` can bring one into view by its index.
     pub(in crate::ui) fn page_list(
@@ -1485,10 +1505,15 @@ impl Workspace {
     }
 
     fn page_scroller(id: &'static str, short: bool) -> Stateful<Div> {
+        Self::page_inset(id, short)
+            .overflow_y_scroll()
+            .pb(px(if short { 16. } else { 32. }))
+    }
+
+    fn page_inset(id: &'static str, short: bool) -> Stateful<Div> {
         div()
             .id(id)
             .size_full()
-            .overflow_y_scroll()
             .px(px(if short { 16. } else { 24. }))
             .pt(px(if custom_caption() {
                 PAGE_CAPTION_INSET
@@ -1497,7 +1522,6 @@ impl Workspace {
             } else {
                 24.
             }))
-            .pb(px(if short { 16. } else { 32. }))
     }
 
     fn page_frame(&self, scroller: Stateful<Div>) -> Div {
