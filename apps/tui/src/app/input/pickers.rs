@@ -186,6 +186,7 @@ impl App {
         }
         let drv = self.driver_for(&sid);
         let cm = self.claudemon.clone();
+        let roster = self.roster();
         let tx = self.tx.clone();
         let reopen = self.chat_session_id().filter(|id| !self.is_launch_row(id));
         let reopen_hub = reopen.as_deref().and_then(|id| self.hub_of(id));
@@ -205,7 +206,7 @@ impl App {
                         "Model switch accepted"
                     };
                     let _ = tx.send(AppMsg::Toast(message.into()));
-                    fetch_agents(&cm, &tx).await;
+                    roster.read().await;
                     if let Some(reopen_sid) = reopen {
                         match (reopen_hub, bus) {
                             (Some(hub), Some(bus)) => {
@@ -236,6 +237,7 @@ impl App {
     pub(in crate::app) fn do_handoff(&mut self, sid: String, cwd: String, target: String) {
         let target = Provider::from(target);
         let drv = self.driver();
+        let roster = self.roster();
         let tx = self.tx.clone();
         let default_profile = self
             .profiles
@@ -267,7 +269,7 @@ impl App {
                 match drv.spawn(cwd, &profile, None).await {
                     Ok(new_sid) => {
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
-                        seed_prompt(&drv.claudemon, &tx, new_sid.as_str(), &prompt).await;
+                        seed_prompt(&drv.claudemon, &roster, new_sid.as_str(), &prompt).await;
                     }
                     Err(e) => {
                         let _ = tx.send(AppMsg::Toast(format!("Successor spawn failed: {e}")));
@@ -293,7 +295,7 @@ impl App {
                             provider: target.clone(),
                         });
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
-                        fetch_agents(&drv.claudemon, &tx).await;
+                        roster.read().await;
                         if let Some(error) = launch.message_error {
                             let _ = tx.send(AppMsg::FirstMessageUnsent {
                                 session_id: launch.session_id,

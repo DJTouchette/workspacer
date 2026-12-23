@@ -3728,3 +3728,37 @@ async fn only_the_asked_wide_read_is_adopted_and_a_reset_frees_the_slot() {
     })));
     assert!(!app.resyncing.contains_key("s1"));
 }
+
+/// Every daemon event and bus snapshot only says that the list changed: a
+/// burst of them is one or two reads, not one each. A reader who asks for a
+/// refresh gets it at once.
+#[tokio::test]
+async fn a_burst_of_change_events_does_not_read_the_list_for_each() {
+    let mut app = test_app();
+    let (cm, mut rx) = recording_claudemon().await;
+    app.claudemon = cm;
+    let (tx, _msgs) = tokio::sync::mpsc::unbounded_channel();
+    app.tx = tx;
+    app.on_connected();
+    for _ in 0..50 {
+        app.on_changed();
+        app.apply_bus_event(crate::bus::BusEvent {
+            topic: "sessions.snapshot".into(),
+            data: serde_json::json!({ "sessionId": "s1" }),
+            hub: None,
+        });
+        tokio::task::yield_now().await;
+    }
+    let reads = |lines: Vec<String>| {
+        lines
+            .iter()
+            .filter(|l| l.starts_with("GET /sessions "))
+            .count()
+    };
+    let read = reads(requests(&mut rx).await);
+    assert!((1..=2).contains(&read), "{read} reads");
+
+    // Well inside the gap after that read.
+    app.refresh();
+    assert_eq!(reads(requests(&mut rx).await), 1);
+}

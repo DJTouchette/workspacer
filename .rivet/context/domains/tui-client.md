@@ -55,11 +55,17 @@ Remote-owned drivers qualify methods and explicitly refuse local fallback.
 Pending calls fail on a dropped connection. A returned error does not guarantee
 the remote side effect was absent.
 
-The local agent list remains a direct claudemon fetch (`apps/tui/src/app/tasks.rs`), even
-in bus mode; federation has its own row adapter and remote store. Consequently
+The local agent list remains a direct claudemon fetch, even in bus mode, with one reader
+(`apps/tui/src/app/roster.rs`): daemon events and bus snapshots go through
+`App::on_changed` and are read at most every 500 ms, one read at a time, with
+a last read after the last change and retries when one fails or hangs. What the
+user does and a (re)connect use `App::refresh` or `Roster::read`, which do not
+wait. Never fetch the list beside the reader; federation has its own row adapter and remote store. Consequently
 an arbitrary remote bus URL alone does not make every local-data path a pure
-remote client. Main merges keys, daemon events/statuslines/conversation,
-bus messages and PTY bytes into App reducers. Base64 PTY payloads from direct
+remote client. `event_loop.rs` merges keys, daemon events/statuslines/conversation,
+bus messages and PTY bytes into App reducers: everything queued is applied
+together and drawn at most 30 times a second, but keys, resizes and terminal
+output soon after a key (its echo) are drawn at once. Base64 PTY payloads from direct
 SSE and bus topics decode independently into the same terminal emulator.
 
 ## Driving agents and federation

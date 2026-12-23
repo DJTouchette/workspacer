@@ -14,18 +14,10 @@ use crate::claudemon::Claudemon;
 use crate::profiles;
 use crate::types::{search_lines, turns_from_conversation, SessionMode};
 
+use super::roster::Roster;
 use super::{AppMsg, SpawnForm};
 
 // ── free async helpers (shared by methods and spawned tasks) ────────────────
-
-pub(super) async fn fetch_agents(cm: &Claudemon, tx: &UnboundedSender<AppMsg>) {
-    // claudemon now returns usage { context_tokens, context_limit, cost_usd,
-    // model } directly in the GET /sessions payload, so there is no need to
-    // fetch each session's transcript just to compute cost. The Agent struct
-    // deserializes it automatically.
-    let Ok(list) = cm.list().await else { return };
-    let _ = tx.send(AppMsg::Agents(list));
-}
 
 /// Read `config.projects` over the hub bus, for the per-agent project marks.
 ///
@@ -128,12 +120,7 @@ const SEED_LAST_STEP: Duration = Duration::from_millis(400);
 /// Seed a prompt into a freshly-spawned agent: wait until it reaches its input
 /// prompt (claudemon reports mode `input`), then paste — without submitting, so
 /// the user reviews and presses enter.
-pub(super) async fn seed_prompt(
-    cm: &Claudemon,
-    tx: &UnboundedSender<AppMsg>,
-    sid: &str,
-    prompt: &str,
-) {
+pub(super) async fn seed_prompt(cm: &Claudemon, roster: &Roster, sid: &str, prompt: &str) {
     // The agent has to reach its prompt before a paste means anything. If it
     // never does, the paste goes nowhere — say so rather than claiming success.
     //
@@ -162,8 +149,8 @@ pub(super) async fn seed_prompt(
     } else {
         "Prompt seeded — open the agent and press enter".to_string()
     };
-    let _ = tx.send(AppMsg::Toast(toast));
-    fetch_agents(cm, tx).await;
+    let _ = roster.tx.send(AppMsg::Toast(toast));
+    roster.read().await;
 }
 
 // ── path completion ─────────────────────────────────────────────────────────

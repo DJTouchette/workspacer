@@ -123,6 +123,45 @@ export function patchBlocks(parent, htmls) {
   }
   for (const left of pool.values()) for (const el of left) el.remove();
 }
+/** `patchBlocks` for a list of rows: an element `keyOf` still names keeps its
+ *  place in the page and only what differs inside it is changed. What a finger
+ *  or the keyboard holds (a swiped row, focus, a press under way) then outlives
+ *  the update, and a spinner that is still there does not start again. */
+export function patchRows(parent, htmls, keyOf) {
+  const shown = new Set(), stale = new Map();
+  const wanted = new Set(htmls);
+  for (const el of parent.children) {
+    shown.add(el.__html);
+    const key = !wanted.has(el.__html) && keyOf(el);
+    if (key) stale.set(key, el);
+  }
+  for (const html of stale.size ? htmls : []) {
+    if (shown.has(html)) continue;
+    const next = blockEl(html), el = stale.get(keyOf(next));
+    if (el && el.nodeName === next.nodeName) { morph(el, next); el.__html = html; }
+  }
+  const focused = document.activeElement;
+  patchBlocks(parent, htmls);
+  // Moving a row takes the focus off it.
+  if (focused && focused !== document.activeElement && parent.contains(focused)) focused.focus({ preventScroll: true });
+}
+/** Make `el` read as `next`. Inline styles are the page's own (a swipe under
+ *  way) and stay, as do the classes the page put on a row for it. */
+function morph(el, next) {
+  if (!el.hasAttribute('data-swipe')) {
+    for (const { name } of [...el.attributes]) if (name !== 'style' && !next.hasAttribute(name)) el.removeAttribute(name);
+    for (const { name, value } of [...next.attributes]) if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+  const have = [...el.childNodes], want = [...next.childNodes];
+  want.forEach((w, i) => {
+    const h = have[i];
+    if (!h) el.append(w);
+    else if (h.nodeName !== w.nodeName) h.replaceWith(w);
+    else if (h.nodeType !== 1) { if (h.data !== w.data) h.data = w.data; }
+    else if (!h.isEqualNode(w)) morph(h, w);
+  });
+  for (const h of have.slice(want.length)) h.remove();
+}
 const tpl = document.createElement('template');
 function blockEl(html) {
   tpl.innerHTML = html;
