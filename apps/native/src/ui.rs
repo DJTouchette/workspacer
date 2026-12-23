@@ -692,6 +692,13 @@ impl ReceiptLog {
     }
 }
 
+/// The work card of every row, and the view and grouping it was read from.
+type Groups = std::cell::RefCell<(
+    std::sync::Weak<View>,
+    wks_native::conversation::tool_preview::Grouping,
+    Vec<Option<std::ops::Range<usize>>>,
+)>;
+
 pub struct Workspace {
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
@@ -828,6 +835,9 @@ pub struct Workspace {
     island_motion: island::IslandMotion,
     /// The next redraw for spinners and pulses on screen.
     loop_ticker: motion::Ticker,
+    /// Which rows share a work card, for the view and grouping it was worked
+    /// out from.
+    groups: Groups,
     /// Work-card summaries, step previews and turn file lists, derived from
     /// rows that rarely change between the frames that draw them.
     work_summaries: memo::RowMemo<wks_native::conversation::tool_preview::WorkSummary>,
@@ -1303,6 +1313,7 @@ impl Workspace {
             title_reveal: island::TitleReveal::new(cx),
             island_motion: Default::default(),
             loop_ticker: Default::default(),
+            groups: Default::default(),
             work_summaries: Default::default(),
             step_previews: Default::default(),
             turn_files: Default::default(),

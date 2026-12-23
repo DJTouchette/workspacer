@@ -851,17 +851,38 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Chat,
+            "simple-chat",
+            "Simple mode",
+            "Show a turn's work as one line: tool calls, thinking and the short notes between them. Click the line to see the steps. Replies, questions, errors and subagents stay in view.",
+            "simple minimal compact quiet clean chat transcript hide tools thinking steps focus",
+            Layout::Row,
+            Switch::new("settings-simple-chat")
+                .checked(self.settings.simple_chat)
+                .tooltip("Simple mode")
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    this.settings.simple_chat = *checked;
+                    this.regroup_chat();
+                    this.save_settings(cx);
+                })),
+        ));
+        entries.push(Entry::new(
+            S::Chat,
             "merge-turn",
             "One card per turn",
-            "Group a turn's tool calls into a single card, with the agent's notes between them inside it.",
+            if self.settings.simple_chat {
+                "Included in Simple mode."
+            } else {
+                "Group a turn's tool calls into a single card, with the agent's notes between them inside it."
+            },
             "tools work card group merge collapse steps",
             Layout::Row,
             Switch::new("settings-merge-turn")
-                .checked(self.settings.merge_turn_tools)
+                .checked(self.settings.merge_turn_tools || self.settings.simple_chat)
+                .disabled(self.settings.simple_chat)
                 .tooltip("One card per turn")
                 .on_click(cx.listener(|this, checked, _, cx| {
                     this.settings.merge_turn_tools = *checked;
-                    this.remeasure_chat();
+                    this.regroup_chat();
                     this.save_settings(cx);
                 })),
         ));
