@@ -95,10 +95,10 @@ try {
     [Desk]::SetForegroundWindow($window) | Out-Null
     Save-Page '00-start'
 
-    # Ctrl+, opens Settings on Appearance; j steps to the next category.
+    # Ctrl+, opens Settings on General; j steps to the next category.
     [Desk]::Chord(0x11, 0xBC)
-    $pages = 'appearance', 'themes', 'typography', 'workspace', 'remote',
-        'providers', 'background', 'chat', 'keyboard', 'about'
+    $pages = 'general', 'appearance', 'themes', 'chat', 'keyboard',
+        'providers', 'assistant', 'background', 'integrations', 'remote', 'about'
     $n = 0
     foreach ($page in $pages) {
         if ($n -gt 0) { [Desk]::Key(0x4A) }
@@ -124,7 +124,7 @@ try {
         if ($tabs -lt 4) { throw "only $tabs distinct provider tabs drew; the clicks missed them" }
     }
     # Every page must have drawn something of its own: keys that never reached
-    # the app would otherwise pass as ten pictures of the start screen.
+    # the app would otherwise pass as pictures of the start screen.
     $distinct = @(Get-ChildItem $Out -Filter '*.png' | Where-Object Name -Match '^\d\d-(?!.*-end)' |
         Get-FileHash | Select-Object -ExpandProperty Hash -Unique).Count
     if ($distinct -lt $pages.Count) { throw "only $distinct distinct pages drawn; Settings was not driven" }

@@ -442,11 +442,11 @@ impl Workspace {
                 id: "action-jira-settings".into(),
                 section: OmniSection::Actions,
                 title: "Configure Jira / Issue tracker".into(),
-                subtitle: "Settings → Workspace".into(),
+                subtitle: "Settings → Integrations".into(),
                 badge: String::new(),
                 key_prefix: String::new(),
                 icon: OmniIcon::Ticket,
-                action: OmniAction::OpenSettings(SettingsSection::Workspace),
+                action: OmniAction::OpenSettings(SettingsSection::Integrations),
                 rank,
             });
         }

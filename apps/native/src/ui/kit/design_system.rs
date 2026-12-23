@@ -1,6 +1,6 @@
 //! The design system, live: every palette color, the type scale, controls,
 //! status tones and surfaces, drawn with the shared helpers in the active
-//! theme. Settings → Appearance (or `g y`) opens it; it is both the reference
+//! theme. Settings → Custom themes (or `g y`) opens it; it is both the reference
 //! for building screens and a preview while editing a custom theme.
 use super::chrome::{Tone, card, notice_line};
 use super::*;

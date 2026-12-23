@@ -1,6 +1,9 @@
 //! Settings: a category rail beside grouped cards, with a search box that
 //! filters every preference across categories by title, description and
-//! keywords.
+//! keywords. The rail and the search box stay put; only the cards scroll.
+//!
+//! To add a preference, push one [`Entry`] in `settings_entries` and list its
+//! id where it belongs in [`SettingsSection::groups`].
 use super::*;
 use chrome::ControlTextStyle;
 use gpui::AnyElement;
@@ -60,76 +63,235 @@ impl AgentsTab {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) enum SettingsSection {
     #[default]
+    General,
     Appearance,
     Themes,
-    Typography,
-    Workspace,
-    Remote,
-    Providers,
-    Background,
     Chat,
     Keyboard,
+    Providers,
+    Assistant,
+    Background,
+    Integrations,
+    Remote,
     About,
 }
 
+/// Where a group's preferences are kept, shown beside its heading.
+const DEVICE: Option<&str> = Some("This device");
+const HUB: Option<&str> = Some("Hub settings");
+const HUB_OWNER: Option<&str> = Some("Hub settings · owner only");
+
+/// One titled card of related preferences inside a category.
+struct SettingsGroup {
+    heading: &'static str,
+    scope: Option<&'static str>,
+    /// Entry ids in display order. An id with no entry right now (a custom
+    /// theme's editor while none is active) is skipped.
+    ids: &'static [&'static str],
+}
+
+const fn group(
+    heading: &'static str,
+    scope: Option<&'static str>,
+    ids: &'static [&'static str],
+) -> SettingsGroup {
+    SettingsGroup {
+        heading,
+        scope,
+        ids,
+    }
+}
+
 impl SettingsSection {
-    pub(in crate::ui) const ALL: [Self; 10] = [
+    pub(in crate::ui) const ALL: [Self; 11] = [
+        Self::General,
         Self::Appearance,
         Self::Themes,
-        Self::Typography,
-        Self::Workspace,
-        Self::Remote,
-        Self::Providers,
-        Self::Background,
         Self::Chat,
         Self::Keyboard,
+        Self::Providers,
+        Self::Assistant,
+        Self::Background,
+        Self::Integrations,
+        Self::Remote,
         Self::About,
     ];
 
     fn label(self) -> &'static str {
         match self {
+            Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Themes => "Custom themes",
-            Self::Typography => "Typography",
-            Self::Workspace => "Workspace",
-            Self::Remote => "Remote",
-            Self::Providers => "Providers",
-            Self::Background => "Background",
             Self::Chat => "Chat",
             Self::Keyboard => "Keyboard",
+            Self::Providers => "Providers",
+            Self::Assistant => "Assistant",
+            Self::Background => "Background",
+            Self::Integrations => "Integrations",
+            Self::Remote => "Remote",
             Self::About => "About",
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            Self::Appearance => "Choose the palette for your workspace.",
+            Self::General => "The window, its layout, alerts and terminals.",
+            Self::Appearance => "Theme, fonts, size and motion.",
             Self::Themes => "Make a palette your own: every color, the corners, live.",
-            Self::Typography => "Fonts and reading size. Saved on this device.",
-            Self::Workspace => "How the app fits into your day.",
-            Self::Remote => "Reach this machine from your phone over Tailscale.",
+            Self::Chat => "How conversations and tool calls read.",
+            Self::Keyboard => "Move around your workspace at your own pace.",
             Self::Providers => {
                 "Defaults for new sessions, per-provider options, and shared hub policy."
             }
-            Self::Background => "What the hub does on its own. Saved in the hub's shared settings.",
-            Self::Chat => "How conversations and tool calls read.",
-            Self::Keyboard => "Move around your workspace at your own pace.",
+            Self::Assistant => {
+                "The assistant at the top of the Triage view: its name, memory and skills."
+            }
+            Self::Background => "What the hub does on its own.",
+            Self::Integrations => "Issue trackers and pull requests your sessions work with.",
+            Self::Remote => "Reach this machine from your phone, and link other machines.",
             Self::About => "Version and updates.",
         }
     }
 
     fn icon(self) -> IconName {
         match self {
+            Self::General => IconName::Settings2,
             Self::Appearance => IconName::Sun,
             Self::Themes => IconName::Palette,
-            Self::Typography => IconName::CaseSensitive,
-            Self::Workspace => IconName::LayoutDashboard,
-            Self::Remote => IconName::Globe,
-            Self::Providers => IconName::Bot,
-            Self::Background => IconName::Calendar,
             Self::Chat => IconName::Inbox,
             Self::Keyboard => IconName::SquareTerminal,
+            Self::Providers => IconName::Bot,
+            Self::Assistant => IconName::CircleUser,
+            Self::Background => IconName::Calendar,
+            Self::Integrations => IconName::ExternalLink,
+            Self::Remote => IconName::Globe,
             Self::About => IconName::Info,
+        }
+    }
+
+    /// The rail heading this category starts, if any. `Some("")` is a break
+    /// without words.
+    fn rail_heading(self) -> Option<&'static str> {
+        match self {
+            Self::General => Some("THIS APP"),
+            Self::Providers => Some("AGENTS"),
+            Self::Integrations => Some("CONNECTIONS"),
+            Self::About => Some(""),
+            _ => None,
+        }
+    }
+
+    /// How the category's entries are grouped and ordered. An entry missing
+    /// here still shows, in a last card of its own. Providers lays itself out
+    /// in tabs (`render_agents_section`).
+    fn groups(self) -> &'static [SettingsGroup] {
+        const GENERAL: &[SettingsGroup] = &[
+            group(
+                "WINDOW & ALERTS",
+                DEVICE,
+                &["notifications", "keep-running"],
+            ),
+            group(
+                "LAYOUT",
+                DEVICE,
+                &["sidebar-view", "window-layout", "tool-rail"],
+            ),
+            group("TERMINAL", HUB_OWNER, &["terminal-shell"]),
+        ];
+        const APPEARANCE: &[SettingsGroup] = &[
+            group("COLOR", DEVICE, &["theme", "match-system"]),
+            group(
+                "TEXT & SIZE",
+                DEVICE,
+                &[
+                    "interface-size",
+                    "text-size",
+                    "interface-font",
+                    "code-font",
+                    "preview",
+                    "reset-typography",
+                ],
+            ),
+            group("MOTION", DEVICE, &["reduce-motion"]),
+        ];
+        const THEMES: &[SettingsGroup] = &[
+            group(
+                "LIBRARY",
+                DEVICE,
+                &[
+                    "custom-themes",
+                    "custom-theme-name",
+                    "custom-theme-corners",
+                    "custom-theme-actions",
+                ],
+            ),
+            group(
+                "PALETTE",
+                DEVICE,
+                &["custom-theme-contrast", "custom-theme-colors"],
+            ),
+            group("REFERENCE", None, &["design-system"]),
+        ];
+        const CHAT: &[SettingsGroup] = &[group(
+            "DISPLAY",
+            DEVICE,
+            // How much of a turn shows comes first; "simple-mode" is the
+            // coarsest of these.
+            &["simple-mode", "merge-turn", "clock"],
+        )];
+        const KEYBOARD: &[SettingsGroup] = &[
+            group("INPUT", DEVICE, &["send-key", "vim"]),
+            group("REFERENCE", None, &["shortcuts"]),
+        ];
+        const ASSISTANT: &[SettingsGroup] = &[
+            group("IDENTITY", HUB, &["assistant-name", "assistant-folder"]),
+            group(
+                "MEMORY & SKILLS",
+                HUB,
+                &[
+                    "running-summaries",
+                    "assistant-fresh-after-idle",
+                    "assistant-skills",
+                ],
+            ),
+        ];
+        const BACKGROUND: &[SettingsGroup] = &[
+            group("SESSIONS", HUB, &["prewarm-resume", "artifact-cleanup"]),
+            group("USAGE & STARTUP", HUB, &["keep-warm", "startup-checks"]),
+        ];
+        const INTEGRATIONS: &[SettingsGroup] = &[
+            group(
+                "ISSUE TRACKER",
+                HUB_OWNER,
+                &["jira-tickets", "ticket-updates"],
+            ),
+            group("CODE REVIEW", HUB_OWNER, &["pull-requests"]),
+        ];
+        const REMOTE: &[SettingsGroup] = &[
+            group("SHARING", None, &["tailscale"]),
+            group(
+                "PHONES & BROWSERS",
+                None,
+                &["pair-phone", "paired-devices", "phone-notifications"],
+            ),
+            group("OTHER MACHINES", None, &["linked-machines"]),
+        ];
+        const ABOUT: &[SettingsGroup] = &[
+            group("UPDATES", None, &["updates"]),
+            group("DATA", None, &["electron-import"]),
+        ];
+        match self {
+            Self::General => GENERAL,
+            Self::Appearance => APPEARANCE,
+            Self::Themes => THEMES,
+            Self::Chat => CHAT,
+            Self::Keyboard => KEYBOARD,
+            Self::Providers => &[],
+            Self::Assistant => ASSISTANT,
+            Self::Background => BACKGROUND,
+            Self::Integrations => INTEGRATIONS,
+            Self::Remote => REMOTE,
+            Self::About => ABOUT,
         }
     }
 }
@@ -434,7 +596,7 @@ impl Workspace {
         }
 
         entries.push(Entry::new(
-            S::Appearance,
+            S::Themes,
             "design-system",
             "Design system",
             "Every color, type size, control and status tone in the current theme, side by side. Normal mode: g y.",
@@ -452,7 +614,7 @@ impl Workspace {
             "Scales the whole app on top of your display's scaling. Ctrl/Cmd + and − step it; Ctrl/Cmd 0 resets.",
             "zoom scale dpi size bigger smaller tiny huge display resolution",
             Layout::Block,
-            self.segmented(
+            div().flex().child(self.segmented(
                 "interface-size",
                 wks_native::shell::navigation::INTERFACE_SCALES
                     .into_iter()
@@ -461,10 +623,10 @@ impl Workspace {
                 self.settings.interface_scale,
                 |this, pct, window, cx| this.set_interface_scale(pct, window, cx),
                 cx,
-            ),
+            )),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::General,
             "window-layout",
             "Window layout",
             "Tall suits a portrait monitor: panels open below the conversation and the sidebar starts as its rail. Auto picks it whenever the window is taller than it is wide.",
@@ -486,7 +648,7 @@ impl Workspace {
             ),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::General,
             "sidebar-view",
             "Sidebar view",
             "Status groups sessions by what they're doing. Triage lets you pin, set aside and mark sessions done; pins and marks are shared by every client of this hub.",
@@ -511,16 +673,16 @@ impl Workspace {
             ),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::Assistant,
             "assistant-name",
             "Assistant name",
-            "What the assistant at the top of the Triage view is called, everywhere you read it. Saved in the hub's shared settings, so every client of this hub uses it.",
+            "What the assistant at the top of the Triage view is called, everywhere you read it. Every client of this hub uses it.",
             "assistant name rename lookout juno companion triage helper",
             Layout::Block,
             self.render_assistant_name(cx),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::Assistant,
             "running-summaries",
             "Running summaries",
             "The hub keeps a short summary of each thread as it goes, using the summary model's tokens. Off, the assistant reads threads directly when you ask.",
@@ -529,16 +691,16 @@ impl Workspace {
             self.render_running_summaries(cx),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::Assistant,
             "assistant-folder",
             "Assistant folder",
-            "The folder the assistant runs in, kept apart from your projects so no project's instructions, skills or tools reach it. Saved in the hub's shared settings.",
+            "The folder the assistant runs in, kept apart from your projects so no project's instructions, skills or tools reach it.",
             "assistant folder directory cwd working lookout juno home workspacer",
             Layout::Block,
             self.render_assistant_folder(cx),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::Assistant,
             "assistant-fresh-after-idle",
             "Fresh conversation after",
             "When you come back to the assistant after this long, it starts a fresh conversation. Your preferences, its promises and a recap carry over; anything it did not note does not.",
@@ -547,7 +709,7 @@ impl Workspace {
             self.render_assistant_idle(cx),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::Assistant,
             "assistant-skills",
             "Skills",
             "Recipes for tasks you repeat. The assistant saves one when you ask, or when you ask for the same kind of thing again, and every new session gets them from its next start.",
@@ -571,7 +733,7 @@ impl Workspace {
                 })),
         ));
         entries.push(Entry::new(
-            S::Appearance,
+            S::General,
             "tool-rail",
             "Floating tool rail",
             "On wide windows, the session's tools (changes, files, terminal, history, details, model, continue with) float at the chat's right edge instead of showing when you hover the title. Narrow windows always keep them in the title.",
@@ -587,7 +749,7 @@ impl Workspace {
         ));
 
         entries.push(Entry::new(
-            S::Typography,
+            S::Appearance,
             "interface-font",
             "Interface font",
             "Used for the app and conversation text.",
@@ -596,7 +758,7 @@ impl Workspace {
             Select::new(&self.fonts.interface).w_full(),
         ));
         entries.push(Entry::new(
-            S::Typography,
+            S::Appearance,
             "code-font",
             "Code font",
             "Used for code, commands and paths.",
@@ -605,7 +767,7 @@ impl Workspace {
             Select::new(&self.fonts.code).w_full(),
         ));
         entries.push(Entry::new(
-            S::Typography,
+            S::Appearance,
             "text-size",
             "Conversation text size",
             "Body size for messages; headings scale with it.",
@@ -628,7 +790,7 @@ impl Workspace {
             ),
         ));
         entries.push(Entry::new(
-            S::Typography,
+            S::Appearance,
             "preview",
             "Preview",
             "How your fonts read together.",
@@ -664,7 +826,7 @@ impl Workspace {
                 ),
         ));
         entries.push(Entry::new(
-            S::Typography,
+            S::Appearance,
             "reset-typography",
             "Reset typography",
             "Inter, JetBrains Mono and 15 px.",
@@ -684,7 +846,7 @@ impl Workspace {
         ));
 
         entries.push(Entry::new(
-            S::Workspace,
+            S::General,
             "keep-running",
             "Keep running when closed",
             "Minimize to the taskbar or Dock. Use Quit to stop the local backend.",
@@ -700,7 +862,7 @@ impl Workspace {
                 })),
         ));
         entries.push(Entry::new(
-            S::Workspace,
+            S::General,
             "notifications",
             "Notifications",
             "Completion, approval, question and pull request alerts while this window is inactive.",
@@ -715,54 +877,41 @@ impl Workspace {
                 })),
         ));
         entries.push(Entry::new(
-            S::Workspace,
+            S::General,
             "terminal-shell",
             "Default terminal shell",
-            "What a session's terminal starts. Shells are the ones installed on the hub's machine. Saved in the hub's shared settings (desktop's Terminal setting is the same one); only the hub's owner can change it.",
+            "What a session's terminal starts. Shells are the ones installed on the hub's machine.",
             "terminal shell console bash zsh fish powershell pwsh cmd command prompt wsl git bash default",
             Layout::Block,
             self.render_terminal_shell(cx),
         ));
         entries.push(Entry::new(
-            S::Workspace,
+            S::Integrations,
             "jira-tickets",
             "Issue tracker (Jira)",
-            "Connect Jira for the Tickets page, `#` ticket search in the composer, and clickable ticket keys in chat. Saved in the hub's shared settings; only the hub's owner can change it.",
+            "Connect Jira for the Tickets page, `#` ticket search in the composer, and clickable ticket keys in chat.",
             "jira tickets issues tracker atlassian site email token file jql projects hash #",
             Layout::Block,
             self.render_jira_settings(cx),
         ));
         entries.push(Entry::new(
-            S::Workspace,
+            S::Integrations,
             "ticket-updates",
             "Ticket updates",
-            "How agents hear about the Jira tickets you attach to their sessions. Mute one ticket in Session details. Saved in the hub's shared settings; only the hub's owner can change it.",
+            "How agents hear about the Jira tickets you attach to their sessions. Mute one ticket in Session details.",
             "jira ticket updates notify agent comments status description mute watch",
             Layout::Block,
             self.render_ticket_update_settings(cx),
         ));
         entries.push(Entry::new(
-            S::Workspace,
+            S::Integrations,
             "pull-requests",
             "Pull requests",
-            "How the hub follows the GitHub and Azure DevOps pull requests sessions work on. Saved in the hub's shared settings; only the hub's owner can change it.",
+            "How the hub follows the GitHub and Azure DevOps pull requests sessions work on.",
             "pull request pr github azure devops link branch notify agent review comments ci checks merge",
             Layout::Block,
             self.render_pull_request_settings(cx),
         ));
-        entries.push(Entry::new(
-            S::Workspace,
-            "agent-setup",
-            "Provider setup",
-            "Install and connect the provider CLIs on your workspace host.",
-            "install claude codex providers agents login connect",
-            Layout::Row,
-            self.quiet_button("settings-setup", "Set up", IconName::ArrowRight, true)
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_feature(Screen::Setup, window, cx)),
-                ),
-        ));
-
         entries.push(Entry::new(
             S::Remote,
             "tailscale",
@@ -1369,6 +1518,21 @@ impl Workspace {
         )
     }
 
+    fn agent_setup_entry(&self, cx: &mut Context<Self>) -> Entry {
+        Entry::new(
+            SettingsSection::Providers,
+            "agent-setup",
+            "Provider setup",
+            "Install and connect the provider CLIs on your workspace host.",
+            "install claude codex providers agents login connect",
+            Layout::Row,
+            self.quiet_button("settings-setup", "Set up", IconName::ArrowRight, true)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_feature(Screen::Setup, window, cx)),
+                ),
+        )
+    }
+
     fn child_access_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.child_access_parts(cx);
         Entry::new(
@@ -1489,7 +1653,7 @@ impl Workspace {
 
     fn agents_search_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
         use SettingsSection as S;
-        let mut entries = vec![self.default_agent_entry(cx)];
+        let mut entries = vec![self.default_agent_entry(cx), self.agent_setup_entry(cx)];
         entries.push(self.launch_profiles_entry(cx));
         for (provider, title, description, id) in [
             (
@@ -1567,9 +1731,53 @@ impl Workspace {
         entries
     }
 
+    /// A category's entries as titled cards, in the order `groups` gives.
+    /// `prefix` names the category too, for search results.
+    fn settings_groups(
+        &self,
+        section: SettingsSection,
+        mut entries: Vec<Entry>,
+        prefix: bool,
+    ) -> Vec<Div> {
+        let title = |heading: &str| match (prefix, heading) {
+            (false, heading) => heading.to_owned(),
+            (true, "") => section.label().to_uppercase(),
+            (true, heading) => format!("{} · {heading}", section.label().to_uppercase()),
+        };
+        let mut cards = Vec::new();
+        for group in section.groups() {
+            let rows: Vec<Entry> = group
+                .ids
+                .iter()
+                .filter_map(|id| {
+                    let ix = entries.iter().position(|e| e.id == *id)?;
+                    Some(entries.remove(ix))
+                })
+                .collect();
+            if !rows.is_empty() {
+                cards.push(self.settings_group(title(group.heading), group.scope, rows));
+            }
+        }
+        if !entries.is_empty() {
+            let heading = if prefix { "" } else { "OTHER" };
+            cards.push(self.settings_group(title(heading), None, entries));
+        }
+        cards
+    }
+
+    /// Entries no group of their category lists.
+    #[cfg(test)]
+    pub(in crate::ui) fn ungrouped_settings(&self, cx: &mut Context<Self>) -> Vec<&'static str> {
+        self.settings_entries(false, cx)
+            .iter()
+            .filter(|e| !e.section.groups().iter().any(|g| g.ids.contains(&e.id)))
+            .map(|e| e.id)
+            .collect()
+    }
+
     fn settings_group(
         &self,
-        heading: &'static str,
+        heading: impl Into<SharedString>,
         scope: Option<&'static str>,
         entries: Vec<Entry>,
     ) -> Div {
@@ -1757,7 +1965,7 @@ impl Workspace {
                     .child(self.settings_group(
                         "DEFAULTS",
                         Some("This device"),
-                        vec![self.default_agent_entry(cx)],
+                        vec![self.default_agent_entry(cx), self.agent_setup_entry(cx)],
                     ))
                     .child(self.settings_group(
                         "SESSION NAMING & DIAGNOSTICS",
@@ -1991,20 +2199,47 @@ impl Workspace {
             .debug_selector(|| "settings-rail".into())
             .w(px(if tight { 40. } else { 200. }))
             .flex_shrink_0()
+            .id("settings-rail")
+            .h_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
+            .pb_4()
             .children(
                 SettingsSection::ALL
                     .into_iter()
                     .zip(counts.iter().copied())
-                    .map(|(section, count)| {
+                    .flat_map(|(section, count)| {
+                        let heading = section.rail_heading().and_then(|heading| {
+                            let first = section == SettingsSection::ALL[0];
+                            if tight || short || heading.is_empty() {
+                                // No room for words: a rule still parts the groups.
+                                (!first).then(|| {
+                                    div()
+                                        .flex_shrink_0()
+                                        .my(px(if short { 1. } else { 6. }))
+                                        .mx(px(if tight { 8. } else { 12. }))
+                                        .h(px(1.))
+                                        .bg(rgb(p.border))
+                                })
+                            } else {
+                                Some(
+                                    overline(heading, p)
+                                        .flex_shrink_0()
+                                        .px_3()
+                                        .pb_1()
+                                        .when(!first, |d| d.pt_3()),
+                                )
+                            }
+                        });
                         let active = !searching && self.settings_section == section;
                         let dimmed = searching && count == 0;
                         let label = section.label();
-                        chrome::interactive_control(div().id(section.label()), p, true)
+                        let row = chrome::interactive_control(div().id(section.label()), p, true)
                             .debug_selector(move || format!("settings-nav-{}", section.label()))
-                            .h(px(34.))
+                            .flex_shrink_0()
+                            .h(px(if short { 30. } else { 34. }))
                             .map(|d| if tight { d.justify_center() } else { d.px_3() })
                             .when(tight, |d| {
                                 d.tooltip(move |window, cx| {
@@ -2060,7 +2295,11 @@ impl Workspace {
                                 // Keep Normal-mode keys (j / k, /) live after a click.
                                 window.focus(&this.focus);
                                 cx.notify();
-                            }))
+                            }));
+                        heading
+                            .map(IntoElement::into_any_element)
+                            .into_iter()
+                            .chain([row.into_any_element()])
                     }),
             );
         let search = div()
@@ -2085,7 +2324,7 @@ impl Workspace {
                     .child(Input::new(&self.settings_search).appearance(false)),
             )
             .child(keycap("/", p));
-        let mut content = div().flex_1().min_w_0().flex().flex_col().gap_4();
+        let mut content = div().w_full().flex().flex_col().gap_4();
         if searching {
             let mut any = false;
             let mut entries = entries;
@@ -2098,14 +2337,7 @@ impl Workspace {
                     continue;
                 }
                 any = true;
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(overline(section.label().to_uppercase(), p))
-                        .child(self.settings_card(hits)),
-                );
+                content = content.children(self.settings_groups(section, hits, true));
             }
             if !any {
                 content = content.child(
@@ -2155,15 +2387,16 @@ impl Workspace {
                                 .child(section.description()),
                         ),
                 )
-                .child(if section == SettingsSection::Providers {
-                    self.render_agents_section(cx)
-                } else {
-                    self.settings_card(
-                        entries
+                .map(|d| {
+                    if section == SettingsSection::Providers {
+                        d.child(self.render_agents_section(cx))
+                    } else {
+                        let entries = entries
                             .into_iter()
                             .filter(|e| e.section == section)
-                            .collect(),
-                    )
+                            .collect();
+                        d.children(self.settings_groups(section, entries, false))
+                    }
                 });
         }
         let title = div()
@@ -2183,42 +2416,67 @@ impl Workspace {
                     .font_weight(FontWeight::BOLD)
                     .child("Settings"),
             );
-        self.page_view(
+        let header = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .map(|d| {
+                if tight {
+                    d.child(title).child(search)
+                } else {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_4()
+                            .child(title.w(px(200.)))
+                            .child(div().flex_1().min_w_0().child(search)),
+                    )
+                }
+            })
+            .when(!self.settings_error.is_empty(), |d| {
+                d.child(chrome::notice_line(
+                    self.settings_error.clone(),
+                    chrome::Tone::Error,
+                    p,
+                ))
+            });
+        // Each page scrolls on its own id, so opening one starts at its top.
+        let page: SharedString = if searching {
+            "settings-results".into()
+        } else if self.settings_section == SettingsSection::Providers {
+            format!("settings-Providers-{}", self.settings_agents_tab.id()).into()
+        } else {
+            format!("settings-{}", self.settings_section.label()).into()
+        };
+        self.page_fixed(
             "settings-view",
             920.,
             short,
             div()
+                .size_full()
                 .flex()
                 .flex_col()
                 .gap_5()
-                .map(|d| {
-                    if tight {
-                        d.child(title).child(search)
-                    } else {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_end()
-                                .gap_4()
-                                .child(title.w(px(200.)))
-                                .child(div().flex_1().min_w_0().child(search)),
-                        )
-                    }
-                })
-                .when(!self.settings_error.is_empty(), |d| {
-                    d.child(chrome::notice_line(
-                        self.settings_error.clone(),
-                        chrome::Tone::Error,
-                        p,
-                    ))
-                })
+                .child(header)
                 .child(
                     div()
+                        .flex_1()
+                        .min_h_0()
                         .flex()
-                        .items_start()
                         .gap(px(if tight { 12. } else { 16. }))
                         .child(rail)
-                        .child(content),
+                        .child(
+                            div()
+                                .id(page)
+                                .debug_selector(|| "settings-page".into())
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .child(content.pb(px(if short { 16. } else { 32. }))),
+                        ),
                 ),
         )
     }
