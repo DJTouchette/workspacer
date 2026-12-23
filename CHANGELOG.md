@@ -138,6 +138,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- macOS: reviewing a pull request, and other steps that run a short command,
+  no longer fail now and then with "child does not own a verified separate
+  process group".
 - New session beside an agent in a worktree, and Start work on a ticket, no
   longer pick that agent's worktree as the project: they start in its
   repository. The first ticket of a Jira project asks which project to use.
