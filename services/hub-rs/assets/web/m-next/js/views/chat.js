@@ -8,7 +8,8 @@ import {
   resolved, questionSig, runningTasks, isArchived, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
-import { transcriptBlocks } from './transcript.js';
+import { transcriptBlocks, askText } from './transcript.js';
+import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks } from '../ui.js';
@@ -66,6 +67,15 @@ export function mount(root, ctx, sessionId) {
   let attach = [], attachSeq = 0;
   let sending = false;
   let shown = WINDOW, hiddenBlocks = 0, growOnLoad = false, drawn = false;
+  let total = 0, lead = 0;   // blocks in the whole transcript; elements drawn above the window's first
+  const nav = mountTurnNav({
+    dock, scroll, pin,
+    elementOf: (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]),
+    // With a few blocks above it, so arriving does not itself load more.
+    reveal: (ask) => { if (ask.block < hiddenBlocks) { shown = total - ask.block + STEP; renderTranscript(); } },
+    older: () => convOf(sessionId),
+    loadOlder: () => loadOlder(sessionId),
+  });
 
   input.value = drafts.get(sessionId) || '';
   const autosize = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; };
@@ -253,6 +263,7 @@ export function mount(root, ctx, sessionId) {
       list.push({ text, at: Date.now(), queued: isWorking(s) });
       pendingSends.set(sessionId, list);
       clearComposer();
+      nav.letGo();
       pin.pin();
     }
     render();
@@ -280,7 +291,8 @@ export function mount(root, ctx, sessionId) {
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
-    const blocks = transcriptBlocks(turns, { s, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), simple: simpleChat() });
+    const asks = [];
+    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), simple: simpleChat() });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
       const seen = turns.slice(-8).some((t) => t.role === 'user' && String(t.content || '').trim() === p.text);
@@ -288,6 +300,7 @@ export function mount(root, ctx, sessionId) {
     });
     pendingSends.set(sessionId, pend);
     for (const p of pend) {
+      asks.push({ block: blocks.length, text: askText({ content: p.text }), answer: '' });
       blocks.push(`<div class="you pending"><div class="lbl">You</div><div class="tx">${esc(p.text)}</div>` +
         `<div class="meta">${p.queued ? 'Queued — sends when this turn ends' : 'Sent'}</div></div>`);
     }
@@ -300,7 +313,9 @@ export function mount(root, ctx, sessionId) {
     if (growOnLoad && !st.loadingOlder) { growOnLoad = false; shown += STEP; }
     hiddenBlocks = Math.max(0, blocks.length - shown);
     const visible = blocks.slice(hiddenBlocks);
+    total = blocks.length; lead = 0;
     if (hiddenBlocks || st.hasOlder || st.loadingOlder) {
+      lead = 1;
       visible.unshift(`<div class="earlier" role="status">${spinner()}<span>Loading earlier messages…</span></div>`);
     }
     // Keep what you are reading where it is when blocks land above it.
@@ -312,6 +327,7 @@ export function mount(root, ctx, sessionId) {
       const moved = anchor.el.offsetTop - anchor.top;
       if (moved) scroll.scrollTop += moved;
     }
+    nav.update(asks);
     // A short transcript cannot be scrolled toward its top: fill the screen.
     if ((hiddenBlocks || st.hasOlder) && scroll.scrollHeight <= scroll.clientHeight * 1.5) setTimeout(backfill);
   }
@@ -520,7 +536,7 @@ export function mount(root, ctx, sessionId) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { clearInterval(tick); settle_.stop(); clearTimeout(settle); ro.disconnect(); watchConversation(''); },
+    destroy() { clearInterval(tick); settle_.stop(); clearTimeout(settle); nav.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

@@ -118,6 +118,13 @@ fn quoted(entry: &mut LinkEntry, line: &str, opened: bool) {
     });
 }
 
+/// Whether a user turn opens as a link update, without reading the rest of
+/// it: cheap enough to ask of every row.
+pub fn is_link_update(text: &str) -> bool {
+    let text = text.trim_start();
+    HEADERS.iter().any(|(_, header)| text.starts_with(header))
+}
+
 /// Recognize a link update. `None` for anything malformed, except a last
 /// line the text was cut in the middle of.
 pub fn link_update(text: &str) -> Option<LinkUpdate> {
