@@ -206,6 +206,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- On Windows, saving a project brief, settings or a saved list no longer fails with
+  "Access is denied" when something else is reading the file at that moment.
 - A linked machine that goes to sleep or loses its network is shown as offline
   after about 35 seconds instead of 15 minutes or more, with the time it was
   really last heard from, and what was asked of it fails then instead of hanging.
