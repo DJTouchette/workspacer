@@ -10,6 +10,8 @@
 //   - refresh() rereads every row
 //   - a chat opens on one small page, fetches older pages only when asked,
 //     polls fast only while its agent works, and not at all while hidden
+//   - a chat opened before the first list is read with it, a reconnect reads
+//     what the open chat missed, and a slow linked machine holds nothing back
 import path from 'node:path';
 import { mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,7 +24,7 @@ mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000
 const calls = [];
 const replies = new Map();     // method -> (params) => result
 const reply = (method, fn) => replies.set(method, fn);
-let socket = null, sockets = 0;
+let socket = null, sockets = 0, open_ = null;   // the last dialled; how many; the last opened
 class FakeSocket {
   static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
   constructor() {
@@ -30,7 +32,9 @@ class FakeSocket {
     socket = this;
     sockets++;
     setTimeout(() => {
+      if (this.readyState === 3) return;
       this.readyState = 1;
+      open_ = this;
       this.onopen && this.onopen();
       this.frame({ op: 'hello', scope: 'operator', methods: [] });
     }, 0);
@@ -43,7 +47,8 @@ class FakeSocket {
     calls.push({ method: f.method, params: f.params });
     const fn = replies.get(f.method);
     const result = fn ? fn(f.params) : null;
-    setTimeout(() => this.frame({ op: 'result', id: f.id, result }), 0);
+    // A reply may be a promise: a provider that is slow to answer.
+    Promise.resolve(result).then((value) => setTimeout(() => this.frame({ op: 'result', id: f.id, result: value }), 0));
   }
   close() { this.readyState = 3; }
 }
@@ -193,6 +198,19 @@ check('a snapshot event fetches the open chat now', callsOf('sessions.conversati
 polls = callsOf('sessions.conversation').length;
 await settle(5_000);
 check('a working chat polls every second', callsOf('sessions.conversation').length - polls >= 4, String(callsOf('sessions.conversation').length - polls));
+// Its reply is being written: read faster while each read brings more.
+const quiet = replies.get('sessions.conversation');
+reply('sessions.conversation', (p) => (p.sinceSeq ? { seq: ++seq, items: [{ kind: 'assistant_text', text: 'w' + seq + ' ' }] } : quiet(p)));
+await settle(1_100);
+polls = callsOf('sessions.conversation').length;
+await settle(3_000);
+const fast = callsOf('sessions.conversation').length - polls;
+check('text that is arriving is read several times a second', fast >= 7 && fast <= 10, String(fast));
+reply('sessions.conversation', quiet);
+await settle(1_000);
+polls = callsOf('sessions.conversation').length;
+await settle(5_000);
+check('and once a second again when it stops', callsOf('sessions.conversation').length - polls <= 5, String(callsOf('sessions.conversation').length - polls));
 // Hidden: no polling; visible again: one read now.
 document.visibilityState = 'hidden';
 await settle(1_100);
@@ -249,7 +267,42 @@ check('refreshing a chat rereads its newest page', again.some((c) => c.params.li
   check('text that only quotes a heading stays', shown(quoted) === quoted, shown(quoted));
 }
 
+// 11. The socket drops with a chat open: what it missed is read on the next
+//     open, not at the idle poll up to 15s later.
+{
+  const at = callsOf('sessions.conversation').length;
+  open_.onclose({ code: 1006 });
+  await settle(700);
+  const missed = callsOf('sessions.conversation').slice(at);
+  check('a reconnect reads the open chat', missed.length === 1 && missed[0].params.sinceSeq >= 500,
+    JSON.stringify(missed.map((c) => c.params)));
+  S.watchConversation('');
+}
+
+// 12. A chat opened from a notification, before any list has been read.
+{
+  const deep = await import(pathToFileURL(path.join(JS, 'store.js')).href + '?deep');
+  fleet = { e: { sessionId: 'e', mode: 'idle', provider: 'claude', transport: 'stream' } };
+  let peerAnswers;
+  reply('federation.peers', () => [{ name: 'box', connected: true }]);
+  reply('hub:box/sessions.snapshots', () => new Promise((done) => { peerAnswers = done; }));
+  reply('sessionOpen.get', () => ({ version: 1, open: { e: 1 }, ended: {} }));
+  deep.watchConversation('e');
+  await settle(50);
+  check('it is read without waiting for the list', !deep.seeded && deep.convOf('e').loaded, JSON.stringify(callsOf('sessions.conversation').at(-1).params));
+  let painted = 0;
+  deep.onChange(() => { if (deep.sessions.has('e') && deep.kept.has('e')) painted++; });
+  deep.seed();
+  await settle(100);
+  check('this hub\'s sessions show while a linked machine has yet to answer', painted > 0 && !deep.seeded);
+  check('and the chat is folded again as its row says', deep.convOf('e').blind === false && deep.convOf('e').turns.length === 1);
+  peerAnswers([{ sessionId: 'p', mode: 'idle', provider: 'claude' }]);
+  await settle(100);
+  check('the linked machine\'s follow when it does', deep.seeded && deep.sessions.has('p'));
+  deep.watchConversation('');
+}
+
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
-console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, lineage nesting');
+console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, chats read on open and reconnect, lineage nesting');
 process.exit(0);

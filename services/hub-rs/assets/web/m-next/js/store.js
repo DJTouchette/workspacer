@@ -6,7 +6,7 @@
 //
 // Views never call the bus for data directly; they read here and call
 // `changed()` listeners via `onChange`.
-import { bus, call, can, isOperator, on as onBus } from './bus.js';
+import { bus, call, can, isOperator, on as onBus, setFirstReads } from './bus.js';
 import { basename, hash, errText, userWords } from './util.js';
 
 const listeners = new Set();
@@ -129,8 +129,13 @@ export async function seed() {
     const local = await readFleet('');
     const seen = new Set();
     applyFleet(local, '', seen);
+    settleConversation();
+    // This hub's own sessions do not wait for the linked machines: one that
+    // is slow to answer would hold back the whole first list.
+    if (!seeded && seen.size) openRead?.then((read) => { if (read && !seeded && !openDoc) applyOpen(read.doc, true); changed(); });
     applyPeers(await peersRead, seen);
     await seedKept(seen, openRead);
+    settleConversation();
     // The providers' lists ARE the visible fleet — drop what they no longer
     // show. A down peer answered nothing: its rows are tombstones to keep.
     for (const id of [...sessions.keys()]) {
@@ -165,9 +170,11 @@ export async function refresh() {
  *  answer. */
 async function readPeers() {
   let list;
+  // A reconnect knows the links it had: their fleets need not wait for the list.
+  const early = new Map(peers.filter((p) => p.connected).map((p) => [p.name, readFleet(p.name).catch(() => null)]));
   try { list = (await call('federation.peers', {})) || []; } catch { return null; }
   const named = list.filter((p) => p && p.name);
-  const rows = await Promise.all(named.map((p) => (p.connected ? readFleet(p.name).catch(() => null) : null)));
+  const rows = await Promise.all(named.map((p) => (p.connected ? early.get(p.name) || readFleet(p.name).catch(() => null) : null)));
   return { named, rows };
 }
 function applyPeers(read, seen) {
@@ -1251,6 +1258,7 @@ const conv = new Map();
 // the open chat is polled quickly only while its agent works. Idle, it is
 // polled slowly; any snapshot event for it fetches at once (a new message
 // moves the row); a hidden page does not poll at all.
+const CONV_LIVE_MS = 300;          // while its reply is being written: the last read brought more
 const CONV_REFRESH_MS = 1000;      // while the agent works
 const CONV_IDLE_MS = 15000;        // otherwise; its snapshot events fetch sooner
 const CONV_FIRST = 50;   // the page a chat opens on
@@ -1278,6 +1286,27 @@ function pruneConv() {
   for (const [id, st] of conv) if (!sessions.has(id)) { clearTimeout(st.timer); conv.delete(id); }
 }
 let watching = '';
+/** How often a socket has opened: a read that failed on an older one. */
+let opens = 0;
+/** What a read of `id`'s conversation asks: its newest page, or what came
+ *  after the items held. resultChars: the daemon clips each tool result to
+ *  what is kept here, so a page is not the weight of every file an agent
+ *  read. An older daemon ignores it and the slice in applyItems applies. */
+function convParams(id, st) {
+  const params = { sessionId: id, resultChars: MAX_RESULT };
+  if (st.seq === 0 || st.reload) params.limit = st.limit; else params.sinceSeq = st.seq;
+  return params;
+}
+/** The fleet has been read: the open chat's row says how its items fold and
+ *  which hub to ask, neither known when a chat is opened straight from a
+ *  notification. Fold what came ahead of it, or read it now. */
+function settleConversation() {
+  const st = conv.get(watching), s = sessions.get(watching);
+  if (!st || !s) return;
+  if (st.blind && hubOf(s)) { st.blind = false; if (!st.inflight) refreshConversation(watching); return; }
+  if (st.blind && st.loaded) { st.blind = false; refold(watching, st, s); changed(watching); }
+  if (!st.loaded && !st.inflight) fetchConv(watching);
+}
 /** Poll the conversation of the open chat (one at a time). */
 export function watchConversation(id) {
   if (watching && watching !== id) { const st = conv.get(watching); if (st) { clearTimeout(st.timer); st.timer = null; } }
@@ -1288,10 +1317,11 @@ export function watchConversation(id) {
  *  changed), so read after the short throttle even if it is idle. */
 function scheduleConv(id, soon) {
   const st = convOf(id);
-  if (st.inflight || watching !== id) return;
+  // Offline: the next open reads it (see 'open' below).
+  if (st.inflight || watching !== id || !bus.connected) return;
   if (document.visibilityState === 'hidden') { clearTimeout(st.timer); st.timer = null; return; }
   const s = sessions.get(id);
-  const every = soon || isWorking(s) || !st.loaded ? CONV_REFRESH_MS : CONV_IDLE_MS;
+  const every = isWorking(s) && st.live ? CONV_LIVE_MS : soon || isWorking(s) || !st.loaded ? CONV_REFRESH_MS : CONV_IDLE_MS;
   const due = st.at + every;
   if (st.timer) {
     if (!soon || st.due <= due) return;
@@ -1328,13 +1358,19 @@ function refold(id, st, s) {
 }
 async function fetchConv(id) {
   const s = sessions.get(id);
-  if (!s) return;
   const st = convOf(id);
-  if (st.inflight) return;
-  if (s.conversation && s.conversation.length) { st.loaded = true; st.loadingOlder = false; st.older = false; return; }
+  if (st.inflight || !bus.connected) return;
+  if (!s) {
+    // Opened before the first list has come: ask anyway, it is one of this
+    // hub's unless the list says otherwise (settleConversation).
+    if (seeded) return;
+    st.blind = true;
+  }
+  if (s && s.conversation && s.conversation.length) { st.loaded = true; st.loadingOlder = false; st.older = false; return; }
   if (hubDown(s)) { st.loadingOlder = false; st.older = false; return; }
   st.inflight = true;
-  let didChange = false;
+  const onOpen = opens;
+  let didChange = false, failed = false;
   // Three reads: the page before the held window (`older`), a windowed read
   // that replaces it (first load, or a larger window on a daemon without a
   // cursor), and a follow-up that appends what came after the cursor.
@@ -1343,15 +1379,9 @@ async function fetchConv(id) {
   const before = st.windowFirst;
   st.older = false;
   st.fetchingOlder = older;
+  const params = older ? { sessionId: id, resultChars: MAX_RESULT, beforeSeq: before, limit: CONV_PAGE } : convParams(id, st);
   if (full) st.reload = false;
   try {
-    // resultChars: the daemon clips each tool result to what is kept here, so
-    // a page is not the weight of every file an agent read. An older daemon
-    // ignores it and the slice in applyItems still applies.
-    const params = { sessionId: id, resultChars: MAX_RESULT };
-    if (older) { params.beforeSeq = before; params.limit = CONV_PAGE; }
-    else if (full) params.limit = st.limit;
-    else params.sinceSeq = st.seq;
     const r = await call(qualify(id, 'sessions.conversation'), params);
     st.at = Date.now();
     const seq = r && typeof r.seq === 'number' ? r.seq : 0;
@@ -1398,16 +1428,26 @@ async function fetchConv(id) {
         }
       }
       if (st.turns.length >= MAX_TURNS) st.hasOlder = false;
+      st.live = items.length > 0;
       st.seq = seq;
     }
     st.loaded = true;
     st.error = '';
-  } catch (e) { st.at = Date.now(); st.error = errText(e); didChange = didChange || st.loadingOlder; }
+  } catch (e) {
+    st.at = Date.now();
+    // Asked before the list came, and not one of this hub's: not an error.
+    if (!s) st.at = 0; else st.error = errText(e);
+    didChange = didChange || st.loadingOlder;
+    failed = true;
+  }
   if (older || full) st.loadingOlder = st.reload;
   st.inflight = false; st.fetchingOlder = false;
   if (didChange) changed(id);
   // Older pages wait for the reader to scroll toward them (loadOlder).
   if ((st.reload || st.older) && watching === id) fetchConv(id);
+  // Lost with its socket, and another has opened since: ask that one now.
+  else if (failed && onOpen !== opens && watching === id) fetchConv(id);
+  else if (!s) settleConversation();
   else scheduleConv(id);
 }
 /** Ask for the next older page of `id`'s conversation. False when there is
@@ -1503,11 +1543,14 @@ export function childConvOf(parentId, agentId) {
 export async function fetchChild(parentId, agentId) {
   const st = childConvOf(parentId, agentId);
   try {
-    const r = await call(qualify(parentId, 'sessions.subagentConversation'), { sessionId: parentId, agentId });
+    // `known`: the copy held, so an unchanged transcript is not sent again.
+    const r = await call(qualify(parentId, 'sessions.subagentConversation'), { sessionId: parentId, agentId, resultChars: MAX_RESULT, known: st.hash || '' });
+    if (r && r.same === true) { st.at = Date.now(); return; }
     if (!r) { st.error = 'Child transcript is not available yet'; st.loaded = true; changed(parentId); return; }
     const fresh = { ...st, seq: 0, turns: [], tools: new Map() };
     applyItems(fresh, Array.isArray(r.items) ? r.items : [], { transport: 'stream', provider: 'claude' });
     st.turns = fresh.turns; st.tools = fresh.tools; st.plan = fresh.plan;
+    st.hash = r.hash || '';
     st.loaded = true; st.error = ''; st.at = Date.now();
   } catch (e) { st.loaded = true; st.error = errText(e); }
   changed(parentId);
@@ -1538,7 +1581,25 @@ export function questionSig(s) {
 }
 
 // ── bus wiring ────────────────────────────────────────────────────────────
-onBus('open', () => { seed(); });
+setFirstReads(() => {
+  const reads = [
+    ['sessions.snapshots', { view: 'fleet' }],
+    ['federation.peers', {}],
+    ['sessionOpen.get', {}],
+    ['sessionArchive.get', {}],
+  ];
+  const s = sessions.get(watching);
+  if (watching && !hubOf(s) && !(s && s.conversation && s.conversation.length)) {
+    reads.push(['sessions.conversation', convParams(watching, convOf(watching))]);
+  }
+  return reads;
+});
+onBus('open', () => {
+  opens++;
+  seed();
+  // What the open chat missed while the socket was gone.
+  if (watching) { const st = convOf(watching); clearTimeout(st.timer); st.timer = null; fetchConv(watching); }
+});
 onBus('reconcile', reconcile);
 onBus('hello', () => {
   loadConfig();
