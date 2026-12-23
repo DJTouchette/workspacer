@@ -78,12 +78,21 @@ impl Workspace {
             let ix = wks_native::conversation::tool_preview::group_span(
                 rows,
                 ix,
-                self.settings.merge_turn_tools,
+                self.settings.grouping(),
             )
             .map_or(ix, |span| span.end - 1);
             groups.entry(ix).or_default().push(child.clone());
         }
         groups
+    }
+
+    /// The chat folds its rows another way: cards pinned to a row move to the
+    /// end of the group it is in now, and every row is measured again.
+    pub(in crate::ui) fn regroup_chat(&mut self) {
+        let view = self.view.clone();
+        let agents = self.child_ui.agents.clone();
+        self.child_ui.overview = self.overview_groups(&agents, &view);
+        self.remeasure_chat();
     }
 
     pub(in crate::ui) fn sync_children(&mut self, view: &View, cx: &mut Context<Self>) -> bool {

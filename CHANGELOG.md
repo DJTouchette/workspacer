@@ -73,6 +73,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   setting lives.
 
 ### Added
+- Native app: Simple mode (Settings, Chat; off by default) shows a turn's work
+  as one line: tool calls, thinking, plan changes and the short notes between
+  them. The line says what is running now, then the steps, files and failures,
+  and opens into the steps. Replies, questions, errors and subagents stay in
+  view, and a subagent's brief waits behind its card.
 - An agent is told what other people change on the Jira tickets you attach to
   its session: comments, status changes and description edits, as a Workspacer
   card. Mute a ticket in Session details or on its page; one the agent attached
