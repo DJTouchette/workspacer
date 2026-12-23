@@ -231,9 +231,15 @@ export const SEND_ANSWER_MS = 425000;
 export function call(method, params, timeoutMs) {
   return new Promise((resolve, reject) => {
     if (bus.machinePaused || !isOpen(ws)) return reject(new Error('offline'));
-    const id = 'c' + (++callSeq), sock = ws, sentAt = Date.now();
+    const sock = ws, sentAt = Date.now(), key = sock.first && readKey(method, params || {});
+    const ahead = key ? sock.first.reads.get(key) : undefined;
+    const id = ahead || 'c' + (++callSeq);
     pending.set(id, { resolve, reject, sock });
-    sock.send(JSON.stringify({ op: 'call', id, method, params: params || {} }));
+    const text = JSON.stringify({ op: 'call', id, method, params: params || {} });
+    if (ahead) {
+      sock.first.reads.delete(key);
+      if (sock.first.taken === null) sock.first.asked.push(text);
+    } else sock.send(text);
     setTimeout(() => {
       if (!pending.has(id)) return;
       pending.delete(id);
@@ -325,9 +331,52 @@ export function connect() {
   startDial();
 }
 
+// ── first reads ───────────────────────────────────────────────────────────
+// What the page asks as soon as a socket opens is known before it is dialled,
+// so it travels in the dial URL (`first`, server.rs `first_frames`) and the
+// answers come back with the handshake: one round trip less on every open,
+// which over a relayed tailnet is the longest part of it. A caller notices
+// nothing: `call` hands it the reply already on its way. The hub says first
+// which of them it took; one that does not know them (older) says hello
+// first, and what was asked meanwhile is then sent as ordinary calls.
+let firstReads = () => [];
+/** `fn` returns the [method, params] pairs asked on every open. */
+export const setFirstReads = (fn) => { firstReads = fn; };
+const FIRST_MAX = 3000; // a request line far longer may be refused on the way
+let firstSeq = 0;
+// The hashes a fleet read vouches with are not sent ahead (they would be most
+// of the URL): asked without them, the hub sends every slim row.
+const readKey = (method, { known, ...rest } = {}) => method + JSON.stringify(rest);
+/** `sock.first`: {taken: null until the hub has spoken, reads: key -> id,
+ *  asked: frames claimed while that is unknown}. */
+function dialWith() {
+  const reads = new Map(), frames = [];
+  for (const [method, params] of firstReads()) {
+    const id = 'f' + (++firstSeq);
+    reads.set(readKey(method, params), id);
+    frames.push({ op: 'call', id, method, params });
+  }
+  // Subscribed before the reads, so nothing that moves after them is missed.
+  frames.unshift({ op: 'subscribe', topics: TOPICS });
+  const url = dialURL + '&first=' + encodeURIComponent(JSON.stringify(frames));
+  if (!reads.size || url.length > FIRST_MAX) return { url: dialURL, first: null };
+  return { url, first: { taken: null, reads, asked: [] } };
+}
+/** The first frame of a socket settles whether its first reads were taken. */
+function settleFirst(sock, took) {
+  const first = sock.first;
+  if (!first || first.taken !== null) return;
+  first.taken = took;
+  if (!took) { first.reads.clear(); for (const text of first.asked) sock.send(text); }
+  first.asked = [];
+}
+
 function dial() {
   let sock;
-  try { sock = new WebSocket(dialURL); } catch { return false; }
+  // A spare dialled beside a live socket is usually let go: it asks nothing.
+  const { url, first } = isOpen(ws) ? { url: dialURL, first: null } : dialWith();
+  try { sock = new WebSocket(url); } catch { return false; }
+  sock.first = first;
   sock.binaryType = 'arraybuffer';
   lastDialAt = Date.now();
   const budget = STALL_MS[Math.min(attempt++, STALL_MS.length - 1)];
@@ -417,10 +466,14 @@ function received(text) {
   if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; stopDialing(); }
   let f;
   try { f = JSON.parse(text); } catch { return; }
+  settleFirst(ws, f.op === 'first');
   if (f.op === 'hello') {
     bus.scope = { name: f.scope || '', methods: Array.isArray(f.methods) ? f.methods : [], fullAccess: f.spawnFullAccess === true };
     learnSleepMode(f.sleepsWhenIdle);
     emit('hello', bus.scope);
+    // Whoever wanted a first read has claimed it by now: a later call of the
+    // same shape is a new question.
+    ws.first = null;
     discoverMachine();
   } else if (f.op === 'result') {
     const c = pending.get(f.id);
