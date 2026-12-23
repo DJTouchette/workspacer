@@ -2087,9 +2087,10 @@ pub mod shim {
         #[tokio::test]
         async fn a_condensed_reattach_falls_back_to_the_whole_replay() {
             type Answer = fn(u64) -> Vec<FromShim>;
+            type Case = (&'static str, Option<Vec<u8>>, Vec<u64>, Answer);
             let held = || Some(journal_of(&sample()));
             let end = held().unwrap().len() as u64;
-            let cases: [(&str, Option<Vec<u8>>, Vec<u64>, Answer); 5] = [
+            let cases: [Case; 5] = [
                 ("no file", None, vec![0], |_| vec![]),
                 ("the offset is refused", held(), vec![end, 0], |_| {
                     let message = "offset is past the journal end".into();
