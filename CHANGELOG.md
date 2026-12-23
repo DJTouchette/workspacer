@@ -199,6 +199,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- The server no longer hangs, very rarely, when it is stopped just after it
+  started.
 - Windows: quitting, or restarting the server, right after it started no longer
   stalls or reports a failed shutdown on a busy machine.
 - A linked machine that goes to sleep or loses its network is shown as offline
