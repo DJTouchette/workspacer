@@ -22,21 +22,22 @@ fn resident_mb() -> u64 {
 fn a_forgotten_chats_memory_goes_back_to_the_system() {
     claudemon::memory::keep_trimmed();
     let store = Arc::new(ConversationStore::new());
-    // Every other item stays, so the freed ones are holes the allocator never
-    // gives back by itself.
+    // Some items stay between the freed ones, which are then holes the
+    // allocator does not give back by itself. (In pairs, as single texts in a
+    // row are joined into one.)
     std::thread::scope(|threads| {
         for n in 0..4 {
             let store = store.clone();
             threads.spawn(move || {
-                for i in 0..4000 {
+                for i in 0..2400 {
                     let text = "x".repeat(8 * 1024);
                     let item = || ConversationItem::AssistantText {
                         text: text.clone(),
                         timestamp: None,
                     };
-                    store.push(&format!("ends-{n}"), vec![item()]);
+                    store.push(&format!("ends-{n}"), vec![item(), item()]);
                     if i % 8 == 0 {
-                        store.push(&format!("stays-{n}"), vec![item()]);
+                        store.push(&format!("stays-{n}"), vec![item(), item()]);
                     }
                 }
             });
@@ -47,6 +48,10 @@ fn a_forgotten_chats_memory_goes_back_to_the_system() {
         store.forget(&format!("ends-{n}"));
     }
     let freed = resident_mb();
+    assert!(
+        freed > held / 2,
+        "{freed} MB of {held}: nothing left to trim"
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     while resident_mb() > held / 2 {
         assert!(
