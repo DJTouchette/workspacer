@@ -89,6 +89,7 @@ impl Reply for HubSettings {
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
             prewarm_resume: reply["prewarmResume"] == true,
             lookout_summaries: reply["lookoutSummaries"] == true,
+            simple_chat: reply["simpleChat"].as_bool(),
             lookout_cwd: text(&reply["lookoutCwd"]),
             lookout_fresh_after_idle_hours: reply["lookoutFreshAfterIdleHours"]
                 .as_u64()

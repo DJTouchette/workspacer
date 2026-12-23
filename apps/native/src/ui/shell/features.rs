@@ -925,6 +925,7 @@ impl Workspace {
             // A failed write leaves the last verified state, never the guess.
             if state.error.is_none() {
                 self.extras.hub_settings = hub.value.clone();
+                self.adopt_simple_chat(next, cx);
                 self.sync_jira_settings(window, cx);
                 self.sync_assistant_folder(window, cx);
                 if matches!(

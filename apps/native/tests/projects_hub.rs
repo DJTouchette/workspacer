@@ -749,6 +749,36 @@ async fn child_access_setting_round_trips_through_the_hub() {
         text.contains("dailyAt: 06:30") || text.contains("dailyAt: '06:30'"),
         "{text}"
     );
+    // Simple mode: read on connecting (nobody has chosen), and a change made
+    // by another client arrives without being asked for.
+    assert_eq!(v.simple_chat, None);
+    let phone = host.controller();
+    let mut phone_views = phone.views.clone();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !phone_views.borrow_and_update().shell.connected {
+            phone_views.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    for on in [true, false] {
+        let change = HubChange::new("/ui/simpleChat", on);
+        let saved = hub(&*run_view(&phone, ShellRequest::HubSettings { set: Some(change) }).await);
+        assert!(saved.error.is_none(), "{:?}", saved.error);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while hub(&views.borrow_and_update())
+                .ready()
+                .and_then(|h| h.simple_chat)
+                != Some(on)
+            {
+                views.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the other client's change arrives");
+    }
+    drop(phone_views);
+    drop(phone);
     // Siblings in `agents` survived the nested patches.
     let still = run_view(&controller, ShellRequest::JobAccess { set: None }).await;
     assert_eq!(job_access(&still), Some(true));

@@ -9,6 +9,7 @@ import {
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks } from './transcript.js';
+import { simpleChat } from '../simple.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openDiff } from './island.js';
@@ -279,7 +280,7 @@ export function mount(root, ctx, sessionId) {
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
-    const blocks = transcriptBlocks(turns, { s, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s) });
+    const blocks = transcriptBlocks(turns, { s, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), simple: simpleChat() });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
       const seen = turns.slice(-8).some((t) => t.role === 'user' && String(t.content || '').trim() === p.text);

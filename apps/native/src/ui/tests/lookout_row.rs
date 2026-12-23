@@ -1427,3 +1427,68 @@ fn settings_lists_the_users_skills_and_deletes_one_on_a_second_click(cx: &mut Te
         assert_eq!(this.skill_rows().unwrap().len(), 1);
     });
 }
+
+/// Settings → Chat → "Simple mode" is the hub's `ui.simpleChat`: a change on
+/// another device shows here, a switch here is saved there, and a client that
+/// may not save the hub's config keeps its own.
+#[gpui::test]
+fn simple_mode_follows_the_hub(cx: &mut TestAppContext) {
+    use wks_native::requests::ShellRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(2400.)));
+    let answer = |number, on: Option<bool>, may_save: bool| {
+        let mut view = roster_with_lookout();
+        if !may_save {
+            view.shell.methods = Some(vec!["config.get".into()].into());
+        }
+        view.put_request(RequestState {
+            number,
+            request: ShellRequest::HubSettings { set: None }.into(),
+            loading: false,
+            error: None,
+            value: Arc::new(wks_native::shell::hub_settings::hub_settings(
+                &serde_json::json!({"ui": {"simpleChat": on}}),
+            )),
+        });
+        Arc::new(view)
+    };
+    let show = |visual: &mut VisualTestContext, view: Arc<View>| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.settings_path = None;
+                this.update_view(view, window, cx);
+            })
+        });
+        workspace.read_with(visual, |this, _| this.settings.simple_chat)
+    };
+    assert!(show(&mut visual, answer(1, Some(true), true)));
+    // Nobody has chosen on this hub: this device's own stays.
+    assert!(show(&mut visual, answer(2, None, true)));
+    assert!(!show(&mut visual, answer(3, Some(false), true)));
+    assert!(!show(&mut visual, answer(4, Some(true), false)));
+
+    // Switched here: sent to the hub, and shown once the hub has it.
+    show(&mut visual, answer(5, Some(false), true));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(crate::ui::shell::settings::SettingsSection::Chat, cx);
+        })
+    });
+    redraw(&mut visual);
+    let _ = effects(&mut commands);
+    click(&mut visual, "simple-mode-switch");
+    let sent: Vec<_> = effects(&mut commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(ContextRequest::Shell(ShellRequest::HubSettings {
+                set: Some(change),
+            })) => Some((change.pointer, change.value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [("/ui/simpleChat", true.into())]);
+    assert!(!workspace.read_with(&visual, |this, _| this.settings.simple_chat));
+    assert!(show(&mut visual, answer(6, Some(true), true)));
+}

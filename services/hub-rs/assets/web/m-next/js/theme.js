@@ -19,7 +19,6 @@ export const textSize = () => { const n = Number(localStorage.getItem(SIZE_KEY))
 export function setTextSize(n) { localStorage.setItem(SIZE_KEY, String(n)); apply(); }
 export const reduceMotion = () => localStorage.getItem(MOTION_KEY) === '1';
 export function setReduceMotion(on) { localStorage.setItem(MOTION_KEY, on ? '1' : '0'); apply(); }
-
 export function apply() {
   const slug = resolved();
   const root = document.documentElement;

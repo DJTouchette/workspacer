@@ -27,7 +27,7 @@ pub use crate::wire::bus::{hello_methods, method_matches};
 pub use crate::workspace::state::ProjectTouchReceipt;
 
 use crate::requests::{
-    ContextRequest, ConversationRequest, FollowUp, Policy, SessionsRequest, Settled,
+    ContextRequest, ConversationRequest, FollowUp, Policy, SessionsRequest, Settled, ShellRequest,
     TopologyRequest, WorkspaceRequest,
 };
 use crate::{
@@ -1208,6 +1208,11 @@ impl ControllerLoop {
                 if self.view.may_call(methods::TICKETS_PROPOSALS) {
                     self.request(WorkspaceRequest::TicketProposals);
                 }
+                // What this client follows from the shared config (Simple mode),
+                // from a hub that says it can be read.
+                if self.view.shell.methods.is_some() && self.view.may_call(methods::CONFIG_GET) {
+                    self.request(ShellRequest::HubSettings { set: None });
+                }
                 // The Lookout's status: never one held from another hub or
                 // from before this connection. A hub without the Lookout
                 // refuses the read, and its row stays hidden.
@@ -1337,6 +1342,15 @@ impl ControllerLoop {
                 } else if topic == events::SESSION_TRIAGE_CHANGED {
                     if self.view.sessions.adopt_triage_document(&data) {
                         self.dirty = true;
+                    }
+                } else if topic == events::CONFIG_CHANGED {
+                    // A save in flight answers with the whole config, and its
+                    // receipt says whether it held: leave it its slot.
+                    let saving = self.view.shell.hub_settings.status().is_some_and(|s| {
+                        s.loading && matches!(s.request, ShellRequest::HubSettings { set: Some(_) })
+                    });
+                    if !saving && self.view.may_call(methods::CONFIG_GET) {
+                        self.request(ShellRequest::HubSettings { set: None });
                     }
                 } else if topic == events::LOOKOUT_CHANGED {
                     if self.view.sessions.adopt_lookout_document(&data) {
@@ -1540,6 +1554,7 @@ impl ControllerLoop {
             events::SESSION_SEEN_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
             events::LOOKOUT_CHANGED.into(),
+            events::CONFIG_CHANGED.into(),
             events::TICKETS_PROPOSALS_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),

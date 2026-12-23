@@ -129,6 +129,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "prewarmResume": config["sessions"]["prewarmResume"] == true,
         // On unless it is exactly false, like the hub's `lookout_summaries`.
         "lookoutSummaries": config["agents"]["lookout"]["summaries"] != false,
+        // Null until someone has chosen: each device then keeps its own.
+        "simpleChat": config["ui"]["simpleChat"].as_bool(),
         // The assistant's own folder ("": the hub's default) and when it
         // starts a fresh conversation (8 h unless one of the hub's values).
         "lookoutCwd": config["agents"]["lookout"]["cwd"].as_str().map(str::trim).unwrap_or(""),
@@ -181,6 +183,9 @@ pub struct HubSettings {
     /// `agents.lookout.summaries`: the hub keeps running lineage summaries
     /// with the summary model.
     pub lookout_summaries: bool,
+    /// `ui.simpleChat`: Simple mode on every client of the hub; `None` until
+    /// it has been switched on one of them.
+    pub simple_chat: Option<bool>,
     /// `agents.lookout.cwd`: the assistant's own folder ("": the default,
     /// [`DEFAULT_LOOKOUT_FOLDER`]).
     pub lookout_cwd: String,
@@ -290,6 +295,7 @@ mod tests {
                 "checkProviderOnStartup": true,
                 "prewarmResume": false,
                 "lookoutSummaries": true,
+                "simpleChat": null,
                 "pullRequestAutoLink": true,
                 "pullRequestNotifyAgent": true,
                 "ticketNotifyAgent": true,

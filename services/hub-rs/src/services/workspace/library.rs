@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::OnceLock,
 };
 use workspacer_kernel::{events, methods};
 const SECRET: &str = "__WKS_SECRET__";
@@ -20,11 +20,7 @@ pub struct Library {
     directory: PathBuf,
     /// Starters are seeded once; after that the marker is the record, so
     /// reads (the library watcher lists every few seconds) skip the lock file.
-    seeded: std::sync::atomic::AtomicBool,
-    /// Held while seeding. The library watcher and a client's first read
-    /// start together; the second waits here for as long as the first takes,
-    /// where the lock file refuses it after two seconds (a slow disk).
-    seeding: Mutex<()>,
+    seeded: std::sync::Mutex<bool>,
 }
 fn validate(input: &Value) -> Result<()> {
     if !input.is_object() && !input.is_null() {
@@ -247,8 +243,7 @@ impl Library {
     pub fn new(directory: PathBuf) -> Self {
         Self {
             directory,
-            seeded: std::sync::atomic::AtomicBool::new(false),
-            seeding: Mutex::new(()),
+            seeded: std::sync::Mutex::new(false),
         }
     }
     fn global(&self) -> PathBuf {
@@ -450,12 +445,14 @@ impl Library {
         } else {
             Some(paths::canonicalize(Path::new(string(params, "cwd")))?)
         };
-        if !self.seeded.load(std::sync::atomic::Ordering::Acquire) {
-            let _seeding = self.seeding.lock().unwrap_or_else(PoisonError::into_inner);
-            if !self.seeded.load(std::sync::atomic::Ordering::Acquire) {
+        {
+            // The watcher lists too, right at startup: a second caller waits
+            // for the first to finish seeding. On a slow disk that can outlast
+            // the file lock's own wait, which would refuse the list.
+            let mut seeded = self.seeded.lock().unwrap_or_else(|e| e.into_inner());
+            if !*seeded {
                 self.seed()?;
-                self.seeded
-                    .store(true, std::sync::atomic::Ordering::Release);
+                *seeded = true;
             }
         }
         let mut items = BTreeMap::new();
@@ -756,7 +753,7 @@ mod seeding {
         let slow = library.clone();
         // Another read, seeding for longer than the lock file is waited for.
         let first = std::thread::spawn(move || {
-            let _seeding = slow.seeding.lock().unwrap();
+            let _seeding = slow.seeded.lock().unwrap();
             let marker = slow.directory.join("library-seeded.json");
             let _lock = ConfigLock::take(&marker).unwrap();
             holding.send(()).unwrap();

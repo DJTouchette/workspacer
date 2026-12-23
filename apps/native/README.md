@@ -1905,7 +1905,7 @@ notes *between* calls into the card, so a turn's work reads as one narrated card
 of up to 48 rows; text before the first call and the closing answer stay normal
 messages.
 
-**Settings → Chat → Simple mode** (off by default, saved on this device) shows a
+**Settings → Chat → Simple mode** (off by default, shared with every device on the hub) shows a
 turn's work as one closed line instead of cards: tool calls, skills, thinking,
 plan changes and the short notes between them. While the turn runs the line says
 what is happening now; afterwards it gives the steps, files, failures and time.
