@@ -51,6 +51,9 @@ pub struct Analytics {
     pricing: Arc<Pricing>,
     /// When each session's transcripts were last folded or checked.
     folded: Mutex<HashMap<String, Instant>>,
+    /// Sessions whose transcripts could not be read, and why, so each reason
+    /// is logged once rather than on every pass.
+    unread: Mutex<HashMap<String, String>>,
 }
 impl Analytics {
     pub fn open(path: PathBuf, pricing: Arc<Pricing>) -> Result<Self> {
@@ -78,6 +81,7 @@ impl Analytics {
             db: Mutex::new(db),
             pricing,
             folded: Mutex::new(HashMap::new()),
+            unread: Mutex::new(HashMap::new()),
         })
     }
     pub fn read(&self, method: &str, params: &Value) -> Result<Value> {
@@ -112,6 +116,15 @@ impl Analytics {
         now_ms: i64,
     ) -> Result<Value> {
         self.observe(method, params, snapshots, roots, now_ms, true)
+    }
+    /// Log why a session's transcripts are left out, once per reason.
+    fn note_unread(&self, id: &str, error: &anyhow::Error) {
+        let reason = format!("{error:#}");
+        let mut unread = self.unread.lock().unwrap();
+        if unread.get(id) != Some(&reason) {
+            eprintln!("Analytics kept the recorded usage of session {id}: {reason}");
+            unread.insert(id.to_owned(), reason);
+        }
     }
     fn observe(
         &self,
@@ -246,8 +259,8 @@ impl Analytics {
                             .cloned()
                     });
                 if let Some(candidate) = candidate {
-                    let files = fold::files(&candidate, roots)?;
-                    let folded = (|| -> Result<()> {
+                    let outcome = (|| -> Result<()> {
+                        let files = fold::files(&candidate, roots)?;
                         let stamp = fold::fingerprint(&files)?;
                         let previous = store::query(
                             &tx,
@@ -296,23 +309,36 @@ impl Analytics {
                         fingerprint = Some(stamp);
                         Ok(())
                     })();
-                    if let Err(error) = folded {
-                        if error
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                        {
-                            if prior.is_object() {
-                                for (to, from) in [
-                                    ("inputTokens", "input_tokens"),
-                                    ("outputTokens", "output_tokens"),
-                                    ("costUSD", "cost_usd"),
-                                ] {
-                                    record[to] = prior[from].clone();
-                                }
-                            }
-                        } else {
+                    if let Err(error) = outcome {
+                        if error.downcast_ref::<rusqlite::Error>().is_some() {
                             return Err(error);
                         }
+                        // One session's unreadable transcripts (deleted, or
+                        // under a Claude folder no profile names any more)
+                        // cost that session its new usage, never the pass.
+                        stamp_changed = false;
+                        folded.insert(id.to_string(), Instant::now());
+                        let deleted = error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                        if !deleted {
+                            self.note_unread(id, &error);
+                        }
+                        if prior.is_object() {
+                            for (to, from) in [
+                                ("inputTokens", "input_tokens"),
+                                ("outputTokens", "output_tokens"),
+                                ("costUSD", "cost_usd"),
+                            ] {
+                                record[to] = prior[from].clone();
+                            }
+                        } else if !deleted {
+                            // Never recorded: an empty row would read as
+                            // measured usage of nothing.
+                            continue;
+                        }
+                    } else {
+                        self.unread.lock().unwrap().remove(id);
                     }
                 }
             } else if !model.is_empty() {

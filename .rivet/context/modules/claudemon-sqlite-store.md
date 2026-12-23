@@ -113,7 +113,9 @@ user_prompt_count, transcript_copy, ended_at, stop_reason`) were added without b
 `user_version`, so the v8 rollback promise still holds. An index on
 `(last_event_at, id)` serves `GET /history`, which pages newest-first with a
 `"<last_event_at>:<id>"` cursor. `GET /sessions/:id` answers an evicted id from
-its history row.
+its history row. An index on `events(session_id, event_type)` serves the prompt
+count and the trim, neither of which may read event rows: they hold the payloads.
+It is unversioned too, and failing to build it only logs a warning.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop

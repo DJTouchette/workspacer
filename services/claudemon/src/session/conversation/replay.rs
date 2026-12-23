@@ -19,7 +19,7 @@ use super::ConversationItem;
 /// How much of a finished transcript [`replay_transcript`] reads: the tail end,
 /// enough for a long session's recent history without loading a whole
 /// multi-hundred-megabyte log for one view.
-const REPLAY_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const REPLAY_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const REPLAY_MAX_ITEMS: usize = 2000;
 
 /// A Claude session's recent timeline, parsed from its own transcript — for a

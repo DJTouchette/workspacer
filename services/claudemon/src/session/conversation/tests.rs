@@ -1,6 +1,6 @@
 use super::tail::{
     needs_tail_pass, order_for_pass, stopped_drain_finished, tail_catching_up, tail_one, tail_pass,
-    tail_subagents, Search, MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
+    Search, MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
 };
 use super::tasks::parse_created_task_id;
 use super::*;
@@ -386,86 +386,104 @@ async fn bounded_tail_reads_preserve_split_rows_and_make_incremental_progress() 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Finished children beside the parent transcript at `path`, `rows` assistant
+/// rows each, every one carrying usage.
+fn children_beside(path: &str, children: usize, rows: usize) {
+    let dir = std::path::PathBuf::from(path.strip_suffix(".jsonl").unwrap()).join("subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    for child in 0..children {
+        let body: String = (0..rows)
+            .map(|row| {
+                json!({"type":"assistant","isSidechain":true,"timestamp":"2026-10-07T10:00:03Z",
+                    "message":{"id":format!("c{child}-{row}"),"role":"assistant","model":"claude-sonnet-4-6",
+                        "usage":{"input_tokens":1000,"output_tokens":10},
+                        "content":[{"type":"text","text":"child narration"}]}})
+                .to_string()
+                    + "\n"
+            })
+            .collect();
+        std::fs::write(dir.join(format!("agent-a{child}.jsonl")), body).unwrap();
+    }
+}
+
+/// `passes` tail passes over one session, as the tail loop runs them.
+async fn tail_passes(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    state: &SessionState,
+    passes: usize,
+) {
+    for _ in 0..passes {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        tail_pass(store, conv, vec![state.clone()], deadline, 0).await;
+    }
+}
+
+fn said(items: &[ConversationItem]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::UserMessage { text, .. }
+            | ConversationItem::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Finished children hold thousands of usage rows. None may enter the parent's
+/// log: they buried its messages in the newest page and, past the cap, evicted
+/// them. What the children cost is counted from their files, as before.
 #[tokio::test]
-async fn sidechain_discovery_and_idle_checks_are_cached_but_eventually_refresh() {
-    let dir = crate::testtmp::dir().join(format!("tail-side-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(dir.join("main/subagents")).unwrap();
-    super::super::transcript::allow_root(&dir);
-    let main = dir.join("main.jsonl");
-    let side = dir.join("main/subagents/child.jsonl");
-    std::fs::write(&main, "").unwrap();
-    let conv = ConversationStore::new();
-    let store = SessionStore::new();
-    tail_one(&store, &conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    tail_subagents(&conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    std::fs::write(&side, "").unwrap();
-    tail_subagents(&conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    assert!(
-        conv.logs.get("parent").unwrap().side_files.is_empty(),
-        "directory is not rescanned every tick"
-    );
-    conv.logs.get_mut("parent").unwrap().side_scanned_at = None;
-    tail_subagents(&conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    let file = side.to_string_lossy().into_owned();
-    assert!(conv.logs.get("parent").unwrap().side[&file]
-        .next_check
-        .is_some());
-    let row = json!({ "type": "assistant", "message": { "id": "child-message", "model": "claude-fable-5", "usage": { "input_tokens": 7, "output_tokens": 3 }, "content": [] } });
-    std::fs::write(&side, row.to_string() + "\n").unwrap();
-    tail_subagents(&conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    assert!(
-        conv.snapshot("parent").unwrap().1.is_empty(),
-        "idle file check backs off"
-    );
-    conv.logs
-        .get_mut("parent")
-        .unwrap()
-        .side
-        .get_mut(&file)
-        .unwrap()
-        .next_check = None;
-    tail_subagents(&conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    assert!(
-        conv.snapshot("parent")
-            .unwrap()
-            .1
-            .iter()
-            .any(|item| matches!(
-                item,
-                ConversationItem::Usage {
-                    sidechain: true,
-                    ..
-                }
-            )),
-        "subagent spend is eventually delivered"
-    );
-    // Disappearing side files must release cursors and backlog retention.
-    conv.logs
-        .get_mut("parent")
-        .unwrap()
-        .side
-        .get_mut(&file)
-        .unwrap()
-        .backlog = true;
-    std::fs::remove_file(&side).unwrap();
-    conv.logs.get_mut("parent").unwrap().side_scanned_at = None;
-    tail_subagents(&conv, "parent", &main.to_string_lossy())
-        .await
-        .unwrap();
-    assert!(conv.logs.get("parent").unwrap().side.is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
+async fn finished_children_leave_a_resumed_chat_and_a_tailed_one_alone() {
+    const ROWS: usize = MAX_CONVERSATION_ITEMS / 2;
+    let expected = ["pick this up later", "Noted where we left off."];
+    for transport in [Transport::Stream, Transport::Pty] {
+        let (_dir, path) = transcript_fixture(&two_turn_rows());
+        children_beside(&path, 3, ROWS);
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        let mut state = store.register_managed("parent", "/work", "claude");
+        state.transport = transport.clone();
+        state.transcript_path = Some(path.clone());
+        let mut deltas = conv.subscribe();
+        if transport == Transport::Stream {
+            // What a resume seeds; the driver narrates the rest.
+            conv.push("parent", replay_transcript(&path).await.unwrap());
+        }
+        tail_passes(&store, &conv, &state, 8).await;
+        let window = conv
+            .snapshot_window("parent", None, None, Some(50))
+            .unwrap();
+        assert_eq!(said(&window.items), expected, "{transport:?}");
+        assert!(!conv.history_truncated("parent"), "{transport:?}");
+        // A live reader gets the parent's own rows and nothing after them.
+        assert_eq!(said(&deltas.try_recv().unwrap().items), expected);
+        assert!(deltas.try_recv().is_err(), "{transport:?}");
+
+        let spent = crate::session::usage::usage_for_path(Some(&path)).cost_usd;
+        let owed = (3 * ROWS) as f64 * (1000.0 * 3.0 + 10.0 * 15.0) / 1e6;
+        assert!((spent - owed).abs() < 1e-6, "{spent} is not {owed}");
+    }
+}
+
+/// Children that report while the parent has no log yet: nothing but usage
+/// arrives. The parent still counts as having no conversation, so a resume
+/// seeds its history and a read replays it, whichever comes first.
+#[tokio::test]
+async fn child_usage_alone_is_no_conversation() {
+    let (_dir, path) = transcript_fixture(&two_turn_rows());
+    children_beside(&path, 1, 3);
+    let (store, conv) = (SessionStore::new(), ConversationStore::new());
+    let mut state = store.register_managed("parent", "/work", "claude");
+    state.transport = Transport::Stream;
+    state.transcript_path = Some(path.clone());
+    let mut deltas = conv.subscribe();
+    tail_passes(&store, &conv, &state, 2).await;
+    assert!(!conv.has_conversation("parent"));
+    assert_eq!(conv.seq("parent"), 0);
+    assert!(deltas.try_recv().is_err());
+    // The first thing the log holds is still announced as its beginning.
+    conv.push("parent", replay_transcript(&path).await.unwrap());
+    assert!(deltas.try_recv().unwrap().reset);
 }
 
 #[test]
@@ -564,10 +582,9 @@ async fn a_transcript_outside_every_root_is_never_tailed() {
         .await
         .expect_err("out-of-root transcript must be refused");
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
-    assert!(
-        tail_subagents(&conv, "s1", &path).await.is_ok(),
-        "the sidechain pass refuses quietly"
-    );
+    let mut state = store.register_managed("s1", "/work", "claude");
+    state.transcript_path = Some(path.clone());
+    tail_passes(&store, &conv, &state, 1).await;
     assert!(
         conv.snapshot("s1").is_none(),
         "not one item from a file outside every root"
@@ -1045,10 +1062,9 @@ fn sidechain_rows_are_skipped() {
 }
 
 #[test]
-fn sidechain_usage_surfaces_as_tagged_usage_item() {
-    // A sub-agent's assistant row stays off the timeline, but its token
-    // usage is real spend — it must surface as a usage-only item tagged
-    // `sidechain: true` (and nothing else: no text, no tool_use).
+fn only_the_main_threads_usage_is_an_item() {
+    // Older transcripts interleave a sub-agent's rows with the parent's. Their
+    // spend is folded from the file by `session::usage`, never paged.
     let row = json!({
         "type": "assistant",
         "isSidechain": true,
@@ -1063,16 +1079,8 @@ fn sidechain_usage_surfaces_as_tagged_usage_item() {
             ]
         }
     });
-    let items = items_from_row(&row, ApiErrorMarking::Tailer);
-    assert_eq!(items.len(), 1, "only the usage item, no timeline items");
-    assert!(matches!(
-        &items[0],
-        ConversationItem::Usage { model: Some(m), message_id: Some(id), sidechain: true, .. }
-            if m == "claude-haiku-4-5" && id == "msg_sub1"
-    ));
+    assert!(items_from_row(&row, ApiErrorMarking::Tailer).is_empty());
 
-    // Main-thread usage keeps sidechain: false (and serializes without the
-    // field at all — legacy clients see the exact old wire shape).
     let main = json!({
         "type": "assistant",
         "message": {
@@ -1084,17 +1092,11 @@ fn sidechain_usage_surfaces_as_tagged_usage_item() {
         }
     });
     let items = items_from_row(&main, ApiErrorMarking::Tailer);
-    assert!(matches!(
-        &items[0],
-        ConversationItem::Usage {
-            sidechain: false,
-            ..
-        }
-    ));
-    let wire = serde_json::to_value(&items[0]).unwrap();
-    assert!(
-        wire.get("sidechain").is_none(),
-        "sidechain: false must be omitted from the wire"
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&items[0]).unwrap(),
+        json!({ "kind": "usage", "model": "claude-fable-5", "message_id": "msg_main",
+            "usage": { "input_tokens": 5 } })
     );
 }
 

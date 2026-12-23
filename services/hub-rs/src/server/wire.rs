@@ -12,6 +12,10 @@
 //! - `rows=fleet`: `sessions.snapshot` events carry the row shape
 //!   `sessions.snapshots {view: "fleet"}` lists, without the capability
 //!   inventory and other detail the client never renders.
+//! - `rows=parts`: what a hub's link asks: whole rows, but detail this
+//!   connection was sent before is named, not repeated, and put back by the
+//!   receiving hub (see [`crate::federation::parts`]).
+use crate::federation::parts;
 use crate::runtime::{Outgoing, SharedEvent};
 use axum::extract::ws::Message;
 use std::{io::Write, time::Duration};
@@ -21,22 +25,21 @@ const PACK_FROM: usize = 1024;
 /// A frame this large is deflated off the async threads.
 const PACK_ASIDE: usize = 256 * 1024;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Wire {
     deflate: bool,
     fleet: bool,
+    parts: Option<parts::Sent>,
 }
 
-/// How long one message may take to leave: 5 s for a peer that is not
-/// reading at all, plus its size at 64 KiB/s, so a long reply over a slow
-/// phone link is not taken for a dead one and dropped halfway.
+/// How long one message may take to leave (see
+/// [`crate::socket::write_budget`]).
 pub(super) fn write_budget(message: &Message) -> Duration {
-    let bytes = match message {
+    crate::socket::write_budget(match message {
         Message::Text(text) => text.len(),
         Message::Binary(bytes) => bytes.len(),
         _ => 0,
-    };
-    Duration::from_secs(5 + (bytes as u64 / (64 * 1024)).min(55))
+    })
 }
 
 fn deflate(text: &str) -> Option<Vec<u8>> {
@@ -67,12 +70,27 @@ impl Wire {
         Self {
             deflate: z == "deflate",
             fleet: rows == "fleet",
+            parts: (rows == "parts").then(Default::default),
         }
     }
 
     /// The message to send, or `None` for a frame that cannot be written.
-    pub(super) async fn encode(self, outgoing: Outgoing) -> Option<Message> {
+    pub(super) async fn encode(&mut self, outgoing: Outgoing) -> Option<Message> {
         if let Outgoing::Event(shared) = &outgoing {
+            if let Some(sent) = &mut self.parts
+                && let Some(slim) = shared.slim.get_or_init(|| parts::Slim::of(shared.event()))
+            {
+                let (text, common) = sent.frame(slim);
+                if !self.deflate || text.len() < PACK_FROM {
+                    return Some(Message::Text(text));
+                }
+                let packed = if common {
+                    shared.slim_packed.get_or_init(|| deflate(&text)).clone()
+                } else {
+                    deflate(&text)
+                };
+                return Some(packed.map_or(Message::Text(text), Message::Binary));
+            }
             let fleet = self.fleet && shared.event().topic == "sessions.snapshot";
             let text = if fleet {
                 fleet_json(shared)?.to_owned()
