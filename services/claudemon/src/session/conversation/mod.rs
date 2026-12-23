@@ -28,7 +28,7 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
-pub(crate) use replay::{cached_replay, remember_replay};
+pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
 pub use replay::{
     items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
     transcript_parent_of, ReplayedLog,
