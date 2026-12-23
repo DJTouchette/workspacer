@@ -604,10 +604,11 @@ impl State {
             .record
             .as_ref()
             .map_or(0, |r| self.events.unread(r.last_seq));
+        // Unread events are no state of their own: they clear only when the
+        // Lookout takes a turn, so a mark for them would never go away.
         let state = match &self.record {
             None => "off",
             Some(_) if needs > 0 => "needsYou",
-            Some(_) if unread > 0 => "noticing",
             Some(_) => "idle",
         };
         let mut status = json!({
