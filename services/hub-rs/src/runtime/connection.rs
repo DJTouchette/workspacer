@@ -118,6 +118,10 @@ pub(crate) struct SharedEvent {
     /// most once too: `[full rows, fleet rows]`.
     pub(crate) fleet_json: std::sync::OnceLock<Option<String>>,
     pub(crate) packed: [std::sync::OnceLock<Option<Vec<u8>>>; 2],
+    /// The row with its bulk taken out, for hub links that asked, and that
+    /// frame deflated for a link which holds all of the bulk already.
+    pub(crate) slim: std::sync::OnceLock<Option<crate::federation::parts::Slim>>,
+    pub(crate) slim_packed: std::sync::OnceLock<Option<Vec<u8>>>,
 }
 impl PartialEq for SharedEvent {
     fn eq(&self, other: &Self) -> bool {
@@ -131,6 +135,8 @@ impl SharedEvent {
             json: std::sync::OnceLock::new(),
             fleet_json: std::sync::OnceLock::new(),
             packed: Default::default(),
+            slim: std::sync::OnceLock::new(),
+            slim_packed: std::sync::OnceLock::new(),
         })
     }
     pub(crate) fn event(&self) -> &Event {

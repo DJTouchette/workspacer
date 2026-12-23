@@ -126,6 +126,10 @@ pub struct Frame {
     pub topics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<Event>,
+    /// On an `event` over a hub-to-hub link: what was taken out of its row
+    /// (see [`crate::federation::parts`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<crate::federation::parts::Parts>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub topic: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
