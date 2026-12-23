@@ -154,7 +154,7 @@ fn ctrl_k_can_start_a_new_agent_or_open_settings(cx: &mut TestAppContext) {
     refresh(&mut visual);
     assert!(workspace.read_with(&visual, |this, _| this.new_session));
 
-    // "configure jira" jumps straight to Settings -> Workspace.
+    // "configure jira" jumps straight to Settings -> Integrations.
     visual.simulate_keystrokes("ctrl-k");
     refresh(&mut visual);
     visual.simulate_input("configure jira");
@@ -171,7 +171,7 @@ fn ctrl_k_can_start_a_new_agent_or_open_settings(cx: &mut TestAppContext) {
     assert_eq!(screen, Screen::Settings);
     assert_eq!(
         section,
-        crate::ui::shell::settings::SettingsSection::Workspace
+        crate::ui::shell::settings::SettingsSection::Integrations
     );
 }
 

@@ -236,7 +236,7 @@ impl Workspace {
                             .debug_selector(|| "tickets-open-settings".into())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.enter_settings_section(
-                                    crate::ui::shell::settings::SettingsSection::Workspace,
+                                    crate::ui::shell::settings::SettingsSection::Integrations,
                                     cx,
                                 );
                                 this.show_screen(Screen::Settings, window, cx);

@@ -35,7 +35,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   per commit, after every check has ended), CI passing again, and a merge or
   close. The native Pull request page and title chip show checks, reviews,
   conflicts and the description, Refresh re-reads all of it, and alerts cover
-  failed checks, requested changes and merges. Settings, Workspace, Pull
+  failed checks, requested changes and merges. Settings, Integrations, Pull
   requests has the switches for linking and for telling the agent.
 - Pull requests on GitHub Enterprise Server refresh after they are linked.
 - New review comments sent to an agent about its linked pull request show as a
@@ -58,13 +58,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   is laid out, so a long reply no longer slows down as it streams in, a chat
   continued in another provider no longer redraws everything said before the
   switch on every frame, and scrolling back does not format messages again.
+- Native app: Settings is easier to find your way around. Categories sit in three
+  groups (this app, agents, connections). The assistant has its own page, Jira
+  and pull requests are under Integrations, and fonts are part of Appearance.
+  Each page is split into titled cards, most of which say whether they are saved
+  on this device or in the hub. The category list and search stay in view while
+  you scroll, a category opens at its top, and a search result names where the
+  setting lives.
 
 ### Added
 - An agent is told what other people change on the Jira tickets you attach to
   its session: comments, status changes and description edits, as a Workspacer
   card. Mute a ticket in Session details or on its page; one the agent attached
   itself starts muted, and only the hub's owner can unmute it. A session gets
-  updates for up to five tickets. Settings, Workspace, Ticket updates turns
+  updates for up to five tickets. Settings, Integrations, Ticket updates turns
   them off everywhere (`tickets.notifyAgent`).
 - Approve or reject a proposed Jira change on your phone (`/m-next`). Off until
   you turn on "Can approve ticket changes" for that phone in Settings, Remote,
@@ -144,6 +151,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Phone page: a chat opened from a notification could stay on "Loading the
   conversation…" until its agent did something, and an open chat could miss
   messages for up to 15 seconds after a reconnect.
+- macOS: reviewing a pull request, and other steps that run a short command,
+  no longer fail now and then with "child does not own a verified separate
+  process group".
 - New session beside an agent in a worktree, and Start work on a ticket, no
   longer pick that agent's worktree as the project: they start in its
   repository. The first ticket of a Jira project asks which project to use.

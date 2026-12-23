@@ -1088,19 +1088,22 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child("API"),
             )
-            .child(div().debug_selector(|| "jira-api-control".into()).child(
-                self.segmented_enabled(
-                    "jira-api",
-                    api_options,
-                    self.extras.jira_api.clone(),
-                    writable,
-                    |this, value, _, cx| {
-                        this.extras.jira_api = value;
-                        cx.notify();
-                    },
-                    cx,
-                ),
-            ));
+            .child(
+                div()
+                    .flex()
+                    .debug_selector(|| "jira-api-control".into())
+                    .child(self.segmented_enabled(
+                        "jira-api",
+                        api_options,
+                        self.extras.jira_api.clone(),
+                        writable,
+                        |this, value, _, cx| {
+                            this.extras.jira_api = value;
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            );
         let providers = &self.view.workspace.ticket_providers;
         let tracker = providers.value.as_ref().and_then(|t| t.0.first());
         let signed_in = tracker.is_some_and(|t| t.available && t.signed_in);
