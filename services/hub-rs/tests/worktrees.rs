@@ -463,3 +463,45 @@ async fn a_failed_checkout_leaves_no_worktree_or_branch() {
     let created = service.create_reserved(request).await.unwrap();
     assert_eq!(created.result["branch"], "wks/again", "{}", created.result);
 }
+
+/// Review compares an agent's branch with where it started, which can be any
+/// branch the project has checked out.
+#[tokio::test]
+async fn a_new_branch_remembers_the_commit_it_started_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("repo");
+    repository(&project);
+    git(&project, &["checkout", "-qb", "feature"]);
+    git(&project, &["commit", "-qm", "wip", "--allow-empty"]);
+    let start = git(&project, &["rev-parse", "HEAD"]);
+    let service = plain_service(dir.path());
+    let created = service
+        .create_reserved(json!({"repoCwd":project,"name":"Fix"}))
+        .await
+        .unwrap();
+    assert_eq!(created.result["ok"], true, "{}", created.result);
+    let key = "branch.wks/fix.workspacerBase";
+    assert_eq!(git(&project, &["config", "--local", key]), start);
+
+    // The agent's work alone is shown, not the feature it was started on.
+    let tree = std::path::PathBuf::from(created.result["path"].as_str().unwrap());
+    std::fs::write(tree.join("agent.txt"), "a").unwrap();
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-qm", "agent"]);
+    let reply =
+        workspacer_hub::services::workspace::git::call("git.branchChanges", json!({"cwd":tree}))
+            .await
+            .unwrap();
+    assert_eq!(reply["base"]["source"], "start", "{reply}");
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply["files"][0]["path"], "agent.txt");
+
+    // Nothing is left of it once the branch is gone.
+    drop(created);
+    git(
+        &project,
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+    git(&project, &["branch", "-qD", "wks/fix"]);
+    assert!(!git(&project, &["config", "--local", "--list"]).contains("workspacerbase"));
+}

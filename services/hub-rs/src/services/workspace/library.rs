@@ -740,6 +740,33 @@ pub(crate) fn install(
 mod sweepguard;
 
 #[cfg(test)]
+mod seeding {
+    use super::*;
+    use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn a_first_read_waits_for_one_that_is_still_seeding() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Arc::new(Library::new(dir.path().join("config")));
+        std::fs::create_dir_all(&library.directory).unwrap();
+        let (holding, held) = std::sync::mpsc::channel();
+        let slow = library.clone();
+        // Another read, seeding for longer than the lock file is waited for.
+        let first = std::thread::spawn(move || {
+            let _seeding = slow.seeded.lock().unwrap();
+            let marker = slow.directory.join("library-seeded.json");
+            let _lock = ConfigLock::take(&marker).unwrap();
+            holding.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(2_500));
+        });
+        held.recv().unwrap();
+        let listed = library.list(&json!({}));
+        first.join().unwrap();
+        assert!(!listed.unwrap().as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
 mod selected_directory_contract {
     use super::*;
     fn cases() -> Vec<Value> {

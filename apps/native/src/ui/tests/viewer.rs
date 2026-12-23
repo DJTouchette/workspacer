@@ -1542,7 +1542,7 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let mut view = state("a");
+            let mut view = before_branch_review(state("a"));
             Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo/sub".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
@@ -1689,7 +1689,7 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let mut view = state("a");
+            let mut view = before_branch_review(state("a"));
             Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo/sub".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
@@ -1904,7 +1904,9 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
     assert!(effects(&mut commands).is_empty());
     set_state(&mut visual, "a", "input");
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }))] if cwd == "/repo"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd })),
+         Command::Request(ContextRequest::Workspace(WorkspaceRequest::BranchChanges { cwd: branch, .. }))]
+            if cwd == "/repo" && branch == "/repo"));
     // Off the Review screen, a finished turn reads nothing.
     set_state(&mut visual, "a", "responding");
     visual.update(|window, cx| {
@@ -1929,7 +1931,7 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let mut view = state("a");
+            let mut view = before_branch_review(state("a"));
             Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);

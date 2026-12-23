@@ -1006,6 +1006,7 @@ impl ControllerLoop {
             "history",
             "subagent-history",
             "changes",
+            "branch-changes",
             "diff",
             "card-diff",
             "file-preview",

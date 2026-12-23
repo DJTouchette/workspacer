@@ -8,7 +8,8 @@ use super::decode::{lenient, object};
 use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
-    CardDiff, Commit, DiffText, GitDone, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
+    BaseChoice, BranchBase, BranchChanges, BranchFile, CardDiff, Commit, DiffText, GitDone, GitLog,
+    GitStatus, Numstat, StatusFile, TurnChanges,
 };
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
@@ -154,7 +155,55 @@ impl Reply for GitStatus {
     }
 }
 
-/// `git.diff` / `git.commitDiff`: `{diff}` (missing reads as empty).
+/// `git.branchChanges`; no answer unless an object.
+impl Reply for BranchChanges {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        let named = |value: &Value, key: &str| text(&value[key]).filter(|t| !t.is_empty());
+        let list = |key: &str| reply[key].as_array().into_iter().flatten();
+        Some(BranchChanges {
+            root: text(&reply["root"]).unwrap_or_default(),
+            branch: named(reply, "branch"),
+            base: named(&reply["base"], "commit").map(|commit| BranchBase {
+                name: named(&reply["base"], "name"),
+                reference: named(&reply["base"], "ref"),
+                commit,
+                ahead: reply["base"]["ahead"].as_u64().unwrap_or(0),
+            }),
+            bases: list("bases")
+                .filter_map(|base| {
+                    Some(BaseChoice {
+                        name: named(base, "name"),
+                        reference: named(base, "ref"),
+                        commit: named(base, "commit")?,
+                        ahead: base["ahead"].as_u64().unwrap_or(0),
+                    })
+                })
+                .collect(),
+            files: list("files")
+                .take(5000)
+                .filter_map(|file| {
+                    Some(BranchFile {
+                        path: named(file, "path")?,
+                        old_path: named(file, "oldPath"),
+                        letter: named(file, "status")
+                            .and_then(|s| s.chars().next())
+                            .unwrap_or('M'),
+                        added: file["added"].as_u64(),
+                        deleted: file["deleted"].as_u64(),
+                        uncommitted: file["uncommitted"] == true,
+                        untracked: file["untracked"] == true,
+                    })
+                })
+                .collect(),
+            truncated: reply["truncated"] == true,
+            problem: named(reply, "problem"),
+        })
+    }
+}
+
+/// `git.diff` / `git.commitDiff` / `git.branchDiff`: `{diff}` (missing reads
+/// as empty).
 impl Reply for DiffText {
     fn parse(reply: &Value) -> Option<Self> {
         Some(DiffText(text(&reply["diff"]).unwrap_or_default()))

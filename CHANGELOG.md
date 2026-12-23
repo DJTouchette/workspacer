@@ -67,6 +67,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   setting lives.
 
 ### Added
+- Native app: Changes has a Branch view with everything the branch changes
+  compared with its base, committed or not, so an agent that commits as it goes
+  can still be reviewed as a whole. The base is the open pull request's target,
+  the default branch, or the commit the agent's worktree started from, whichever
+  fits; pick another from the menu. Changes opens on it when the branch has
+  commits of its own.
 - Native app: Simple mode (Settings, Chat; off by default) shows a turn's work
   as one line: tool calls, thinking, plan changes and the short notes between
   them. The line says what is running now, then the steps, files and failures,
@@ -160,6 +166,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Native app: a diff in Changes stays where you were reading when the agent
+  finishes a turn, instead of going back to the top.
+- Native app: Changes reads its diff again after a reconnect, instead of saying
+  "Loading the diff…" until you clicked something.
 - Opening the library right after the hub's first start no longer fails with
   "config.yaml is locked by another process" on a slow disk.
 - Phone page: a chat opened from a notification could stay on "Loading the

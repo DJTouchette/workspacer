@@ -46,6 +46,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FS_UNWATCH,
     methods::FS_WATCH,
     methods::FS_WRITE,
+    methods::GIT_BRANCH_CHANGES,
+    methods::GIT_BRANCH_DIFF,
     methods::GIT_COMMIT,
     methods::GIT_COMMIT_DIFF,
     methods::GIT_DIFF,
@@ -380,6 +382,10 @@ pub mod methods {
     pub const FS_WATCH: &str = "fs.watch";
     /// `fs.write`
     pub const FS_WRITE: &str = "fs.write";
+    /// `git.branchChanges`
+    pub const GIT_BRANCH_CHANGES: &str = "git.branchChanges";
+    /// `git.branchDiff`
+    pub const GIT_BRANCH_DIFF: &str = "git.branchDiff";
     /// `git.commit`
     pub const GIT_COMMIT: &str = "git.commit";
     /// `git.commitDiff`

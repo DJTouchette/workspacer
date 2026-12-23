@@ -194,6 +194,7 @@ impl Workspace {
         self.links.menu = None;
         self.tickets.writes.menu = None;
         self.nav_menu = None;
+        self.review.branch.menu = None;
         self.session_menu = None;
         self.lookout.menu = None;
         self.omni.open = true;

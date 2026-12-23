@@ -17,6 +17,7 @@ use wks_native::{
 
 mod archiving;
 mod background_tasks;
+mod branch_review;
 mod bus_requests;
 mod chat;
 mod child_agents;
@@ -351,6 +352,24 @@ fn request_state(
         })
     });
     visual.run_until_parked();
+}
+
+/// The view of a hub from before `git.branchChanges`: asked once, it had no
+/// provider. Changes has no Branch view there and opens on Changed.
+fn before_branch_review(mut view: View) -> View {
+    view.put_request(wks_native::requests::RequestState {
+        request: wks_native::requests::ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::BranchChanges {
+                cwd: "/repo".into(),
+                base: None,
+            },
+        ),
+        number: 1,
+        loading: false,
+        error: Some("no provider for git.branchChanges".into()),
+        value: Arc::default(),
+    });
+    view
 }
 
 /// Rests the pointer on the title capsule and lets its secondary

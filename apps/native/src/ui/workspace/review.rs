@@ -1,12 +1,15 @@
 //! Review changes: a Git-style diff with the repository on the right.
-//! The right-hand panel, which can be hidden, shows the changed files (status
-//! from `git.status`), the whole project tree, or recent commits. Changed
+//! The right-hand panel, which can be hidden, shows everything the branch
+//! changes (`branch.rs`), the uncommitted files (status from `git.status`),
+//! the whole project tree, or recent commits. Changed
 //! files are staged, unstaged, committed and pushed from it; choosing one
 //! shows its diff, choosing a commit shows its patch, and choosing any file in
 //! the tree opens it in the editor. Every read and write runs on the hub
 //! (`git.*`, `fs.*`), and paths are joined under the repository root the hub
 //! reports, never outside it.
+mod branch;
 mod create_pr;
+pub(in crate::ui) use branch::BaseInput;
 #[cfg(test)]
 pub(in crate::ui) use create_pr::{LOOKUP_EVERY, PrOffer};
 
@@ -32,6 +35,7 @@ const COMMIT_ROW_HEIGHT: f32 = 40.;
 /// What the right-hand panel lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) enum Mode {
+    Branch,
     #[default]
     Changed,
     Files,
@@ -52,6 +56,8 @@ pub(in crate::ui) struct ReviewUi {
     pub confirm_discard: Option<String>,
     /// Create pull request: what was asked, and the form.
     pub pr: create_pr::PrUi,
+    /// The Branch view: its base, files and where Changes opens.
+    pub branch: branch::BranchUi,
     /// The `changes` state already used to pick a first file.
     seen: u64,
     /// The last `git-action` answer acted on.
@@ -60,8 +66,8 @@ pub(in crate::ui) struct ReviewUi {
     /// it (for the same folder) until the new answer lands, so the list never
     /// blanks and nothing is re-parsed per frame.
     status: Option<Status>,
-    /// The answer number and appearance it was parsed and colored for.
-    parsed: Option<(u64, Appearance, ParsedDiff)>,
+    /// The diff and appearance it was parsed and colored for.
+    parsed: Option<(Arc<DiffText>, Appearance, ParsedDiff)>,
     /// Syntax-coloring the parsed diff off the UI thread.
     coloring: Option<gpui::Task<()>>,
     pub scroll: gpui::UniformListScrollHandle,
@@ -195,10 +201,8 @@ impl Workspace {
             self.review.confirm_discard = None;
         }
         self.review.selected = Some(change.path.clone());
-        self.review
-            .scroll
-            .scroll_to_item(0, gpui::ScrollStrategy::Top);
-        self.request(
+        self.extras.notice.clear();
+        self.read_diff(
             WorkspaceRequest::Diff {
                 cwd,
                 path: change.path.clone(),
@@ -207,6 +211,24 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// Ask for a diff. One that was not on screen starts at its top; the
+    /// same one read again (a turn ended) stays where the reader is.
+    fn read_diff(&mut self, request: WorkspaceRequest, cx: &mut Context<Self>) {
+        if !self
+            .view
+            .workspace
+            .diff
+            .request
+            .as_ref()
+            .is_some_and(|shown| request.same_diff(shown))
+        {
+            self.review
+                .scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+        self.command(Command::Request(request.into()), cx);
     }
 
     /// Open Changes on the commit list with `hash`'s patch shown, as a
@@ -222,6 +244,7 @@ impl Workspace {
             return;
         }
         self.review.commit = Some(hash.to_owned());
+        self.review.branch.opening = None;
         if self.review.mode == Mode::Commits {
             if let Some((cwd, _)) = self.review_paths() {
                 self.request(WorkspaceRequest::Log { cwd }, cx);
@@ -239,10 +262,8 @@ impl Workspace {
             return;
         };
         self.review.commit = Some(hash.to_owned());
-        self.review
-            .scroll
-            .scroll_to_item(0, gpui::ScrollStrategy::Top);
-        self.request(
+        self.extras.notice.clear();
+        self.read_diff(
             WorkspaceRequest::CommitDiff {
                 cwd,
                 hash: hash.to_owned(),
@@ -252,10 +273,12 @@ impl Workspace {
     }
 
     fn set_review_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.review.mode == mode {
+        // Changes had not settled which view it opens on.
+        let opening = self.review.branch.opening.take().is_some();
+        if self.review.mode == mode && !opening {
             return;
         }
-        let was_commits = self.review.mode == Mode::Commits;
+        let was_elsewhere = opening || matches!(self.review.mode, Mode::Commits | Mode::Branch);
         self.review.mode = mode;
         let Some((cwd, root)) = self.review_paths() else {
             cx.notify();
@@ -269,10 +292,11 @@ impl Workspace {
                     self.show_commit(&hash, cx);
                 }
             }
+            Mode::Branch => self.show_branch_file(None, cx),
             Mode::Changed => {}
         }
-        // The diff slot held a commit's patch; put the change back.
-        if was_commits {
+        // The diff slot held a commit's or the branch's; put the change back.
+        if was_elsewhere && matches!(mode, Mode::Changed | Mode::Files) {
             let changes = self.review_changes();
             let keep = self
                 .review
@@ -326,7 +350,7 @@ impl Workspace {
         {
             self.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
         }
-        self.request(WorkspaceRequest::Changes { cwd }, cx);
+        self.reread_review(&cwd, cx);
         if !ok {
             return;
         }
@@ -377,7 +401,11 @@ impl Workspace {
         };
         let was = self.view.sessions.roster.iter().find(|s| &s.id == id);
         let now = next.sessions.roster.iter().find(|s| &s.id == id);
-        if !was.is_some_and(|s| s.working()) || now.is_none_or(|s| s.working()) {
+        let ended = was.is_some_and(|s| s.working()) && now.is_some_and(|s| !s.working());
+        // A new connection starts with none of what was read, or being read.
+        let reconnected =
+            next.shell.connected && self.view.shell.connection != next.shell.connection;
+        if !ended && !reconnected {
             return;
         }
         let Some((cwd, _)) = self.review_paths() else {
@@ -385,18 +413,28 @@ impl Workspace {
         };
         if self.review.mode == Mode::Commits {
             self.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
+            // A commit never changes: only a lost patch is read again.
+            if reconnected && let Some(hash) = self.review.commit.clone() {
+                self.show_commit(&hash, cx);
+            }
         }
-        self.request(WorkspaceRequest::Changes { cwd }, cx);
+        self.reread_review(&cwd, cx);
     }
 
-    /// When the change list arrives, show the first change's diff (or keep
-    /// the one being read if it is still changed).
+    /// Take what the hub answered since the last view update.
     pub(in crate::ui) fn sync_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen != Screen::Changes {
             return;
         }
         self.finish_git_action(window, cx);
         self.finish_pr_create(cx);
+        self.sync_changes(cx);
+        self.sync_branch(cx);
+    }
+
+    /// When the change list arrives, show the first change's diff (or keep
+    /// the one being read if it is still changed).
+    fn sync_changes(&mut self, cx: &mut Context<Self>) {
         let slot = &self.view.workspace.changes;
         let Some(state) = slot.status() else {
             return;
@@ -429,8 +467,10 @@ impl Workspace {
             .as_ref()
             .and_then(|s| changes.iter().find(|c| &c.path == s))
             .cloned();
-        if self.review.mode == Mode::Commits {
-            // The diff slot shows a commit; only remember which change is next.
+        if matches!(self.review.mode, Mode::Commits | Mode::Branch)
+            || self.review.branch.opening.is_some()
+        {
+            // The diff slot is not this list's; only remember which change is next.
             self.review.selected = keep.or_else(|| changes.first().cloned()).map(|c| c.path);
             return;
         }
@@ -518,9 +558,10 @@ impl Workspace {
                         IconName::Redo,
                         self.view.shell.connected,
                     )
+                    .debug_selector(|| "changes-refresh".into())
                     .when(self.view.shell.connected, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
-                            this.request(WorkspaceRequest::Changes { cwd: cwd.clone() }, cx);
+                            this.reread_review(&cwd, cx);
                             if this.review.mode == Mode::Commits {
                                 this.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
                             }
@@ -560,8 +601,13 @@ impl Workspace {
                 let changes = self.review_changes();
                 let diff = if self.pr_form_open() {
                     self.render_pr_form(cx)
+                } else if self.review.branch.opening.is_some() {
+                    self.diff_panel_shell()
+                        .child(self.diff_placeholder("Reading changes…"))
                 } else if self.review.mode == Mode::Commits {
                     self.render_commit_panel(cx)
+                } else if self.review.mode == Mode::Branch {
+                    self.render_branch_panel(cx)
                 } else {
                     self.render_diff_panel(&changes, cx)
                 };
@@ -617,7 +663,7 @@ impl Workspace {
             .flex_col()
     }
 
-    fn diff_placeholder(&self, text: &'static str) -> Div {
+    fn diff_placeholder(&self, text: impl Into<SharedString>) -> Div {
         let p = self.palette();
         div()
             .flex_1()
@@ -627,26 +673,33 @@ impl Workspace {
             .p_6()
             .text_size(px(chrome::scale::META))
             .text_color(rgb(p.muted))
-            .child(text)
+            .child(text.into())
     }
 
-    /// The parsed rows of a loaded diff, parsed once per answer and again
-    /// when the appearance changes. Rows show at once; their syntax colors
+    /// The parsed rows of a loaded diff (kept while it is read again), parsed
+    /// once per text and again when the appearance changes. Rows show at once; their syntax colors
     /// follow from a background task (tree-sitter over up to 20,000 rows).
     fn parsed_diff(
         &mut self,
         state: Option<&DiffSlot>,
         cx: &mut Context<Self>,
     ) -> Option<ParsedDiff> {
-        let s = state.filter(|s| !s.loading && s.error.is_none())?;
-        Some(match &self.review.parsed {
-            Some((number, appearance, parsed))
-                if *number == s.number && *appearance == self.appearance =>
+        let s = state.filter(|s| s.error.is_none())?;
+        let text = match (&s.value, s.loading) {
+            (Some(text), _) => text.clone(),
+            (None, true) => return None,
+            (None, false) => Arc::default(),
+        };
+        Some(match &mut self.review.parsed {
+            Some((was, appearance, parsed))
+                if *appearance == self.appearance && (Arc::ptr_eq(was, &text) || *was == text) =>
             {
+                // A re-read with the same text: compared by address from now.
+                *was = text;
                 parsed.clone()
             }
             _ => {
-                let diff = Arc::new(diff::parse(s.value.as_deref().map_or("", |d| d.0.as_str())));
+                let diff = Arc::new(diff::parse(&text.0));
                 let widest = diff
                     .rows
                     .iter()
@@ -658,17 +711,19 @@ impl Workspace {
                     widest,
                     highlights: Arc::default(),
                 };
-                let (number, appearance) = (s.number, self.appearance);
-                self.review.parsed = Some((number, appearance, parsed.clone()));
+                let appearance = self.appearance;
+                self.review.parsed = Some((text, appearance, parsed.clone()));
                 let theme = syntax::highlight_theme(appearance);
+                let colored_for = diff.clone();
                 let colored = cx
                     .background_executor()
                     .spawn(async move { syntax::highlight_diff(&diff, &theme) });
                 self.review.coloring = Some(cx.spawn(async move |this, cx| {
                     let highlights = Arc::new(colored.await);
                     let _ = this.update(cx, |this, cx| {
-                        if let Some((n, a, parsed)) = &mut this.review.parsed
-                            && (*n, *a) == (number, appearance)
+                        if let Some((_, a, parsed)) = &mut this.review.parsed
+                            && *a == appearance
+                            && Arc::ptr_eq(&parsed.diff, &colored_for)
                         {
                             parsed.highlights = highlights;
                             cx.notify();
@@ -691,6 +746,74 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.code_header))
+    }
+
+    /// The header of one file's diff: status letter, name, folder and counts.
+    fn diff_file_header(
+        &self,
+        letter: Option<char>,
+        path: &str,
+        parsed: Option<&ParsedDiff>,
+    ) -> Div {
+        let p = self.palette();
+        let (name, dir) = match path.rsplit_once(['/', '\\']) {
+            Some((dir, name)) => (name.to_owned(), format!("{dir}/")),
+            None => (path.to_owned(), String::new()),
+        };
+        self.diff_header()
+            .when_some(letter, |d, letter| {
+                d.child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(scale::META))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(explorer::status_color(letter, p)))
+                        .child(letter.to_string()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .debug_selector(|| "review-diff-title".into())
+                            .flex_shrink_0()
+                            .text_size(px(chrome::scale::BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(dir),
+                    ),
+            )
+            .when_some(parsed, |d, parsed| {
+                d.child(Self::diff_counts(&parsed.diff, p))
+            })
+    }
+
+    /// Open the diff's file, unless it is gone (`None`).
+    fn open_file_button(&self, target: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.quiet_button(
+            "review-open-file",
+            "Open in editor",
+            IconName::File,
+            target.is_some(),
+        )
+        .debug_selector(|| "review-open-file".into())
+        .when_some(target, |d, target| {
+            d.on_click(cx.listener(move |this, _, _, cx| this.review_open_file(&target, cx)))
+        })
     }
 
     fn diff_counts(parsed: &diff::Diff, p: Palette) -> Div {
@@ -730,7 +853,7 @@ impl Workspace {
                     .child("Loading the diff…"),
             );
         };
-        if state.loading || state.error.is_some() {
+        if (state.loading && state.value.is_none()) || state.error.is_some() {
             return panel.child(div().px_4().py_2().child(self.feature_message("diff")));
         }
         let Some(ParsedDiff {
@@ -813,10 +936,6 @@ impl Workspace {
             Some(WorkspaceRequest::Diff { staged: true, .. })
         );
         let parsed = self.parsed_diff(state.as_ref(), cx);
-        let (name, dir) = match selected.rsplit_once(['/', '\\']) {
-            Some((dir, name)) => (name.to_owned(), format!("{dir}/")),
-            None => (selected.clone(), String::new()),
-        };
         let side = |id: &'static str, label: &'static str, active: bool, enabled: bool| {
             chrome::interactive_control(div().id(id), p, enabled)
                 .debug_selector(move || id.into())
@@ -834,47 +953,11 @@ impl Workspace {
             .as_ref()
             .filter(|c| c.letter != 'D')
             .and_then(|c| c.absolute.clone());
-        let mut header = self
-            .diff_header()
-            .when_some(change.as_ref(), |d, c| {
-                d.child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(scale::META))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(explorer::status_color(c.letter, p)))
-                        .child(c.letter.to_string()),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .debug_selector(|| "review-diff-title".into())
-                            .flex_shrink_0()
-                            .text_size(px(chrome::scale::BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono_font())
-                            .text_size(px(chrome::scale::CAPTION))
-                            .text_color(rgb(p.muted))
-                            .child(dir),
-                    ),
-            )
-            .when_some(parsed.as_ref(), |d, parsed| {
-                d.child(Self::diff_counts(&parsed.diff, p))
-            });
+        let mut header = self.diff_file_header(
+            change.as_ref().map(|c| c.letter),
+            &selected,
+            parsed.as_ref(),
+        );
         if let Some(change) = change.clone()
             && change.has_unstaged()
             && change.has_staged()
@@ -964,18 +1047,7 @@ impl Workspace {
                 );
             }
         }
-        header = header.child(
-            self.quiet_button(
-                "review-open-file",
-                "Open in editor",
-                IconName::File,
-                open_target.is_some(),
-            )
-            .debug_selector(|| "review-open-file".into())
-            .when_some(open_target, |d, target| {
-                d.on_click(cx.listener(move |this, _, _, cx| this.review_open_file(&target, cx)))
-            }),
-        );
+        header = header.child(self.open_file_button(open_target, cx));
         self.diff_body(
             panel.child(header),
             state.as_ref(),
@@ -1055,16 +1127,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
+        let opening = self.review.branch.opening.is_some();
         let mode = self.review.mode;
+        let is = |m: Mode| mode == m && !opening;
         let segment = |id: &'static str, label: String, active: bool| {
             chrome::interactive_control(div().id(id), p, true)
                 .debug_selector(move || id.into())
                 .flex_1()
                 .flex()
                 .justify_center()
-                .px_2()
+                .px_1()
                 .py(px(3.))
                 .rounded(px(p.control_radius))
+                .whitespace_nowrap()
                 .text_size(px(chrome::scale::CAPTION))
                 .when(active, |d| {
                     d.bg(rgb(p.surface))
@@ -1081,13 +1156,20 @@ impl Workspace {
             .gap(px(2.))
             .rounded(px(p.control_radius + 2.))
             .bg(rgb(p.selected))
+            .when(self.branch_supported(), |d| {
+                d.child(
+                    segment("review-mode-branch", "Branch".to_owned(), is(Mode::Branch)).on_click(
+                        cx.listener(|this, _, _, cx| this.pick_review_mode(Mode::Branch, cx)),
+                    ),
+                )
+            })
             .child(
                 segment(
                     "review-mode-changed",
                     format!("Changed ({})", changes.len()),
-                    mode == Mode::Changed,
+                    is(Mode::Changed),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.set_review_mode(Mode::Changed, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.pick_review_mode(Mode::Changed, cx))),
             )
             .child(
                 segment(
@@ -1097,17 +1179,17 @@ impl Workspace {
                     } else {
                         "Files".to_owned()
                     },
-                    mode == Mode::Files,
+                    is(Mode::Files),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.set_review_mode(Mode::Files, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.pick_review_mode(Mode::Files, cx))),
             )
             .child(
                 segment(
                     "review-mode-commits",
                     "Commits".to_owned(),
-                    mode == Mode::Commits,
+                    is(Mode::Commits),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.set_review_mode(Mode::Commits, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.pick_review_mode(Mode::Commits, cx))),
             );
         let card = chrome::card(p)
             .debug_selector(|| "review-files".into())
@@ -1118,7 +1200,18 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(toggle);
+        if opening {
+            return card.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_size(px(chrome::scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child("Reading changes…"),
+            );
+        }
         match mode {
+            Mode::Branch => self.render_branch_list(card, cx),
             Mode::Files => card.child(
                 div()
                     .id("review-files-scroll")
@@ -1486,11 +1579,6 @@ impl Workspace {
     ) -> Stateful<Div> {
         let p = self.palette();
         let active = self.review.selected.as_ref() == Some(&change.path);
-        let (name, dir) = match change.path.rsplit_once(['/', '\\']) {
-            Some((dir, name)) => (name.to_owned(), dir.to_owned()),
-            None => (change.path.clone(), String::new()),
-        };
-        let color = explorer::status_color(change.letter, p);
         let clicked = change.clone();
         // A change with anything unstaged stages; a fully staged one unstages.
         let stage = change.has_unstaged();
@@ -1528,78 +1616,32 @@ impl Workspace {
                     this.git_action(action.clone(), cx)
                 }))
             });
-        div()
-            .id(("review-change", ix))
-            .debug_selector({
-                let name = format!("review-change-{}", change.path);
-                move || name
-            })
-            .w_full()
-            .h(px(CHANGE_ROW_HEIGHT))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_2()
-            .cursor_pointer()
-            .when(active, |d| d.bg(rgb(p.selected)))
-            .hover(|s| s.bg(rgb(p.selected)))
-            .on_click(cx.listener(move |this, _, _, cx| this.show_diff(&clicked, None, cx)))
-            .child(
-                Icon::new(IconName::File)
-                    .size(px(icon_size::MD))
-                    .flex_shrink_0()
-                    .text_color(rgb(if active { p.accent } else { p.muted })),
-            )
-            .child(
+        file_row(
+            ("review-change", ix),
+            format!("review-change-{}", change.path),
+            &change.path,
+            active,
+            p,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.show_diff(&clicked, None, cx)))
+        .when(change.has_staged() && change.has_unstaged(), |d| {
+            d.child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(chrome::scale::META))
-                            .child(name),
-                    )
-                    .when(!dir.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .truncate()
-                                .font_family(mono_font())
-                                .text_size(px(scale::OVERLINE))
-                                .text_color(rgb(p.muted))
-                                .child(dir),
-                        )
-                    }),
+                    .text_size(px(scale::OVERLINE))
+                    .text_color(rgb(p.muted))
+                    .child("partly staged"),
             )
-            .when(change.has_staged() && change.has_unstaged(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(scale::OVERLINE))
-                        .text_color(rgb(p.muted))
-                        .child("partly staged"),
-                )
-            })
-            .when(change.has_staged() && !change.has_unstaged(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(scale::OVERLINE))
-                        .text_color(rgb(p.accent))
-                        .child("staged"),
-                )
-            })
-            .child(
+        })
+        .when(change.has_staged() && !change.has_unstaged(), |d| {
+            d.child(
                 div()
-                    .w(px(12.))
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(scale::CAPTION))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(color))
-                    .child(change.letter.to_string()),
+                    .text_size(px(scale::OVERLINE))
+                    .text_color(rgb(p.accent))
+                    .child("staged"),
             )
-            .child(toggle)
+        })
+        .child(file_letter(change.letter, p))
+        .child(toggle)
     }
 
     fn render_commit_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1706,6 +1748,73 @@ impl Workspace {
                     }),
             )
     }
+}
+
+/// A changed file's row: icon, name before folder. The caller adds the rest.
+fn file_row(
+    id: impl Into<gpui::ElementId>,
+    selector: String,
+    path: &str,
+    active: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    let (name, dir) = match path.rsplit_once(['/', '\\']) {
+        Some((dir, name)) => (name.to_owned(), dir.to_owned()),
+        None => (path.to_owned(), String::new()),
+    };
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .w_full()
+        .h(px(CHANGE_ROW_HEIGHT))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .when(active, |d| d.bg(rgb(p.selected)))
+        .hover(|s| s.bg(rgb(p.selected)))
+        .child(
+            Icon::new(IconName::File)
+                .size(px(icon_size::MD))
+                .flex_shrink_0()
+                .text_color(rgb(if active { p.accent } else { p.muted })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(chrome::scale::META))
+                        .child(name),
+                )
+                .when(!dir.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(scale::OVERLINE))
+                            .text_color(rgb(p.muted))
+                            .child(dir),
+                    )
+                }),
+        )
+}
+
+/// A row's git status letter, in its color.
+fn file_letter(letter: char, p: Palette) -> Div {
+    div()
+        .w(px(12.))
+        .flex_shrink_0()
+        .font_family(mono_font())
+        .text_size(px(scale::CAPTION))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(explorer::status_color(letter, p)))
+        .child(letter.to_string())
 }
 
 /// A loaded diff's rows and the syntax colors for each.

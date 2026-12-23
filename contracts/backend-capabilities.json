@@ -149,6 +149,8 @@
     "fs.unwatch",
     "fs.watch",
     "fs.write",
+    "git.branchChanges",
+    "git.branchDiff",
     "git.commit",
     "git.commitDiff",
     "git.diff",
@@ -500,6 +502,14 @@
     "launch.handoffSummaryBrief": {
       "authority": "launch.handoffBrief",
       "reason": "Rust live-controls handoff tier between the mechanical and agent briefs: the caller supplies only a validated session id. The hub builds the same deterministic digest plus a bounded, credential-masked conversation tail, asks its configured title harness (Haiku for Claude) for one tool-less completion, and writes a hub-named file under ~/.workspacer/handoffs, falling back to the mechanical brief. No caller path, argv, model, provider or permission reaches the process, and nothing is sent to the source session."
+    },
+    "git.branchChanges": {
+      "authority": "git.status",
+      "reason": "Rust branch review: git.status's authenticated ambient host-path authority. cwd is canonicalized before git opens it. base (optional) is a branch name that must pass check_name (no option, revision or wildcard characters), a refs/heads/ or refs/remotes/ ref under the same check, or a full commit hash; it is only resolved with for-each-ref or rev-parse. The start commit read from the repository's own config is used only when it is a full hash naming a commit. git runs fixed read-only commands (for-each-ref, config --get, merge-base, rev-list, diff --raw --numstat, status), never the network, and returns names and line counts. Nothing is written."
+    },
+    "git.branchDiff": {
+      "authority": "git.diff",
+      "reason": "Rust branch review diff: the same file contents git.diff discloses, for one file between a commit and the work tree. commit must be a full hash; path and oldPath must be relative with only plain components and reach git as literal pathspecs after --, and an untracked file, which git reads from disk by name, is canonicalized and contained in the selected work tree first. Nothing is written."
     },
     "pr.providers": {
       "authority": "launch.providers",

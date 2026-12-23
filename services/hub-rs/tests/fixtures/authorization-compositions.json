@@ -49,6 +49,8 @@
     "fs.unwatch",
     "fs.watch",
     "fs.write",
+    "git.branchChanges",
+    "git.branchDiff",
     "git.commit",
     "git.commitDiff",
     "git.diff",

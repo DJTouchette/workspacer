@@ -105,6 +105,8 @@ const FULL: &[&str] = &[
     "git.diff",
     "git.numstat",
     "git.commitDiff",
+    "git.branchChanges",
+    "git.branchDiff",
     "git.stage",
     "git.unstage",
     "git.commit",
