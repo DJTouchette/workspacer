@@ -5,7 +5,9 @@
 //! fetch/gc/push, the update-stream hook (approval pauses, flapping), ignored
 //! files across a .gitignore change, preview-bound applies, hooks, folder and
 //! letter-case collisions, nested repositories without commits, stalls,
-//! ignored-file records too long to keep and ones that cannot be read.
+//! ignored-file records too long to keep and ones that cannot be read, what a
+//! fetch offers, checkpoints an earlier version stored as commits, and the
+//! repository's bounds.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -82,13 +84,24 @@ pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
 
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::hashed("sha1")
+    }
+    /// One whose objects are named by `format` (`sha1` or `sha256`).
+    fn hashed(format: &str) -> Self {
+        let format = format!("--object-format={format}");
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let top = root.join("repo");
         std::fs::create_dir_all(&top).unwrap();
         git_in(
             &top,
-            &["init", "-q", "--template=", "--initial-branch=main"],
+            &[
+                "init",
+                "-q",
+                "--template=",
+                "--initial-branch=main",
+                &format,
+            ],
         );
         std::fs::write(top.join(".gitignore"), "ignored/\n*.log\n").unwrap();
         std::fs::write(top.join("a.txt"), "one\ntwo\nthree\n").unwrap();
@@ -1889,11 +1902,12 @@ fn file_budget(store: &SessionStore, max_files: u64) {
         }));
 }
 
-/// The record of the commit `name` (a ref) points at.
+/// The record of the snapshot `name` (a ref) points at.
 async fn record_of(fx: &Fixture, name: &str) -> Result<Untracked, Skip> {
     let repo = Repo::discover(&fx.top, far()).await.unwrap();
-    let commit = fx.git(&["rev-parse", name]);
-    repo.untracked(&commit, far()).await
+    let records = repo.refs(name, true, far()).await.unwrap();
+    assert_eq!(records.len(), 1);
+    repo.untracked(&records[0], far()).await
 }
 
 fn start_ref(fx: &Fixture, turn: u64) -> String {
@@ -2124,32 +2138,38 @@ async fn the_rules_in_force_at_capture_decide_what_was_ignored() {
 #[test]
 fn a_record_that_cannot_be_read_in_full_is_an_error_not_an_empty_one() {
     let meta = "Workspacer turn checkpoint (s 1 start)\n\n{\"session\":\"s\"}\n";
-    let read = |line: &str| Untracked::from_message(format!("{meta}{line}\n").as_bytes());
+    // From an old commit's message, and from a record of its own: the same.
+    let read = |json: &str| {
+        let own = Untracked::from_json(json);
+        let old = Untracked::from_message(format!("{meta}untracked {json}\n").as_bytes());
+        assert_eq!(own, old, "{json}");
+        own
+    };
     // No record (a snapshot taken without one): empty.
     assert_eq!(
         Untracked::from_message(meta.as_bytes()).unwrap(),
         Untracked::default()
     );
     let good = Untracked::new(vec![b"secret.log".to_vec(), vec![0xff, b'x']], vec![]);
-    assert_eq!(read(&good.to_line()).unwrap(), good);
+    assert_eq!(read(&good.to_json()).unwrap(), good);
     // Overflowed, with no rules kept and with rules kept.
-    let bare = read(&Untracked::overflowed(None).to_line()).unwrap();
+    let bare = read(&Untracked::overflowed(None).to_json()).unwrap();
     assert!(bare.overflow() && bare.rules().is_none());
     let kept = read(concat!(
-        "untracked {\"overflow\":true,\"rules\":{\"exclude\":\"private.txt\\n\",",
+        "{\"overflow\":true,\"rules\":{\"exclude\":\"private.txt\\n\",",
         "\"excludesFile\":{\"hex\":\"ff0a\"},",
         "\"gitignores\":[[\"sub/.gitignore\",\"secret.txt\\n\"]]}}"
     ))
     .unwrap();
     assert!(kept.overflow() && kept.rules().is_some());
-    assert_eq!(read(&kept.to_line()).unwrap(), kept);
+    assert_eq!(read(&kept.to_json()).unwrap(), kept);
     for bad in [
-        "untracked {\"ignored\":[\"secret.log\"",
-        "untracked {\"ignored\":[{\"hex\":\"zz\"}]}",
-        "untracked {\"ignored\":[{\"hex\":\"abc\"}]}",
-        "untracked [1,2]",
-        "untracked {\"overflow\":true,\"rules\":{\"exclude\":{\"hex\":\"z\"},\"excludesFile\":\"\"}}",
-        "untracked {\"overflow\":true,\"rules\":{\"exclude\":\"\"}}",
+        "{\"ignored\":[\"secret.log\"",
+        "{\"ignored\":[{\"hex\":\"zz\"}]}",
+        "{\"ignored\":[{\"hex\":\"abc\"}]}",
+        "[1,2]",
+        "{\"overflow\":true,\"rules\":{\"exclude\":{\"hex\":\"z\"},\"excludesFile\":\"\"}}",
+        "{\"overflow\":true,\"rules\":{\"exclude\":\"\"}}",
     ] {
         assert!(read(bad).is_err(), "{bad}");
     }
@@ -2168,21 +2188,33 @@ async fn a_restore_to_a_snapshot_with_an_unreadable_record_is_refused() {
     .await;
     // Cut the start snapshot's record short, as a capped read would.
     let name = start_ref(&fx, t);
-    let commit = fx.git(&["rev-parse", &name]);
+    let whole = fx.git(&["cat-file", "blob", &format!("{name}:untracked")]);
+    let cut = fx.root.join("cut");
+    std::fs::write(&cut, &whole[..whole.len() / 2]).unwrap();
+    let blob = fx.git(&["hash-object", "-w", cut.to_str().unwrap()]);
+    let entries: String = fx
+        .git(&["ls-tree", &name])
+        .lines()
+        .map(|entry| match entry.ends_with("\tuntracked") {
+            true => format!("100644 blob {blob}\tuntracked\n"),
+            false => format!("{entry}\n"),
+        })
+        .collect();
+    let broken = git_fed(&fx.top, &["mktree"], &entries);
+    fx.git(&["update-ref", &name, &broken]);
+    let err = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("cannot restore to this snapshot"),
+        "{err:?}"
+    );
+    // The same in the old format.
+    let commit = to_commit(&fx, &name);
     let message = fx.git(&["log", "-1", "--format=%B", &commit]);
     assert!(message.contains("\nuntracked "), "{message}");
-    let cut: String = message
-        .lines()
-        .map(|line| match line.strip_prefix("untracked ") {
-            Some(json) => format!("untracked {}", &json[..json.len() / 2]),
-            None => line.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let tree = fx.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
-    let parent = fx.git(&["rev-parse", &format!("{commit}^")]);
-    let broken = fx.git(&["commit-tree", &tree, "-p", &parent, "-m", &cut]);
-    fx.git(&["update-ref", &name, &broken]);
     let err = store
         .checkpoints()
         .restore(&store, None, id, ask(Some(t), None, false))
@@ -2291,7 +2323,7 @@ async fn unreadable_rules_hold_every_deletion_and_a_confirm_must_match_its_previ
     .await;
     // The target's .gitignore can no longer be read.
     let start = fx.git(&["rev-parse", &start_ref(&fx, t)]);
-    let blob = fx.git(&["rev-parse", &format!("{start}:.gitignore")]);
+    let blob = fx.git(&["rev-parse", &format!("{start}:snapshot/.gitignore")]);
     let loose = fx
         .top
         .join(".git/objects")
@@ -2378,4 +2410,431 @@ async fn staged_work_and_a_moved_submodule_alone_are_still_recorded() {
             .collect();
         assert_eq!(files, [path], "{diff:#}");
     }
+}
+
+/// `git args` with `input` on its stdin.
+fn git_fed(dir: &Path, args: &[&str], input: &str) -> String {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), input).unwrap();
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .envs(
+            [
+                "AUTHOR_NAME",
+                "COMMITTER_NAME",
+                "AUTHOR_EMAIL",
+                "COMMITTER_EMAIL",
+            ]
+            .map(|key| (format!("GIT_{key}"), "workspacer")),
+        )
+        .stdin(std::fs::File::open(file.path()).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Point the checkpoint `name` at a commit, as versions up to 0.171 stored
+/// it: the snapshot's tree, HEAD as its parent, and the metadata and record
+/// as lines of the message. Returns the commit.
+fn to_commit(fx: &Fixture, name: &str) -> String {
+    let meta = fx.git(&["cat-file", "blob", &format!("{name}:meta")]);
+    let fields: Meta = serde_json::from_str(&meta).unwrap();
+    let mut message = format!(
+        "Workspacer turn checkpoint ({} {} {})\n\n{meta}\n",
+        fields.session, fields.turn, fields.phase
+    );
+    if fx
+        .git(&["ls-tree", "--name-only", name])
+        .contains("untracked")
+    {
+        let record = fx.git(&["cat-file", "blob", &format!("{name}:untracked")]);
+        message.push_str(&format!("untracked {record}\n"));
+    }
+    let tree = format!("{name}:snapshot");
+    let tree = fx.git(&["rev-parse", &tree]);
+    let mut args = vec!["commit-tree", "--no-gpg-sign", &tree];
+    if let Some(head) = &fields.head {
+        args.extend(["-p", head]);
+    }
+    args.extend(["-F", "-"]);
+    let commit = git_fed(&fx.top, &args, &message);
+    fx.git(&["update-ref", name, &commit]);
+    commit
+}
+
+/// What every checkpoint ref points at: (ref, type, object).
+fn targets(fx: &Fixture) -> Vec<(String, String, String)> {
+    fx.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objecttype) %(objectname)",
+        "refs/workspacer",
+    ])
+    .lines()
+    .map(|line| {
+        let mut parts = line.split(' ').map(str::to_owned);
+        let mut next = || parts.next().unwrap();
+        (next(), next(), next())
+    })
+    .collect()
+}
+
+const DAY_MS: i64 = DAY as i64 * 1000;
+
+/// Write one complete turn of `id`, taken at `at`, straight into the
+/// repository.
+async fn put_turn(repo: &Repo, id: &str, turn: u64, at: i64) {
+    let tree = git_in(&repo.top, &["rev-parse", "HEAD^{tree}"]);
+    for phase in ["start", "end"] {
+        let meta = Meta {
+            session: id.into(),
+            turn,
+            phase: phase.into(),
+            at,
+            worktree: repo.top.to_string_lossy().into_owned(),
+            ..Meta::default()
+        };
+        repo.save(
+            Save {
+                name: &turn_ref(id, turn, phase),
+                tree: &tree,
+                meta: &meta.to_json(),
+                untracked: None,
+                restored: None,
+                replaces: None,
+            },
+            far(),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// A fetch never offers the server a checkpoint: only commits of the user's
+/// own history.
+#[tokio::test]
+async fn fetch_does_not_offer_checkpoints_to_the_server() {
+    let fx = Fixture::new();
+    let remote = fx.root.join("remote");
+    git_in(&fx.root, &["clone", "-q", "repo", "remote"]);
+    let url = format!("file://{}", remote.display());
+    fx.git(&["remote", "add", "origin", &url]);
+    fx.git(&["fetch", "-q", "origin"]);
+    let id = "sess-fetch";
+    let (store, _conv) = session(&fx.top, id);
+    for n in 0..3 {
+        turn(&store, id, || fx.write("a.txt", &format!("version {n}\n"))).await;
+    }
+    assert_eq!(fx.refs().len(), 6);
+    std::fs::write(remote.join("b.txt"), "new on the server\n").unwrap();
+    git_in(&remote, &["commit", "-q", "-am", "ahead"]);
+    let trace = fx.root.join("trace");
+    let out = Command::new("git")
+        .args(["-c", "protocol.version=2", "fetch", "-q", "origin"])
+        .current_dir(&fx.top)
+        .env("GIT_TRACE_PACKET", &trace)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let trace = std::fs::read_to_string(trace).unwrap();
+    let haves: BTreeSet<&str> = trace
+        .lines()
+        .filter_map(|line| line.split_once("fetch> have ").map(|(_, id)| id.trim()))
+        .collect();
+    let own = fx.git(&["rev-list", "main"]);
+    assert_eq!(haves, own.lines().collect(), "only the branch is offered");
+}
+
+/// `gc --prune=now` keeps the snapshot, its metadata and its record, also
+/// once the HEAD it was taken on is amended away; in a SHA-256 repository
+/// too.
+#[tokio::test]
+async fn checkpoints_survive_gc_without_the_head_they_were_taken_on() {
+    for format in ["sha1", "sha256"] {
+        let fx = Fixture::hashed(format);
+        fx.write("secret.log", "ignored before the turn\n");
+        fx.write("mine.txt", "never committed\n");
+        let id = "sess-amended";
+        let (store, _conv) = session(&fx.top, id);
+        let head = fx.git(&["rev-parse", "HEAD"]);
+        let t = turn(&store, id, || {
+            fx.write(".gitignore", "ignored/\n");
+            fx.write("mine.txt", "the agent's\n");
+            fx.write("c.txt", "agent\n");
+        })
+        .await;
+        let collect = || {
+            fx.git(&["reflog", "expire", "--expire=now", "--all"]);
+            fx.git(&["gc", "-q", "--prune=now"]);
+        };
+        fx.git(&["commit", "-q", "--amend", "-m", "amended"]);
+        collect();
+        let exists = Command::new("git")
+            .args(["cat-file", "-e", &head])
+            .current_dir(&fx.top)
+            .output()
+            .unwrap();
+        assert!(!exists.status.success(), "the old HEAD is really gone");
+        let checkpoints = store.checkpoints();
+        let list = checkpoints.list(&store, None, id).await.unwrap();
+        assert_eq!(list["turns"][0]["files"], 3, "{list:#}");
+        let diff = checkpoints.turn_diff(&store, None, id, t).await.unwrap();
+        assert_eq!(diff["fileCount"], 3, "{diff:#}");
+        let done = checkpoints
+            .restore_previewed(&store, None, id, ask(Some(t), None, true))
+            .await
+            .unwrap();
+        assert_eq!(done["headMoved"], true, "HEAD is recorded by name");
+        assert_eq!(fx.read("mine.txt").unwrap(), "never committed\n");
+        assert_eq!(fx.read("c.txt"), None);
+        assert_eq!(fx.read("secret.log").unwrap(), "ignored before the turn\n");
+        // The turn goes, and all only it held: the restore can still be
+        // undone, and compared with what it put back.
+        for phase in ["start", "end"] {
+            fx.git(&["update-ref", "-d", &turn_ref(id, t, phase)]);
+        }
+        collect();
+        fx.write("mine.txt", "edited since\n");
+        let undo = ask(None, Some(&done["undo"]), true);
+        let undone = checkpoints
+            .restore_previewed(&store, None, id, undo)
+            .await
+            .unwrap();
+        assert_eq!(names(&undone["outsideChanges"]), ["mine.txt"]);
+        assert_eq!(fx.read("mine.txt").unwrap(), "the agent's\n");
+        assert_eq!(fx.read("c.txt").unwrap(), "agent\n");
+    }
+}
+
+/// Checkpoints an earlier version stored as commits list, diff, restore,
+/// undo and prune exactly as before.
+#[tokio::test]
+async fn checkpoints_stored_as_commits_still_work() {
+    let fx = Fixture::new();
+    fx.write("secret.log", "ignored before the turn\n");
+    let id = "sess-old";
+    let (store, _conv) = session(&fx.top, id);
+    let checkpoints = store.checkpoints();
+    let t = turn(&store, id, || {
+        fx.write(".gitignore", "ignored/\n");
+        fx.write("a.txt", "agent\n");
+    })
+    .await;
+    let list = checkpoints.list(&store, None, id).await.unwrap();
+    let diff = checkpoints.turn_diff(&store, None, id, t).await.unwrap();
+    for name in fx.refs() {
+        to_commit(&fx, &name);
+    }
+    assert_eq!(checkpoints.list(&store, None, id).await.unwrap(), list);
+    assert_eq!(
+        checkpoints.turn_diff(&store, None, id, t).await.unwrap(),
+        diff
+    );
+    let done = checkpoints
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(done["headMoved"], false);
+    assert_eq!(fx.read("a.txt").unwrap(), "one\ntwo\nthree\n");
+    assert_eq!(fx.read("secret.log").unwrap(), "ignored before the turn\n");
+    to_commit(
+        &fx,
+        &restore_ref(id, done["undo"].as_str().unwrap().parse().unwrap()),
+    );
+    checkpoints
+        .restore_previewed(&store, None, id, ask(None, Some(&done["undo"]), true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("a.txt").unwrap(), "agent\n");
+    // The next turn is numbered after it, in the new format.
+    assert_eq!(
+        turn(&store, id, || fx.write("a.txt", "again\n")).await,
+        t + 1
+    );
+    let pruned = checkpoints.prune(&store, None, id, true).await.unwrap();
+    assert_eq!(pruned["deleted"], 6);
+    assert!(fx.refs().is_empty());
+}
+
+/// A sweep rewrites old checkpoints without losing anything, but not ones of
+/// the last day; two at once, or one cut short, leave each either old or new.
+#[tokio::test]
+async fn old_checkpoints_are_rewritten_whole_or_not_at_all() {
+    for format in ["sha1", "sha256"] {
+        let fx = Fixture::hashed(format);
+        fx.write("secret.log", "ignored\n");
+        let id = "sess-convert";
+        let (store, _conv) = session(&fx.top, id);
+        let checkpoints = store.checkpoints();
+        for n in 0..3 {
+            turn(&store, id, || fx.write("a.txt", &format!("version {n}\n"))).await;
+        }
+        let new = targets(&fx);
+        for name in fx.refs() {
+            to_commit(&fx, &name);
+        }
+        let old = targets(&fx);
+        assert!(old.iter().all(|(_, kind, _)| kind == "commit"));
+        let repo = Repo::discover(&fx.top, far()).await.unwrap();
+        let done = checkpoints.sweep(&store, &repo, now_ms()).await.unwrap();
+        assert_eq!(done, Swept::default(), "an older version may use them");
+        assert_eq!(targets(&fx), old);
+
+        let stored = repo.stored(far()).await.unwrap();
+        assert!(repo.convert(&stored[0], Instant::now()).await.is_err());
+        assert_eq!(targets(&fx), old, "cut short: the old ones stand");
+        // Two engines at once.
+        let later = now_ms() + 2 * DAY_MS;
+        let (one, two) = tokio::join!(
+            checkpoints.sweep(&store, &repo, later),
+            checkpoints.sweep(&store, &repo, later)
+        );
+        assert_eq!(one.unwrap().converted + two.unwrap().converted, 6);
+        assert_eq!(targets(&fx), new, "exactly what would be written now");
+        // What was read before is out of date: nothing moves.
+        assert!(repo.convert(&stored[0], far()).await.is_err());
+        let all: Vec<&Stored> = stored.iter().collect();
+        assert!(repo.delete_stored(&all, far()).await.is_err());
+        assert_eq!(targets(&fx), new);
+    }
+}
+
+/// An old checkpoint that cannot be read in full is never rewritten, and one
+/// of a format from a newer version is neither misread nor swept away.
+#[tokio::test]
+async fn checkpoints_that_cannot_be_read_are_left_alone() {
+    let fx = Fixture::new();
+    let id = "sess-foreign";
+    let (store, _conv) = session(&fx.top, id);
+    let checkpoints = store.checkpoints();
+    let repo = Repo::discover(&fx.top, far()).await.unwrap();
+    let t = turn(&store, id, || fx.write("a.txt", "agent\n")).await;
+    let end = turn_ref(id, t, "end");
+    let commit = to_commit(&fx, &end);
+    let broken = git_fed(
+        &fx.top,
+        &["commit-tree", &format!("{commit}^{{tree}}"), "-F", "-"],
+        "Workspacer turn checkpoint\n\n{\"session\":\"cut",
+    );
+    let unknown = git_fed(&fx.top, &["mktree"], "");
+    for object in [broken, unknown] {
+        for phase in ["start", "end"] {
+            fx.git(&["update-ref", &turn_ref(id, t, phase), &object]);
+        }
+        let before = targets(&fx);
+        let refused = [
+            checkpoints.turn_diff(&store, None, id, t).await,
+            checkpoints
+                .restore(&store, None, id, ask(Some(t), None, false))
+                .await,
+        ];
+        for refused in refused {
+            let error = format!("{:?}", refused.unwrap_err());
+            assert!(error.contains("cannot read"), "{error}");
+        }
+        let list = checkpoints.list(&store, None, id).await.unwrap();
+        assert_eq!(list["turns"].as_array().unwrap().len(), 1);
+        checkpoints
+            .sweep(&store, &repo, now_ms() + 2 * DAY_MS)
+            .await
+            .unwrap();
+        assert_eq!(targets(&fx), before);
+    }
+}
+
+#[test]
+fn a_repositorys_bounds_take_the_oldest_and_never_recent_turns_in_use() {
+    let now = 100 * DAY_MS;
+    let day = |days: i64| Some(now - days * DAY_MS);
+    let stored = |name: String, at: Option<i64>| Stored {
+        name,
+        id: String::new(),
+        commit: false,
+        at,
+    };
+    let both = |id: &str, turn: u64, at: Option<i64>| {
+        ["start", "end"].map(|phase| stored(turn_ref(id, turn, phase), at))
+    };
+    let took = |all: &[Stored], live: &str, cap: usize| -> BTreeSet<String> {
+        expired(all, |id| id == live, cap, now)
+            .into_iter()
+            .map(|one| one.name.replace(&format!("{REF_ROOT}/"), ""))
+            .collect()
+    };
+    let set = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    // Age: an ended session's go after 30 days, a live one's do not.
+    let mut all = Vec::new();
+    all.extend(both("ended", 1, day(31)));
+    all.extend(both("ended", 2, day(29)));
+    all.push(stored(restore_ref("ended", 7), day(31)));
+    all.extend(both("live", 1, day(31)));
+    all.push(stored(restore_ref("live", 7), day(31)));
+    all.extend(both("newer-format", 1, None));
+    all.push(stored(format!("{REF_ROOT}/not/ours"), day(90)));
+    let old = set(&["ended/1/start", "ended/1/end", "ended/restore/7"]);
+    assert_eq!(took(&all, "live", 100), old);
+    // A turn counts from its newest snapshot.
+    all[1].at = day(29);
+    assert_eq!(took(&all, "live", 100), set(&["ended/restore/7"]));
+
+    // Number: the oldest go first, whichever session they are of.
+    let mut all = Vec::new();
+    for turn in 1..=20 {
+        all.extend(both("ended", turn, day(28 - turn as i64)));
+        all.extend(both("other-engine", turn, day(21 - turn as i64)));
+    }
+    // `other-engine` was active yesterday, `ended` last 8 days ago.
+    let gone = took(&all, "", 25);
+    assert_eq!(gone.len(), 2 * 15);
+    // Everything from 17 days ago back.
+    assert!(gone.contains("ended/11/end") && gone.contains("other-engine/4/end"));
+    assert!(!gone.contains("ended/12/end") && !gone.contains("other-engine/5/end"));
+    // Past the bound by what is in use alone: exactly the recent turns stay.
+    let gone = took(&all, "ended", 3);
+    let kept: Vec<_> = all
+        .iter()
+        .filter(|one| !gone.contains(&one.name.replace(&format!("{REF_ROOT}/"), "")))
+        .collect();
+    assert_eq!(kept.len(), 2 * 2 * RECENT_KEPT);
+    assert!(kept
+        .iter()
+        .all(|one| matches!(split_ref(&one.name), Some((_, RefKind::Turn(11.., _))))));
+}
+
+/// Any work tree of the repository sweeps for all of its sessions, one whose
+/// folder is gone included; not one an undo is using.
+#[tokio::test]
+async fn a_turn_sweeps_the_whole_repository_from_any_work_tree() {
+    let fx = Fixture::new();
+    let wt = fx.root.join("wt");
+    fx.git(&["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
+    let gone = Repo::discover(&wt, far()).await.unwrap();
+    let old = now_ms() - 31 * DAY_MS;
+    put_turn(&gone, "sess-gone", 1, old).await;
+    put_turn(&gone, "sess-gone", 2, now_ms() - 20 * DAY_MS).await;
+    put_turn(&gone, "sess-undoing", 1, old).await;
+    std::fs::remove_dir_all(&wt).unwrap();
+
+    let id = "sess-here";
+    let (store, _conv) = session(&fx.top, id);
+    let undoing = store.checkpoints().slot("sess-undoing");
+    let guard = undoing.lock.lock().await;
+    turn(&store, id, || fx.write("a.txt", "agent\n")).await;
+    let left = |id: &str| fx.refs().iter().filter(|r| r.contains(id)).count();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while left("sess-gone") != 2 {
+        assert!(std::time::Instant::now() < deadline, "{:?}", fx.refs());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(fx.refs().contains(&turn_ref("sess-gone", 2, "start")));
+    assert_eq!(left("sess-undoing"), 2);
+    assert_eq!(left(id), 2);
+    drop(guard);
+    let repo = Repo::discover(&fx.top, far()).await.unwrap();
+    let done = store.checkpoints().sweep(&store, &repo, now_ms()).await;
+    assert_eq!(done.unwrap().deleted, 2);
+    assert_eq!(left("sess-undoing"), 0);
 }

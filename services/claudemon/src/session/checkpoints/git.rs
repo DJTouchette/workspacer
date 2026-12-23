@@ -2,11 +2,31 @@
 //! scrubbed git environment and a deadline, and never touches the user's
 //! index, HEAD, branch or stash.
 //!
-//! A snapshot is a commit object built from a COPY of the user's index
+//! A snapshot is a tree built from a COPY of the user's index
 //! (`GIT_INDEX_FILE` pointing at a temporary file beside the real index, so a
-//! split index still resolves): `add -A`, `write-tree`, `commit-tree`. Only
-//! once the commit exists is a ref written, so a failed or skipped capture
-//! leaves no partial snapshot, only unreferenced objects `gc` collects.
+//! split index still resolves): `add -A`, `write-tree`. What a ref points at
+//! is a small wrapper tree around it:
+//!
+//! ```text
+//! meta       blob  Meta, as JSON
+//! restored   tree  a restore's safety snapshot only: the tree it put back
+//! snapshot   tree  the work tree
+//! untracked  blob  Untracked, as JSON (snapshots a restore can go back to)
+//! ```
+//!
+//! A tree, not a commit, because `git fetch` offers the commit of every ref
+//! to the server as a "have", and the server knows none of these: a thousand
+//! of them cost several extra round trips on every fetch. Trees are not
+//! offered. A ref reaches everything in its wrapper, so `gc` keeps it. HEAD
+//! is recorded in [`Meta::head`] by name only: nothing here reads that
+//! commit, so one the user amended away is not kept alive. Only once the
+//! wrapper exists is a ref written, so a failed or skipped capture leaves no
+//! partial snapshot, only unreferenced objects `gc` collects.
+//!
+//! Earlier versions pointed each ref at a commit of the snapshot tree, with
+//! HEAD as its parent and the metadata in its message. Those are still read
+//! ([`RefRecord::object`] says which it is) and [`Repo::convert`] rewrites
+//! one.
 //!
 //! Before `add -A` does any hashing, `status --porcelain=v2 -z` is streamed
 //! and counted against the file and size budget, and stopped the moment the
@@ -26,7 +46,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
 /// Where every checkpoint ref lives.
@@ -67,10 +87,12 @@ pub(crate) struct Repo {
     /// This work tree's git dir (`.git/worktrees/<name>` for a linked one):
     /// where its index, `index.lock` and in-progress markers live.
     pub git_dir: PathBuf,
+    /// The git dir every work tree of the repository shares: where the refs
+    /// live, so one name for the repository.
+    pub common_dir: PathBuf,
 }
 
-/// The metadata every checkpoint commit carries, as one JSON line in its
-/// message body.
+/// The metadata every checkpoint carries, as one line of JSON.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Meta {
@@ -111,12 +133,19 @@ pub(crate) struct Meta {
     pub restored_tree: Option<String>,
 }
 
+impl Meta {
+    pub(crate) fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("meta serializes")
+    }
+}
+
 /// What a snapshot's tree cannot hold but a restore to it must respect,
 /// recorded when the snapshot is taken: the paths git ignored then (a wholly
 /// ignored folder as `dir/`), so a file that was there, ignored, is never
 /// deleted or shown as new because a later `.gitignore` change made it
 /// visible; and the untracked folders that were empty, so a restore does not
-/// remove them. Rides in the snapshot commit's message after [`Meta`].
+/// remove them. A blob of its own beside [`Meta`], so listing checkpoints
+/// never reads it.
 ///
 /// The lists are never cut short. When there are more entries than the file
 /// budget (an in-tree build's scattered `*.o`), the record keeps none and
@@ -185,7 +214,7 @@ impl Untracked {
         covered(&self.empty, dir)
     }
 
-    pub(crate) fn to_line(&self) -> String {
+    pub(crate) fn to_json(&self) -> String {
         let names = |set: &HashSet<Vec<u8>>| -> Vec<Name> {
             let mut paths: Vec<&Vec<u8>> = set.iter().collect();
             paths.sort();
@@ -205,24 +234,22 @@ impl Untracked {
                     .collect(),
             }),
         };
-        format!(
-            "{UNTRACKED_TAG}{}",
-            serde_json::to_string(&record).expect("record serializes")
-        )
+        serde_json::to_string(&record).expect("record serializes")
     }
 
-    /// The record in a snapshot commit's message: empty when the message
-    /// has none (a snapshot taken without one), an error when it has one
-    /// that cannot be read in full. A restore trusts the record to keep
-    /// ignored files, so an unreadable one is never taken as empty.
+    /// The record in an old checkpoint commit's message: empty when the
+    /// message has none (a snapshot taken without one), an error when it has
+    /// one that cannot be read in full.
     pub(crate) fn from_message(message: &[u8]) -> Result<Self, String> {
         let text = String::from_utf8_lossy(message);
-        let Some(json) = text
-            .lines()
+        text.lines()
             .find_map(|line| line.strip_prefix(UNTRACKED_TAG))
-        else {
-            return Ok(Self::default());
-        };
+            .map_or_else(|| Ok(Self::default()), Self::from_json)
+    }
+
+    /// The record as [`Self::to_json`] wrote it. A restore trusts it to keep
+    /// ignored files, so an unreadable one is an error, never taken as empty.
+    pub(crate) fn from_json(json: &str) -> Result<Self, String> {
         let record = serde_json::from_str::<Record>(json)
             .map_err(|error| format!("its record of ignored files is unreadable ({error})"))?;
         let bytes = |names: Vec<Name>| -> Option<Vec<Vec<u8>>> {
@@ -305,6 +332,7 @@ fn covered(set: &HashSet<Vec<u8>>, path: &[u8]) -> bool {
     set.contains(&dir)
 }
 
+/// What the record's line starts with in an old checkpoint commit's message.
 const UNTRACKED_TAG: &str = "untracked ";
 
 #[derive(Serialize, Deserialize)]
@@ -381,6 +409,8 @@ pub(crate) struct Snapshot {
     pub tree: String,
     /// Filled when [`Capture::record`] asked for it.
     pub untracked: Untracked,
+    /// The blob holding `untracked` as JSON, then.
+    pub record: Option<String>,
     /// HEAD's commit while it was taken; `None` on an unborn branch.
     pub head: Option<String>,
 }
@@ -399,9 +429,62 @@ pub(crate) struct Prechecked {
 #[derive(Debug, Clone)]
 pub(crate) struct RefRecord {
     pub name: String,
-    pub commit: String,
+    pub object: Object,
+    /// The snapshot's tree; empty when it was not asked for, or when this
+    /// version cannot read the format ([`Self::readable`]).
     pub tree: String,
     pub meta: Option<Meta>,
+}
+
+/// What a checkpoint ref points at.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Object {
+    /// The wrapper tree (see the module), with its `untracked` blob if any.
+    Wrapper { untracked: Option<String> },
+    /// The old format: this commit.
+    Commit(String),
+}
+
+impl RefRecord {
+    /// An error when this version cannot read what the ref points at (one a
+    /// newer version wrote, say): nothing is then diffed or restored.
+    pub(crate) fn readable(&self) -> Result<&Self, Skip> {
+        if self.meta.is_some() && is_hash(&self.tree) {
+            Ok(self)
+        } else {
+            Err(Skip::new(
+                "this checkpoint is in a format this version of Workspacer cannot read",
+            ))
+        }
+    }
+}
+
+/// One checkpoint ref of any session, as the repository's clean-up sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stored {
+    pub name: String,
+    /// The object it points at.
+    pub id: String,
+    /// Whether that is a commit (the old format).
+    pub commit: bool,
+    /// When it was taken (epoch ms); `None` when that cannot be read.
+    pub at: Option<i64>,
+}
+
+/// A checkpoint to write ([`Repo::save`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Save<'a> {
+    /// The ref, under [`REF_ROOT`].
+    pub name: &'a str,
+    pub tree: &'a str,
+    /// [`Meta`] as JSON.
+    pub meta: &'a str,
+    /// The blob holding [`Untracked`] as JSON.
+    pub untracked: Option<&'a str>,
+    /// Another tree to keep for as long as this checkpoint is.
+    pub restored: Option<&'a str>,
+    /// Write only if the ref still points at this.
+    pub replaces: Option<&'a str>,
 }
 
 /// One file a turn changed (`diff-tree` between its start and end).
@@ -461,7 +544,7 @@ const CONFIG: &[&str] = &[
     "diff.external=",
 ];
 
-/// The author and committer every checkpoint commit names.
+/// The author and committer git is given, so no command asks for one.
 const IDENTITY: (&str, &str) = ("Workspacer", "checkpoints@workspacer.invalid");
 
 /// A `git` command for `cwd` with the inherited git environment removed.
@@ -501,17 +584,34 @@ pub(crate) fn command(cwd: &Path) -> Command {
 /// Run a prepared command to completion within `deadline`, with at most
 /// `max_out` bytes of stdout kept (`truncated` says whether more came).
 pub(crate) async fn run(
-    mut command: Command,
+    command: Command,
     stdin: Option<Vec<u8>>,
     deadline: Instant,
     max_out: usize,
 ) -> Result<Output, Skip> {
-    if stdin.is_some() {
+    let child = start(command, stdin.is_some())?;
+    finish(child, stdin, deadline, max_out).await
+}
+
+/// Start a prepared command; `fed` when [`finish`] will give it an input.
+/// One started before its input is known waits for it, so its start-up time
+/// overlaps the work that makes the input. Dropped instead, it is killed.
+fn start(mut command: Command, fed: bool) -> Result<Child, Skip> {
+    if fed {
         command.stdin(Stdio::piped());
     }
-    let mut child = command
+    command
         .spawn()
-        .map_err(|error| Skip::new(format!("could not run git: {error}")))?;
+        .map_err(|error| Skip::new(format!("could not run git: {error}")))
+}
+
+/// The rest of [`run`] for a command [`start`]ed earlier.
+async fn finish(
+    mut child: Child,
+    stdin: Option<Vec<u8>>,
+    deadline: Instant,
+    max_out: usize,
+) -> Result<Output, Skip> {
     let input = stdin.map(|bytes| {
         let mut pipe = child.stdin.take().expect("piped stdin");
         tokio::spawn(async move {
@@ -681,7 +781,7 @@ async fn run_keep(
 /// Small outputs: hashes, ref lists, file lists.
 const SMALL: usize = 8 * 1024 * 1024;
 
-/// The most of a snapshot commit read back for its [`Untracked`] record.
+/// The most of a snapshot read back for its [`Untracked`] record.
 const RECORD_MAX: usize = 4 * SMALL;
 
 /// The most an overflowed record keeps of the ignore rules ([`Rules`]);
@@ -714,6 +814,7 @@ impl Repo {
             "--is-inside-work-tree",
             "--show-toplevel",
             "--git-dir",
+            "--git-common-dir",
         ]);
         let out = run(cmd, None, deadline, SMALL).await?;
         if !out.ok {
@@ -724,12 +825,15 @@ impl Repo {
         if lines.next() != Some("true") {
             return Err(Skip::new("not inside a git work tree"));
         }
-        let (Some(top), Some(git_dir)) = (lines.next(), lines.next()) else {
+        let (Some(top), Some(git_dir), Some(common_dir)) =
+            (lines.next(), lines.next(), lines.next())
+        else {
             return Err(Skip::new("not inside a git work tree"));
         };
         let repo = Self {
             top: PathBuf::from(top),
             git_dir: PathBuf::from(git_dir),
+            common_dir: PathBuf::from(common_dir),
         };
         if holds_a_review(&repo.git_dir) {
             return Err(Skip::new(
@@ -954,10 +1058,22 @@ impl Repo {
             },
             self.head(budget.deadline),
         )?;
-        if seen.dirty {
-            self.add_all(&index, &seen.nested, budget.deadline).await?;
-        }
-        let mut tree = self.write_tree(&index, budget.deadline).await?;
+        // The record is written meanwhile, so it takes no time of its own.
+        let (mut tree, record) = tokio::try_join!(
+            async {
+                if seen.dirty {
+                    self.add_all(&index, &seen.nested, budget.deadline).await?;
+                }
+                self.write_tree(&index, budget.deadline).await
+            },
+            async {
+                if !capture.record {
+                    return Ok(None);
+                }
+                let json = untracked.to_json();
+                self.write_blob(&json, budget.deadline).await.map(Some)
+            },
+        )?;
         if let Some(earlier) = capture.forget {
             let forget = self.forgotten(&tree, earlier, budget.deadline).await?;
             if !forget.is_empty() {
@@ -984,6 +1100,7 @@ impl Repo {
         Ok(Snapshot {
             tree,
             untracked,
+            record,
             head,
         })
     }
@@ -1423,25 +1540,36 @@ impl Repo {
         Ok(Untracked::new(ignored, empty))
     }
 
-    /// The [`Untracked`] record of a snapshot commit (empty for one taken
-    /// without a record). One that is there but cannot be read in full is
-    /// an error, never an empty record: a restore would delete what it
-    /// names.
+    /// The [`Untracked`] record of a snapshot (empty for one taken without a
+    /// record). One that is there but cannot be read in full is an error,
+    /// never an empty record: a restore would delete what it names.
     pub(crate) async fn untracked(
         &self,
-        commit: &str,
+        record: &RefRecord,
         deadline: Instant,
     ) -> Result<Untracked, Skip> {
         let refused = |why: &str| Skip::new(format!("cannot restore to this snapshot: {why}"));
+        let (kind, id) = match &record.object {
+            Object::Wrapper { untracked: None } => return Ok(Untracked::default()),
+            Object::Wrapper {
+                untracked: Some(blob),
+            } => ("blob", blob),
+            Object::Commit(commit) => ("commit", commit),
+        };
         let mut cmd = self.git();
-        cmd.args(["cat-file", "commit", commit]);
+        cmd.args(["cat-file", kind, id]);
         let out = run(cmd, None, deadline, RECORD_MAX)
             .await?
             .checked("cat-file")?;
         if out.truncated {
             return Err(refused("its record of ignored files is too long to read"));
         }
-        Untracked::from_message(&out.stdout).map_err(|why| refused(&why))
+        if kind == "commit" {
+            Untracked::from_message(&out.stdout)
+        } else {
+            Untracked::from_json(&String::from_utf8_lossy(&out.stdout))
+        }
+        .map_err(|why| refused(&why))
     }
 
     /// HEAD's commit, or `None` on an unborn branch.
@@ -1453,56 +1581,124 @@ impl Repo {
         Ok((out.ok && is_hash(&text)).then_some(text))
     }
 
-    /// A commit for `tree` whose parent is `parent` (HEAD at capture time)
-    /// and whose message carries `meta`.
-    pub(crate) async fn commit(
-        &self,
-        tree: &str,
-        parent: Option<&str>,
-        meta: &Meta,
-        untracked: Option<&Untracked>,
-        deadline: Instant,
-    ) -> Result<String, Skip> {
+    /// Write the wrapper tree for a checkpoint (see the module) and point its
+    /// ref at it. The later commands are started first: each only waits for
+    /// what the one before it made, so all of them cost about one start-up.
+    pub(crate) async fn save(&self, save: Save<'_>, deadline: Instant) -> Result<(), Skip> {
+        debug_assert!(save.name.starts_with(REF_ROOT));
         let mut cmd = self.git();
-        cmd.args(["commit-tree", "--no-gpg-sign", tree]);
-        if let Some(parent) = parent {
-            cmd.args(["-p", parent]);
-        }
-        cmd.args(["-F", "-"]);
-        // The metadata is the third line (all `refs` reads); the record,
-        // which can be long, comes after it and is read one commit at a time.
-        let mut message = format!(
-            "Workspacer turn checkpoint ({} {} {})\n\n{}\n",
-            meta.session,
-            meta.turn,
-            meta.phase,
-            serde_json::to_string(meta).expect("meta serializes")
+        cmd.args(["update-ref", "--no-deref", "-z", "--stdin"]);
+        let update = start(cmd, true)?;
+        let mut cmd = self.git();
+        // Refuses an entry whose object does not exist.
+        cmd.args(["mktree", "-z"]);
+        let mktree = start(cmd, true)?;
+        let meta = self.write_blob(save.meta, deadline).await?;
+        let mut entries = format!(
+            "100644 blob {meta}\t{META}\0040000 tree {}\t{SNAPSHOT}\0",
+            save.tree
         );
-        if let Some(untracked) = untracked {
-            message.push_str(&untracked.to_line());
-            message.push('\n');
+        if let Some(untracked) = save.untracked {
+            entries.push_str(&format!("100644 blob {untracked}\t{UNTRACKED}\0"));
         }
-        let commit = run(cmd, Some(message.into_bytes()), deadline, SMALL)
+        if let Some(restored) = save.restored {
+            entries.push_str(&format!("040000 tree {restored}\t{RESTORED}\0"));
+        }
+        let wrapper = finish(mktree, Some(entries.into_bytes()), deadline, SMALL)
             .await?
-            .checked("commit-tree")?
+            .checked("mktree")?
             .text();
-        if !is_hash(&commit) {
-            return Err(Skip::new("git commit-tree gave no commit"));
+        if !is_hash(&wrapper) {
+            return Err(Skip::new("git mktree gave no tree"));
         }
-        Ok(commit)
+        // An empty old value: whatever it points at now, if anything.
+        let input = format!(
+            "update {}\0{wrapper}\0{}\0",
+            save.name,
+            save.replaces.unwrap_or("")
+        );
+        finish(update, Some(input.into_bytes()), deadline, SMALL)
+            .await?
+            .checked("update-ref")?;
+        Ok(())
     }
 
-    /// Point `name` (always under [`REF_ROOT`]) at `commit`.
-    pub(crate) async fn set_ref(
+    async fn write_blob(&self, text: &str, deadline: Instant) -> Result<String, Skip> {
+        let mut cmd = self.git();
+        cmd.args(["hash-object", "-w", "--stdin"]);
+        let id = run(cmd, Some(text.as_bytes().to_vec()), deadline, SMALL)
+            .await?
+            .checked("hash-object")?
+            .text();
+        if !is_hash(&id) {
+            return Err(Skip::new("git hash-object gave no hash"));
+        }
+        Ok(id)
+    }
+
+    /// Rewrite the checkpoint `stored`, a commit, in the current format. The
+    /// ref moves in one step, only once everything it needs exists and only
+    /// if it still points at that commit, so stopping at any moment leaves
+    /// either the old checkpoint or the new one. One that cannot be read in
+    /// full is left as it is (an error).
+    pub(crate) async fn convert(&self, stored: &Stored, deadline: Instant) -> Result<(), Skip> {
+        let mut cmd = self.git();
+        cmd.args(["cat-file", "commit", &stored.id]);
+        let out = run(cmd, None, deadline, RECORD_MAX)
+            .await?
+            .checked("cat-file")?;
+        let unreadable = || Skip::new("an old checkpoint cannot be read in full");
+        if out.truncated {
+            return Err(unreadable());
+        }
+        let text = std::str::from_utf8(&out.stdout).map_err(|_| unreadable())?;
+        let (headers, message) = text.split_once("\n\n").ok_or_else(unreadable)?;
+        let tree = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("tree "))
+            .filter(|tree| is_hash(tree))
+            .ok_or_else(unreadable)?;
+        // The lines go over as they are, once they are known to read.
+        let meta = legacy_meta(message)
+            .filter(|line| serde_json::from_str::<Meta>(line).is_ok())
+            .ok_or_else(unreadable)?;
+        Untracked::from_message(message.as_bytes()).map_err(|_| unreadable())?;
+        let untracked = message
+            .lines()
+            .find_map(|line| line.strip_prefix(UNTRACKED_TAG));
+        let untracked = match untracked {
+            Some(json) => Some(self.write_blob(json, deadline).await?),
+            None => None,
+        };
+        self.save(
+            Save {
+                name: &stored.name,
+                tree,
+                meta,
+                untracked: untracked.as_deref(),
+                restored: None,
+                replaces: Some(&stored.id),
+            },
+            deadline,
+        )
+        .await
+    }
+
+    /// Delete checkpoint refs that still point where `stored` says, in one
+    /// transaction: if any moved or is gone, none is deleted (an error).
+    pub(crate) async fn delete_stored(
         &self,
-        name: &str,
-        commit: &str,
+        stored: &[&Stored],
         deadline: Instant,
     ) -> Result<(), Skip> {
-        debug_assert!(name.starts_with(REF_ROOT));
+        let mut input = Vec::new();
+        for Stored { name, id, .. } in stored {
+            debug_assert!(name.starts_with(REF_ROOT));
+            input.extend_from_slice(format!("delete {name}\0{id}\0").as_bytes());
+        }
         let mut cmd = self.git();
-        cmd.args(["update-ref", "--no-deref", name, commit]);
-        run(cmd, None, deadline, SMALL)
+        cmd.args(["update-ref", "--no-deref", "-z", "--stdin"]);
+        run(cmd, Some(input), deadline, SMALL)
             .await?
             .checked("update-ref")?;
         Ok(())
@@ -1535,7 +1731,7 @@ impl Repo {
     }
 
     /// The names of every ref under `prefix`. Unlike [`Self::refs`], reads
-    /// no commit: a start snapshot's message can be megabytes long.
+    /// no object.
     pub(crate) async fn ref_names(
         &self,
         prefix: &str,
@@ -1550,16 +1746,20 @@ impl Repo {
     }
 
     /// Every ref under `prefix` (a session's, or one of its turns'), with its
-    /// parsed metadata.
+    /// parsed metadata, whichever format each is in. `trees` says whether to
+    /// read the rest too; without it [`RefRecord::tree`] and the record of a
+    /// wrapper are left empty.
     pub(crate) async fn refs(
         &self,
         prefix: &str,
+        trees: bool,
         deadline: Instant,
     ) -> Result<Vec<RefRecord>, Skip> {
         let mut cmd = self.git();
         cmd.args([
             "for-each-ref",
-            // Subject, blank line, metadata: not the record after it.
+            // The last two are empty for a tree. For a commit: subject, blank
+            // line, metadata, not the record after it.
             "--format=%(refname)%00%(objectname)%00%(tree)%00%(contents:lines=3)%00",
             prefix,
         ]);
@@ -1568,31 +1768,125 @@ impl Repo {
             .checked("for-each-ref")?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let mut records = Vec::new();
+        let mut wrappers = Vec::new();
         let mut fields = text.split('\0');
         while let Some(name) = fields.next() {
             let name = name.trim_start_matches('\n');
             if name.is_empty() {
                 break;
             }
-            let (Some(commit), Some(tree), Some(body)) =
-                (fields.next(), fields.next(), fields.next())
+            let (Some(id), Some(tree), Some(body)) = (fields.next(), fields.next(), fields.next())
             else {
                 break;
             };
-            // `lines=N` indents every line after the first.
-            let meta = body
-                .lines()
-                .map(str::trim_start)
-                .find(|line| line.starts_with('{'))
-                .and_then(|line| serde_json::from_str::<Meta>(line).ok());
+            let object = if tree.is_empty() {
+                wrappers.push((records.len(), id.to_owned()));
+                Object::Wrapper { untracked: None }
+            } else {
+                Object::Commit(id.to_owned())
+            };
             records.push(RefRecord {
                 name: name.to_owned(),
-                commit: commit.to_owned(),
+                object,
                 tree: tree.to_owned(),
-                meta,
+                meta: legacy_meta(body).and_then(|line| serde_json::from_str(line).ok()),
             });
         }
+        let ids: Vec<&str> = wrappers.iter().map(|(_, id)| id.as_str()).collect();
+        let read = self.wrappers(&ids, trees, deadline).await?;
+        for ((index, _), wrapper) in wrappers.iter().zip(read) {
+            let record = &mut records[*index];
+            record.tree = wrapper.tree;
+            record.meta = wrapper.meta;
+            record.object = Object::Wrapper {
+                untracked: wrapper.untracked,
+            };
+        }
         Ok(records)
+    }
+
+    /// The metadata in each wrapper tree in `ids`, in order, and with `trees`
+    /// what else it holds. The parts one does not have (it is something else)
+    /// are left empty.
+    async fn wrappers(
+        &self,
+        ids: &[&str],
+        trees: bool,
+        deadline: Instant,
+    ) -> Result<Vec<Wrapper>, Skip> {
+        let mut all = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(1000) {
+            let mut input = String::new();
+            for id in ids {
+                input.push_str(&format!("{id}:{META}\n"));
+                if trees {
+                    input.push_str(&format!("{id}\n"));
+                }
+            }
+            let mut cmd = self.git();
+            cmd.args(["cat-file", "--batch", "--buffer"]);
+            let out = run(cmd, Some(input.into_bytes()), deadline, 4 * SMALL)
+                .await?
+                .checked("cat-file")?;
+            let each = if trees { 2 } else { 1 };
+            let objects = batch_objects(&out.stdout, ids.len() * each)
+                .ok_or_else(|| Skip::new("could not read the checkpoints"))?;
+            for (id, parts) in ids.iter().zip(objects.chunks(each)) {
+                let mut wrapper = Wrapper::default();
+                if let Some(("blob", body)) = parts[0] {
+                    wrapper.meta = serde_json::from_slice(body).ok();
+                }
+                if let Some(Some(("tree", body))) = parts.get(1) {
+                    for (name, object) in tree_entries(body, id.len() / 2) {
+                        if name == SNAPSHOT.as_bytes() {
+                            wrapper.tree = object;
+                        } else if name == UNTRACKED.as_bytes() {
+                            wrapper.untracked = Some(object);
+                        }
+                    }
+                }
+                all.push(wrapper);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Every checkpoint ref in the repository, of every session.
+    pub(crate) async fn stored(&self, deadline: Instant) -> Result<Vec<Stored>, Skip> {
+        let mut cmd = self.git();
+        cmd.args([
+            "for-each-ref",
+            "--format=%(objectname) %(objecttype) %(creatordate:unix) %(refname)",
+            REF_ROOT,
+        ]);
+        let out = run(cmd, None, deadline, 8 * SMALL)
+            .await?
+            .checked("for-each-ref")?;
+        if out.truncated {
+            return Err(Skip::new("too many checkpoints to list"));
+        }
+        let mut all: Vec<Stored> = lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(4, ' ');
+                let (id, kind) = (fields.next()?, fields.next()?);
+                let (date, name) = (fields.next()?, fields.next()?);
+                Some(Stored {
+                    name: name.to_owned(),
+                    id: id.to_owned(),
+                    commit: kind == "commit",
+                    // Empty for a tree, which has no date of its own.
+                    at: date.parse::<i64>().ok().map(|secs| secs * 1000),
+                })
+            })
+            .collect();
+        let trees: Vec<usize> = (0..all.len()).filter(|i| !all[*i].commit).collect();
+        let ids: Vec<&str> = trees.iter().map(|i| all[*i].id.as_str()).collect();
+        let read = self.wrappers(&ids, false, deadline).await?;
+        for (index, wrapper) in trees.into_iter().zip(read) {
+            all[index].at = wrapper.meta.map(|meta| meta.at);
+        }
+        Ok(all)
     }
 
     /// `(files, insertions, deletions)` between two trees (binary files count
@@ -1880,24 +2174,86 @@ impl Drop for Scratch {
     }
 }
 
-/// The contents `cat-file --batch` gave for `count` objects, in order;
-/// `None` when one is missing, not a blob, or the output is cut short.
-fn batch_blobs(mut out: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
-    let mut blobs = Vec::with_capacity(count);
+/// The names in a wrapper tree (see the module).
+const META: &str = "meta";
+const SNAPSHOT: &str = "snapshot";
+const UNTRACKED: &str = "untracked";
+const RESTORED: &str = "restored";
+
+/// What [`Repo::wrappers`] reads of one.
+#[derive(Default)]
+struct Wrapper {
+    tree: String,
+    untracked: Option<String>,
+    meta: Option<Meta>,
+}
+
+/// The metadata line of an old checkpoint commit's message: the first that
+/// starts with `{`, in its first three (`lines=N` indents all but the first).
+fn legacy_meta(message: &str) -> Option<&str> {
+    message
+        .lines()
+        .take(3)
+        .map(str::trim_start)
+        .find(|line| line.starts_with('{'))
+}
+
+/// The (name, object) entries of a raw tree object whose hashes are
+/// `hash_len` bytes long: `<mode> <name>\0<hash>`, repeated.
+fn tree_entries(mut body: &[u8], hash_len: usize) -> Vec<(&[u8], String)> {
+    let mut entries = Vec::new();
+    while let Some(nul) = body.iter().position(|b| *b == 0) {
+        let (Some(space), Some(hash)) = (
+            body[..nul].iter().position(|b| *b == b' '),
+            body.get(nul + 1..nul + 1 + hash_len),
+        ) else {
+            break;
+        };
+        entries.push((
+            &body[space + 1..nul],
+            hash.iter().map(|b| format!("{b:02x}")).collect(),
+        ));
+        body = &body[nul + 1 + hash_len..];
+    }
+    entries
+}
+
+/// The (type, contents) `cat-file --batch` gave for `count` objects, in
+/// order, `None` for a missing one; `None` when the output is cut short.
+#[allow(clippy::type_complexity)]
+fn batch_objects(mut out: &[u8], count: usize) -> Option<Vec<Option<(&str, &[u8])>>> {
+    let mut objects = Vec::with_capacity(count);
     for _ in 0..count {
         let end = out.iter().position(|b| *b == b'\n')?;
         let header = std::str::from_utf8(&out[..end]).ok()?;
+        out = &out[end + 1..];
+        if header.ends_with(" missing") {
+            objects.push(None);
+            continue;
+        }
         let mut parts = header.split(' ');
         let (_, kind, size) = (parts.next()?, parts.next()?, parts.next()?);
         let size: usize = size.parse().ok()?;
-        let body = out.get(end + 1..end + 1 + size)?;
-        if kind != "blob" || out.get(end + 1 + size) != Some(&b'\n') {
+        let body = out.get(..size)?;
+        if out.get(size) != Some(&b'\n') {
             return None;
         }
-        blobs.push(body.to_vec());
-        out = &out[end + 2 + size..];
+        objects.push(Some((kind, body)));
+        out = &out[size + 1..];
     }
-    Some(blobs)
+    Some(objects)
+}
+
+/// The contents `cat-file --batch` gave for `count` blobs, in order; `None`
+/// when one is missing, not a blob, or the output is cut short.
+fn batch_blobs(out: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
+    batch_objects(out, count)?
+        .into_iter()
+        .map(|object| match object {
+            Some(("blob", body)) => Some(body.to_vec()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A folder with nothing in it but (empty) folders; `false` once `budget`
