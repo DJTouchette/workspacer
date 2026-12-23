@@ -851,7 +851,7 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Chat,
-            "simple-chat",
+            "simple-mode",
             "Simple mode",
             "Show a turn's work as one line: tool calls, thinking and the short notes between them. Click the line to see the steps. Replies, questions, errors and subagents stay in view.",
             "simple minimal compact quiet clean chat transcript hide tools thinking steps focus",
