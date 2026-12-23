@@ -1760,19 +1760,17 @@ async fn ticket_tools_read_the_callers_ticket_and_search_the_tracker() {
 #[tokio::test]
 async fn the_launcher_is_told_the_assistant_asked_for_a_spawn() {
     use std::sync::{Arc, Mutex};
+    use workspacer_hub::protocol::Frame;
     let directory = tempfile::tempdir().unwrap();
     let tokens = directory.path().join("tokens.json");
     let assistant = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    let launcher = auth::mint(&tokens, Scope::Provider, "scripted-provider").unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
     let mut options = Options::default()
         .handler("config.get", |_, _| async { Ok(json!({"claude":{}})) })
         .handler("lookout.status", |_, _| async {
             Ok(json!({"state":"idle","sessionId":"juno"}))
-        })
-        .handler("launch.spawn", move |_, params| {
-            captured.lock().unwrap().push(params);
-            async { Ok(json!({"sessionId":"started","messageQueued":true})) }
         });
     options.token = "assistant-spawn-owner".into();
     options.control_plane_only = true;
@@ -1787,6 +1785,38 @@ async fn the_launcher_is_told_the_assistant_asked_for_a_spawn() {
         } => address.to_string(),
         _ => panic!("MCP unavailable"),
     };
+    let mut provider = hub
+        .handle()
+        .connect_authenticated(launcher.token, false)
+        .await
+        .unwrap();
+    assert_eq!(provider.recv().await.unwrap().op, "hello");
+    provider
+        .send(Frame {
+            methods: vec!["launch.spawn".into()],
+            ..Frame::op("register")
+        })
+        .unwrap();
+    assert_eq!(provider.recv().await.unwrap().op, "registered");
+    tokio::spawn(async move {
+        while let Some(frame) = provider.recv().await {
+            if frame.op != "call" {
+                continue;
+            }
+            assert_eq!(frame.method, "launch.spawn");
+            captured
+                .lock()
+                .unwrap()
+                .push(frame.params.unwrap_or_default());
+            provider
+                .send(Frame {
+                    id: frame.id,
+                    result: Some(json!({"sessionId":"started","messageQueued":true})),
+                    ..Frame::op("result")
+                })
+                .unwrap();
+        }
+    });
     let reply = result(
         rpc(
             &reqwest::Client::new(),
