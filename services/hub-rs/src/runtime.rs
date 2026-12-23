@@ -21,7 +21,6 @@ const MAX_TOPICS: usize = 512;
 const MAX_FRAME_TOPICS: usize = 256;
 const MAX_PENDING: usize = 4096;
 const MAX_DEMAND_TOPICS: usize = 4096;
-static SHUTDOWN_UNCERTAIN: AtomicBool = AtomicBool::new(false);
 
 /// Supplied by the runtime, never deserialized from a caller's parameters.
 #[derive(Clone, Debug)]
@@ -78,6 +77,7 @@ type Handler = Arc<dyn Fn(Caller, Value) -> BoxFuture<'static, Result<Value>> + 
 pub type AfterServices = Arc<dyn Fn(&mut Registrar, &mut crate::services::Services) + Send + Sync>;
 
 mod broker;
+mod cleanup;
 mod connection;
 pub(crate) mod params;
 mod registrar;
@@ -343,10 +343,8 @@ pub struct Handle {
 
 impl Hub {
     pub fn start(options: Options) -> Result<Self> {
-        anyhow::ensure!(
-            !SHUTDOWN_UNCERTAIN.load(Ordering::Acquire),
-            "a previous hub shutdown left blocking work unconfirmed; restart the application before starting another hub"
-        );
+        let state_paths = cleanup::StatePaths::of(&options);
+        cleanup::ensure_released(&state_paths)?;
         anyhow::ensure!(
             !options.control_plane_only || options.engine.is_none(),
             "control-plane-only cannot own an execution engine"
@@ -397,12 +395,8 @@ impl Hub {
                             .enable_all()
                             .build()?;
                         let result = rt.block_on(run(options, prepared, worker_handle, rx, stopping, &state));
-                        let began=Instant::now();
-                        let limit=Duration::from_secs(2);
-                        rt.shutdown_timeout(limit);
-                        if began.elapsed()>=limit {
-                            SHUTDOWN_UNCERTAIN.store(true, Ordering::Release);
-                            bail!("hub shutdown reached its two-second runtime cleanup limit; blocking work may still be finishing; restart the application before starting another hub");
+                        if !cleanup::shut_down(rt, state_paths, cleanup::LIMIT) {
+                            bail!("hub shutdown reached its two-second runtime cleanup limit; blocking work is still finishing, and another hub over the same files cannot start until it has");
                         }
                         result
                     }))

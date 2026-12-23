@@ -203,6 +203,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   every agent with it, while the window stays open. A busy hub now makes the
   window (and phones and other clients) wait instead of cutting it off, and a
   window that fell behind reads again what it missed.
+- The server no longer hangs, very rarely, when it is stopped just after it
+  started.
+- Windows: quitting, or restarting the server, right after it started no longer
+  stalls or reports a failed shutdown on a busy machine.
 - A linked machine that goes to sleep or loses its network is shown as offline
   after about 35 seconds instead of 15 minutes or more, with the time it was
   really last heard from, and what was asked of it fails then instead of hanging.

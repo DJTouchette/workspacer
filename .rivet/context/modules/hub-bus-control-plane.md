@@ -25,6 +25,11 @@ each connection's handle is `runtime/connection.rs`. Its handler table is a `Reg
 method, `fallback_handler`/`replace_handler`, the registering context). At
 start it builds `services::Services` from the host `Options` and lets every
 context install against it (see `services/mod.rs`);
+`runtime/cleanup.rs` tears the runtime down: blocking work still running after
+two seconds fails the shutdown, and until that work ends `Hub::start` refuses a
+hub over the same (or nested) state files, never one over other files. The
+actor's queue is drained with `recv` after `close`, not `try_recv`, which misses
+a command whose sender holds a slot but has not pushed it yet.
 `auth.rs` owns persisted identities and authorization, `protocol.rs` owns wire
 frames/topic matching, and `server/policy.rs` owns HTTP/WebSocket admission.
 The retained policy below still applies. Go package/symbol spellings are
