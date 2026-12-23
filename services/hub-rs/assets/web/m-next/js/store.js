@@ -62,6 +62,9 @@ function fold(snap) {
   // `starting` is present only while the hub calls the row Starting; a later
   // sparse row without it must not inherit the stale flag through the merge.
   if (next !== snap && !('starting' in snap)) delete next.starting;
+  // The card's id moves with the card: the hub leaves `pendingRequestId` out
+  // when a card has none, and a held one would name the card before it.
+  if (next !== snap && !('pendingRequestId' in snap) && ['pendingApproval', 'pendingQuestions'].some((k) => k in snap)) delete next.pendingRequestId;
   sessions.set(snap.sessionId, next);
 }
 export function upsert(snap) {
@@ -1574,6 +1577,10 @@ function shiftResolved(id, by) {
   if (!by) return;
   for (const r of resolved.get(id) || []) r.anchorLen += by;
 }
+/** The id of the card the session shows, or '' when it has none (a hook
+ *  approval, an older daemon): the hub then takes the decision for whatever
+ *  card is up when it arrives. */
+export const cardId = (s) => String((s && (s.pendingRequestId || (s.pendingApproval && s.pendingApproval.requestId))) || '');
 /** A pick belongs to the question SET it was made against. */
 export function questionSig(s) {
   const qs = (s && s.pendingQuestions) || [];
