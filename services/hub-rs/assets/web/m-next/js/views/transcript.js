@@ -83,17 +83,27 @@ export function editedFiles(calls) {
   return out;
 }
 
+/** A sent message without its attachment tags, and the attachments. */
+function splitAttachments(content) {
+  const files = [];
+  const text = String(content || '').replace(/\[(Image|PDF|File):\s*([^\]]+)\]\s*/g, (_, kind, p) => { files.push({ kind, name: basename(p) }); return ''; }).trim();
+  return { text, files };
+}
+/** What you asked, in words: the message, else what it carried. */
+export function askText(t) {
+  if (t.command) return `/${t.command.name}${t.command.args ? ' ' + t.command.args : ''}`;
+  const { text, files } = splitAttachments(t.content);
+  return text || files.map((f) => f.name).join(', ');
+}
+
 function userHtml(t) {
   if (t.command) {
     const c = t.command;
     return `<div class="cmd"><div class="h">${ic('square-terminal', 's14 t-accent')}<b class="mono">/${esc(c.name)}${c.args ? ' ' + esc(c.args) : ''}</b></div>` +
       (c.output ? `<pre class="${c.outputIsError ? 't-error' : ''}">${esc(String(c.output).slice(0, 2000))}</pre>` : '') + '</div>';
   }
-  const tags = [];
-  const text = String(t.content || '').replace(/\[(Image|PDF|File):\s*([^\]]+)\]\s*/g, (_, kind, p) => {
-    tags.push(`<span class="att">${ic(kind === 'Image' ? 'image' : 'file', 's12')}${esc(basename(p))}</span>`);
-    return '';
-  }).trim();
+  const { text, files } = splitAttachments(t.content);
+  const tags = files.map((f) => `<span class="att">${ic(f.kind === 'Image' ? 'image' : 'file', 's12')}${esc(f.name)}</span>`);
   return `<div class="you"><div class="lbl">You</div>${tags.length ? `<div class="atts">${tags.join('')}</div>` : ''}<div class="tx">${esc(text)}</div></div>`;
 }
 
@@ -251,7 +261,9 @@ export function transcriptHtml(turns, ctx) {
 
 /** Render turns as a list of blocks, each one element's markup, in order.
  *  `ctx`: { s, open:Set, resolved:[], pending:[], editedByKey:Map, readOnly,
- *  working, simple } */
+ *  working, simple, asks? }. `asks` is filled with what you said, not the
+ *  wakes and updates the hub delivers as your turns: { block (its index),
+ *  text, answer (the last thing said to it) }. */
 export function transcriptBlocks(turns, ctx) {
   const { s, open, simple } = ctx;
   if (!turns.length) return [];
@@ -303,6 +315,7 @@ export function transcriptBlocks(turns, ctx) {
       groupStart = t.timestamp || 0; groupEnd = groupStart;
       const fleet = !t.command && parseFleetMessage(t.content);
       const link = !fleet && !t.command && parseLinkUpdate(t.content);
+      if (ctx.asks && !fleet && !link) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
       out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) })
         : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t));
       continue;
@@ -310,6 +323,7 @@ export function transcriptBlocks(turns, ctx) {
     sawAssistant = true;
     if (t.timestamp) groupEnd = Math.max(groupEnd, t.timestamp);
     const text = String(t.content || '').trim();
+    if (text && ctx.asks && ctx.asks.length) ctx.asks.at(-1).answer = text;
     if (text && simple && work.length && isAside(text)) notes.push({ text: t.content, i });
     else if (text) { flushWork(); out.push(...assistantHtml(t.content, { key: keyFor(i), open })); }
     for (const tc of t.toolCalls || []) {

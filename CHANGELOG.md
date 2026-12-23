@@ -83,6 +83,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   sent, with the ones in view brighter. Point at a mark to see what you asked
   and how it was answered, click to go there, or drag along the rail to scrub
   through the conversation.
+- Phone page (`/m-next/`): a pill above the composer steps to the message you
+  sent before or after the one you are reading, and tapping its middle lists all
+  your messages with how each was answered. It reads earlier pages as needed.
 - Native app: Changes has a Branch view with everything the branch changes
   compared with its base, committed or not, so an agent that commits as it goes
   can still be reviewed as a whole. The base is the open pull request's target,

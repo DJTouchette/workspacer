@@ -271,6 +271,14 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   (`js/simple.js`; `localStorage` keeps a copy). Its
   folding rules mirror `Grouping::Simple` and `is_aside` in the native
   `tool_preview.rs`; change both together.
+- `js/views/turnnav.js` is the pill that steps through your messages and lists
+  them (native's `turn_rail.rs`). It works from `asks`, which `transcriptBlocks`
+  fills by block index, so it knows messages the 60-block window has not drawn;
+  going to one widens the window first. Numbers show only once the whole chat is
+  loaded, since they would shift. Code that sets the transcript's `scrollTop`
+  must call `pin.sync()`, or a render before the scroll event pins it back to
+  the end. `node scripts/test-mobile-next-turnnav.mjs` (needs Playwright, so not
+  in `make`) covers it.
 - `scripts/test-mobile-next-tickets.mjs` covers proposed ticket changes
   (`js/tickets.js`, `js/views/tickets.js`; docs/tickets.md). `can()` cannot tell
   whether this device may decide them (an operator hello says `*`), so the

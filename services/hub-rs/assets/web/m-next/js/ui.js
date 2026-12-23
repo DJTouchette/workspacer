@@ -91,12 +91,13 @@ export function notice(text, tone = '') {
 /** Keep a scroll container pinned to the bottom while the user is there. */
 export function stickToBottom(scroller) {
   let pinned = true;
-  scroller.addEventListener('scroll', () => {
-    pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  }, { passive: true });
+  const atEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  scroller.addEventListener('scroll', () => { pinned = atEnd(); }, { passive: true });
   return {
     get pinned() { return pinned; },
     pin() { pinned = true; scroller.scrollTop = scroller.scrollHeight; },
+    /** The view was scrolled from code: whether it is still at the end. */
+    sync() { pinned = atEnd(); },
     after() { if (pinned) scroller.scrollTop = scroller.scrollHeight; },
   };
 }

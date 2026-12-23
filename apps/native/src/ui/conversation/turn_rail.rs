@@ -124,7 +124,8 @@ fn gist(text: &str, limit: usize) -> String {
             !fence && !code
         })
         .flat_map(str::split_whitespace)
-        .map(|word| word.trim_matches(['*', '`']))
+        .map(|word| word.replace("**", ""))
+        .map(|word| word.trim_matches(['*', '`']).to_owned())
         .filter(|word| !word.is_empty() && !word.chars().all(|c| matches!(c, '#' | '>' | '-')));
     let (mut gist, mut length) = (String::new(), 0);
     for word in words {
@@ -141,7 +142,7 @@ fn gist(text: &str, limit: usize) -> String {
         if !gist.is_empty() {
             gist.push(' ');
         }
-        gist.push_str(word);
+        gist.push_str(&word);
         length += size;
     }
     gist
@@ -536,6 +537,10 @@ mod tests {
         assert_eq!(
             gist("Run\n```sh\nmake\n```\nthen wait", 50),
             "Run then wait"
+        );
+        assert_eq!(
+            gist("Added under **Changed**: a list", 50),
+            "Added under Changed: a list"
         );
         assert_eq!(gist("one two three", 9), "one two…");
         assert_eq!(gist(&"x".repeat(50), 5), "xxxxx…");
