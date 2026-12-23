@@ -147,7 +147,7 @@ spaces collapsed. A save with any other value is refused, and a bad value
 written by another writer reads as Juno. Blank or null resets it to Juno.
 
 - Every place a user reads about the Lookout says the name: the Triage
-  row's label, the rail tooltip ("Juno · 3 new"), "Close Juno", "Could not
+  row's label, the rail tooltip ("Juno · 2 need you"), "Close Juno", "Could not
   start Juno: …", "Juno did not start", the row tag "by Juno" and its
   tooltip "Moved by Juno: …" / "Pinned by Juno: …". Generic copy (tool
   descriptions, Peer tell labels such as "Message from the assistant on …")
@@ -168,13 +168,24 @@ written by another writer reads as Juno. Blank or null resets it to Juno.
 
 - A normal Session with a role flag (`role: "lookout"` in launch metadata),
   spawned on demand and **kept** by the hub. At most one per hub.
-- Rendered as the fixed top row / a status dot in the rail: idle (grey),
-  noticing something (accent), something needs you (warning). The dot is the
+- Rendered as the fixed top row / a status dot in the rail: idle (grey) or
+  something needs you (warning). Unread fleet events are not shown: they
+  clear only when the Lookout takes a turn. The dot is the
   hub's summary of the fleet, not the agent's state, so it costs no tokens.
 - Provider is configurable (`agents.lookout.provider/model`) and can be
   **any** Provider the facade supports. Defaults to a cheap model.
 - It uses the ordinary facade tools (list sessions, read conversation, send
-  message, spawn) under the user's normal permissions. No extra authority.
+  message, spawn). No extra tool scope or token authority.
+- **Full access.** `agents.lookout.fullAccess` (default true): its own
+  session and each new session it starts on this hub skip their Provider's
+  approval prompts (Claude bypassPermissions, Codex full access), whatever
+  the launch asked for. Its sessions have no parent, so
+  `agents.childFullAccess` and `agents.fleetFullAccess` cannot reach them;
+  the launcher recognises them by the Lookout claim it strips
+  (`SpawnCoordinator::unparent_from_any_lookout`). Its own session takes it
+  on a resume as well. A thread it picks back up, a job it wrote, a pull
+  request review and a launch on a Peer do not. False leaves all of them
+  to the ordinary defaults (`claude.skipPermissionsDefault`).
 
 ### Not systematized: lazy wakes
 
@@ -494,8 +505,10 @@ are judgments written only by the Lookout.**
   `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
   `segmented()` picker. `native-settings.json` is not covered by
   `contracts/config-lock.json`.
-- Hub `config.yaml`: `agents.lookout.{name, summaries, cwd,
+- Hub `config.yaml`: `agents.lookout.{name, summaries, fullAccess, cwd,
   freshAfterIdleHours, provider, model, summaryProvider, summaryModel}`.
+  `fullAccess` (boolean, default true) is described under *What it is*; a
+  value that is not a boolean reads as false on load.
   `cwd` (default "", the folder `~/.workspacer/lookout`) is the Lookout's
   own folder; `freshAfterIdleHours` (0, 4, 8 or 24, default 8) starts a
   fresh conversation after that long without the user's messages. A
@@ -581,8 +594,9 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `sessionTriage.doneMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the triage document plus `applied: [rootId…]`, `skipped: [{sessionId, rootId?, reason}]` |
 | `sessionTriage.restoreMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the same shape |
 
-- `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
-  `needsYou` (a Pending request somewhere). It is computed by the hub from the
+- `state` is `off` (no Lookout), `idle` or `needsYou` (a Pending request
+  somewhere). Older hubs also send `noticing` (unread events), which the
+  native app shows as idle; `unread` is kept for older clients. It is computed by the hub from the
   roster and event log, so the dot costs no tokens.
 - `summaries` is always present: whether running summaries are on
   (`agents.lookout.summaries`); a change is published as `lookout.changed`.
@@ -1083,9 +1097,8 @@ new runs them. The Lookout writes its own through two thin wrappers:
 - `lookout.jobWrite` (`write_job`) takes a job spec. The hub marks it
   `createdBy: "lookout"` and holds it to a plain spawn of one session: no
   context steps, no `host`, and `permissionMode` only default, plan or
-  acceptEdits. Such a job never takes `agents.jobFullAccess`, so it
-  launches as the Lookout's own launches do (`agents.fleetFullAccess`
-  still applies only to new launches under a Fleet Manager, as before).
+  acceptEdits. Such a job never takes `agents.jobFullAccess` or
+  `agents.lookout.fullAccess`: it can run with nobody watching.
   The check sits in job validation, so a hand edit cannot widen it either.
   At most 20 such jobs, proposals included.
   - **On demand** (`manual`): saved armed at once, no confirmation; `run:

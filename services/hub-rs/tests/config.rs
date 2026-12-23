@@ -937,6 +937,35 @@ fn running_summaries_default_on_and_round_trip_off() {
 }
 
 #[test]
+fn the_assistants_full_access_defaults_on_and_round_trips_off() {
+    use workspacer_hub::services::shell::config::lookout_full_access;
+    assert_eq!(defaults()["agents"]["lookout"]["fullAccess"], true);
+    assert!(lookout_full_access(&json!({})));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let config = Config::open(path.clone());
+    assert!(lookout_full_access(&config.get()));
+    let set = |value: serde_json::Value| {
+        // The font size keeps the file from being bare defaults, which a save refuses.
+        config.save(
+            json!({"ui":{"fontSize":15},"agents":{"lookout":{"fullAccess":value}}}),
+            false,
+        )
+    };
+    set(json!(false)).unwrap();
+    assert!(!lookout_full_access(&Config::open(path.clone()).get()));
+    let refused = set(json!("yes")).unwrap_err().to_string();
+    assert!(refused.contains("agents.lookout.fullAccess"), "{refused}");
+    assert!(!lookout_full_access(&config.get()));
+    set(json!(null)).unwrap();
+    assert!(lookout_full_access(&config.get()));
+    // A mistyped value in the file never grants access.
+    std::fs::write(&path, "agents:\n  lookout:\n    fullAccess: \"off\"\n").unwrap();
+    assert!(!lookout_full_access(&Config::open(path).get()));
+}
+
+#[test]
 fn the_assistants_folder_and_idle_reset_are_validated() {
     assert_eq!(defaults()["agents"]["lookout"]["cwd"], "");
     assert_eq!(defaults()["agents"]["lookout"]["freshAfterIdleHours"], 8);

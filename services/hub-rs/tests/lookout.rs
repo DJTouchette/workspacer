@@ -168,7 +168,7 @@ async fn events_name_their_root_and_only_the_lookout_keeps_notes() {
     let status = client.call("lookout.status", json!({})).await.unwrap();
     assert_eq!(status["sessionId"], "lookout-1");
     assert_eq!(status["provider"], "claude");
-    assert_eq!(status["state"], "noticing");
+    assert_eq!(status["state"], "idle");
     assert!(status["unread"].as_u64().unwrap() >= 2);
     // The log survived the restart.
     let after = client.call("lookout.briefing", json!({})).await.unwrap();

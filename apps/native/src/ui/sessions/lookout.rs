@@ -72,7 +72,7 @@ impl Workspace {
             .map_or_else(|| DEFAULT_ASSISTANT_NAME.to_owned(), |s| s.name.clone())
     }
 
-    /// The collapsed rail mark's tooltip: "Juno · 3 new".
+    /// The collapsed rail mark's tooltip: "Juno · 2 need you".
     pub(in crate::ui) fn lookout_rail_tip(&self, summary: &str) -> String {
         format!("{} · {summary}", self.assistant_name())
     }
@@ -196,8 +196,7 @@ impl Workspace {
         let dot = div().w(px(size)).h(px(size)).flex_shrink_0().rounded_full();
         match state {
             LookoutState::Off => dot.border_1().border_color(rgb(p.muted)),
-            LookoutState::Idle => dot.bg(rgb(p.muted)),
-            LookoutState::Noticing => dot.bg(rgb(p.accent)),
+            LookoutState::Idle | LookoutState::Noticing => dot.bg(rgb(p.muted)),
             LookoutState::NeedsYou => dot.bg(rgb(p.warning)),
         }
     }
