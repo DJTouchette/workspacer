@@ -419,6 +419,34 @@ fn normalize_lookout_summaries(
     Ok(())
 }
 
+/// Whether the assistant and the sessions it starts skip their Provider's
+/// approval prompts (`agents.lookout.fullAccess`, default true).
+pub fn lookout_full_access(config: &Value) -> bool {
+    let on = &config["agents"]["lookout"]["fullAccess"];
+    on.is_null() || on == true
+}
+
+/// `agents.lookout.fullAccess`: a boolean. Null resets it to the default,
+/// true; any other value is refused on save. On load a value that is not a
+/// boolean reads as false: a mistyped "off" never grants access.
+fn normalize_lookout_full_access(
+    section: &mut serde_json::Map<String, Value>,
+    source: &Value,
+    strict: bool,
+) -> Result<()> {
+    if source.get("fullAccess") == Some(&Value::Null) {
+        section.insert("fullAccess".into(), Value::Null);
+    }
+    let on = match section.get("fullAccess") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) if strict => bail!("agents.lookout.fullAccess must be true, false or null"),
+        Some(_) => false,
+    };
+    section.insert("fullAccess".into(), json!(on));
+    Ok(())
+}
+
 /// Longest `agents.lookout.cwd`, in characters.
 pub const MAX_LOOKOUT_CWD: usize = 4_096;
 
@@ -525,6 +553,7 @@ fn normalize_lookout_fresh_after_idle(
 /// explicit null in a patch clears the key. A Provider outside its list is
 /// refused on save and dropped (null) on load. `name` is
 /// [`normalize_lookout_name`]'s, `summaries` [`normalize_lookout_summaries`]'s,
+/// `fullAccess` [`normalize_lookout_full_access`]'s,
 /// `cwd` [`normalize_lookout_cwd`]'s and `freshAfterIdleHours`
 /// [`normalize_lookout_fresh_after_idle`]'s.
 fn normalize_lookout(
@@ -542,6 +571,7 @@ fn normalize_lookout(
     let section = section.as_object_mut().unwrap();
     normalize_lookout_name(section, source, strict)?;
     normalize_lookout_summaries(section, source, strict)?;
+    normalize_lookout_full_access(section, source, strict)?;
     normalize_lookout_cwd(section, source, strict)?;
     normalize_lookout_fresh_after_idle(section, source, strict)?;
     for (key, allowed) in [

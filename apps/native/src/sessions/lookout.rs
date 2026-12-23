@@ -37,9 +37,10 @@ pub enum LookoutState {
     /// No Lookout is recorded; opening it starts one.
     #[default]
     Off,
-    /// Recorded, nothing new since it was last read.
+    /// Recorded, and nothing in the fleet waits on the user.
     Idle,
-    /// Unread fleet events wait for it.
+    /// Unread fleet events wait for it: an older hub's word, shown as Idle
+    /// (they clear only when the Lookout takes a turn).
     Noticing,
     /// A Pending request waits somewhere in the fleet.
     NeedsYou,
@@ -109,8 +110,7 @@ impl LookoutStatus {
     pub fn summary(&self) -> String {
         match self.state {
             LookoutState::Off => "Off — click to start".into(),
-            LookoutState::Idle => "Nothing new".into(),
-            LookoutState::Noticing => format!("{} new", self.unread),
+            LookoutState::Idle | LookoutState::Noticing => "Nothing needs you".into(),
             LookoutState::NeedsYou => format!("{} need you", self.counts.needs_you),
         }
     }
@@ -143,8 +143,10 @@ mod tests {
             status(LookoutState::Off, 0, 0).summary(),
             "Off — click to start"
         );
-        assert_eq!(status(LookoutState::Idle, 0, 0).summary(), "Nothing new");
-        assert_eq!(status(LookoutState::Noticing, 3, 1).summary(), "3 new");
+        // Unread events are never counted, on an older hub either.
+        for state in [LookoutState::Idle, LookoutState::Noticing] {
+            assert_eq!(status(state, 3, 0).summary(), "Nothing needs you");
+        }
         assert_eq!(status(LookoutState::NeedsYou, 3, 2).summary(), "2 need you");
     }
 

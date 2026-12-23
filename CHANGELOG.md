@@ -15,6 +15,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- Juno, and the agents Juno starts, run with full access: they no longer stop
+  for their provider's approval prompts. Set `agents.lookout.fullAccess: false`
+  in `config.yaml` to have them ask again. Jobs Juno writes, pull request
+  reviews and threads it picks back up keep their own access.
+- Juno's row no longer counts "new" events, which only cleared when you wrote
+  to Juno. It says when something needs you.
 - The terminal client uses far less CPU, and makes the server do less, while
   many agents work: it reads the session list and redraws at a steady pace
   instead of on every change. Keys and what they type still show at once.

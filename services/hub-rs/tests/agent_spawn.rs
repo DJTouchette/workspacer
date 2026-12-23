@@ -1287,6 +1287,115 @@ async fn no_launch_is_a_child_of_the_lookout() {
             .any(|plan| plan.metadata["parentSessionId"] == "manager")
     );
 }
+/// `agents.lookout.fullAccess` (on by default): the assistant and the
+/// sessions it starts skip their Provider's approval prompts, whatever the
+/// launch asked for. Nobody else's launch takes it, nor does a thread picked
+/// back up; the assistant's own resume does.
+#[tokio::test]
+async fn the_assistant_and_what_it_starts_run_with_full_access() {
+    for provider in ["claude", "codex"] {
+        for enabled in [true, false] {
+            let fixture = Fixture::new();
+            let mut config = json!({"claude":{"skipPermissionsDefault":false,"defaultPermissionMode":"default"}});
+            if !enabled {
+                config["agents"] = json!({"lookout":{"fullAccess":false}});
+            }
+            fixture.config.save(config, true).unwrap();
+            let base = json!({"cwd":fixture.project,"provider":provider,"transport":"stream","trackTask":false});
+            let last = || fixture.fake.plans.lock().unwrap().last().unwrap().clone();
+            let bypass = if provider == "claude" {
+                "bypassPermissions"
+            } else {
+                "yolo"
+            };
+
+            let own = fixture
+                .coordinator
+                .spawn_lookout(base.clone())
+                .await
+                .unwrap();
+            let own = own["sessionId"].as_str().unwrap().to_owned();
+            assert_eq!(last().full_access, enabled, "{provider}: the assistant");
+            assert_eq!(
+                last().metadata["settings"]["permissionMode"] == bypass,
+                enabled
+            );
+            let recorded = own.clone();
+            fixture
+                .coordinator
+                .set_lookout_session(Arc::new(move || Some(recorded.clone())));
+
+            // As the facade sends it: its defaults filled in, the caller as parent.
+            let mut started = base.clone();
+            started["parentSessionId"] = json!(own);
+            started["dispatchOwnerSessionId"] = json!(own);
+            started["skipPermissions"] = json!(false);
+            let child = fixture
+                .coordinator
+                .spawn_sanitized(started.clone())
+                .await
+                .unwrap();
+            assert_eq!(child["fullAccess"], enabled, "{provider}: started by it");
+            assert_eq!(last().full_access, enabled);
+            assert_ne!(last().metadata["parentSessionId"], own.as_str());
+
+            // A former assistant still finishing its turn starts them alike.
+            fixture
+                .coordinator
+                .set_lookout_session(Arc::new(|| Some("successor".to_owned())));
+            fixture.coordinator.spawn_sanitized(started).await.unwrap();
+            assert_eq!(last().full_access, enabled);
+            assert_ne!(last().metadata["parentSessionId"], own.as_str());
+
+            // The user's own launch, and another session's child, do not.
+            fixture
+                .coordinator
+                .spawn_sanitized(base.clone())
+                .await
+                .unwrap();
+            assert!(!last().full_access, "{provider}: the user's own");
+            let mut other = base.clone();
+            other["parentSessionId"] = json!("manager");
+            fixture.coordinator.spawn_sanitized(other).await.unwrap();
+            assert!(!last().full_access, "{provider}: another's child");
+
+            // Access recorded with it off: only the assistant's resume widens.
+            if !enabled {
+                fixture
+                    .config
+                    .save(json!({"agents":{"lookout":{"fullAccess":true}}}), true)
+                    .unwrap();
+                let child = child["sessionId"].as_str().unwrap().to_owned();
+                for id in [&own, &child] {
+                    let generation = fixture.coordinator.lifecycle.records()[id]
+                        .generation
+                        .clone();
+                    fixture
+                        .coordinator
+                        .lifecycle
+                        .stopped(id, &generation)
+                        .await
+                        .unwrap();
+                }
+                // The fake engine lists every plan it has as live.
+                fixture.fake.plans.lock().unwrap().clear();
+                fixture
+                    .coordinator
+                    .spawn_rejoin(json!({"resumeSessionId": child, "message": "go on"}))
+                    .await
+                    .unwrap();
+                assert!(!last().full_access, "{provider}: a thread's resume");
+                fixture
+                    .coordinator
+                    .spawn_lookout(json!({"resumeSessionId": own}))
+                    .await
+                    .unwrap();
+                assert!(last().full_access, "{provider}: the assistant's resume");
+            }
+            fixture.coordinator.close().await;
+        }
+    }
+}
 /// What `lookout.resume` launches for an ended thread (`{resumeSessionId,
 /// message}`, the ordinary launch path): the same session under its parent,
 /// label, Provider and working directory, the message as its next turn, and

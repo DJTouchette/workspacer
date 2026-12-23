@@ -588,6 +588,33 @@ impl SpawnCoordinator {
         }
         Ok(reserved)
     }
+    /// [`unparent_from_lookout`] for the recorded Lookout, and for a former
+    /// one (its launch record says so) still finishing a turn.
+    fn unparent_from_any_lookout(&self, params: &mut Value) -> bool {
+        let recorded = self
+            .lookout_session
+            .lock()
+            .unwrap()
+            .clone()
+            .and_then(|session| session());
+        let mut lookouts: Vec<String> = recorded.into_iter().collect();
+        for key in ["parentSessionId", "dispatchOwnerSessionId"] {
+            let named = text(params, key);
+            if !named.is_empty()
+                && self
+                    .lifecycle
+                    .record(named)
+                    .is_some_and(|record| record.metadata["lookout"] == true)
+            {
+                lookouts.push(named.to_owned());
+            }
+        }
+        let mut changed = false;
+        for lookout in &lookouts {
+            changed |= unparent_from_lookout(params, lookout);
+        }
+        changed
+    }
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
         // Most launches name no parent: nothing to walk, nothing to copy.
         if parent.is_empty() {
@@ -640,9 +667,16 @@ impl SpawnCoordinator {
         }
         false
     }
-    fn resolve(&self, params: &Value, config: &Value, id: &str, fork: bool) -> Result<Plan> {
+    fn resolve(
+        &self,
+        params: &Value,
+        config: &Value,
+        id: &str,
+        fork: bool,
+        assistant: Option<spawn_plan::Assistant>,
+    ) -> Result<Plan> {
         let started = std::time::Instant::now();
-        let plan = self.resolve_untimed(params, config, id, fork);
+        let plan = self.resolve_untimed(params, config, id, fork, assistant);
         launch_timing("resolve", started, plan.is_ok());
         plan
     }
@@ -652,17 +686,20 @@ impl SpawnCoordinator {
         config: &Value,
         id: &str,
         fork: bool,
+        assistant: Option<spawn_plan::Assistant>,
     ) -> Result<Plan> {
         let profile = self.profiles.get(text(params, "profileId"));
         let parent = text(params, "parentSessionId");
         // A fork is never more permissive than its source: the lineage-based
-        // grants (fleetFullAccess / childFullAccess) are not applied to it.
+        // grants (fleetFullAccess / childFullAccess / lookout.fullAccess) are
+        // not applied to it, nor to a launch in somebody else's code.
         let fleet = if fork {
             spawn_plan::Lineage::default()
         } else {
             spawn_plan::Lineage {
                 fleet: self.has_fleet_ancestor(parent),
                 local_child: self.is_local_session(parent),
+                assistant,
             }
         };
         spawn_plan::resolve(params, config, profile.as_ref(), &self.home, id, fleet)
@@ -853,17 +890,15 @@ impl SpawnCoordinator {
         // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
         // job, a resume of an older child) passes here: none makes a child of
         // the Lookout. The Lookout's own launch names no parent.
-        if !lookout {
-            let recorded = self
-                .lookout_session
-                .lock()
-                .unwrap()
-                .clone()
-                .and_then(|session| session());
-            if let Some(recorded) = recorded {
-                unparent_from_lookout(&mut params, &recorded);
-            }
-        }
+        // Checked before the claim goes: it is how a launch the Lookout asked
+        // for is known, for `agents.lookout.fullAccess`.
+        let assistant = if lookout {
+            Some(spawn_plan::Assistant::Own)
+        } else {
+            let federated = caller.as_ref().is_some_and(|caller| caller.federated);
+            (self.unparent_from_any_lookout(&mut params) && !federated)
+                .then_some(spawn_plan::Assistant::Started)
+        };
         let replacements = self.replacements.lock().unwrap().clone();
         let _lineage_guard = if let Some(state) = &replacements {
             state.assert_resume(text(&params, "resumeSessionId"))?;
@@ -1014,7 +1049,8 @@ impl SpawnCoordinator {
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
         // Validate provider/profile/model before any checkout or reservation.
-        let preliminary = self.resolve(&params, &config, &id, fork.is_some() || foreign)?;
+        let preliminary =
+            self.resolve(&params, &config, &id, fork.is_some() || foreign, assistant)?;
         if foreign {
             spawn_plan::can_isolate(&preliminary.provider)?;
         }
@@ -1129,7 +1165,7 @@ impl SpawnCoordinator {
             // have changed the params.
             // Nothing ran between the two when no worktree was made and no
             // integration was awaited, so unchanged params resolve the same.
-            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign)?};plan.request["cwd"]=json!(execution);
+            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign,assistant)?};plan.request["cwd"]=json!(execution);
             // Asked again of the folder it really runs in.
             let runs_in=PathBuf::from(&execution);
             if foreign||review_worktree(&runs_in){

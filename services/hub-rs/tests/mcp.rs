@@ -1753,3 +1753,83 @@ async fn ticket_tools_read_the_callers_ticket_and_search_the_tracker() {
     assert!(viewer.get("error").is_some(), "{viewer}");
     hub.shutdown().unwrap();
 }
+
+/// A session the assistant starts on this hub reaches the launcher with the
+/// claim that says who asked: the launcher drops the claim and starts the
+/// session with the assistant's access (`agents.lookout.fullAccess`).
+#[tokio::test]
+async fn the_launcher_is_told_the_assistant_asked_for_a_spawn() {
+    use std::sync::{Arc, Mutex};
+    use workspacer_hub::protocol::Frame;
+    let directory = tempfile::tempdir().unwrap();
+    let tokens = directory.path().join("tokens.json");
+    let assistant = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    let launcher = auth::mint(&tokens, Scope::Provider, "scripted-provider").unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let captured = seen.clone();
+    let mut options = Options::default()
+        .handler("config.get", |_, _| async { Ok(json!({"claude":{}})) })
+        .handler("lookout.status", |_, _| async {
+            Ok(json!({"state":"idle","sessionId":"juno"}))
+        });
+    options.token = "assistant-spawn-owner".into();
+    options.control_plane_only = true;
+    options.scoped_tokens = Some(tokens);
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("MCP unavailable"),
+    };
+    let mut provider = hub
+        .handle()
+        .connect_authenticated(launcher.token, false)
+        .await
+        .unwrap();
+    assert_eq!(provider.recv().await.unwrap().op, "hello");
+    provider
+        .send(Frame {
+            methods: vec!["launch.spawn".into()],
+            ..Frame::op("register")
+        })
+        .unwrap();
+    assert_eq!(provider.recv().await.unwrap().op, "registered");
+    tokio::spawn(async move {
+        while let Some(frame) = provider.recv().await {
+            if frame.op != "call" {
+                continue;
+            }
+            assert_eq!(frame.method, "launch.spawn");
+            captured
+                .lock()
+                .unwrap()
+                .push(frame.params.unwrap_or_default());
+            provider
+                .send(Frame {
+                    id: frame.id,
+                    result: Some(json!({"sessionId":"started","messageQueued":true})),
+                    ..Frame::op("result")
+                })
+                .unwrap();
+        }
+    });
+    let reply = result(
+        rpc(
+            &reqwest::Client::new(),
+            &address,
+            &assistant.token,
+            "tools/call",
+            json!({"name":"spawn_agent","arguments":{"cwd":directory.path(),"message":"go"}}),
+        )
+        .await,
+    )
+    .await;
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["parentSessionId"], "juno", "{}", seen[0]);
+}
