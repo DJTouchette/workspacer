@@ -3,7 +3,7 @@
 //! The app owns no socket directly — it holds a [`Claudemon`] client and an
 //! `AppMsg` sender, and every action that needs the network spawns a task that
 //! calls claudemon and posts the outcome back as an [`AppMsg`]. The main loop
-//! (in `main.rs`) drives `draw` + `handle_key` + `apply_msg`. This keeps
+//! (in `event_loop.rs`) drives `draw` + `handle_key` + `apply_msg`. This keeps
 //! rendering synchronous and the network fully async, fire-and-refresh.
 
 mod input;
@@ -25,7 +25,7 @@ use crate::theme::Theme;
 use crate::types::{Agent, HostName, ProjectPath, Provider, SessionId, StatusLine, Turn};
 use base64::Engine as _;
 
-use tasks::{fetch_agents, fetch_projects, fetch_transcript};
+use tasks::{fetch_projects, fetch_transcript};
 
 mod state;
 pub use state::*;
@@ -61,6 +61,7 @@ mod agents;
 mod cleanup;
 mod nodes;
 mod providers;
+mod roster;
 mod runs;
 mod session;
 mod terminal;
@@ -221,6 +222,8 @@ pub struct App {
     /// `all_agents` so the fleet can be re-folded when only the remote side
     /// changed (a peer event must not have to wait for the next local poll).
     pub(super) local_agents: Vec<Agent>,
+    /// The one reader of that roster, shared by every [`App::roster`] handle.
+    pub(super) roster_reads: std::sync::Arc<roster::Shared>,
     /// Remote sessions from peer hubs (federation), merged into `all_agents`
     /// by [`App::fold_fleet`]. Empty forever when the hub has no peers.
     pub remote: crate::federation::RemoteFleet,
@@ -253,9 +256,9 @@ pub struct App {
     /// never looked at cost nothing.
     pub folds: std::collections::HashMap<SessionId, crate::types::ConvFold>,
     /// Memoized transcript render: the fully folded + wrapped lines for the
-    /// current `turns`/`pending_echo` at a given width. The main loop draws on
-    /// every event (PTY chunks, SSE nudges, keystrokes, the tick), so without
-    /// this every draw would re-parse the whole conversation's markdown.
+    /// current `turns`/`pending_echo` at a given width. The main loop draws up
+    /// to 30 times a second and on every keystroke, so without this every draw
+    /// would re-parse the whole conversation's markdown.
     /// Sessions with a full-conversation resync in flight, and when it started.
     ///
     /// A delta that can't be sequenced triggers a resync; without a guard every
@@ -417,6 +420,7 @@ impl App {
             hidden_count: 0,
             all_agents: Vec::new(),
             local_agents: Vec::new(),
+            roster_reads: std::sync::Arc::default(),
             remote: crate::federation::RemoteFleet::default(),
             filter: None,
             filter_editing: false,
@@ -907,7 +911,7 @@ impl App {
         // Session-list state only. The conversation used to be refetched here on
         // every daemon nudge — that was the polling model the delta feed
         // replaces, and doing both would mean a full refetch per streamed token.
-        self.refresh();
+        self.roster().changed();
     }
 
     pub(super) fn open_agent_id(&self) -> Option<&str> {
@@ -948,10 +952,21 @@ impl App {
     /// deserialize here — so even in bus mode the list is owned by claudemon
     /// (always reachable in the loopback setups). The bus stays the transport
     /// for driving (the [`Driver`]), PTY bytes, and statuslines.
+    ///
+    /// This one reads at once: for what the user did, and a (re)connect. A
+    /// change somebody else made goes through [`App::on_changed`], whose reads
+    /// are paced (see [`roster`]).
     pub fn refresh(&self) {
-        let tx = self.tx.clone();
-        let cm = self.claudemon.clone();
-        tokio::spawn(async move { fetch_agents(&cm, &tx).await });
+        self.roster().refresh();
+    }
+
+    /// The reader of the local agent list, for a task to keep.
+    pub(super) fn roster(&self) -> roster::Roster {
+        roster::Roster {
+            claudemon: self.claudemon.clone(),
+            tx: self.tx.clone(),
+            shared: self.roster_reads.clone(),
+        }
     }
 
     /// Re-read `config.projects` over the hub bus.
@@ -1032,7 +1047,7 @@ impl App {
             }
             // The list itself is refreshed from claudemon (see `refresh`); a bus
             // snapshot is just a nudge that something changed, so re-pull.
-            events::SESSIONS_SNAPSHOT => self.refresh(),
+            events::SESSIONS_SNAPSHOT => self.on_changed(),
             events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             crate::open_sessions::TOPIC_CHANGED => {
                 if let Some(set) = crate::open_sessions::OpenSessions::from_document(&ev.data) {
@@ -1166,6 +1181,7 @@ impl App {
         F: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let cm = self.claudemon.clone();
+        let roster = self.roster();
         let tx = self.tx.clone();
         let ok_msg = ok_msg.to_string();
         // Not a launch still being answered: it is read once confirmed.
@@ -1183,7 +1199,7 @@ impl App {
             match fut.await {
                 Ok(_) => {
                     let _ = tx.send(AppMsg::Toast(ok_msg));
-                    fetch_agents(&cm, &tx).await;
+                    roster.read().await;
                     if let Some(sid) = reopen {
                         match (reopen_hub, bus) {
                             (Some(hub), Some(bus)) => {

@@ -21,6 +21,7 @@
 //   - the Status view renders exactly what it rendered without triage
 //   - a linked machine's Lookout is read-only: no control is sent to it
 process.env.TZ = 'UTC';
+import fs from 'node:fs';
 import path from 'node:path';
 import { mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -81,7 +82,16 @@ globalThis.localStorage = {
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
 };
-globalThis.document = Object.assign(target(), { visibilityState: 'visible', getElementById: () => null, createElement: () => ({}) });
+globalThis.document = Object.assign(target(), { visibilityState: 'visible', getElementById: () => null,
+  createElement: (tag) => (tag === 'template' ? { set innerHTML(html) { this.content = fragment(html); } } : {}) });
+// As much of a page as the list's update needs: each block the view asks for
+// is one element that knows its markup.
+function block(outerHTML) {
+  const b = { outerHTML, nodeName: 'DIV', nodeType: 1, dataset: {}, attributes: [], childNodes: [outerHTML], remove() { if (b.parent) b.parent.children.splice(b.parent.children.indexOf(b), 1); b.parent = null; } };
+  Object.defineProperty(b, 'nextElementSibling', { get: () => b.parent.children[b.parent.children.indexOf(b) + 1] || null });
+  return b;
+}
+const fragment = (html) => ({ firstElementChild: html ? block(html) : null, childElementCount: html ? 1 : 0, childNodes: [] });
 globalThis.window = target();
 globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 16);
 
@@ -311,16 +321,20 @@ function stub() {
     addEventListener(type, fn) { (e.listeners[type] ||= []).push(fn); },
     querySelector(sel) { if (!kids.has(sel)) kids.set(sel, stub()); return kids.get(sel); },
     querySelectorAll: () => [],
+    children: [], contains: () => false,
+    get firstElementChild() { return e.children[0] || null; },
+    insertBefore(b, at) { b.remove(); b.parent = e; e.children.splice(at ? e.children.indexOf(at) : e.children.length, 0, b); },
   };
   return e;
 }
+const markup = (list) => list.children.map((b) => b.outerHTML).join('');
 const render = async () => {
   const root = stub();
   const v = view.mount(root, { go: (h) => { render.went = h; } });
   await settle(20);
   v.update();
   const list = root.querySelector('[data-list]');
-  const html = list.innerHTML;
+  const html = markup(list);
   v.destroy();
   return { html, list, segHidden: root.querySelector('.segrow').hidden, v, root };
 };
@@ -375,7 +389,7 @@ const searched = async (text) => {
   const input = root.querySelector('input');
   input.value = text;
   input.oninput();
-  const html = root.querySelector('[data-list]').innerHTML;
+  const html = markup(root.querySelector('[data-list]'));
   input.value = '';
   input.oninput();
   v.destroy();
@@ -388,6 +402,36 @@ check('the attribution line names it', S.lookoutNote('zz') === '' &&
 // Renaming: an operator token that may save config; else read-only.
 check('no rename without config.save', S.canRenameAssistant() === false);
 event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } });
+// One row changing leaves every other row's element alone, in both views.
+for (const sidebar of ['triage', 'status']) {
+  localStorage.setItem('wks.mnext.sidebarView', sidebar);
+  const root = stub();
+  const v = view.mount(root, { go() {} });
+  await settle(20);
+  v.update();
+  const list = root.querySelector('[data-list]');
+  const was = [...list.children], b = S.sessions.get('b');
+  S.upsert({ ...b, label: 'Renamed' });
+  v.update();
+  const fresh = list.children.filter((x) => !was.includes(x));
+  check(`${sidebar}: a renamed session redraws its own row only`, was.length > 5 && list.children.length === was.length && fresh.length === 1 && fresh[0].outerHTML.includes('Renamed'),
+    `${fresh.length} of ${list.children.length} new`);
+  S.sessions.set('b', b);
+  v.destroy();
+}
+localStorage.setItem('wks.mnext.sidebarView', 'triage');
+// An endless animation that moves anything but transform or opacity lays the
+// page out again every frame, for as long as an agent works.
+{
+  const css = fs.readFileSync(path.join(JS, '../app.css'), 'utf8').replace(/\/\*[^]*?\*\//g, '');
+  const endless = [...css.matchAll(/animation:\s*([\w-]+)[^;}]*\binfinite\b/g)].map((m) => m[1]);
+  check('the endless animations are found', endless.includes('bounce') && endless.includes('spin'), endless.join(','));
+  for (const name of new Set(endless)) {
+    const frames = new RegExp(`@keyframes ${name}\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)`).exec(css);
+    const props = [...(frames ? frames[1] : '').matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]);
+    check(`${name} moves on the compositor`, props.length > 0 && props.every((p) => p === 'transform' || p === 'opacity'), props.join(','));
+  }
+}
 // Swipe actions from the list reach the hub.
 n = callsOf('sessionTriage.done').length;
 await Promise.all([click(tri.list, { tdone: 'a' }), settle(100)]);

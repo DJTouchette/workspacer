@@ -559,7 +559,7 @@ pub fn replay_conversation(path: &Path) -> Vec<ConversationItem> {
     }
 }
 
-fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
+pub(crate) fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
     rows.filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .flat_map(|v| translate(&v))

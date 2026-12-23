@@ -21,6 +21,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   reviews and threads it picks back up keep their own access.
 - Juno's row no longer counts "new" events, which only cleared when you wrote
   to Juno. It says when something needs you.
+- The terminal client uses far less CPU, and makes the server do less, while
+  many agents work: it reads the session list and redraws at a steady pace
+  instead of on every change. Keys and what they type still show at once.
+- The phone page uses far less processor time while agents work,
+  and the Sessions list updates only the rows that changed. A swipe is no longer
+  lost when its row updates, and the first tap after a swipe works.
 - Pairing links and the server's Mobile link open the new phone page,
   `/m-next/`. `/m` still works for phones that already use it.
 - The phone page opens faster and uses far less data over a slow link: it loads
@@ -181,6 +187,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Removing a Claude profile no longer stops usage history from being saved.
   Sessions of the removed profile keep the usage recorded so far, and the rest
   is saved as usual instead of being re-read every 30 seconds.
+- A resumed or long Claude chat that used subagents shows its messages again.
+  The newest page could be empty, "No messages yet" on a phone, because the
+  subagents' token counts filled it. Costs and token totals are unchanged. In
+  the session API, conversation `usage` items no longer include subagents'.
+- Searching what was said in past chats is much faster for a rare word.
+- The first start after a reboot no longer takes seconds for people with a long
+  history of terminal agents. The first start after this update can still be
+  slow, once.
 - Native app: a diff in Changes stays where you were reading when the agent
   finishes a turn, instead of going back to the top.
 - Native app: Changes reads its diff again after a reconnect, instead of saying

@@ -12,6 +12,7 @@ mod bus;
 mod claudemon;
 mod config;
 mod daemons;
+mod event_loop;
 mod federation;
 mod keys;
 mod library;
@@ -34,23 +35,20 @@ mod types;
 mod ui;
 
 use std::io::{self, Stdout};
-use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use crossterm::event::{Event, EventStream, KeyEventKind};
+use crossterm::event::EventStream;
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 use workspacer_kernel::events;
 
 use app::{App, AppMsg};
-use claudemon::DaemonEvent;
 
 #[derive(Parser, Debug)]
 #[command(name = "wks-tui", about = "Terminal client for workspacer agents")]
@@ -194,18 +192,21 @@ async fn run(
     events_url: String,
     claudemon: claudemon::Claudemon,
     bus: Option<bus::BusClient>,
-    mut bus_events: Option<mpsc::UnboundedReceiver<bus::BusEvent>>,
+    bus_events: Option<mpsc::UnboundedReceiver<bus::BusEvent>>,
     profiles: Vec<profiles::Profile>,
     library: Vec<library::LibraryItem>,
     config: config::Config,
 ) -> Result<()> {
-    let mut daemon_rx = claudemon::spawn_events(events_url.clone());
-    let mut status_rx = claudemon::spawn_status_lines(events_url.clone());
-    // Conversation deltas: the steady-state feed for open chats, so a streamed
-    // reply arrives item by item instead of provoking a full refetch per nudge.
-    let mut conv_rx = claudemon::spawn_conversation_deltas(events_url);
-    let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<AppMsg>();
-    let (pty_tx, mut pty_rx) = mpsc::unbounded_channel::<claudemon::PtyChunk>();
+    let (msg_tx, msgs) = mpsc::unbounded_channel::<AppMsg>();
+    let (pty_tx, pty) = mpsc::unbounded_channel::<claudemon::PtyChunk>();
+    let queues = event_loop::Queues {
+        daemon: claudemon::spawn_events(events_url.clone()),
+        msgs,
+        pty,
+        status: claudemon::spawn_status_lines(events_url.clone()),
+        conv: claudemon::spawn_conversation_deltas(events_url),
+        bus: bus_events,
+    };
     let mut app = App::new(claudemon, profiles, library, config, msg_tx, pty_tx);
     app.set_bus(bus);
     // Seed the agent list from the bus when in bus mode (works even with no
@@ -218,71 +219,7 @@ async fn run(
     // mark is derived from its path, which is the design (see `projects.rs`).
     app.refresh_projects();
 
-    let mut keys = EventStream::new();
-    // A steady tick so toasts expire and the "working…" indicator stays live
-    // even when no events arrive.
-    let mut tick = tokio::time::interval(Duration::from_millis(1000));
-
-    loop {
-        terminal.draw(|f| ui::render(f, &mut app))?;
-        // The renderer learns the pane size; push any pending PTY resize now.
-        app.flush_term_resize();
-        if app.should_quit {
-            break;
-        }
-
-        tokio::select! {
-            ev = keys.next() => match ev {
-                Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => break,
-            },
-            de = daemon_rx.recv() => match de {
-                Some(DaemonEvent::Connected) => app.on_connected(),
-                Some(DaemonEvent::Disconnected) => app.on_disconnected(),
-                Some(DaemonEvent::Changed) => app.on_changed(),
-                None => break,
-            },
-            am = msg_rx.recv() => if let Some(msg) = am { app.apply_msg(msg) },
-            chunk = pty_rx.recv() => if let Some(c) = chunk {
-                drain_ready(c, &mut pty_rx, |c| app.feed_pty(c));
-            },
-            sl = status_rx.recv() => if let Some(msg) = sl { app.apply_status_line(msg.session_id, msg.status_line) },
-            cd = conv_rx.recv() => if let Some(delta) = cd { app.apply_msg(AppMsg::ConvDelta(Box::new(delta))) },
-            // Live agent view over the bus (snapshots + statusline). The pending()
-            // arm never fires when there's no bus, so this is inert off-bus.
-            bev = async {
-                match bus_events.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => if let (Some(ev), Some(rx)) = (bev, bus_events.as_mut()) {
-                drain_ready(ev, rx, |ev| app.apply_bus_event(ev));
-            },
-            // The steady tick also re-reads the runs overlay's artifacts, so a
-            // live workflow's progress advances without the renderer touching disk.
-            _ = tick.tick() => app.refresh_runs(),
-        }
-    }
-    Ok(())
-}
-
-/// How long queued output may be applied before the screen is drawn again.
-const FRAME_WORK: Duration = Duration::from_millis(16);
-
-/// Apply `first` and whatever else is already queued behind it. Every pass of
-/// the main loop redraws the whole screen, which costs far more than applying
-/// one chunk of terminal output: a program printing quickly would otherwise
-/// queue output faster than one redraw per chunk could show it.
-fn drain_ready<T>(first: T, rx: &mut mpsc::UnboundedReceiver<T>, mut apply: impl FnMut(T)) {
-    let started = std::time::Instant::now();
-    apply(first);
-    while started.elapsed() < FRAME_WORK {
-        match rx.try_recv() {
-            Ok(next) => apply(next),
-            Err(_) => break,
-        }
-    }
+    event_loop::run(terminal, &mut app, EventStream::new(), queues).await
 }
 
 // ── terminal lifecycle ────────────────────────────────────────────────────
@@ -306,29 +243,4 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One redraw covers everything queued, in order, but a flood that never
-    /// ends still hands the loop back to the keyboard and the screen.
-    #[test]
-    fn queued_output_is_applied_together_and_a_flood_does_not_hold_the_loop() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        (1..100).for_each(|n| tx.send(n).unwrap());
-        let mut seen = Vec::new();
-        drain_ready(0, &mut rx, |n| seen.push(n));
-        assert_eq!(seen, (0..100).collect::<Vec<_>>());
-
-        let mut applied = 0;
-        drain_ready(0, &mut rx, |_| {
-            applied += 1;
-            assert!(applied < 1000, "the flood was never interrupted");
-            tx.send(0).unwrap();
-            std::thread::sleep(Duration::from_millis(1));
-        });
-        assert!(applied > 1);
-    }
 }

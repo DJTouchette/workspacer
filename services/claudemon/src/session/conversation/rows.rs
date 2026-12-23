@@ -116,8 +116,8 @@ fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationI
 }
 
 /// Extract the `Usage` item off an assistant transcript row, if it carries a
-/// usage block. `sidechain` tags spend that belongs to a sub-agent's run.
-fn usage_item_from_assistant_row(value: &Value, sidechain: bool) -> Option<ConversationItem> {
+/// usage block.
+fn usage_item_from_assistant_row(value: &Value) -> Option<ConversationItem> {
     let msg = value.get("message")?;
     let usage = msg.get("usage")?;
     Some(ConversationItem::Usage {
@@ -128,18 +128,7 @@ fn usage_item_from_assistant_row(value: &Value, sidechain: bool) -> Option<Conve
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| value.get("uuid").and_then(Value::as_str).map(str::to_owned)),
-        sidechain,
     })
-}
-
-/// Parse one *sub-agent* transcript row (from a `subagents/*.jsonl` file next
-/// to the main transcript). Only the usage matters — the sub-agent's timeline
-/// is surfaced through the agent cards, never the main conversation.
-pub fn sidechain_usage_from_row(value: &Value) -> Option<ConversationItem> {
-    if value.get("type").and_then(Value::as_str) != Some("assistant") {
-        return None;
-    }
-    usage_item_from_assistant_row(value, true)
 }
 
 /// Who owns the agent-error marker for a session's api-error turns.
@@ -176,18 +165,15 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
     // subagent/workflow cards — not the main timeline. Without this, every
     // tool call a sub-agent makes (Bash, Read, …) floods the conversation as
     // orphaned rows under the spawning Agent card. Their token usage is real
-    // spend though, so that alone still surfaces — as a usage-only item
-    // tagged `sidechain` for the accounting path. (Current Claude Code writes
-    // sub-agents to their own `subagents/*.jsonl` files, tailed separately —
-    // this branch covers older transcripts that interleave them.)
+    // spend, counted by `session::usage` from the transcripts, and no item
+    // either: it would crowd the messages out of a page. (Current Claude Code
+    // writes sub-agents to their own `subagents/*.jsonl` files — this covers
+    // older transcripts that interleave them.)
     if value
         .get("isSidechain")
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        if value.get("type").and_then(Value::as_str) == Some("assistant") {
-            out.extend(usage_item_from_assistant_row(value, true));
-        }
         return out;
     }
     let row_type = value.get("type").and_then(Value::as_str).unwrap_or("");
@@ -268,7 +254,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
             }
         }
         "assistant" => {
-            out.extend(usage_item_from_assistant_row(value, false));
+            out.extend(usage_item_from_assistant_row(value));
             // Claude Code CLI marks a turn it never actually got a model
             // response for — an API refusal (credit balance, rate limit, a
             // 5xx) — with a row-level `isApiErrorMessage: true` (confirmed

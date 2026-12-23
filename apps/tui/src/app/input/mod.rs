@@ -9,7 +9,7 @@ use crate::keys::{Action, Chord, Context, KeyMatch};
 use crate::profiles;
 use crate::types::{Provider, SessionId};
 
-use super::tasks::{bracketed_paste, complete_path, fetch_agents, fetch_search_index, seed_prompt};
+use super::tasks::{bracketed_paste, complete_path, fetch_search_index, seed_prompt};
 use super::{
     App, AppMsg, ChatMode, NotesState, PaletteAction, PaletteItem, Picker, PickerItem, PickerKind,
     RenameForm, SearchState, SpawnForm, SplitDir, Tab, TabKind, View, Workspace,

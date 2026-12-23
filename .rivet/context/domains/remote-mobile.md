@@ -374,7 +374,12 @@ you near the top. It holds the first visible block in place when blocks land
 above it (`overflow-anchor: none` so Chrome does not correct twice), and waits
 for a fling to settle before moving content, since that stops iOS momentum.
 `ui.patchBlocks` diffs blocks by their markup, so a live update replaces only
-changed elements; never reset a chat scroller to the top on route (that once
+changed elements. The Sessions list uses `ui.patchRows`, which also keeps the
+element of a row that did change and edits it in place, so a swipe, focus and
+a spinner outlive updates: give it one block per row, never one joined string,
+and keep page-made state on `[data-swipe]` and in inline styles, which it
+leaves alone. An endless animation may only move `transform` or `opacity`.
+Never reset a chat scroller to the top on route (that once
 landed reopened chats at their first message). The shell service worker is
 cache-first. `push.js` calls `registration.update()` whenever the socket opens
 (a browser only checks on navigation, which a resumed PWA may not make for
@@ -398,7 +403,8 @@ rows) is read only while History or the New agent picker shows it. Settings →
 the hub row (Refresh) and the session menu's Refresh conversation reread
 everything from scratch.
 
-Tests: `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`,
+Tests: `scripts/test-mobile-next-list.mjs` (the Sessions list in Chromium,
+needs Playwright, not in make), `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`,
 `scripts/test-mobile-next-bus.mjs` and `scripts/test-mobile-next-store.mjs` (in
 `make check-hub-rust-assets`). The
 Playwright suite that drove it in a browser was deleted with the Electron app.
