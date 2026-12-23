@@ -720,6 +720,10 @@ Captured during a real Codex round trip through an isolated backend:
   is open it owns those keys (an IME composition keeps them); once it closes
   (an argument typed, Esc, or no match) Enter sends and Tab queues as usual.
   Enter on a draft that already is the command (`/compact`) sends it.
+- The rail at the chat's left edge has a mark for every message you sent; the
+  ones in view are brighter. Point at one for a preview, click to go there, drag
+  to scrub. Messages the hub sent (fleet wakes, ticket and pull request updates)
+  have none, and it covers the messages loaded so far.
 - Scrollback retains its position while new text arrives. Jump to latest resumes
   following the conversation.
 
