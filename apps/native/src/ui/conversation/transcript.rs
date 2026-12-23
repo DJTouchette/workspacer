@@ -272,6 +272,21 @@ impl Workspace {
             .debug_selector(|| "chat-section-toggle".into())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(key.clone(), false, cx)))
     }
+    /// The rows that share row `ix`'s work card.
+    fn group_of(&self, ix: usize) -> Option<std::ops::Range<usize>> {
+        let grouping = self.settings.grouping();
+        let mut groups = self.groups.borrow_mut();
+        if !std::ptr::eq(groups.0.as_ptr(), Arc::as_ptr(&self.view)) || groups.1 != grouping {
+            let rows = &self.view.conversation.transcript.rows;
+            *groups = (
+                Arc::downgrade(&self.view),
+                grouping,
+                wks_native::conversation::tool_preview::group_spans(rows, grouping),
+            );
+        }
+        groups.2.get(ix).cloned().flatten()
+    }
+
     pub(in crate::ui) fn render_chat_row(
         &mut self,
         ix: usize,
@@ -285,11 +300,7 @@ impl Workspace {
         let Some(row) = rows.get(ix) else {
             return div().into_any_element();
         };
-        let group = wks_native::conversation::tool_preview::group_span(
-            rows,
-            ix,
-            self.settings.merge_turn_tools,
-        );
+        let group = self.group_of(ix);
         // Preserve raw list indices for bookmarks and selection. The final slot
         // owns the group, so the existing tail probe still tracks its painted end.
         if group.as_ref().is_some_and(|span| ix + 1 < span.end) {
@@ -305,7 +316,7 @@ impl Workspace {
             });
         if let Some(span) = group {
             body = body.child(self.render_work_card(span, window, cx)).when(
-                row.timestamp_ms.is_some(),
+                row.timestamp_ms.is_some() && !self.settings.simple_chat,
                 |d| {
                     d.child(meta_spacing(
                         self.timestamp_footer(None, row.timestamp_ms)
@@ -801,35 +812,56 @@ impl Workspace {
                     let long = description.lines().count() > 6 || description.len() > 600;
                     let open_key = format!("{key}-task-open");
                     let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
-                    lead.push(
-                        div()
-                            .pl(px(10.))
-                            .border_l_2()
-                            .border_color(gpui::Hsla::from(rgb(p.accent)).opacity(0.45))
-                            .text_color(rgb(p.prose))
-                            .child(
-                                div()
-                                    .when(long && !open, |d| d.max_h(px(132.)).overflow_hidden())
-                                    .child(literal(format!("{key}-task"), description, window, cx)),
-                            )
-                            .when(long, |d| {
-                                d.child(
+                    // Simple mode names the task; its brief is behind the card.
+                    let hidden = live
+                        && self.settings.simple_chat
+                        && !self
+                            .tool_expansion
+                            .get(&tools::identity(row))
+                            .copied()
+                            .unwrap_or(tool.is_error);
+                    if !hidden {
+                        lead.push(
+                            div()
+                                .pl(px(10.))
+                                .border_l_2()
+                                .border_color(gpui::Hsla::from(rgb(p.accent)).opacity(0.45))
+                                .text_color(rgb(p.prose))
+                                .child(
                                     div()
-                                        .id(SharedString::from(format!("{open_key}-toggle")))
-                                        .debug_selector(|| "task-brief-toggle".into())
-                                        .mt_1()
-                                        .text_size(px(scale::CAPTION))
-                                        .text_color(rgb(p.accent))
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline())
-                                        .child(if open { "Show less" } else { "Show full task" })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_open(open_key.clone(), false, cx)
-                                        })),
+                                        .when(long && !open, |d| {
+                                            d.max_h(px(132.)).overflow_hidden()
+                                        })
+                                        .child(literal(
+                                            format!("{key}-task"),
+                                            description,
+                                            window,
+                                            cx,
+                                        )),
                                 )
-                            })
-                            .into_any_element(),
-                    );
+                                .when(long, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("{open_key}-toggle")))
+                                            .debug_selector(|| "task-brief-toggle".into())
+                                            .mt_1()
+                                            .text_size(px(scale::CAPTION))
+                                            .text_color(rgb(p.accent))
+                                            .cursor_pointer()
+                                            .hover(|s| s.underline())
+                                            .child(if open {
+                                                "Show less"
+                                            } else {
+                                                "Show full task"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_open(open_key.clone(), false, cx)
+                                            })),
+                                    )
+                                })
+                                .into_any_element(),
+                        );
+                    }
                 }
             }
             if let Some(path) = input["file_path"]

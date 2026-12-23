@@ -1,5 +1,6 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
 use crate::{
+    conversation::tool_preview::Grouping,
     kernel::{ProjectPath, Provider},
     launch::LaunchProvider,
     sessions::session::Session,
@@ -93,6 +94,8 @@ pub struct Settings {
     pub twelve_hour_clock: bool,
     /// One work card per turn: assistant notes between tool calls join it.
     pub merge_turn_tools: bool,
+    /// Simple mode: a turn's work is one closed line in the chat.
+    pub simple_chat: bool,
     /// Interface size in percent, on top of the OS display scale.
     pub interface_scale: u16,
     pub sidebar_width: f32,
@@ -177,6 +180,7 @@ impl Default for Settings {
             text_size: 15,
             twelve_hour_clock: false,
             merge_turn_tools: false,
+            simple_chat: false,
             interface_scale: 100,
             sidebar_width: 304.,
             window_layout: WindowLayout::Auto,
@@ -211,6 +215,16 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// How the chat folds a turn's work. Simple mode includes what "One card
+    /// per turn" does.
+    pub fn grouping(&self) -> Grouping {
+        match (self.simple_chat, self.merge_turn_tools) {
+            (true, _) => Grouping::Simple,
+            (false, true) => Grouping::Turn,
+            (false, false) => Grouping::Calls,
+        }
+    }
+
     pub fn is_favorite(&self, harness: &str, model: &str) -> bool {
         self.favorite_models
             .iter()
@@ -477,16 +491,20 @@ mod tests {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.twelve_hour_clock);
         assert!(!old.merge_turn_tools);
+        assert!(!old.simple_chat);
+        assert_eq!(old.grouping(), Grouping::Calls);
         assert_eq!(old.interface_scale, 100);
         let selected = Settings {
             twelve_hour_clock: true,
             merge_turn_tools: true,
+            simple_chat: true,
             ..old
         };
         let restored: Settings =
             serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
         assert!(restored.twelve_hour_clock);
         assert!(restored.merge_turn_tools);
+        assert_eq!(restored.grouping(), Grouping::Simple);
     }
 
     #[test]

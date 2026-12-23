@@ -102,7 +102,9 @@ impl Workspace {
             .selected_session()
             .map(|s| s.cwd.as_str().trim_end_matches('/').to_owned())
             .unwrap_or_default();
-        let target = if preview.target == preview.title {
+        let target = if tool.category() == "Skill" {
+            tool.target()
+        } else if preview.target == preview.title {
             String::new()
         } else if !cwd.is_empty()
             && let Some(relative) = preview.target.strip_prefix(&format!("{cwd}/"))
@@ -299,6 +301,9 @@ impl Workspace {
             .range(span.clone())
             .filter(|r| r.tool.is_some())
             .count();
+        if self.settings.simple_chat {
+            return self.render_work_line(span, &card_key, steps, &summary, window, cx);
+        }
         let open = summary.failed > 0
             || steps == 1
             || self.chat.open.get(&card_key).copied().unwrap_or(true);
@@ -460,5 +465,185 @@ impl Workspace {
             card = card.child(list);
         }
         card
+    }
+
+    /// Simple mode: a run of work as one quiet line, closed until asked for,
+    /// failed or not. While it runs the line says what is happening now, so a
+    /// long turn changes in place instead of growing.
+    fn render_work_line(
+        &mut self,
+        span: Range<usize>,
+        card_key: &str,
+        steps: usize,
+        summary: &tool_preview::WorkSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let view = self.view.clone();
+        let rows = &view.conversation.transcript.rows;
+        let session = self.chat_owner();
+        let open_key = format!("{card_key}:simple");
+        let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
+        let last = &rows[span.end - 1];
+        let live = span.end == rows.len()
+            && view.shell.connected
+            && self.selected_session().is_some_and(|s| s.working());
+        let (label, detail) = if live {
+            match &last.tool {
+                Some(tool) if !tool.complete => {
+                    let now = self.step_previews.get(
+                        &format!("{session}-{}", tools::identity(last)),
+                        [last],
+                        || tool_preview::parse(&tool.name, &tool.input, None),
+                    );
+                    let target = if now.target == now.title {
+                        String::new()
+                    } else {
+                        now.target.clone()
+                    };
+                    (now.title.clone(), target)
+                }
+                None if last.role == "Thinking" => ("Thinking".into(), String::new()),
+                _ => ("Working".into(), summary.text.clone()),
+            }
+        } else if steps > 0 {
+            let steps = match steps {
+                1 => "1 step".into(),
+                n => format!("{n} steps"),
+            };
+            (steps, summary.text.clone())
+        } else if rows.range(span.clone()).any(|r| r.role == "Thinking") {
+            let thought = rows
+                .get(span.end)
+                .and_then(|next| Some(next.timestamp_ms? - rows[span.start].timestamp_ms?))
+                .filter(|ms| (1_000..3_600_000).contains(ms))
+                .map(|ms| format!("Thought for {}", timing::duration_label(ms)))
+                .unwrap_or_else(|| "Thought".into());
+            (thought, String::new())
+        } else {
+            ("Plan updated".into(), String::new())
+        };
+        let toggle_key = open_key.clone();
+        let count = |text: String, color| div().flex_shrink_0().text_color(rgb(color)).child(text);
+        let selector = format!("work-line:{label}");
+        let line = div()
+            .id(SharedString::from(format!("{open_key}-toggle")))
+            .debug_selector(|| "work-line".into())
+            .px_3()
+            .py_1()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .text_size(px(scale::META))
+            .text_color(rgb(p.muted))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(rgb(p.text)))
+            .child(
+                // As wide as the spinner, so the label stays put when the
+                // work ends (and lines up with a thinking line's).
+                div()
+                    .w(px(22.))
+                    .flex()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(if live && !open {
+                        brand_spinner(10., p)
+                    } else {
+                        div().child(
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(icon_size::XS)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .debug_selector(move || selector)
+                    .flex_shrink_0()
+                    .max_w(px(320.))
+                    .truncate()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(p.disabled))
+                    .child(detail),
+            )
+            .when(summary.added > 0, |d| {
+                d.child(count(format!("+{}", summary.added), p.success))
+            })
+            .when(summary.removed > 0, |d| {
+                d.child(count(format!("−{}", summary.removed), p.error))
+            })
+            .when(summary.failed > 0, |d| {
+                d.child(
+                    count(format!("{} failed", summary.failed), p.error)
+                        .debug_selector(|| "work-line-failed".into()),
+                )
+            })
+            .when_some(summary.duration_ms.filter(|_| !live), |d, ms| {
+                d.child(count(timing::duration_label(ms), p.disabled))
+            })
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.toggle_open(toggle_key.clone(), false, cx)),
+            );
+        let mut body = div().w_full().flex().flex_col().child(line);
+        if !open {
+            return body;
+        }
+        let earlier_key = format!("{card_key}:earlier");
+        let hidden = if self.chat.open.get(&earlier_key).copied().unwrap_or(false) {
+            0
+        } else {
+            span.len().saturating_sub(VISIBLE_STEPS)
+        };
+        let mut card = div()
+            .debug_selector(|| "tool-activity-group".into())
+            .mt_1()
+            .rounded(px(p.panel_radius))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
+            .overflow_hidden()
+            .flex()
+            .flex_col();
+        if hidden > 0 {
+            card = card.child(
+                div()
+                    .id(SharedString::from(format!("{card_key}-earlier")))
+                    .debug_selector(|| "work-line-earlier".into())
+                    .px_3()
+                    .py(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.selected)))
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(format!("{hidden} earlier"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_open(earlier_key.clone(), false, cx)
+                    })),
+            );
+        }
+        let shown = rows.range(span.start + hidden..span.end);
+        let end = shown.len() - 1;
+        for (n, row) in shown.enumerate() {
+            card = card.child(if row.tool.is_some() {
+                self.render_step(row, (n == 0 && hidden == 0, n == end), window, cx)
+            } else if tool_preview::is_note(row) {
+                self.render_note(row, &session, window, cx)
+            } else {
+                // Thinking and plan changes, as they look on their own.
+                self.render_message(row, "live", false, window, cx)
+            });
+        }
+        body = body.child(card);
+        body
     }
 }

@@ -1896,6 +1896,16 @@ notes *between* calls into the card, so a turn's work reads as one narrated card
 of up to 48 rows; text before the first call and the closing answer stay normal
 messages.
 
+**Settings → Chat → Simple mode** (off by default, saved on this device) shows a
+turn's work as one closed line instead of cards: tool calls, skills, thinking,
+plan changes and the short notes between them. While the turn runs the line says
+what is happening now; afterwards it gives the steps, files, failures and time.
+Click it for the steps. It includes One card per turn. These stay in view: text
+before the first step and after the last, any note longer than 280 characters or
+three lines, one with a code block or ending in a question, errors and usage
+limits, approvals and questions, the changed files, and subagents (without their
+brief until the card is opened).
+
 Markdown tables follow the desktop chat: a rounded frame, a bright bold header
 on the code-header tint, hairline row rules, faint zebra stripes, smaller text
 and wrapping (never truncated) cells. Columns never break a word that fits

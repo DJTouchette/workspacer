@@ -1118,6 +1118,121 @@ fn merged_turn_card_carries_interior_notes_only(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("work-note-3").is_none());
 }
 
+/// Simple mode: a turn's work is one closed line that opens into its steps.
+/// It stays closed over a failure, says what runs now, and leaves answers and
+/// subagents in view.
+#[gpui::test]
+fn simple_mode_shows_a_turns_work_as_one_line(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    let call = |id: &str, name: &str| Item {
+        kind: "tool_use".into(),
+        id: id.into(),
+        name: name.into(),
+        input: serde_json::json!({"file_path":format!("src/{id}.rs"),"description":"Look","prompt":"Look into it."}),
+        ..Default::default()
+    };
+    let result = |id: &str, is_error: bool| -> Item {
+        serde_json::from_value(serde_json::json!({
+            "kind":"tool_result","tool_use_id":id,"content":"ok","is_error":is_error
+        }))
+        .unwrap()
+    };
+    let text = |kind: &str, text: &str| Item {
+        kind: kind.into(),
+        text: text.into(),
+        ..Default::default()
+    };
+    let mut items = vec![
+        text("user_message", "Fix it"),
+        call("one", "Read"),
+        result("one", true),
+        text("assistant_text", "Now the second file."),
+        call("two", "Read"),
+        result("two", false),
+        text("assistant_text", "All done."),
+        call("sub", "Agent"),
+    ];
+    let view = |items: &[Item]| {
+        let mut view = state("a");
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: items.len() as u64,
+            first_seq: 1,
+            items: items.to_vec(),
+        });
+        Arc::new(view)
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings.simple_chat = true;
+            this.update_view(view(&items), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let line = visual.debug_bounds("work-line").expect("one line");
+    assert!(line.size.height < px(40.));
+    assert!(visual.debug_bounds("work-line-failed").is_some());
+    assert!(visual.debug_bounds("tool-activity-group").is_none());
+    assert!(visual.debug_bounds("work-note-2").is_none());
+    assert!(visual.debug_bounds("orchestration-card").is_some());
+    visual.simulate_click(line.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("tool-activity-group").is_some());
+    assert!(visual.debug_bounds("tool-toggle-1").is_some());
+    assert!(visual.debug_bounds("work-note-2").is_some());
+    let shown = workspace.read_with(&visual, |this, _| {
+        this.chat
+            .open
+            .iter()
+            .any(|(key, open)| key.ends_with(":simple") && *open)
+    });
+    assert!(shown);
+
+    // The same turn in the normal view is more than one line again.
+    let simple = visual.debug_bounds("last-transcript-row").unwrap();
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings.simple_chat = false;
+            this.regroup_chat();
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    // A subagent's brief shows again on its card.
+    assert!(
+        visual
+            .debug_bounds("last-transcript-row")
+            .unwrap()
+            .size
+            .height
+            > simple.size.height
+    );
+    items.truncate(1);
+    items.push(call("only", "Read"));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings.simple_chat = true;
+            this.regroup_chat();
+            this.update_view(view(&items), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let line = visual.debug_bounds("work-line").unwrap();
+    assert!(line.size.height < px(40.), "one call is a line too");
+    assert!(visual.debug_bounds("work-line:1 step").is_some());
+    // While the turn runs the line names the call that is running.
+    let mut working = (*view(&items)).clone();
+    Arc::make_mut(&mut working.sessions.roster)[0].mode = Some("responding".into());
+    working.shell.connected = true;
+    assert!(working.sessions.roster[0].working());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(working), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("work-line:Look").is_some());
+}
+
 #[gpui::test]
 fn orchestration_calls_use_the_work_card_shell(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
