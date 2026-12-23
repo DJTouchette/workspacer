@@ -1162,6 +1162,79 @@ fn a_terminal_agent_is_reattached_with_its_screen_and_state() {
     agent_shim::reset();
 }
 
+/// Drops nothing of a journal.
+#[derive(Default)]
+struct Whole(Vec<agent_shim::Record>);
+
+impl agent_shim::Condense for Whole {
+    fn push(&mut self, record: agent_shim::Record) {
+        self.0.push(record);
+    }
+    fn finish(self) -> Vec<agent_shim::Record> {
+        self.0
+    }
+}
+
+/// The journal is read from its file while the agent goes on writing: what
+/// came from the file, then through the shim, then live is every byte once.
+#[test]
+fn a_journal_read_from_its_file_while_it_grows_loses_and_repeats_nothing() {
+    use tokio::io::AsyncReadExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let record = agent_shim::EngineRecord {
+        session_id: "reattach-growing".into(),
+        provider: "claude".into(),
+        transport: "stream".into(),
+        config: serde_json::Value::Null,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        // Lines in uneven pieces, for longer than the reattaches take.
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg("n=0; while [ $n -lt 20000 ]; do printf 'line %s' $n; echo ' end'; n=$((n+1)); done; cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let agent = agent_shim::AgentProcess::spawn(&mut command, Some(&record))
+            .await
+            .unwrap();
+        assert!(agent.is_shim());
+        drop(agent);
+        let expected: String = (0..20000).map(|n| format!("line {n} end\n")).collect();
+        let found = agent_shim::discover(&settings);
+        let mut live_seen = false;
+        for _ in 0..5 {
+            let (mut agent, records) = agent_shim::attach_condensed::<Whole>(&found[0])
+                .await
+                .unwrap();
+            let mut read: Vec<u8> = records.into_iter().flat_map(|r| r.data).collect();
+            live_seen |= read.len() < expected.len();
+            // Up to a point in the live output, then once to the end of it.
+            let mut stdout = agent.take_io().unwrap().stdout;
+            let mut buf = vec![0; 4096];
+            let enough = if live_seen { expected.len() } else { read.len() };
+            while read.len() < enough {
+                let n = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut buf))
+                    .await
+                    .expect("the agent goes on writing")
+                    .unwrap();
+                assert!(n > 0, "the agent is still there");
+                read.extend_from_slice(&buf[..n]);
+            }
+            assert!(expected.as_bytes().starts_with(&read), "out of step");
+            drop(agent);
+        }
+        assert!(live_seen, "the agent was still writing at a reattach");
+        let (mut agent, _) = agent_shim::attach(&found[0]).await.unwrap();
+        agent.shutdown(Duration::from_secs(1)).await;
+    });
+    agent_shim::reset();
+}
+
 /// A terminal that has printed more than its shim keeps: the next engine
 /// still gets the end of its output, the paste mode it set at the start,
 /// and a terminal that works.
@@ -1217,6 +1290,12 @@ exec cat
         assert_eq!(found.len(), 1);
         let (agent, records) = agent_shim::attach(&found[0]).await.unwrap();
         drop(agent);
+        // Its file no longer starts where the shim's offsets do.
+        let (agent, same) = agent_shim::attach_condensed::<Whole>(&found[0])
+            .await
+            .unwrap();
+        drop(agent);
+        assert!(same == records, "a trimmed journal is replayed by its shim");
         let printed: Vec<u8> = records.into_iter().flat_map(|r| r.data).collect();
         assert!(
             (1 << 20..15 << 20).contains(&printed.len()),

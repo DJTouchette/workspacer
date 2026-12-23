@@ -812,6 +812,27 @@ pub async fn attach(found: &Found) -> anyhow::Result<(AgentProcess, Vec<Record>)
     Ok((AgentProcess::Shim(shim), replay))
 }
 
+/// Takes a journal's records in order and keeps what its driver's replay
+/// needs of them (see [`attach_condensed`]). Must leave the replay's outcome
+/// as it was, and must not lose the bytes after stdout's last newline: the
+/// rest of that line arrives as live output.
+pub trait Condense: Default + Send + 'static {
+    fn push(&mut self, record: Record);
+    fn finish(self) -> Vec<Record>;
+}
+
+/// [`attach`], reading the journal straight from its file and through `C`.
+/// The shim sends a journal as base64 inside JSON, one record at a time; the
+/// file holds the same records as they are, so only what was appended after
+/// this read comes through the shim. Whenever the two do not line up exactly
+/// (or the file cannot be read), this is [`attach`].
+pub async fn attach_condensed<C: Condense>(
+    found: &Found,
+) -> anyhow::Result<(AgentProcess, Vec<Record>)> {
+    let (shim, replay) = shim::attach_condensed::<C>(found).await?;
+    Ok((AgentProcess::Shim(shim), replay))
+}
+
 pub mod shim {
     use super::*;
     use anyhow::{bail, Context};
@@ -831,8 +852,8 @@ pub mod shim {
     type AsyncStream = tokio::net::TcpStream;
     use tokio::sync::{mpsc, watch};
     use workspacer_shim::{
-        decode_bytes, encode_bytes, to_line, FromShim, ShimInfo, ToShim, ENGINE_FILE, PROTOCOL,
-        SHIM_FILE,
+        decode_bytes, encode_bytes, journal, to_line, FromShim, ShimInfo, ToShim, ENGINE_FILE,
+        JOURNAL_FILE, PROTOCOL, SHIM_FILE,
     };
 
     const PIPE_BUFFER: usize = 1 << 20;
@@ -1334,6 +1355,61 @@ pub mod shim {
         connect(found, false).await
     }
 
+    pub(super) async fn attach_condensed<C: Condense>(
+        found: &Found,
+    ) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
+        let (info, journal) = (found.info.clone(), found.dir.join(JOURNAL_FILE));
+        connect_by(found, false, move || {
+            match handshake_past_file::<C>(&info, &journal) {
+                Ok(handshake) => Ok(handshake),
+                Err(error) => {
+                    tracing::info!(journal = %journal.display(), %error, "replaying an agent's journal through its shim");
+                    handshake(&info)
+                }
+            }
+        })
+        .await
+    }
+
+    /// Feed the whole records in the journal at `path` to `sink`, up to where
+    /// the file ends now, and return the offset after the last of them.
+    ///
+    /// Stops early at a record it cannot read: one still being written, or
+    /// the torn end a failed write left. The shim knows which it is, and
+    /// sends what follows from that offset, or refuses.
+    pub(crate) fn read_journal(path: &Path, sink: &mut impl Condense) -> std::io::Result<u64> {
+        let file = std::fs::File::open(path)?;
+        let end = file.metadata()?.len();
+        let file = std::io::BufReader::with_capacity(1 << 18, file);
+        let mut reader = journal::Reader::new(file, 0, end);
+        while let Ok(Some(record)) = reader.next_record() {
+            sink.push(Record {
+                stream: record.stream,
+                data: record.data,
+            });
+        }
+        Ok(reader.offset())
+    }
+
+    /// The handshake with the journal read from its file, and only the rest
+    /// of it asked of the shim. An error means nothing about the agent: the
+    /// caller falls back to [`handshake`].
+    fn handshake_past_file<C: Condense>(
+        info: &ShimInfo,
+        journal: &Path,
+    ) -> anyhow::Result<Handshake> {
+        let mut kept = C::default();
+        let from = read_journal(journal, &mut kept)?;
+        let mut handshake = handshake_from(info, from, |record| kept.push(record))?;
+        // The shim could not write everything down. A record that failed
+        // half written is taken back, and this may have read it before that.
+        if handshake.stdin_unjournaled || handshake.stdout_unjournaled {
+            bail!("the journal is incomplete");
+        }
+        handshake.replay = kept.finish();
+        Ok(handshake)
+    }
+
     /// The handshake's outcome: the shim's answer and its journal, read
     /// synchronously, and the connection to go on with.
     struct Handshake {
@@ -1374,14 +1450,30 @@ pub mod shim {
         Ok(stream)
     }
 
+    /// The handshake, with the whole journal replayed by the shim.
     fn handshake(info: &ShimInfo) -> anyhow::Result<Handshake> {
+        let mut replay = Vec::new();
+        let mut handshake = handshake_from(info, 0, |record| replay.push(record))?;
+        handshake.replay = replay;
+        Ok(handshake)
+    }
+
+    /// Connect and have the journal replayed into `sink` from offset `from`:
+    /// 0, or where a read of the file ended. The latter must continue in the
+    /// shim's journal without a gap or an overlap (it would not if the file
+    /// had been trimmed), so every record's offset is checked against it.
+    fn handshake_from(
+        info: &ShimInfo,
+        from: u64,
+        mut sink: impl FnMut(Record),
+    ) -> anyhow::Result<Handshake> {
         use std::io::{BufRead, Write};
         let mut stream =
             open(info).with_context(|| format!("connecting to {}", info.socket.display()))?;
         stream.set_read_timeout(Some(HANDSHAKE_READ_LIMIT))?;
         stream.write_all(&to_line(&ToShim::Hello {
             proto: PROTOCOL,
-            from: 0,
+            from,
             token: info.token.clone(),
         }))?;
         let mut reader = std::io::BufReader::new(stream.try_clone()?);
@@ -1409,20 +1501,30 @@ pub mod shim {
             Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
             other => bail!("unexpected first message from the agent shim: {other:?}"),
         };
-        let mut replay = Vec::new();
+        let mut expected = from;
+        let in_step = |at: u64, expected: u64| {
+            anyhow::ensure!(
+                from == 0 || at == expected,
+                "the shim continued its journal at {at}, not {expected}"
+            );
+            Ok(())
+        };
         loop {
             match next()? {
-                Some(FromShim::Out { s, d, .. }) => replay.push(Record {
-                    stream: s,
-                    data: decode_bytes(&d).map_err(anyhow::Error::msg)?,
-                }),
+                Some(FromShim::Out { s, at, d }) => {
+                    in_step(at, expected)?;
+                    let data = decode_bytes(&d).map_err(anyhow::Error::msg)?;
+                    expected = at + (journal::HEADER + data.len()) as u64;
+                    sink(Record { stream: s, data });
+                }
                 // A write may have failed while the replay was being sent:
                 // the end of the replay says so as well as the welcome.
                 Some(FromShim::Live {
+                    at,
                     stdin_unjournaled: stdin_lost,
                     stdout_unjournaled: stdout_lost,
-                    ..
                 }) => {
+                    in_step(at, expected)?;
                     stdin_unjournaled |= stdin_lost;
                     stdout_unjournaled |= stdout_lost;
                     break;
@@ -1438,7 +1540,7 @@ pub mod shim {
             size,
             stdin_unjournaled,
             stdout_unjournaled,
-            replay,
+            replay: Vec::new(),
             stream,
             leftover,
         })
@@ -1448,9 +1550,17 @@ pub mod shim {
     /// holds is live output rather than history to replay.
     async fn connect(found: &Found, fresh: bool) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
         let info = found.info.clone();
+        connect_by(found, fresh, move || handshake(&info)).await
+    }
+
+    async fn connect_by(
+        found: &Found,
+        fresh: bool,
+        handshake: impl FnOnce() -> anyhow::Result<Handshake> + Send + 'static,
+    ) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
         let handshake = tokio::time::timeout(
             CONNECT_LIMIT + HANDSHAKE_READ_LIMIT,
-            tokio::task::spawn_blocking(move || handshake(&info)),
+            tokio::task::spawn_blocking(handshake),
         )
         .await
         .context("connecting to the agent shim timed out")???;
@@ -1837,6 +1947,181 @@ pub mod shim {
                 );
                 drop(agent);
                 server.join().unwrap();
+                let _ = std::fs::remove_dir_all(&found.dir);
+            }
+        }
+
+        /// Keeps every record.
+        #[derive(Default)]
+        struct Everything(Vec<Record>);
+        impl Condense for Everything {
+            fn push(&mut self, record: Record) {
+                self.0.push(record);
+            }
+            fn finish(self) -> Vec<Record> {
+                self.0
+            }
+        }
+
+        fn journal_of(records: &[Record]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for record in records {
+                bytes.extend(journal::header(record.stream, record.data.len()));
+                bytes.extend(&record.data);
+            }
+            bytes
+        }
+
+        fn sample() -> Vec<Record> {
+            vec![
+                rec(Stream::Stdin, "hello\n"),
+                rec(Stream::Stdout, "one\ntw"),
+                rec(Stream::Stderr, "note"),
+                rec(Stream::Stdout, "o\n"),
+            ]
+        }
+
+        /// A file is read to its last whole record: one half written, or not
+        /// a record at all, is left to the shim.
+        #[test]
+        fn a_journal_file_is_read_up_to_its_last_whole_record() {
+            let path = crate::testtmp::dir().join(format!("journal-{}", uuid::Uuid::new_v4()));
+            let whole = journal_of(&sample());
+            let next = journal_of(&[rec(Stream::Stdout, "three\n")]);
+            let mut ends: Vec<Vec<u8>> = (0..next.len()).map(|n| next[..n].to_vec()).collect();
+            ends.push(b"garbage that is no record".to_vec());
+            for end in ends {
+                std::fs::write(&path, [whole.clone(), end.clone()].concat()).unwrap();
+                let mut kept = Everything::default();
+                let at = read_journal(&path, &mut kept).unwrap();
+                assert_eq!(at, whole.len() as u64, "{end:?}");
+                assert_eq!(kept.0, sample());
+            }
+            std::fs::remove_file(&path).unwrap();
+            assert!(read_journal(&path, &mut Everything::default()).is_err());
+        }
+
+        /// A [`fake_shim`] that has `file` as its journal file, answers its
+        /// clients one after another by where they ask from, and reports the
+        /// offsets they asked for.
+        #[cfg(unix)]
+        fn fake_shim_with_journal(
+            file: Option<Vec<u8>>,
+            clients: usize,
+            answer: impl Fn(u64) -> Vec<FromShim> + Send + 'static,
+        ) -> (Found, std::thread::JoinHandle<Vec<u64>>) {
+            use std::io::{BufRead, Write};
+            let (mut found, unused) = fake_shim(vec![]);
+            // That one's listener is not wanted: let it finish.
+            drop(std::os::unix::net::UnixStream::connect(&found.info.socket));
+            unused.join().unwrap();
+            found.info.socket = found.dir.join("t.sock");
+            if let Some(file) = file {
+                std::fs::write(found.dir.join(JOURNAL_FILE), file).unwrap();
+            }
+            let listener = std::os::unix::net::UnixListener::bind(&found.info.socket).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut asked = Vec::new();
+                for _ in 0..clients {
+                    let (mut conn, _) = listener.accept().unwrap();
+                    let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+                    let mut hello = String::new();
+                    reader.read_line(&mut hello).unwrap();
+                    let Ok(ToShim::Hello { from, .. }) = serde_json::from_str(&hello) else {
+                        panic!("not a hello: {hello}");
+                    };
+                    asked.push(from);
+                    for frame in answer(from) {
+                        // An engine that has seen enough hangs up.
+                        let _ = conn.write_all(&to_line(&frame));
+                    }
+                    let _ = reader.read_line(&mut hello);
+                }
+                asked
+            });
+            (found, server)
+        }
+
+        /// A shim's frames for `records`, the first at `at`, and then live.
+        fn replayed(records: &[Record], mut at: u64) -> Vec<FromShim> {
+            let mut frames = vec![welcome(false)];
+            for record in records {
+                frames.push(FromShim::Out {
+                    s: record.stream,
+                    at,
+                    d: encode_bytes(&record.data),
+                });
+                at += (journal::HEADER + record.data.len()) as u64;
+            }
+            frames.push(FromShim::Live {
+                at,
+                stdin_unjournaled: false,
+                stdout_unjournaled: false,
+            });
+            frames
+        }
+
+        /// The journal comes from the file, and the shim is asked only for
+        /// what the file did not hold yet.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_condensed_reattach_asks_the_shim_only_for_the_rest() {
+            let held = journal_of(&sample());
+            let end = held.len() as u64;
+            let later = [rec(Stream::Stdin, "more\n"), rec(Stream::Stdout, "three\n")];
+            let tail = later.clone();
+            let (found, server) =
+                fake_shim_with_journal(Some(held), 1, move |from| replayed(&tail, from));
+            let (agent, records) = super::super::attach_condensed::<Everything>(&found)
+                .await
+                .unwrap();
+            drop(agent);
+            assert_eq!(server.join().unwrap(), [end]);
+            assert_eq!(records, [sample(), later.to_vec()].concat());
+            let _ = std::fs::remove_dir_all(&found.dir);
+        }
+
+        /// Whatever keeps the file and the shim from lining up, the whole
+        /// journal is replayed by the shim instead, once.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_condensed_reattach_falls_back_to_the_whole_replay() {
+            type Answer = fn(u64) -> Vec<FromShim>;
+            let held = || Some(journal_of(&sample()));
+            let end = held().unwrap().len() as u64;
+            let cases: [(&str, Option<Vec<u8>>, Vec<u64>, Answer); 5] = [
+                ("no file", None, vec![0], |_| vec![]),
+                ("the offset is refused", held(), vec![end, 0], |_| {
+                    let message = "offset is past the journal end".into();
+                    vec![welcome(false), FromShim::Error { message }]
+                }),
+                // The shim starts over from the oldest record it has.
+                ("a trimmed journal", held(), vec![end, 0], |from| {
+                    replayed(&sample(), from + 4096)
+                }),
+                ("trimmed, nothing after", held(), vec![end, 0], |from| {
+                    replayed(&[], from + 4096)
+                }),
+                ("writes were lost", held(), vec![end, 0], |from| {
+                    let mut frames = replayed(&[], from);
+                    frames[0] = welcome(true);
+                    frames
+                }),
+            ];
+            for (name, file, asks, answer) in cases {
+                let (found, server) = fake_shim_with_journal(file, asks.len(), move |from| {
+                    if from == 0 {
+                        replayed(&sample(), 0)
+                    } else {
+                        answer(from)
+                    }
+                });
+                let (agent, records) = super::super::attach_condensed::<Everything>(&found)
+                    .await
+                    .unwrap();
+                drop(agent);
+                assert_eq!(server.join().unwrap(), asks, "{name}");
+                assert_eq!(records, sample(), "{name}");
                 let _ = std::fs::remove_dir_all(&found.dir);
             }
         }

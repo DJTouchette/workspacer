@@ -129,9 +129,13 @@ in memory or not, clears it: that session has ended.
 
 Transcript copies live in `<db dir>/transcripts/<provider>/<id>.<ext>` (Claude
 and Codex). They are taken on stop and every 5 minutes while resident if size
-or mtime changed, with temp-file plus rename, skipping files over 1 GiB. Before
-a resume, a missing provider original is restored from the copy, never
-overwriting (`create_new`), and only into Claude's projects roots or Codex's
+or mtime changed, skipping files over 1 GiB. A copy that is still, byte for
+byte, the beginning of its original only gets the rest appended
+(`append_to_copy`); any other is replaced whole, with temp-file plus rename. An
+append a crash cut short is itself such a beginning, so the next sweep finishes
+it. Before a resume, a missing provider original is restored from the copy
+(without a half line such a crash left: `whole_lines`), never overwriting
+(`create_new`), and only into Claude's projects roots or Codex's
 `sessions` directory. Conversation, transcript and handoff reads fall back to
 the copy.
 

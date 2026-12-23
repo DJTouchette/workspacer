@@ -257,6 +257,9 @@ async fn entries_for(
         .map(|(_, items)| items)
         .unwrap_or_default();
     let entries = Arc::new(extract(&items));
+    if key.1 >= crate::memory::LARGE_READ {
+        crate::memory::release_soon();
+    }
     remember(&c.id, key, entries.clone());
     Some(entries)
 }

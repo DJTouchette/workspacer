@@ -1274,6 +1274,7 @@ dependencies = [
  "directories",
  "futures",
  "futures-util",
+ "libc",
  "memchr",
  "mimalloc",
  "nix 0.29.0",

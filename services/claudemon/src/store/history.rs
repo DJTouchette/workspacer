@@ -599,6 +599,10 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 /// Copy `original` into the copy store if it changed since the recorded copy.
 /// Blocking; run it on the blocking pool. Returns the new record when a copy
 /// was written, `None` when nothing changed (or the session has no row).
+///
+/// A transcript mostly grows at its end, so a copy that is still the
+/// beginning of the original only gets the rest appended
+/// ([`append_to_copy`]). Any other is replaced whole.
 pub fn copy_transcript(
     db: &Db,
     id: &str,
@@ -625,7 +629,8 @@ pub fn copy_transcript(
         if prior.size == meta.len()
             && prior.mtime_ms == mtime
             && prior.original == original_text
-            && Path::new(&prior.copy).is_file()
+            // One that lost its end in a power cut is not up to date.
+            && std::fs::metadata(&prior.copy).is_ok_and(|c| c.is_file() && c.len() == prior.size)
         {
             return Ok(None);
         }
@@ -641,21 +646,105 @@ pub fn copy_transcript(
     std::fs::create_dir_all(&dir)?;
     let dest = dir.join(format!("{id}.{ext}"));
     let tmp = dir.join(format!(".{id}.{ext}.tmp"));
-    let copied = std::fs::copy(original, &tmp);
-    if let Err(err) = copied {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
-    }
-    std::fs::rename(&tmp, &dest)?;
+    let same_file = existing.copy.as_ref().is_some_and(|prior| {
+        prior.original == original_text && Path::new(&prior.copy) == dest.as_path()
+    });
+    let appended = if same_file {
+        append_to_copy(original, &dest)?
+    } else {
+        None
+    };
+    let (size, mtime) = match appended {
+        Some(done) => done,
+        None => {
+            // The transcript can grow while it is read: what was written is
+            // the size, and the time from before the read makes the next
+            // sweep look again.
+            let written = match std::fs::copy(original, &tmp) {
+                Ok(written) => written,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err.into());
+                }
+            };
+            std::fs::rename(&tmp, &dest)?;
+            (written, mtime)
+        }
+    };
     let record = CopyRecord {
         copy: dest.to_string_lossy().into_owned(),
         original: original_text,
-        size: meta.len(),
+        size,
         mtime_ms: mtime,
         copied_at: OffsetDateTime::now_utc().unix_timestamp(),
     };
     db.set_transcript_copy(id, &record)?;
     Ok(Some(record))
+}
+
+/// How much of the two files [`append_to_copy`] compares at a time.
+const COMPARE_BYTES: usize = 256 * 1024;
+
+/// Bring `copy` up to date by appending what `original` has after it, when
+/// the whole of `copy` is the beginning of `original`. Returns the size it
+/// has then and the original's modification time (from before the read), or
+/// `None` when only a whole copy will do.
+///
+/// Every byte is compared, not only the last few: a transcript rewritten
+/// further up can end just as it did. That also makes what is recorded about
+/// the copy irrelevant here. An append is not atomic, but one that was cut
+/// short left the beginning of the original too, and the next goes on from
+/// there; anything else a crash can leave does not match and is replaced.
+fn append_to_copy(original: &Path, copy: &Path) -> std::io::Result<Option<(u64, i64)>> {
+    use std::io::{Read, Seek, SeekFrom};
+    // Never write through a link.
+    if !std::fs::symlink_metadata(copy).is_ok_and(|meta| meta.is_file()) {
+        return Ok(None);
+    }
+    let mut source = std::fs::File::open(original)?;
+    let meta = source.metadata()?;
+    let Ok(mut target) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(copy)
+    else {
+        return Ok(None);
+    };
+    let have = target.metadata()?.len();
+    let Some(missing) = meta.len().checked_sub(have) else {
+        return Ok(None);
+    };
+    let (mut ours, mut theirs) = (vec![0; COMPARE_BYTES], vec![0; COMPARE_BYTES]);
+    let mut left = have;
+    while left > 0 {
+        let n = left.min(COMPARE_BYTES as u64) as usize;
+        let read = target
+            .read_exact(&mut ours[..n])
+            .and_then(|()| source.read_exact(&mut theirs[..n]));
+        // Either file changing underneath is a reason to start over.
+        if read.is_err() || ours[..n] != theirs[..n] {
+            return Ok(None);
+        }
+        left -= n as u64;
+    }
+    if missing > 0 {
+        source.seek(SeekFrom::Start(have))?;
+        target.seek(SeekFrom::Start(have))?;
+        let written = std::io::copy(&mut (&mut source).take(missing), &mut target)
+            // The only good copy was just written to in place: it is on disk
+            // before the row says so.
+            .and_then(|written| target.sync_data().map(|()| written));
+        match written {
+            Ok(written) if written == missing => {}
+            // Cut short: the original shrank, or the disk is full. Put the
+            // copy back as it was.
+            other => {
+                target.set_len(have)?;
+                return other.map(|_| None);
+            }
+        }
+    }
+    Ok(Some((meta.len(), mtime_ms(&meta))))
 }
 
 /// Whether `copy` is a file inside this database's copy store. A row's
@@ -726,8 +815,11 @@ pub fn restore_before_resume(db: &Db, id: &str) -> Result<Option<PathBuf>> {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    let mut source = std::fs::File::open(&copy)?;
-    if let Err(err) = std::io::copy(&mut source, &mut target) {
+    let restored = std::fs::File::open(&copy).and_then(|mut source| {
+        let whole = whole_lines(&mut source, record.size)?;
+        std::io::copy(&mut std::io::Read::take(source, whole), &mut target)
+    });
+    if let Err(err) = restored {
         drop(target);
         let _ = std::fs::remove_file(&original);
         return Err(err.into());
@@ -735,6 +827,29 @@ pub fn restore_before_resume(db: &Db, id: &str) -> Result<Option<PathBuf>> {
     target.sync_all()?;
     tracing::info!(session = %id, path = %original.display(), "restored transcript from history copy");
     Ok(Some(original))
+}
+
+/// How much of a copy to restore: all of it, unless a crash interrupted an
+/// append to it. Then it is longer than its record says, and may end inside
+/// a line, which the provider should not be given to read. `copy` is left at
+/// its start.
+fn whole_lines(copy: &mut std::fs::File, recorded: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = copy.metadata()?.len();
+    let mut end = len;
+    let mut buf = vec![0; 64 * 1024];
+    while end > recorded {
+        let n = (end - recorded).min(buf.len() as u64) as usize;
+        copy.seek(SeekFrom::Start(end - n as u64))?;
+        copy.read_exact(&mut buf[..n])?;
+        if let Some(newline) = buf[..n].iter().rposition(|b| *b == b'\n') {
+            end = end - n as u64 + newline as u64 + 1;
+            break;
+        }
+        end -= n as u64;
+    }
+    copy.rewind()?;
+    Ok(end)
 }
 
 /// A restore writes where the provider reads: Claude's projects roots, or the
@@ -1049,6 +1164,230 @@ mod tests {
         assert_eq!(restored, original);
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
         assert_eq!(readable_transcript(&db, "resumable").unwrap().0, original);
+    }
+
+    /// A session whose transcript was copied once, for tests of what the next
+    /// copy does.
+    #[cfg(unix)]
+    struct Copied {
+        db: Db,
+        /// The tests share a copy store.
+        id: String,
+        original: PathBuf,
+        record: CopyRecord,
+        _scratch: Scratch,
+    }
+
+    #[cfg(unix)]
+    impl Copied {
+        /// Longer than one comparison, so a difference can be far from both ends.
+        fn new() -> Self {
+            let rows: String = (0..6000)
+                .map(|n| format!("{{\"row\":{n},\"text\":\"{}\"}}\n", "x".repeat(60)))
+                .collect();
+            assert!(rows.len() > COMPARE_BYTES);
+            let (db, scratch) = (db(), Scratch::new());
+            let id = uuid::Uuid::new_v4().to_string();
+            let original = scratch.0.join("t.jsonl");
+            std::fs::write(&original, rows).unwrap();
+            record(&db, &state(&id, "claude", SessionMode::Input, 1), true);
+            let record = copy_transcript(&db, &id, "claude", &original)
+                .unwrap()
+                .unwrap();
+            Self {
+                db,
+                id,
+                original,
+                record,
+                _scratch: scratch,
+            }
+        }
+
+        fn append(&self, text: &str) {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&self.original)
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        }
+
+        /// The next sweep: the copy is the original again and its record says
+        /// so. Returns whether it was appended to, not replaced.
+        fn sweep(&self) -> bool {
+            let inode = |path: &str| {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(path).unwrap().ino()
+            };
+            let before = inode(&self.record.copy);
+            // A link keeps the inode number from being used again.
+            let held = self
+                .original
+                .with_extension(uuid::Uuid::new_v4().to_string());
+            std::fs::hard_link(&self.record.copy, held).unwrap();
+            let now = copy_transcript(&self.db, &self.id, "claude", &self.original)
+                .unwrap()
+                .expect("a changed transcript is copied");
+            let original = std::fs::read(&self.original).unwrap();
+            assert!(std::fs::read(&now.copy).unwrap() == original);
+            assert_eq!(now.size, original.len() as u64);
+            assert_eq!(
+                self.db.history_row(&self.id).unwrap().unwrap().copy,
+                Some(now)
+            );
+            assert!(
+                copy_transcript(&self.db, &self.id, "claude", &self.original)
+                    .unwrap()
+                    .is_none()
+            );
+            before == inode(&self.record.copy)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grown_transcript_is_appended_to_its_copy() {
+        let c = Copied::new();
+        c.append("{\"row\":\"new\"}\n");
+        assert!(c.sweep());
+        // Caught in the middle of a line, then with the rest of it.
+        c.append("{\"row\":");
+        assert!(c.sweep());
+        c.append("1}\n");
+        assert!(c.sweep());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_that_is_not_its_copy_grown_is_copied_whole() {
+        let rewrite = |change: fn(&mut Vec<u8>)| {
+            let c = Copied::new();
+            let mut bytes = std::fs::read(&c.original).unwrap();
+            change(&mut bytes);
+            std::fs::write(&c.original, bytes).unwrap();
+            assert!(!c.sweep());
+        };
+        // Truncated; truncated and grown past where it was; replaced.
+        rewrite(|b| b.truncate(b.len() / 2));
+        rewrite(|b| {
+            b.truncate(b.len() / 2);
+            b.extend(vec![b'y'; b.len() * 2]);
+        });
+        rewrite(|b| *b = b"{\"another\":1}\n".repeat(40_000));
+        // One byte near the start, the end as it was, with and without more.
+        rewrite(|b| {
+            b[10] = b'z';
+            b.extend(b"{}\n");
+        });
+        let c = Copied::new();
+        let mut bytes = std::fs::read(&c.original).unwrap();
+        bytes[10] = b'z';
+        std::fs::write(&c.original, bytes).unwrap();
+        // The same length: only its time says it changed.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&c.original)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(!c.sweep());
+
+        // The session's transcript is another file now.
+        let mut c = Copied::new();
+        let moved = c.original.with_file_name("moved.jsonl");
+        std::fs::copy(&c.original, &moved).unwrap();
+        c.original = moved;
+        c.append("{}\n");
+        assert!(!c.sweep());
+    }
+
+    /// A crash between an append and its record, at any point of it, or a
+    /// copy that lost or garbled its end with the power.
+    #[cfg(unix)]
+    #[test]
+    fn the_next_copy_repairs_what_a_crash_left() {
+        let new = "{\"row\":\"new\"}\n";
+        for landed in [1, new.len() - 1, new.len()] {
+            let c = Copied::new();
+            c.append(new);
+            let original = std::fs::read(&c.original).unwrap();
+            let torn = c.record.size as usize + landed;
+            std::fs::write(&c.record.copy, &original[..torn]).unwrap();
+            assert!(c.sweep(), "the rest is appended");
+        }
+        let c = Copied::new();
+        let whole = std::fs::read(&c.original).unwrap();
+        std::fs::write(&c.record.copy, &whole[..whole.len() - 100]).unwrap();
+        assert!(c.sweep(), "shorter than recorded, the original unchanged");
+        let c = Copied::new();
+        c.append(new);
+        let mut zeros = std::fs::read(&c.original).unwrap();
+        let end = zeros.len();
+        zeros[end - 5..].fill(0);
+        std::fs::write(&c.record.copy, zeros).unwrap();
+        assert!(!c.sweep(), "not the original's bytes");
+        let c = Copied::new();
+        std::fs::remove_file(&c.record.copy).unwrap();
+        assert!(copy_transcript(&c.db, &c.id, "claude", &c.original)
+            .unwrap()
+            .is_some());
+    }
+
+    /// The provider's file goes away before the next sweep could repair the
+    /// copy: what is restored ends with a whole line, and loses nothing the
+    /// last finished copy had.
+    #[test]
+    fn a_copy_cut_inside_a_line_is_read_back_to_its_last_whole_one() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("copy");
+        let restored = |bytes: &str, recorded: u64| {
+            std::fs::write(&path, bytes).unwrap();
+            let mut file = std::fs::File::open(&path).unwrap();
+            let end = whole_lines(&mut file, recorded).unwrap();
+            bytes[..end as usize].to_owned()
+        };
+        assert_eq!(restored("a\nb\n", 4), "a\nb\n");
+        assert_eq!(restored("a\nb\nc\nd", 4), "a\nb\nc\n");
+        assert_eq!(restored("a\nb\nc", 4), "a\nb\n");
+        // As it was recorded, even inside a line.
+        assert_eq!(restored("a\nb", 3), "a\nb");
+        assert_eq!(restored("a\nbcd", 3), "a\nb");
+        let long = format!("a\n{}", "x".repeat(200_000));
+        assert_eq!(restored(&long, 2), "a\n");
+    }
+
+    /// The transcript is written all the while it is copied: the copy is
+    /// always a beginning of it, and its record says how long a one.
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_growing_during_the_copy_is_recorded_as_copied() {
+        let c = Copied::new();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                // Bounded: a failed assertion below must not leave it running.
+                for _ in 0..400 {
+                    c.append(&"{\"row\":\"grown while copying\"}\n".repeat(50));
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                }
+            });
+            let mut round = 0;
+            while !writer.is_finished() {
+                if round % 4 == 0 {
+                    // Every way in: this one copies whole.
+                    std::fs::write(&c.record.copy, "not the same").unwrap();
+                }
+                round += 1;
+                let copied = copy_transcript(&c.db, &c.id, "claude", &c.original).unwrap();
+                let Some(now) = copied else { continue };
+                let copy = std::fs::read(&now.copy).unwrap();
+                assert_eq!(now.size, copy.len() as u64);
+                assert!(std::fs::read(&c.original).unwrap().starts_with(&copy));
+            }
+            assert!(round > 4, "copied while it grew");
+        });
+        c.append("{}\n");
+        assert!(c.sweep());
     }
 
     #[test]

@@ -74,8 +74,15 @@ impl Owner {
     }
 }
 
+fn main() -> anyhow::Result<()> {
+    // Before the runtime starts its threads.
+    claudemon::memory::limit_arenas();
+    claudemon::memory::keep_trimmed();
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     let args = Args::parse();
     if let Some(notice) = workspacer_hub::cli::webapp_dir_notice(
         args.webapp_dir.as_deref(),

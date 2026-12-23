@@ -354,6 +354,9 @@ fn login_shell_path() -> Option<String> {
 }
 
 fn main() -> Result<()> {
+    // Before anything starts a thread.
+    #[cfg(feature = "rust-hub")]
+    claudemon::memory::limit_arenas();
     // The update watcher is this executable started by an updating app
     // (see `shell::updates::relaunch`); it never becomes the app.
     #[cfg(unix)]
@@ -553,6 +556,8 @@ fn main() -> Result<()> {
     if let Some(kept) = wks_native::shell::updates::launch(database) {
         restart_as(&kept)?;
     }
+    #[cfg(feature = "rust-hub")]
+    claudemon::memory::keep_trimmed();
     let host = EmbeddedBackend::start(mode)?;
     let controller = host.controller();
     let backend = Rc::new(RefCell::new(BackendLifetime {
