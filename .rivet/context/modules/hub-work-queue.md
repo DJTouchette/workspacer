@@ -43,7 +43,9 @@ change it first. This note is the map for changing the code.
   `cancel_routed`, `list_with_peers`, `place`/`targets` (per-peer reads run
   concurrently), the peer `hosts.resources` cache, and `job_item_active` for
   the job scheduler's overlap rule.
-- `host_resources.rs`: the 5 s sampler and the resource gate.
+- `host_resources.rs`: the 5 s sampler and the resource gate. Windows CPU usage
+  comes from `GetSystemTimes`, never sysinfo: its first PDH query took 0.2 s on
+  an idle CI runner and 30 s on a loaded one, and cannot be interrupted.
 - Runtime wiring (`runtime.rs`): the queue installs **before** jobs (jobs get
   `options.work_queue`), and federation starts after both, so the routes are
   attached later with `attach_federation`. Before that, the queue sees no
