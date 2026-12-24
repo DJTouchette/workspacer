@@ -537,7 +537,10 @@ impl Backend {
         // Claude's catalog is the hub's alias object; any other provider's
         // is its Provider CLI's model rows for `cwd`.
         let params = if key.provider.is_claude() {
-            json!({})
+            match key.agent.as_str() {
+                "" => json!({}),
+                profile => json!({"profileId": profile}),
+            }
         } else {
             let mut params = json!({"provider":key.provider,"cwd":key.cwd,
                 "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity | Provider::Acp) && key.cwd.is_empty()});

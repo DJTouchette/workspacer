@@ -2514,6 +2514,102 @@ mod republish_tests {
         assert!(ctl.view.launch.shown.is_none());
         assert_eq!(ctl.view.sessions.pending_messages.len(), 1);
     }
+    /// A new session whose worktree the hub is still setting up goes on in
+    /// the background: the next launch, and wherever the user has gone, do
+    /// not wait for it, and its answer takes neither over.
+    #[tokio::test]
+    async fn a_launch_still_setting_up_its_worktree_holds_nothing_up() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        let listed = json!([{"sessionId":"a","mode":"input","transport":"stream"}]);
+        ctl.complete(Completion::Fleet(epoch, Ok(listed.clone())))
+            .await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let first = ctl.view.launch.shown.clone().expect("shown early");
+        let progress = |id: &str| json!({"sessionId":id,"stage":"setup","command":"npm  ci","index":1,"total":2});
+        // Another client's launch is not this one's.
+        ctl.launch_progress(&progress("elsewhere"));
+        assert!(ctl.view.launch.creating && ctl.view.launch.setting_up.is_empty());
+
+        ctl.launch_progress(&progress(first.as_str()));
+        assert!(!ctl.view.launch.creating && ctl.view.launch.shown.is_none());
+        let receipt = ctl.view.launch.spawn_receipt.clone().expect("under way");
+        assert_eq!(
+            (receipt.number, receipt.session),
+            (number, Some(first.clone()))
+        );
+        assert_eq!(
+            ctl.view.setup_step().expect("said").label(),
+            "Setting up the worktree (1 of 2): npm ci"
+        );
+        // Still no session to the hub: nothing is asked about it.
+        assert!(ctl.launching(&first) && ctl.view.launching_selected());
+
+        // Elsewhere, and a second launch, while it goes on.
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(listed))).await;
+        assert!(ctl.sessions.contains_key(&first), "its row is kept");
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let second = ctl.view.launch.shown.clone().expect("a second one");
+        assert_ne!(first, second);
+
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":first.as_str(),"messageQueued":true,
+                "worktree":{"allocated":true,"executionCwd":"/trees/x","branch":"wks/x"}})),
+        ))
+        .await;
+        assert_eq!(ctl.view.sessions.selected, Some(second.clone()), "stays");
+        assert_eq!(ctl.view.launch.shown, Some(second));
+        assert!(ctl.view.launch.creating, "the second is still out");
+        assert!(ctl.view.launch.setting_up.is_empty() && !ctl.launching(&first));
+        assert_eq!(ctl.sessions[&first].cwd, "/trees/x");
+        let late = ctl.view.launch.late.last().expect("settled");
+        assert_eq!((late.number, late.error.as_ref()), (number, None));
+        assert_eq!(late.unsent_message, None);
+    }
+
+    /// One that then fails is taken back, and hands its message back.
+    #[tokio::test]
+    async fn a_background_launch_that_fails_is_taken_back() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        let listed = json!([{"sessionId":"a","mode":"input","transport":"stream"}]);
+        ctl.complete(Completion::Fleet(epoch, Ok(listed))).await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let shown = ctl.view.launch.shown.clone().expect("shown early");
+        ctl.launch_progress(
+            &json!({"sessionId":shown.as_str(),"stage":"setup","command":"x","index":1,"total":1}),
+        );
+        let receipt = ctl.view.launch.spawn_receipt.clone().unwrap().number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Err(anyhow!("codex is not installed")),
+        ))
+        .await;
+        assert!(!ctl.sessions.contains_key(&shown));
+        assert!(ctl.view.sessions.pending_messages.is_empty());
+        assert_eq!(ctl.view.selected_id(), Some("a"), "back where it was");
+        assert!(ctl.background.is_empty() && ctl.view.launch.setting_up.is_empty());
+        let late = ctl.view.launch.late.last().expect("settled");
+        assert_eq!(late.error.as_deref(), Some("codex is not installed"));
+        assert_eq!(late.unsent_message.as_deref(), Some("carry on"));
+        assert_eq!(
+            ctl.view.launch.spawn_receipt.as_ref().unwrap().number,
+            receipt
+        );
+    }
+
     /// A pull request linked to a launch not yet confirmed is not created:
     /// the hub would be handed the proposed id. It settles as refused.
     #[tokio::test]

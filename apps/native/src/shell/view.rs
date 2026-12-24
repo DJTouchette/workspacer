@@ -30,6 +30,12 @@ impl View {
     /// by a launch on its way.
     pub fn launching_selected(&self) -> bool {
         self.launch.shown.is_some() && self.launch.shown == self.sessions.selected
+            || self.setup_step().is_some()
+    }
+
+    /// What the hub is doing for the selected session before its agent runs.
+    pub fn setup_step(&self) -> Option<&crate::launch::state::SetupStep> {
+        self.launch.setting_up.get(self.sessions.selected.as_ref()?)
     }
 
     /// Whether `id` is the selected session.

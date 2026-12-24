@@ -413,6 +413,11 @@ pub(crate) struct ControllerLoop {
     pub(crate) awaiting_shown: BTreeSet<SessionId>,
     /// The new session shown ahead of its launch's receipt, if any.
     pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
+    /// Launches shown whose worktree is being set up, by number: still out,
+    /// but nothing waits for them (see `launch_progress`).
+    pub(crate) background: BTreeMap<u64, crate::launch::launch_controller::LaunchShown>,
+    /// The default launch profile the hub last named.
+    pub(crate) default_account: Option<String>,
     /// Reads about that session, by slot, settled as still starting: made
     /// once its receipt confirms it.
     /// (`true`: its slot says so; `false`: the slot held a write on its
@@ -519,6 +524,8 @@ impl ControllerLoop {
             seen_at_work: BTreeSet::new(),
             awaiting_shown: BTreeSet::new(),
             launch_shown: None,
+            background: BTreeMap::new(),
+            default_account: None,
             starting_reads: BTreeMap::new(),
             after_write: BTreeMap::new(),
             last_fleet: Instant::now(),
@@ -966,15 +973,18 @@ impl ControllerLoop {
         // instead of staying empty, and is made once the receipt confirms
         // the session (`replay_starting_reads`). The mark that the user
         // looked is simply not made.
-        if let Some(shown) = &self.launch_shown
-            && request.sessions().contains(&shown.session.as_str())
-        {
+        let starting: Vec<SessionId> = self
+            .launches_shown()
+            .map(|shown| shown.session.clone())
+            .filter(|id| request.sessions().contains(&id.as_str()))
+            .collect();
+        for shown in starting {
             let seen = matches!(
                 request,
                 ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
             );
             let asked = request.never_superseded() || request.queued();
-            match request.clone().without_session(shown.session.as_str()) {
+            match request.clone().without_session(shown.as_str()) {
                 Some(rest) => request = rest,
                 None => {
                     if !seen {
@@ -1421,6 +1431,8 @@ impl ControllerLoop {
                     if self.view.sessions.adopt_triage_document(&data) {
                         self.dirty = true;
                     }
+                } else if topic == events::LAUNCH_PROGRESS {
+                    self.launch_progress(&data);
                 } else if topic == events::CONFIG_CHANGED {
                     self.read_hub_settings();
                 } else if topic == events::LOOKOUT_CHANGED {
@@ -1487,6 +1499,9 @@ impl ControllerLoop {
                 let follow_up = request.apply(&settled, &mut self.view);
                 if let Some(slot) = self.view.slot_mut(key) {
                     slot.finish(number, request, &value, error);
+                }
+                if key == "claude-profiles" {
+                    self.default_account_read();
                 }
                 // A read about a launch confirmed meanwhile waited for this.
                 if self
@@ -1625,6 +1640,7 @@ impl ControllerLoop {
             events::SESSION_SEEN_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
             events::LOOKOUT_CHANGED.into(),
+            events::LAUNCH_PROGRESS.into(),
             events::CONFIG_CHANGED.into(),
             events::TICKETS_PROPOSALS_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),

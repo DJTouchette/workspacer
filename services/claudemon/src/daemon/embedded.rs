@@ -200,6 +200,17 @@ impl EmbeddedClient {
         *super::PROVIDER_BINARIES.write().unwrap() = resolver;
         Ok(())
     }
+    /// Install the host's trusted lookup of a launch profile's config folder,
+    /// which `/providers/claude/models?profile=<id>` asks. Host-only, as
+    /// [`Self::set_provider_binaries`].
+    pub fn set_profile_roots(&self, resolver: Option<super::ProfileRootResolver>) -> Result<()> {
+        anyhow::ensure!(
+            matches!(*self.status.borrow(), Status::Ready(_)),
+            "embedded daemon is not ready"
+        );
+        *super::PROFILE_ROOTS.write().unwrap() = resolver;
+        Ok(())
+    }
     /// Install the host's trusted lookup of configured ACP agents (the hub
     /// owner's `acp.agents`), which `/providers/acp/models?agent=<id>` runs:
     /// that route is a plain `GET`, so it takes an agent id and never a

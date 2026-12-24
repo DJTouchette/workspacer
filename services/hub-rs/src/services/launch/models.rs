@@ -314,7 +314,12 @@ type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
 
 /// `launch.models` for Claude: the alias catalog from config, plus the
 /// concrete models live sessions run and the aliases that resolved to them.
-async fn claude_models(engine: Engine, config: Value) -> anyhow::Result<Value> {
+/// What the login may run is `profile`'s own answer.
+async fn claude_models(
+    engine: Engine,
+    config: Value,
+    profile: Option<String>,
+) -> anyhow::Result<Value> {
     let mut live = Vec::new();
     let mut alias_runs = Vec::new();
     if let Some(engine) = &engine
@@ -339,9 +344,17 @@ async fn claude_models(engine: Engine, config: Value) -> anyhow::Result<Value> {
     // Without it (no engine, an old CLI, signed out) the built-in aliases
     // still answer.
     if let Some(engine) = engine {
+        let path = match profile {
+            Some(id) => {
+                let mut query = url::form_urlencoded::Serializer::new(String::new());
+                query.append_pair("profile", &id);
+                format!("/providers/claude/models?{}", query.finish())
+            }
+            None => "/providers/claude/models".into(),
+        };
         let request = Command::Request {
             method: "GET".into(),
-            path: "/providers/claude/models".into(),
+            path,
             payload: None,
         };
         match engine.request(request).await {
@@ -385,6 +398,7 @@ pub(crate) fn install(
 ) {
     let engine = services.host.engine.clone();
     let cfg = config.clone();
+    let coordinator = services.spawn_coordinator.clone();
     let home = services
         .host
         .home_dir
@@ -396,9 +410,16 @@ pub(crate) fn install(
     registrar.handler(methods::LAUNCH_MODELS, move |_, params| {
         let (engine, config) = (engine.clone(), cfg.get());
         let home = home.clone();
+        let coordinator = coordinator.clone();
         async move {
             match params["provider"].as_str().unwrap_or("") {
-                "" | "claude" => claude_models(engine, config).await,
+                "" | "claude" => {
+                    // `profileId`, or the `sessionId` whose account to list.
+                    let profile = coordinator
+                        .and_then(|launch| launch.models_profile(&params))
+                        .map(|profile| profile.id);
+                    claude_models(engine, config, profile).await
+                }
                 _ => provider_models(engine, config, home, params).await,
             }
         }

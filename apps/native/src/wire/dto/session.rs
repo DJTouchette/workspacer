@@ -439,6 +439,13 @@ pub struct SessionPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub cwd: Option<ProjectPath>,
+    /// The project a worktree session is about.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub project_cwd: Option<String>,
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -590,6 +597,7 @@ impl SessionPatch {
             label,
             custom_name,
             cwd,
+            project_cwd,
             mode,
             ambient_state,
             starting,
@@ -671,6 +679,12 @@ impl Session {
         }
         if let Some(cwd) = text(&["cwd"]) {
             self.cwd = cwd.into();
+        }
+        if let Some(project) = text(&["projectCwd"]) {
+            self.project_cwd = project.to_owned();
+        }
+        if let Some(profile) = value.pointer("/settings/profileId").and_then(Value::as_str) {
+            self.profile_id = profile.to_owned();
         }
         if let Some(id) = text(&["sessionId", "session_id"]) {
             self.id = id.into();

@@ -1,3 +1,4 @@
+mod account;
 pub(super) mod handoff;
 pub(super) mod model_menu;
 pub(super) mod provider_cli;
@@ -378,6 +379,10 @@ impl Workspace {
                 .then(|| self.render_worktree_choice(busy, cx))
                 .flatten()
                 .map(IntoElement::into_any_element);
+            let account = (!choosing)
+                .then(|| self.render_launch_account(busy, cx))
+                .flatten()
+                .map(IntoElement::into_any_element);
             let ticket = self
                 .render_launch_ticket(busy, cx)
                 .map(IntoElement::into_any_element);
@@ -393,6 +398,7 @@ impl Workspace {
                 .chain(ticket)
                 .chain(start_move)
                 .chain(worktree)
+                .chain(account)
                 .chain(hosts)
                 .chain(chooser)
                 .chain(folders)
@@ -1162,6 +1168,8 @@ impl Workspace {
             },
             agent: if self.provider == Provider::Acp {
                 self.acp_agent.clone()
+            } else if self.provider.is_claude() {
+                self.launch_account()
             } else {
                 String::new()
             },

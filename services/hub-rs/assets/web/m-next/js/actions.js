@@ -5,7 +5,7 @@ import { call, can, bus, SEND_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
   sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
-  permissionOf, isPaused, restoreOnSend, noteReaction,
+  permissionOf, isPaused, isLive, hubDown, setArchived, restoreOnSend, noteReaction,
 } from './store.js';
 import { errText, shortModel } from './util.js';
 
@@ -68,6 +68,21 @@ export async function declineQuestion(id) {
   changed(id);
 }
 
+/** Archive a session, as native does: a live one's agent is ended first, so
+ *  nothing keeps running (or spending) out of sight. Resuming it later
+ *  starts a fresh agent. One this phone may not end is not hidden.
+ *  Restoring starts nothing. Resolves to an error text or ''. */
+export async function archiveSession(id, on) {
+  const s = sessions.get(id);
+  if (on && isLive(s)) {
+    if (hubDown(s)) return 'its machine is offline, so its agent cannot be ended';
+    if (!can('sessions.signal')) return 'its agent is still running, and this device may not end it';
+    try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGTERM' }); }
+    catch (e) { if (isLive(sessions.get(id))) return 'its agent could not be ended: ' + errText(e); }
+  }
+  return setArchived(id, on);
+}
+
 export async function interrupt(id) {
   if (offline(id)) return;
   try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Interrupted'); }
@@ -117,11 +132,15 @@ function broughtBack(id) {
   restoreOnSend(id).then((err) => { if (err) notice('Could not bring the session back: ' + err, 'error'); });
 }
 
+/** Providers that speak Claude Code's permission modes (Antigravity and ACP
+ *  agents through the hub, which maps them): native's `claude_permissions`. */
+export const claudeModes = (provider) => ['claude', 'antigravity', 'acp'].includes(provider || 'claude');
 /** Native's permission vocabulary on the spawn wire. */
 export function accessWire(provider, mode) {
-  const claude = provider === 'claude';
+  const claude = claudeModes(provider);
   if (mode === 'bypassPermissions' || mode === 'yolo' || mode === 'full') return claude ? 'bypassPermissions' : 'yolo';
-  if (claude && (mode === 'acceptEdits' || mode === 'plan')) return mode;
+  if (claude && mode === 'accept-edits') return 'acceptEdits';
+  if (claude && (mode === 'acceptEdits' || mode === 'auto' || mode === 'plan')) return mode;
   return claude ? 'default' : 'ask';
 }
 export const fullAccess = (mode) => mode === 'bypassPermissions' || mode === 'yolo';
@@ -133,7 +152,7 @@ export async function resumeWith(id, text) {
   const s = sessions.get(id);
   if (!s || offline(id)) return false;
   if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return false; }
-  const provider = providerOf(s) === 'codex' ? 'codex' : 'claude';
+  const provider = providerOf(s);
   const mode = accessWire(provider, permissionOf(s));
   if (fullAccess(mode) && !bus.scope.fullAccess) {
     notice('This session had full access, which this device cannot grant. Resume it on the desktop.', 'warning');
@@ -171,6 +190,8 @@ function switchFailed(e) {
   if (/no provider|unknown method|not authorized/i.test(m)) switchUnsupported = true;
   notice('Not changed: ' + m, 'error');
 }
+/** The hub kept the change for a stopped session's next start. */
+const nextStart = (r) => !!r && r.disposition === 'next-start';
 export async function setModel(id, model, identity, contextWindow) {
   if (offline(id)) return;
   const params = { sessionId: id, model };
@@ -181,6 +202,7 @@ export async function setModel(id, model, identity, contextWindow) {
     if (r && r.ok === false) { notice(r.error || 'Model change refused', 'error'); return; }
     const queued = r && (r.queued === true || r.disposition === 'queued');
     const label = shortModel((r && (r.model || (r.requestedSelection && r.requestedSelection.model))) || model);
+    if (nextStart(r)) { notice(`Resumes with ${label}`, 'success'); return; }
     notice(queued ? `Switches to ${label} when this turn ends` : `Model: ${label}`, 'success');
   } catch (e) { switchFailed(e); }
 }
@@ -192,7 +214,7 @@ export async function setEffort(id, effort) {
       ? await call(qualify(id, 'sessions.setEffort'), { sessionId: id, effort })
       : await call(qualify(id, 'sessions.setModel'), { sessionId: id, effort });
     if (r && r.ok === false) { notice(r.error || 'Effort change refused', 'error'); return; }
-    notice('Effort: ' + effortLabel(effort), 'success');
+    notice(nextStart(r) ? `Resumes with ${effortLabel(effort)} effort` : 'Effort: ' + effortLabel(effort), 'success');
   } catch (e) { switchFailed(e); }
 }
 export async function setAccess(id, mode) {
@@ -207,6 +229,7 @@ export async function setAccess(id, mode) {
 export const CLAUDE_MODES = [
   { id: 'default', label: 'Ask to approve', detail: 'The agent asks when a tool needs approval.' },
   { id: 'acceptEdits', label: 'Accept edits', detail: 'Allow file edits; other tools may still need approval.' },
+  { id: 'auto', label: 'Auto', detail: 'Approve edits and safe commands; ask before irreversible actions.' },
   { id: 'plan', label: 'Plan mode', detail: 'Explore and plan before making changes.' },
   { id: 'bypassPermissions', label: 'Full access', detail: 'Run tools without approval prompts.' },
 ];
@@ -214,9 +237,9 @@ export const MANAGED_MODES = [
   { id: 'ask', label: 'Ask to approve', detail: 'The agent asks when a tool needs approval.' },
   { id: 'yolo', label: 'Full access', detail: 'Run tools without approval prompts.' },
 ];
-export const modesFor = (provider) => (provider === 'claude' ? CLAUDE_MODES : MANAGED_MODES);
+export const modesFor = (provider) => (claudeModes(provider) ? CLAUDE_MODES : MANAGED_MODES);
 export const accessLabel = (mode) =>
-  [...CLAUDE_MODES, ...MANAGED_MODES].find((m) => m.id === mode)?.label || ({ auto: 'Auto', dontAsk: "Don't ask" })[mode] || 'Ask to approve';
+  [...CLAUDE_MODES, ...MANAGED_MODES].find((m) => m.id === mode)?.label || ({ 'accept-edits': 'Accept edits', dontAsk: "Don't ask" })[mode] || 'Ask to approve';
 export const effortsFor = (provider) =>
   provider === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : provider === 'codex' ? ['low', 'medium', 'high', 'xhigh'] : [];
 const EFFORT_LABELS = {
@@ -261,7 +284,8 @@ export function claudeModelWire(model, contextWindow) {
 export async function listModels(provider, cwd, sessionId) {
   const method = (m) => (sessionId ? qualify(sessionId, m) : m);
   if (provider === 'claude') {
-    const r = await call(method('launch.models'), {});
+    // The list is the account's: a session's own, else the default one.
+    const r = await call(method('launch.models'), sessionId ? { sessionId } : {});
     const rows = [
       ...((r && r.aliases) || []).map((a) => ({ value: a.model || a.value, cw: a.contextWindow ?? null, legacy: a.value, label: a.label })),
       ...((r && r.seen) || []).map((value) => ({ value, cw: null })),
@@ -309,7 +333,7 @@ export async function handoff(sourceId, { provider, brief, model, contextWindow,
     return null;
   }
   const wire = accessWire(provider, mode);
-  const params = { provider, cwd: s.cwd, transport: 'stream', permissionMode: wire, skipPermissions: fullAccess(wire), autoTitle: true };
+  const params = { provider, cwd: s.cwd, transport: 'stream', permissionMode: wire, skipPermissions: fullAccess(wire), autoTitle: true, accountFrom: sourceId };
   if (model) params.model = model;
   if (contextWindow != null) params.contextWindow = contextWindow;
   if (effort) params.effort = effort;

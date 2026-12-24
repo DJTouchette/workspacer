@@ -29,6 +29,12 @@ pub struct LaunchState {
     pub shown_number: u64,
     /// The session the launch on its way resumes, if it is a resume.
     pub resuming: Option<crate::kernel::SessionId>,
+    /// New sessions whose worktree the hub is still setting up. They run in
+    /// the background: `creating` and `shown` are free for the next launch,
+    /// and [`Self::late`] says how each one ended.
+    pub setting_up: BTreeMap<SessionId, SetupStep>,
+    /// How the launches of [`Self::setting_up`] ended, newest last.
+    pub late: Vec<LateLaunch>,
     pub spawn_receipt: Option<SpawnReceipt>,
     /// The handoff in flight (at most one per connection).
     pub handoff: Option<handoff::Progress>,
@@ -192,6 +198,50 @@ pub struct CliUpdated {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forked {
     pub session: SessionId,
+}
+
+/// The setup command a new session's worktree is running (`launch.progress`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetupStep {
+    pub command: String,
+    /// Its place among them, from 1; 0 when the hub did not say.
+    pub index: u64,
+    pub total: u64,
+}
+
+impl SetupStep {
+    pub fn label(&self) -> String {
+        let mut command: String = self
+            .command
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if command.chars().count() > 60 {
+            command = command.chars().take(59).chain(['…']).collect();
+        }
+        let place = if self.total > 1 {
+            format!(" ({} of {})", self.index, self.total)
+        } else {
+            String::new()
+        };
+        format!("Setting up the worktree{place}: {command}")
+    }
+}
+
+/// How a launch that was left to run in the background ended. The window
+/// that sent it (it holds the number) takes back what the hub did not.
+#[derive(Clone, Debug)]
+pub struct LateLaunch {
+    pub number: u64,
+    /// The id it was shown under.
+    pub session: SessionId,
+    /// Why it did not start; `None` when it did.
+    pub error: Option<String>,
+    /// The first message, when the hub did not deliver it.
+    pub unsent_message: Option<String>,
+    /// What the form held, to hold again if it did not start.
+    pub cwd: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug)]

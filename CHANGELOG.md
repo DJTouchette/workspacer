@@ -15,6 +15,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- A new session's account is decided in one place, however it is started: the
+  one asked for, else the account of the session it comes from, else your
+  default. Sessions started from the phone, by agents, by "respawn", or by a
+  handoff used to ignore both.
+- Model lists are those of the account the session runs on.
+- Archiving a session on the new phone page ends its agent, as in the native app.
+- A worktree with no session name is called after the first words of its task,
+  and its session shows the project it was made from.
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
   box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the
@@ -114,6 +122,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
+- New session in the native app has an account choice when there are two or more
+  Claude accounts, for that session only.
+- While a new worktree's setup commands run, the session says which one, and the
+  window is free: open anything, or start another session.
 - Reactions in Juno's chat, in the native app and on the new phone page. Juno
   can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
   that says it all there is no reply and no "Worked for" line. You can react to
@@ -229,6 +241,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Resuming a session on the new phone page keeps Auto and Accept edits; Auto used
+  to become "Ask". The page also offers Auto, resumes sessions of every
+  provider that can be, lets a stopped session's model be changed for when it
+  resumes, and keeps a new agent's task you leave before sending.
+- "Respawn" keeps the original's permission mode, account and ACP agent, and
+  says what access the new agent really got.
+- "Session created in an isolated worktree" is shown as a success, not a warning.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as

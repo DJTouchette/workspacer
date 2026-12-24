@@ -5,7 +5,7 @@
 import { bus, can, reconnectNow, offlineLabel } from '../bus.js';
 import {
   sessions, archiveReady, isArchived, status, isWorking, isPaused, needsYou, titleOf, projectOf, modelOf, providerOf,
-  hubOf, hubDown, peers, coldCache, childrenOf, childActive, childStatus, isCleared, clearChild, setArchived,
+  hubOf, hubDown, peers, coldCache, childrenOf, childActive, childStatus, isCleared, clearChild,
   parentOf, lineageFilter, createdAt,
   keptSupported, canResume, usage, loadUsage, proposals, seeded,
   cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
@@ -14,6 +14,7 @@ import {
   firstTidyOffer, runFirstTidy, dismissFirstTidy, undoFirstTidy, tidyUndo, movedText,
 } from '../store.js';
 import * as tickets from '../tickets.js';
+import { archiveSession } from '../actions.js';
 import { esc, ic, mark, spinner, brand, modelName, resetsIn } from '../util.js';
 import { notice, pick, patchRows } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
@@ -330,7 +331,7 @@ export function mount(root, ctx) {
     else if (t.dataset.childOpen) ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`);
     else if (t.dataset.archive) {
       closeSwipe();
-      const err = await setArchived(t.dataset.archive, true);
+      const err = await archiveSession(t.dataset.archive, true);
       notice(err ? 'Archive failed: ' + err : 'Archived — find it in History', err ? 'error' : '');
     } else if (t.dataset.clear) { closeSwipe(); clearChild(t.dataset.clear, t.dataset.child); }
     else if (t.dataset.push) { notice(await ensurePush(false) || 'Notifications on'); update(); }

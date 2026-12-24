@@ -2,7 +2,7 @@
 // Refresh / Effort → Task → Options (access, session name, continue a
 // conversation) → a sticky footer summary with Start agent.
 import { call, can, bus } from '../bus.js';
-import { cfg, recents, recentsFresh, loadRecents, seed, sessions, drafts } from '../store.js';
+import { cfg, recents, recentsFresh, loadRecents, seed, sessions, drafts, newTask, keepNewTask } from '../store.js';
 import { esc, ic, mark, modelName, errText, providerName, basename, when } from '../util.js';
 import { notice, pick, sheet, closeSheet } from '../ui.js';
 import * as act from '../actions.js';
@@ -19,7 +19,7 @@ export function mount(root, ctx, params) {
     cwd: params.get('cwd') || '',
     provider: (cfg && cfg.agents && cfg.agents.defaultProvider === 'codex') ? 'codex' : 'claude',
     model: null, models: null, modelsError: '', effort: '', mode: '', label: '', resume: null,
-    task: '', inspection: null, busy: false,
+    task: newTask(), inspection: null, busy: false,
   };
   st.mode = st.provider === 'claude' ? 'default' : 'ask';
   root.innerHTML = `<div class="screen page-screen">
@@ -75,7 +75,7 @@ export function mount(root, ctx, params) {
 
   function render() {
     const efforts = act.effortsFor(st.provider);
-    const modes = act.modesFor(st.provider === 'claude' ? 'claude' : 'other');
+    const modes = act.modesFor(st.provider);
     const installed = (p) => !probe || !probe.find((x) => x.provider === p) || probe.find((x) => x.provider === p).found;
     const allowed = can('launch.spawn');
     page.innerHTML = `
@@ -107,7 +107,7 @@ export function mount(root, ctx, params) {
       </div>`;
     const ta = $('[data-task]');
     ta.value = st.task;
-    ta.oninput = () => { st.task = ta.value; };
+    ta.oninput = () => { st.task = ta.value; keepNewTask(st.task); };
     $('[data-model]').onchange = (e) => { st.model = e.target.value === '' ? null : st.models[Number(e.target.value)]; renderFooter(); };
     $('[data-effort]').onchange = (e) => { st.effort = e.target.value; renderFooter(); };
     renderFooter();
@@ -130,7 +130,7 @@ export function mount(root, ctx, params) {
     } else if (b.hasAttribute('data-refresh')) loadModels(true);
     else if (b.hasAttribute('data-change')) chooseProject();
     else if (b.hasAttribute('data-access')) {
-      const v = await pick('Access', act.modesFor(st.provider === 'claude' ? 'claude' : 'other').map((m) => ({
+      const v = await pick('Access', act.modesFor(st.provider).map((m) => ({
         value: m.id, label: m.label, detail: act.fullAccess(m.id) && !bus.scope.fullAccess ? 'Needs an operator pairing' : m.detail,
         on: st.mode === m.id, disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
       })));
@@ -209,6 +209,7 @@ export function mount(root, ctx, params) {
     try {
       const r = await call('launch.spawn', params, 60000);
       const id = r && r.sessionId;
+      if (id) keepNewTask('');
       // An older host answers without messageQueued: send the task the old way.
       if (id && task && !(r && r.messageQueued)) {
         try { await call('sessions.sendMessage', { sessionId: id, text: task }); }

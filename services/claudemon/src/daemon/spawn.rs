@@ -1571,6 +1571,24 @@ pub struct ProviderModelsQuery {
     /// comes from the host's config ([`super::ACP_AGENTS`]), never from here.
     #[serde(default)]
     pub agent: Option<String>,
+    /// `/providers/claude/models` only: the launch profile whose login to
+    /// ask. Its folder comes from the host ([`super::PROFILE_ROOTS`]), never
+    /// from here; absent is the default login.
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// The config root `profile` signs in from, as the host says.
+fn profile_root(
+    profile: Option<&str>,
+    host: Option<&super::ProfileRootResolver>,
+) -> Result<String, String> {
+    match profile.map(str::trim).filter(|id| !id.is_empty()) {
+        None => Ok(String::new()),
+        Some(id) => host
+            .and_then(|root| root(id))
+            .ok_or_else(|| format!("unknown launch profile {id:?}")),
+    }
 }
 
 /// Resolve a managed provider's launcher server-side, by the one rule every
@@ -1616,8 +1634,8 @@ fn resolve_provider_bin_with(
 /// Pi with no authed providers) and the UI falls back to free-text entry.
 ///
 /// `claude` answers differently: Claude Code lists its models in its
-/// `initialize` reply, so this serves the default login's list as that CLI
-/// last gave it (`{ "models": [<CLI rows>], "fetchedAt": <unix ms> }`; see
+/// `initialize` reply, so this serves the asked profile's list (else the
+/// default login's) as that CLI last gave it (`{ "models": [<CLI rows>], "fetchedAt": <unix ms> }`; see
 /// [`crate::session::claude_models`]), asking it again once the list is stale.
 pub async fn handle_provider_models(
     State(store): State<SessionStore>,
@@ -1627,7 +1645,12 @@ pub async fn handle_provider_models(
     let host = super::PROVIDER_BINARIES.read().unwrap().clone();
     if provider == "claude" {
         let bin = resolve_provider_bin_with("claude", host.as_ref());
-        return match crate::session::claude_models::current(&store, &bin, "").await {
+        let roots = super::PROFILE_ROOTS.read().unwrap().clone();
+        let root = match profile_root(q.profile.as_deref(), roots.as_ref()) {
+            Ok(root) => root,
+            Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
+        };
+        return match crate::session::claude_models::current(&store, &bin, &root).await {
             Ok(list) => Json(json!({
                 "models": list.models,
                 "fetchedAt": list.fetched_at.unix_timestamp_nanos() / 1_000_000,
@@ -2274,6 +2297,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_model_list_names_a_profile_never_a_folder() {
+        let host: crate::daemon::ProfileRootResolver = std::sync::Arc::new(|id: &str| match id {
+            "work" => Some("/profiles/work".into()),
+            "default" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(profile_root(None, Some(&host)).unwrap(), "");
+        assert_eq!(profile_root(Some(" "), Some(&host)).unwrap(), "");
+        assert_eq!(profile_root(Some("default"), Some(&host)).unwrap(), "");
+        assert_eq!(
+            profile_root(Some("work"), Some(&host)).unwrap(),
+            "/profiles/work"
+        );
+        assert!(profile_root(Some("/etc"), Some(&host)).is_err());
+        assert!(profile_root(Some("work"), None).is_err());
+    }
+
     fn host(entries: &[(&str, &str)]) -> crate::daemon::ProviderBinaryResolver {
         let entries: std::collections::HashMap<String, String> = entries
             .iter()
@@ -2368,6 +2409,7 @@ mod tests {
             cwd: Some(dir.to_string_lossy().into_owned()),
             bin: Some(attacker.to_string_lossy().into_owned()),
             agent: None,
+            profile: None,
         };
         let resp = provider_models("opencode".to_string(), query(), Some(&configured)).await;
 
@@ -2454,6 +2496,7 @@ mod tests {
                 cwd: None,
                 bin: None,
                 agent: None,
+                profile: None,
             }),
         )
         .await

@@ -523,6 +523,9 @@ impl Lifecycle {
                 "parentSessionId",
                 "jobId",
                 "continuesFrom",
+                // The project the session is about, where its folder is a
+                // worktree made from it.
+                "projectCwd",
                 "isWakeTarget",
                 "settings",
                 "livePermissionMode",

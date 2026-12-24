@@ -33,6 +33,9 @@ pub struct NewSession {
     /// switch): `launch.spawn {continuesFrom}`, so clients show the two as
     /// one conversation.
     pub continues_from: Option<String>,
+    /// The session a handoff goes on from: `launch.spawn {accountFrom}`, so
+    /// the hub starts the new one on the same account.
+    pub account_from: Option<String>,
     /// The tickets and links a fresh session starts about: `launch.spawn
     /// {references}`, which the hub attaches as the user's before it starts.
     pub references: Vec<crate::sessions::session_references::Attach>,
@@ -140,6 +143,14 @@ impl NewSession {
             .filter(|id| !id.is_empty())
         {
             params["continuesFrom"] = json!(source);
+        }
+        if let Some(source) = self
+            .account_from
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            params["accountFrom"] = json!(source);
         }
         // No name given: ask the owning hub to name it after its first
         // exchange (`agents.autoTitle`). A typed label is never replaced.
