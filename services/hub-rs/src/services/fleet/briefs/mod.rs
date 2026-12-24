@@ -95,9 +95,18 @@ impl Lock {
     }
 }
 impl Drop for Lock {
+    /// Windows can refuse to read or delete a file for a moment while another
+    /// writer or a scanner has it open. A lock left behind then outlives every
+    /// waiting writer's deadline, so the release is tried again for a second.
     fn drop(&mut self) {
-        if self.assert_owned().is_ok() {
-            let _ = std::fs::remove_file(&self.path);
+        for _ in 0..if cfg!(windows) { 100 } else { 1 } {
+            match std::fs::read_to_string(&self.path) {
+                // Someone else's lock, or none: nothing of ours to release.
+                Ok(owner) if owner != self.owner => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Ok(_) if std::fs::remove_file(&self.path).is_ok() => return,
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
         }
     }
 }
