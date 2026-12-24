@@ -37,6 +37,12 @@ struct Frozen {
     estimated: bool,
 }
 
+/// Whether all the row shows is a decision (its receipt, or its line).
+fn shows_decision(row: &Row) -> bool {
+    row.decision
+        .as_ref()
+        .is_some_and(|d| d.is_receipt() || row.tool.is_none())
+}
 fn turn_id(rows: &std::collections::VecDeque<Arc<Row>>, start: usize) -> String {
     wks_native::conversation::reading::turn_key(rows, start)
 }
@@ -397,6 +403,9 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let decision = (ix + 1 == rows.len())
+            .then(|| self.render_decision_in_chat(window, cx))
+            .flatten();
         // Virtual list items are placed directly at the viewport origin. Center
         // the column inside a full-width item rather than on the item itself.
         div()
@@ -411,7 +420,8 @@ impl Workspace {
                     .children(earlier)
                     .children(earlier_parts)
                     .child(body)
-                    .children(pending),
+                    .children(pending)
+                    .children(decision),
             )
             .into_any_element()
     }
@@ -479,7 +489,8 @@ impl Workspace {
             .or_else(|| row.timestamp.as_deref().and_then(timing::parse_timestamp))
             // Reasoning carries its length in its own label ("Thought for
             // 12s"); a clock under every block only spaced the turn out.
-            .filter(|_| row.role != "Thinking");
+            // A receipt or a decision's line carries its own.
+            .filter(|_| row.role != "Thinking" && !shows_decision(row));
         let has_meta = duration.is_some() || timestamp.is_some();
         let mut footer = self.timestamp_footer(duration.map(Into::into), timestamp);
         // A fleet/supervisor wake arrives as a user turn but is not the user
@@ -598,6 +609,9 @@ impl Workspace {
         let p = self.palette();
         let session = self.view.sessions.selected.clone().unwrap_or_default();
         let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
+        if !continued && let Some(decision) = self.render_decision_row(row, &key, window, cx) {
+            return div().w_full().py_1().child(decision);
+        }
         // Rows that are not anyone's message: task-list markers, the
         // daemon's notices and the agent's non-blocking questions.
         if row.tool.is_none() && !continued {
@@ -928,7 +942,9 @@ impl Workspace {
                         "{} · {} · {}",
                         tool.category(),
                         wks_native::conversation::tool_preview::overview(&tool.name, &tool.input),
-                        if tool.is_error {
+                        if row.decision.as_ref().is_some_and(|d| d.denied()) {
+                            "Denied"
+                        } else if tool.is_error {
                             "Failed"
                         } else if tool.complete {
                             "Completed"
@@ -936,7 +952,12 @@ impl Workspace {
                             "Awaiting result"
                         }
                     ))
-                    .children(lead);
+                    .children(lead)
+                    .children(
+                        row.decision
+                            .as_ref()
+                            .and_then(|d| super::decisions::decision_note(d, p)),
+                    );
                 let changes = tool.changes();
                 for (n, file) in changes.iter().enumerate() {
                     body = body

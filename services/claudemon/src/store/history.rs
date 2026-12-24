@@ -446,6 +446,7 @@ impl Db {
             tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
             tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
             tx.execute("DELETE FROM launch_preambles WHERE session_id = ?1", [id])?;
+            tx.execute("DELETE FROM decisions WHERE session_id = ?1", [id])?;
         }
         tx.commit()?;
         Ok(found)

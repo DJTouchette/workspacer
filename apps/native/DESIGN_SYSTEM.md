@@ -99,6 +99,8 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 | Raised group | `chrome::card(p)` | |
 | Moving through a long chat | `conversation::turn_rail` | One mark per message you sent, in the chat's left gutter: `disabled` out of view, `text` in view, `accent` under the pointer. Its card waits 120 ms, so crossing it flashes nothing. One canvas painted after the list: add to what it paints, not elements per turn |
 | Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards |
+| What the agent waits on | `render_decision_in_chat` | The question or approval card, last in the chat, never over the composer (the dock takes it only when there is no chat to end, or a subagent is open). `render_waiting_pill` leads back to it when it is out of view |
+| What was decided | `conversation::decisions` | A question set or plan: a receipt that opens. A permission: `decision_chip` on its tool row, `muted`; a denial: the chip in `error` with its note, in view even in closed work (`decision_line`). Never says who decided |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |
 | Page | `page_view` + `page_header` | Back action, overline, title, description, trailing actions |
 | Page with parts that stay put | `page_fixed` | Settings: the title, search and category rail stay while the cards scroll |

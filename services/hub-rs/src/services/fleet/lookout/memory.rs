@@ -384,7 +384,7 @@ pub fn own_exchanges(items: &[Value], heard: &BTreeSet<String>) -> Vec<Exchange>
                 }
                 in_run = true;
             }
-            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" => {}
+            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => {}
             _ => in_run = false,
         }
     }

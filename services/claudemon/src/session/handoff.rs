@@ -206,6 +206,7 @@ fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
         | ConversationItem::Reasoning { .. }
         | ConversationItem::Compaction { .. }
         | ConversationItem::ModelSwitch { .. }
+        | ConversationItem::Decision(_)
         | ConversationItem::Plan { .. } => return None,
     })
 }

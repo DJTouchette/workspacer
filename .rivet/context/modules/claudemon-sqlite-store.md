@@ -60,6 +60,18 @@ These are hook-upsert rules, not a claim that separate model-selection updates
 can never change a column. `note_requested_model_selection` updates the
 selection for an already-existing row after appropriate control acceptance.
 
+## Decisions on pending requests
+
+`decisions` holds how each Approval, Question and Elicitation was settled, one
+serialized `decision` conversation item per row. Provider transcripts record a
+denial only as an error string and never record an allow, so a replayed
+conversation would lose them otherwise. `daemon/api/pending.rs` reads the card
+before the driver can take it down and writes only once the decision was
+accepted; the same request id settled twice is one row. Replays merge the rows
+into the conversation by time (`session/conversation/decisions.rs`). Secret
+answers and MCP form answers are never written, and no row says who decided.
+The table is outside `user_version` so an older engine can still open the file.
+
 ## The row-creation ordering rule
 
 A spawn-time in-memory value can precede the first hook that creates its session

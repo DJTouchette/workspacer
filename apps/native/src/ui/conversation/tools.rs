@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::conversation::decisions;
 use crate::ui::workspace::file_viewer;
 use gpui::{AnyElement, WeakEntity};
 use gpui_component::tooltip::Tooltip;
@@ -50,7 +51,8 @@ pub(in crate::ui) fn card(
     if tool.category() == "Subagent" && preview.description.is_empty() {
         preview.title = "Spawn session".into();
     }
-    let expanded = expansion.unwrap_or(tool.is_error);
+    let denied = row.decision.as_deref().filter(|d| d.denied());
+    let expanded = expansion.unwrap_or(tool.is_error && denied.is_none());
     let key = row.key;
     let stable_identity = identity(row);
     let element_key = format!("{session}-{stable_identity}");
@@ -128,7 +130,8 @@ pub(in crate::ui) fn card(
     };
     let mono = gpui_component::Theme::global(cx).mono_font_family.clone();
     let radius = px((p.panel_radius - 1.).max(0.));
-    let has_body = !extras.is_empty() || row.truncated || expanded;
+    let note = denied.and_then(|d| decisions::decision_note(d, p));
+    let has_body = !extras.is_empty() || row.truncated || expanded || note.is_some();
     let details = expanded.then(|| {
         details(
             &preview,
@@ -197,21 +200,29 @@ pub(in crate::ui) fn card(
                     .child(format!("−{}", preview.removed)),
             )
         })
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px(px(7.))
-                .py(px(1.))
-                .rounded_full()
-                .bg(gpui::Hsla::from(rgb(color)).opacity(0.12))
-                .text_size(px(scale::CAPTION))
-                .text_color(rgb(color))
-                .child(status_icon)
-                .child(status),
+        .children(
+            row.decision
+                .as_deref()
+                .map(|d| decisions::decision_chip(d, p)),
         )
+        // A call turned down never ran: "Denied" is all its status.
+        .when(denied.is_none(), |d| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(gpui::Hsla::from(rgb(color)).opacity(0.12))
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(color))
+                    .child(status_icon)
+                    .child(status),
+            )
+        })
         .when_some(duration, |d, label| {
             d.child(
                 div()
@@ -268,12 +279,17 @@ pub(in crate::ui) fn card(
         .w_full()
         .rounded(px(p.panel_radius))
         .border_1()
-        .border_color(rgb(if tool.is_error { p.error } else { p.border }))
+        .border_color(rgb(if tool.is_error && denied.is_none() {
+            p.error
+        } else {
+            p.border
+        }))
         .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
         .overflow_hidden()
         .flex()
         .flex_col()
         .child(header)
+        .children(note.map(|note| note.px_3().pb_2()))
         .when(!extras.is_empty(), |d| {
             d.child(
                 div()

@@ -54,6 +54,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
 | **Pending request** | What blocks a Session on a person: an **Approval** (tool permission), a **Question**, or an **Elicitation** (MCP server form). Identified by `PendingRequestId`. | `card` outside UI code; `type Card = Option<String>` |
+| **Decision** | How a Pending request was settled: subject, outcome, note, answers. A `ConversationItem` (`decision`) kept with the Conversation, naming the tool call it was about. It does not say who decided, and secret answers and Elicitation answers are left out. | `verdict` for the record; `resolved` |
 | **Message** / **Message queue** | Text sent to a Session. The Hub holds the per-Session **Message queue** until the turn ends. | bare `queue` |
 | **Turn** | One user message plus the agent's response, up to stop. | |
 | **Turn checkpoint** | The engine's git snapshots of a Session's work tree when a Turn starts and ends (`refs/workspacer/checkpoints/<session>/<turn>/{start,end}`), for every Provider: the Turn's diff, and "Restore files to before this turn" with Undo. Bus `sessions.checkpoints`, `sessions.turnDiff`, `sessions.restoreCheckpoint`. Not the Claude CLI's own file checkpoints behind `sessions.rewindFiles`. | `snapshot` (that is the Hub's Session projection), `rewind` for a restore |

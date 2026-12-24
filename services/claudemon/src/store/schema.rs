@@ -122,6 +122,16 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         PRIMARY KEY (session_id, kind, value)
     )",
     )?;
+    // What was decided on each session's pending requests, one conversation
+    // item per row (see `session::conversation::decisions`). Unversioned for
+    // the rollback reason above.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS decisions (
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL, decision TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS decisions_session ON decisions(session_id, id)",
+    )?;
     // History pages order by (last_event_at, id) with a keyset cursor; the
     // v2 index has no id tiebreak. An index is invisible to an older binary.
     conn.execute_batch(

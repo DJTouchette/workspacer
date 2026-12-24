@@ -201,8 +201,19 @@ fn a_chat_with_nowhere_to_go_has_no_marks(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_tall_dock_over_a_fresh_chat_keeps_the_marks(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
-    let mut view = question_state();
-    view.conversation.transcript = conversation(20, 0).conversation.transcript;
+    // Queued messages dock; a pending card is in the chat instead.
+    let mut view = conversation(20, 0);
+    Arc::make_mut(&mut view.sessions.roster)[0].queue =
+        wks_native::sessions::message_queue::Queue {
+            entries: (0..12)
+                .map(|n| wks_native::sessions::message_queue::Entry {
+                    id: format!("q{n}"),
+                    text: format!("Queued {n}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
     show(&workspace, &mut visual, view);
     // Measured afresh with the dock at its full height.
     visual.update(|_, cx| {

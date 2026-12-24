@@ -1482,6 +1482,21 @@ const tsOf = (it) => {
   const t = raw ? Date.parse(raw) : NaN;
   return Number.isFinite(t) ? t : 0;
 };
+const OUTCOMES = new Set(['allowed', 'allowed_always', 'denied', 'answered', 'declined']);
+/** A `decision` item (claudemon session/conversation/decisions.rs) as the page
+ *  shows it, or null for one this page cannot word. It never says who decided. */
+function decisionOf(it, at) {
+  if (!OUTCOMES.has(it.outcome)) return null;
+  const text = (v) => (typeof v === 'string' ? v : '');
+  return {
+    subject: text(it.subject), outcome: it.outcome, requestId: text(it.request_id), toolUseId: text(it.tool_use_id),
+    tool: text(it.tool), summary: text(it.summary), rule: text(it.rule), note: text(it.note), at,
+    questions: (Array.isArray(it.questions) ? it.questions : []).filter((q) => q && typeof q === 'object').map((q) => ({
+      question: text(q.question), header: text(q.header).trim(), multi: q.multi_select === true, secret: q.secret === true,
+      answer: text(q.answer).trim(), options: (Array.isArray(q.options) ? q.options : []).map(String),
+    })),
+  };
+}
 export function applyItems(st, items, s) {
   const streaming = !!s && (s.transport === 'stream' || (s.provider && s.provider !== 'claude'));
   const dup = (role, content) => st.turns.slice(-5).some((t) => t.role === role && t.content === content);
@@ -1500,7 +1515,7 @@ export function applyItems(st, items, s) {
       const text = it.text || '';
       if (!text) continue;
       const last = st.turns[st.turns.length - 1];
-      if (streaming && last && last.role === 'assistant' && !(last.toolCalls && last.toolCalls.length)) {
+      if (streaming && last && last.role === 'assistant' && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) last.timestamp = at;
@@ -1512,6 +1527,9 @@ export function applyItems(st, items, s) {
       if (tid && st.tools.has(tid)) continue;
       const tc = { id: tid, name: it.name || 'tool', input: it.input, status: 'running', startedAt: at };
       if (tid) st.tools.set(tid, tc);
+      // A terminal agent writes a call down only after it was allowed.
+      const early = tid ? st.turns.findLastIndex((t) => t.decision && t.decision.toolUseId === tid) : -1;
+      if (early >= 0) tc.decision = st.turns.splice(early, 1)[0].decision;
       st.turns.push({ role: 'assistant', content: '', timestamp: at, toolCalls: [tc] });
     } else if (kind === 'tool_result') {
       const tc = st.tools.get(it.tool_use_id);
@@ -1520,6 +1538,16 @@ export function applyItems(st, items, s) {
         tc.completedAt = at || tc.startedAt;
         tc.output = String(it.content || '').slice(0, MAX_RESULT);
       }
+    } else if (kind === 'decision') {
+      // What was settled on a card: on its call, else a turn of its own. Told
+      // twice, it shows once.
+      const decision = decisionOf(it, at);
+      if (!decision) continue;
+      const tc = st.tools.get(decision.toolUseId);
+      if (tc) { tc.decision = decision; continue; }
+      const same = st.turns.findLast((t) => t.decision && t.decision.requestId && t.decision.requestId === decision.requestId && t.decision.at === at);
+      if (same) same.decision = decision;
+      else st.turns.push({ role: 'assistant', content: '', timestamp: at, decision });
     } else if (kind === 'slash_command') {
       st.turns.push({ role: 'user', content: '', timestamp: at, command: { name: it.name || '', args: it.args || '' } });
     } else if (kind === 'command_output') {

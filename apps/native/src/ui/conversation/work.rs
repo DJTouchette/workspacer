@@ -2,6 +2,7 @@
 //! desktop WorkCard. A summary header (steps, files, commands, +/−, duration)
 //! sits above one-line steps; clicking a step opens its input/output in place.
 use super::*;
+use crate::ui::conversation::decisions;
 use crate::ui::workspace::file_viewer;
 use gpui::AnyElement;
 use gpui_component::{Icon, IconName};
@@ -83,6 +84,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let tool = row.tool.as_ref().expect("tool row");
+        let denied = row.decision.as_deref().filter(|d| d.denied());
         let session = self.chat_owner();
         let identity = tools::identity(row);
         let element_key = format!("{session}-{identity}");
@@ -90,7 +92,7 @@ impl Workspace {
             .tool_expansion
             .get(&identity)
             .copied()
-            .unwrap_or(tool.is_error);
+            .unwrap_or(tool.is_error && denied.is_none());
         let preview = self.step_previews.get(&element_key, [row], || {
             tool_preview::parse(
                 &tool.name,
@@ -118,12 +120,15 @@ impl Workspace {
             _ => None,
         };
         let mono = gpui_component::Theme::global(cx).mono_font_family.clone();
+        let note = denied.and_then(|d| decisions::decision_note(d, p));
         let key = row.key;
         let radius = px((p.panel_radius - 1.).max(0.));
         let header = div()
             .id(SharedString::from(format!("{element_key}-step")))
             .when(round_top, |d| d.rounded_t(radius))
-            .when(round_bottom && !expanded, |d| d.rounded_b(radius))
+            .when(round_bottom && !expanded && note.is_none(), |d| {
+                d.rounded_b(radius)
+            })
             .debug_selector(move || format!("tool-toggle-{key}"))
             .px_3()
             .py(px(6.))
@@ -174,7 +179,12 @@ impl Workspace {
                         .child(format!("−{}", preview.removed)),
                 )
             })
-            .when(tool.is_error, |d| {
+            .children(
+                row.decision
+                    .as_deref()
+                    .map(|d| decisions::decision_chip(d, p)),
+            )
+            .when(tool.is_error && denied.is_none(), |d| {
                 d.child(
                     div()
                         .text_size(px(scale::CAPTION))
@@ -190,7 +200,7 @@ impl Workspace {
                         .child(label),
                 )
             })
-            .when(!tool.complete && !tool.is_error, |d| {
+            .when(!tool.complete && !tool.is_error && denied.is_none(), |d| {
                 d.child(div().text_color(rgb(p.busy)).child(spinner(12.)))
             })
             .child(
@@ -207,6 +217,8 @@ impl Workspace {
                 cx.listener(move |this, _, _, cx| this.toggle_tool(identity.clone(), expanded, cx)),
             );
         let mut step = div().flex().flex_col().child(header);
+        // Under the title it is about, whatever the step's own details do.
+        step = step.children(note.map(|note| note.pl(px(33.)).pr_3().pb_2()));
         if expanded {
             step = step.child(tools::details(
                 &preview,
@@ -305,6 +317,7 @@ impl Workspace {
             return self.render_work_line(span, &card_key, steps, &summary, window, cx);
         }
         let open = summary.failed > 0
+            || summary.denied > 0
             || steps == 1
             || self.chat.open.get(&card_key).copied().unwrap_or(true);
         let earlier_key = format!("{card_key}:earlier");
@@ -404,6 +417,14 @@ impl Workspace {
                                 .text_size(px(scale::CAPTION))
                                 .text_color(rgb(p.error))
                                 .child(format!("{} failed", summary.failed)),
+                        )
+                    })
+                    .when(summary.denied > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.error))
+                                .child(format!("{} denied", summary.denied)),
                         )
                     })
                     .when_some(summary.duration_ms, |d, ms| {
@@ -596,7 +617,25 @@ impl Workspace {
             );
         let mut body = div().w_full().flex().flex_col().child(line);
         if !open {
-            return body;
+            // A closed line folds work away, never a denial and its note.
+            let denials: Vec<_> = rows
+                .range(span.clone())
+                .filter_map(|row| {
+                    let (tool, decision) = (row.tool.as_ref()?, row.decision.as_deref()?);
+                    decision.denied().then(|| {
+                        let call = tool_preview::parse(&tool.name, &tool.input, None);
+                        decisions::decision_line(
+                            decision,
+                            Some((call.title, call.target)),
+                            None,
+                            p,
+                            cx,
+                        )
+                        .pl(px(40.))
+                    })
+                })
+                .collect();
+            return body.children(denials);
         }
         let earlier_key = format!("{card_key}:earlier");
         let hidden = if self.chat.open.get(&earlier_key).copied().unwrap_or(false) {

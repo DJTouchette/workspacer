@@ -446,6 +446,7 @@ pub(super) async fn tail_one(
     }
 
     conv.strip_launch_preambles(session_id, &mut items);
+    conv.restore_decisions(session_id, &mut items, reset);
     let delta = {
         let mut entry = conv.logs.entry(session_id.to_string()).or_default();
         if reset {

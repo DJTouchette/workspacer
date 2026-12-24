@@ -84,6 +84,23 @@ pub struct Item {
     pub context_window: Option<u64>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// A `decision` item: what was settled (`subject`), how (`outcome`), and
+    /// the card it answered; see [`crate::conversation::decision`]. Its
+    /// questions, with their answers, come in `questions`.
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
+    pub request_id: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default)]
+    pub note: String,
 }
 
 /// What one or more adjacent `model_switch` items set: the divider's label
@@ -229,6 +246,10 @@ impl Item {
                 "Plan",
                 serde_json::to_string_pretty(&self.steps).unwrap_or_default(),
             ),
+            "decision" => (
+                "Decision",
+                crate::conversation::decision::Decision::from_item(&self)?.copy_text(),
+            ),
             _ => return None,
         })
     }
@@ -332,6 +353,9 @@ pub struct Row {
     /// [`Item::origin`]): what a reseed keeps the row's key by, however
     /// the items folded into it were coalesced in between.
     pub origin: Option<(u64, u64)>,
+    /// What was decided on this call, or, on a `Decision` row, on a request
+    /// no call in the transcript names.
+    pub decision: Option<Box<crate::conversation::decision::Decision>>,
 }
 
 impl Row {
@@ -346,6 +370,7 @@ impl Row {
             && self.questions == other.questions
             && self.item_id == other.item_id
             && self.uuid == other.uuid
+            && self.decision == other.decision
     }
 
     /// What a `You` row's delivery receipts name it by: the uuid it was
@@ -362,7 +387,13 @@ impl Row {
     pub fn copy_text(&self) -> String {
         self.tool
             .as_ref()
-            .map(|t| format!("{}\n{}\n{}", t.name, t.input, t.output))
+            .map(|t| {
+                let call = format!("{}\n{}\n{}", t.name, t.input, t.output);
+                match &self.decision {
+                    Some(decision) => format!("{call}\n{}", decision.copy_text()),
+                    None => call,
+                }
+            })
             .unwrap_or_else(|| self.text.clone())
     }
 
@@ -390,6 +421,7 @@ impl Row {
                 .map_or(0, crate::conversation::presentation::Tool::bytes)
             + self.item_id.len()
             + self.uuid.len()
+            + self.decision.as_ref().map_or(0, |d| d.bytes())
             + self
                 .questions
                 .iter()
@@ -803,6 +835,38 @@ impl Transcript {
             self.enforce_bounds();
             return;
         }
+        let mut decision = crate::conversation::decision::Decision::from_item(&item).map(Box::new);
+        if let Some(settled) = &decision {
+            // On the call it settled, or replacing the same card's own row:
+            // a decision told twice shows once.
+            let row = self.rows.iter_mut().rev().find(|r| {
+                (!result_id.is_empty() && r.tool.as_ref().is_some_and(|t| t.id == result_id))
+                    || (r.tool.is_none()
+                        && r.decision.as_ref().is_some_and(|d| {
+                            !d.request_id.is_empty()
+                                && d.request_id == settled.request_id
+                                && d.at_ms == settled.at_ms
+                        }))
+            });
+            if let Some(row) = row {
+                self.bytes -= row.bytes();
+                Arc::make_mut(row).decision = decision;
+                self.bytes += row.bytes();
+                self.enforce_bounds();
+                return;
+            }
+        } else if item.kind == "tool_use"
+            && !item.id.is_empty()
+            && let Some(ix) = self
+                .rows
+                .iter()
+                .rposition(|r| r.role == "Decision" && r.result_id == item.id)
+            && let Some(early) = self.rows.remove(ix)
+        {
+            // A terminal agent writes a call down only after it was allowed.
+            self.bytes -= early.bytes();
+            decision = early.decision.clone();
+        }
         let tool = (item.kind == "tool_use").then(|| {
             let mut tool = crate::conversation::presentation::Tool::from_item(&item);
             if self.history {
@@ -959,6 +1023,7 @@ impl Transcript {
                 item_id,
                 uuid,
                 origin,
+                decision,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));
@@ -1002,6 +1067,52 @@ fn truncate(text: &mut String, limit: usize) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn items(values: Value) -> Vec<Item> {
+        serde_json::from_value(values).unwrap()
+    }
+
+    #[test]
+    fn a_decision_lands_on_the_call_it_settled_in_either_order() {
+        let call = json!({"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}});
+        let decided = json!({"kind":"decision","subject":"approval","outcome":"denied",
+            "tool_use_id":"t1","request_id":"r1","note":"Not here","timestamp":"2026-01-01T00:00:00Z"});
+        let result =
+            json!({"kind":"tool_result","tool_use_id":"t1","content":"no","is_error":true});
+        for order in [
+            json!([call, decided, result]),
+            json!([decided, call, result]),
+            json!([call, result, decided, decided]),
+        ] {
+            let mut transcript = Transcript::default();
+            transcript.snapshot(ConversationSnapshot {
+                seq: 4,
+                first_seq: 1,
+                items: items(order),
+            });
+            assert_eq!(transcript.rows.len(), 1);
+            let row = &transcript.rows[0];
+            assert!(row.tool.as_ref().unwrap().is_error);
+            assert_eq!(row.decision.as_ref().unwrap().note, "Not here");
+            assert_eq!(transcript.bytes, row.bytes());
+        }
+    }
+
+    #[test]
+    fn a_decision_no_call_names_is_a_row_of_its_own_once() {
+        let decided = json!({"kind":"decision","subject":"approval","outcome":"allowed",
+            "tool":"Bash","summary":"ls","request_id":"r1","timestamp":"2026-01-01T00:00:00Z"});
+        let later = json!({"kind":"decision","subject":"approval","outcome":"denied",
+            "tool":"Bash","request_id":"r1","timestamp":"2026-01-02T00:00:00Z"});
+        let mut transcript = Transcript::default();
+        transcript.snapshot(ConversationSnapshot {
+            seq: 3,
+            first_seq: 1,
+            items: items(json!([decided, decided, later])),
+        });
+        let texts: Vec<_> = transcript.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["Allowed once · Bash · ls", "Denied · Bash"]);
+    }
 
     #[test]
     fn timestamped_provider_echoes_converge_in_snapshots_and_live_deltas() {

@@ -12,7 +12,17 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::protocol::WrapperMessage;
+use crate::session::conversation::{ConversationStore, Decision};
 use crate::session::{SessionMode, SessionStore};
+use crate::store::Db;
+
+/// Keep a decision the engine just accepted: in the live conversation, and in
+/// the store so a replayed one shows it too.
+fn keep(conv: &ConversationStore, db: &Db, id: &str, decision: Option<Decision>) {
+    if let Some(kept) = decision.and_then(|decision| conv.record_decision(id, decision)) {
+        db.record_decision(id, &kept);
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ApprovePayload {
@@ -61,6 +71,8 @@ pub(super) fn stale_card(expected: Option<&str>, got: &str) -> axum::response::R
 
 pub(super) async fn post_approve(
     State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
+    State(db): State<Db>,
     Path(id): Path<String>,
     Json(payload): Json<ApprovePayload>,
 ) -> impl IntoResponse {
@@ -161,7 +173,12 @@ pub(super) async fn post_approve(
             .clone()
             .or_else(|| shown.map(str::to_owned)),
     };
+    // Read off the card before the driver can take it down.
+    let decided = state
+        .pending()
+        .and_then(|card| Decision::of_approval(card, &decision));
     if store.submit_managed_decision(&id, decision) {
+        keep(&conv, &db, &id, decided);
         return Json(json!({ "ok": true, "managed": true, "approve": approve })).into_response();
     }
     if !store.resolve_decision(&id, hook_decision.clone()) {
@@ -174,6 +191,7 @@ pub(super) async fn post_approve(
         )
             .into_response();
     }
+    keep(&conv, &db, &id, decided);
     Json(json!({ "ok": true, "decision": hook_decision })).into_response()
 }
 
@@ -252,6 +270,8 @@ pub(super) struct AnswerPayload {
 
 pub(super) async fn post_answer(
     State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
+    State(db): State<Db>,
     Path(id): Path<String>,
     Json(payload): Json<AnswerPayload>,
 ) -> impl IntoResponse {
@@ -285,19 +305,21 @@ pub(super) async fn post_answer(
     // Managed stream sessions resolve the parked AskUserQuestion structurally
     // (the driver answers the CLI's `can_use_tool` with the chosen options) —
     // there are no picker keystrokes to type.
-    if store.submit_managed_answer(
-        &id,
-        crate::session::ManagedAnswer {
-            option: payload.option,
-            text: payload.text.clone(),
-            answers: payload.answers.clone(),
-            answer_kinds: payload.answer_kinds.clone(),
-            request_id: payload
-                .request_id
-                .clone()
-                .or_else(|| shown.map(str::to_owned)),
-        },
-    ) {
+    let answer = crate::session::ManagedAnswer {
+        option: payload.option,
+        text: payload.text.clone(),
+        answers: payload.answers.clone(),
+        answer_kinds: payload.answer_kinds.clone(),
+        request_id: payload
+            .request_id
+            .clone()
+            .or_else(|| shown.map(str::to_owned)),
+    };
+    let decided = state
+        .pending()
+        .and_then(|card| Decision::of_answer(card, &answer));
+    if store.submit_managed_answer(&id, answer) {
+        keep(&conv, &db, &id, decided);
         return Json(json!({ "ok": true, "managed": true })).into_response();
     }
     let Some(handle) = store.wrapper(&id) else {
@@ -338,6 +360,7 @@ pub(super) async fn post_answer(
     }
     // Picker keystrokes count as client input for the submit-verify ladder.
     store.note_client_input(&id);
+    keep(&conv, &db, &id, decided);
     Json(json!({ "ok": true, "bytes": bytes.len() })).into_response()
 }
 
@@ -571,6 +594,37 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let answer: crate::session::ManagedAnswer = rx.try_recv().unwrap();
         assert_eq!(answer.request_id.as_deref(), Some("q-2"));
+    }
+
+    #[tokio::test]
+    async fn an_accepted_decision_is_kept_and_a_refused_one_is_not() {
+        let state = test_state();
+        state.store.register_managed("sess-1", "/tmp/proj", "codex");
+        park_card(&state.store, "req-1");
+        let no = |id: &str| {
+            post_json(
+                "/sessions/sess-1/approve",
+                json!({ "decision": "no", "reason": "use a PR", "requestId": id }),
+            )
+        };
+        // No driver to take it: refused, so nothing was decided.
+        let (status, _) = request(state.clone(), no("req-1")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(state.db.decisions("sess-1").is_empty());
+
+        let (tx, _rx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
+        state.store.register_managed_decision("sess-1", tx);
+        let (status, _) = request(state.clone(), no("stale")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        for _ in 0..2 {
+            let (status, _) = request(state.clone(), no("req-1")).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let kept = state.db.decisions("sess-1");
+        assert_eq!(kept.len(), 1, "the same card settled twice is one decision");
+        assert_eq!(kept[0].note.as_deref(), Some("use a PR"));
+        let (_, items) = state.conv.snapshot("sess-1").unwrap();
+        assert_eq!(serde_json::to_value(&items[0]).unwrap()["kind"], "decision");
     }
 
     // --- /decide ------------------------------------------------------------

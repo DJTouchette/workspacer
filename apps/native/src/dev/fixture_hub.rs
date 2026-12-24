@@ -125,6 +125,9 @@ pub struct Options {
     /// The first session's approval is a finished plan (`ExitPlanMode`) and
     /// its account's 5-hour window is spent, for dock-card captures.
     pub plan_and_limit: bool,
+    /// The conversation carries settled decisions (answers, a plan, an
+    /// allowed and a denied call), and settling the pending card adds one.
+    pub decisions: bool,
     /// Believable Projects, project groups, Jobs and History data
     /// under fixture paths (`/home/dev/...`), with the live sessions running
     /// in those folders. Off: the fixture is unchanged.
@@ -199,6 +202,9 @@ impl Fixture {
             .collect();
         if options.rich {
             items.extend(rich_items());
+        }
+        if options.decisions {
+            items.extend(decided_items());
         }
         let now = chrono::Utc::now().timestamp_millis();
         let mut config = json!({
@@ -741,6 +747,15 @@ impl Fixture {
             }
             methods::SESSIONS_APPROVE => {
                 self.pending = false;
+                if self.options.decisions {
+                    let approve = params["approve"].as_bool().unwrap_or(true);
+                    let decision = json!({"kind": "decision", "subject": "approval",
+                        "outcome": if approve { "allowed" } else { "denied" },
+                        "tool_use_id": "decided-pending", "tool": "Bash",
+                        "note": params["reason"].as_str().or_else(|| params["note"].as_str())
+                            .unwrap_or_default()});
+                    self.decided(socket, id, decision).await?;
+                }
                 json!({"ok": true})
             }
             methods::SESSIONS_SIGNAL => {
@@ -750,6 +765,30 @@ impl Fixture {
             methods::SESSIONS_ANSWER => {
                 eprintln!("fixture sessions.answer {params}");
                 self.answered.insert(id.to_owned());
+                if self.options.decisions {
+                    let index = id.trim_start_matches("demo-").parse().unwrap_or(0);
+                    let answers = params["answers"].as_array().cloned().unwrap_or_default();
+                    let questions: Vec<Value> = fixture_questions(index)
+                        .and_then(|q| q.as_array().cloned())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, q)| {
+                            let labels: Vec<_> = q["options"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|o| o["label"].clone())
+                                .collect();
+                            json!({"question": q["question"], "header": q["header"],
+                                "multi_select": q["multiSelect"], "options": labels,
+                                "answer": answers.get(n)})
+                        })
+                        .collect();
+                    let decision = json!({"kind": "decision", "subject": "question",
+                        "outcome": "answered", "questions": questions});
+                    self.decided(socket, id, decision).await?;
+                }
                 let resolved = json!({"sessionId": id, "mode": "input", "pendingQuestions": null});
                 if self.topics.contains(events::SESSIONS_SNAPSHOT) {
                     send(socket, event(events::SESSIONS_SNAPSHOT, resolved)).await?;
@@ -758,6 +797,25 @@ impl Fixture {
             }
             _ => json!({"ok": false, "error": "Unknown fixture method"}),
         })
+    }
+
+    /// Record a settled card in `id`'s conversation, and tell its reader.
+    async fn decided(
+        &mut self,
+        socket: &mut Socket,
+        id: &str,
+        mut decision: Value,
+    ) -> Result<(), Closed> {
+        self.activate(id);
+        decision["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
+        self.items.push(decision.clone());
+        self.seq += 1;
+        let topic = format!("{}{}", events::SESSIONS_CONVERSATION_PREFIX, self.active_id);
+        if self.topics.contains(&topic) {
+            let delta = json!({"seq": self.seq, "items": [decision]});
+            send(socket, event(&topic, delta)).await?;
+        }
+        Ok(())
     }
 
     fn contents(&self, path: &str) -> String {
@@ -1118,6 +1176,8 @@ impl Fixture {
                 "pendingApproval": if i == 0 && self.pending && self.options.plan_and_limit {
                     json!({"toolName": "ExitPlanMode", "toolInput": {"plan":
                         "## Plan: native review actions\n\n1. **Stage and commit** from the change list\n2. Add a `Commits` tab with each commit's patch\n3. Let the file panel hide\n\nTests: one UI test per action, then the full suite."}})
+                } else if i == 0 && self.pending && self.options.decisions {
+                    json!({"toolName": "Bash", "toolInput": {"command": "cargo publish --dry-run"}})
                 } else if i == 0 && self.pending {
                     json!({"toolName": "Bash", "toolInput": {"command": "cargo test"}})
                 } else {
@@ -1549,6 +1609,49 @@ pub fn rich_items() -> Vec<Value> {
     for (index, item) in items.iter_mut().enumerate() {
         item["timestamp"] = json!(
             chrono::DateTime::from_timestamp_millis(start + index as i64 * 80)
+                .unwrap()
+                .to_rfc3339()
+        );
+    }
+    items
+}
+
+/// A turn whose questions, plan and permissions were settled, ending on the
+/// call the pending approval is about.
+fn decided_items() -> Vec<Value> {
+    let questions = json!([
+        {"question":"Which migration strategy should I use for the session store?","header":"Approach",
+         "options":["Online backfill","Stop-the-world","Skip for now"],"answer":"Online backfill"},
+        {"question":"Which checks should run before I commit?","header":"Checks","multi_select":true,
+         "options":["cargo test","Clippy -D warnings","rustfmt --check"],"answer":"cargo test, Clippy -D warnings"},
+        {"question":"Anything the reviewer should know?","header":"Reviewer","answer":"Keep the v3 reader for one release."}
+    ]);
+    let plan = "## Move the session store to schema v4\n\n1. Add the v4 tables beside v3\n2. Backfill in batches while the hub serves\n3. Switch reads, then writes\n\nTests: a replay of a v3 store, and the full suite.";
+    let mut items = vec![
+        json!({"kind":"user_message","text":"Move the session store to the v4 schema. Users can’t lose sessions while it migrates."}),
+        json!({"kind":"assistant_text","text":"I read the store and its callers. Three things decide how I do this, so I need your call first."}),
+        json!({"kind":"tool_use","id":"decided-ask","name":"AskUserQuestion","input":{}}),
+        json!({"kind":"decision","subject":"question","outcome":"answered","tool_use_id":"decided-ask","questions":questions}),
+        json!({"kind":"tool_result","tool_use_id":"decided-ask","content":"Answered."}),
+        json!({"kind":"assistant_text","text":"Thanks. Here is the plan based on those answers."}),
+        json!({"kind":"tool_use","id":"decided-plan","name":"ExitPlanMode","input":{"plan":plan}}),
+        json!({"kind":"decision","subject":"plan","outcome":"allowed","tool_use_id":"decided-plan"}),
+        json!({"kind":"tool_result","tool_use_id":"decided-plan","content":"Approved."}),
+        json!({"kind":"assistant_text","text":"The backfill is written. I want to run the whole suite before going further."}),
+        json!({"kind":"tool_use","id":"decided-test","name":"Bash","input":{"command":"cargo test --workspace"}}),
+        json!({"kind":"decision","subject":"approval","outcome":"allowed","tool_use_id":"decided-test","tool":"Bash"}),
+        json!({"kind":"tool_result","tool_use_id":"decided-test","content":"412 passed"}),
+        json!({"kind":"assistant_text","text":"All 412 tests pass. The branch was rebased, so publishing it needs a force push."}),
+        json!({"kind":"tool_use","id":"decided-push","name":"Bash","input":{"command":"git push --force-with-lease origin session-store"}}),
+        json!({"kind":"decision","subject":"approval","outcome":"denied","tool_use_id":"decided-push","tool":"Bash","note":"Open a PR instead, don’t push over the branch."}),
+        json!({"kind":"tool_result","tool_use_id":"decided-push","content":"Denied.","is_error":true}),
+        json!({"kind":"assistant_text","text":"Understood. I’ll leave the branch alone. One last check before the pull request."}),
+        json!({"kind":"tool_use","id":"decided-pending","name":"Bash","input":{"command":"cargo publish --dry-run"}}),
+    ];
+    let start = chrono::Utc::now().timestamp_millis() - 600_000;
+    for (index, item) in items.iter_mut().enumerate() {
+        item["timestamp"] = json!(
+            chrono::DateTime::from_timestamp_millis(start + index as i64 * 9_000)
                 .unwrap()
                 .to_rfc3339()
         );
