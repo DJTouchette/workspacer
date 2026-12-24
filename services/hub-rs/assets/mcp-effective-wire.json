@@ -1828,6 +1828,20 @@
         }
       }
     },
+    "ask_fork": {
+      "type": "askForkIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "question": {
+            "kind": "string"
+          },
+          "sessionId": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "resume_session": {
       "type": "resumeSessionIn",
       "rule": {

@@ -15,6 +15,7 @@
     "layout.get",
     "layout.set",
     "lookout.ask",
+    "lookout.askFork",
     "lookout.briefing",
     "lookout.catchUp",
     "lookout.close",

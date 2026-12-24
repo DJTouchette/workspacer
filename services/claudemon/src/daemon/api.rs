@@ -3,6 +3,7 @@
 //! contract and the HTTP route registry scan it); the handlers live in one
 //! submodule per resource.
 
+mod ask_fork;
 mod checkpoints;
 mod controls;
 mod conversation;
@@ -17,6 +18,7 @@ mod streams;
 mod tasks;
 mod usage_routes;
 
+use ask_fork::*;
 use checkpoints::*;
 use controls::*;
 use conversation::*;
@@ -333,6 +335,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/compact", post(post_compact))
         .route("/sessions/:id/rewind-files", post(post_rewind_files))
         .route("/sessions/:id/revert", post(post_revert))
+        .route("/sessions/:id/ask-fork", post(post_ask_fork))
         // Turn checkpoints (see session::checkpoints).
         .route("/sessions/:id/checkpoints", get(get_checkpoints))
         .route("/sessions/:id/checkpoints/:turn/diff", get(get_turn_diff))

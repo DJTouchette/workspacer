@@ -521,6 +521,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/ask-fork",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_ask_fork"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "asks a read-only, one-shot fork of a running Claude stream session one question: a second CLI on the session's own launch configuration, every tool but Read, Grep and Glob refused, no transcript, killed when it answers. lookout.askFork is OPERATOR-tier on the bus and the Lookout's alone; the caller names a session and a question only, never a path or an argument",
+      "twin": "lookout.askFork",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/sessions/:id/rewind-files",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

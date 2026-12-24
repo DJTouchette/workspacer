@@ -291,6 +291,10 @@ pub enum SessionControlAction {
     /// this session's history, in the provider's own terms (Codex:
     /// `{lastTurnId}`). Read-only.
     ForkPoint { user_message_id: String },
+    /// How this session's CLI runs now (its launch, with the model and
+    /// effort switched to since), to ask a read-only fork of it a question
+    /// (Claude stream). Read-only.
+    LaunchConfig,
 }
 
 /// A [`SessionControlAction`] plus where its verdict goes: the provider's

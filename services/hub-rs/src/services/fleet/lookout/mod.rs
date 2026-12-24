@@ -30,8 +30,8 @@
 //! (a Peer's included); `lookout.briefing` is a view read for this hub's own
 //! clients, and `lookout.open` and `.close` theirs too: a Peer hub is
 //! refused all three.
-//! `lookout.note`, `.recall`, `.forget`, `.triage`, `.catchUp` and
-//! `.resume` answer only the current Lookout session, named by the
+//! `lookout.note`, `.recall`, `.forget`, `.triage`, `.catchUp`, `.askFork`
+//! and `.resume` answer only the current Lookout session, named by the
 //! `callerSessionId` the MCP facade stamps from the session credential (the
 //! bus strips it from every caller that may not assert a session: anything
 //! but the hub's own connections and the facade's delegated one). A Peer's Lookout reaches this one through
@@ -42,6 +42,7 @@
 //! clients, never another session or a Peer; the Lookout's jobs
 //! (`lookout.jobWrite`, `.jobRemove`) answer only the Lookout (see
 //! [`skills`]).
+pub mod ask_fork;
 pub mod events;
 pub mod fresh;
 pub mod guards;
@@ -1040,6 +1041,10 @@ pub struct Lookout {
     reviver: OnceLock<Arc<dyn resume::Reviver>>,
     /// Threads being picked back up now.
     resuming: Mutex<BTreeSet<String>>,
+    /// Where `lookout.askFork` asks: the engine (or a test's stand-in).
+    forker: OnceLock<Arc<dyn ask_fork::Forker>>,
+    /// Threads a fork is being asked about now.
+    forking: Mutex<BTreeSet<String>>,
     /// The home folder the Lookout's own folder is under (and the user's
     /// skills store, `~/.workspacer/skills`).
     home: OnceLock<PathBuf>,
@@ -1207,6 +1212,8 @@ impl Lookout {
             launcher: OnceLock::new(),
             reviver: OnceLock::new(),
             resuming: Mutex::new(BTreeSet::new()),
+            forker: OnceLock::new(),
+            forking: Mutex::new(BTreeSet::new()),
             home: OnceLock::new(),
             job_service: OnceLock::new(),
             launcher_override: OnceLock::new(),
@@ -3361,6 +3368,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
         lookout.clone(),
     );
     let catch_up = lookout.clone();
+    let ask_fork = lookout.clone();
     let (skills, skill_write, skill_remove, job_write, job_remove) = (
         lookout.clone(),
         lookout.clone(),
@@ -3447,6 +3455,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             move |caller: Caller, params: CatchUp| {
                 let lookout = catch_up.clone();
                 async move { lookout.catch_up(&caller, params).await }
+            },
+        )
+        .typed(
+            methods::LOOKOUT_ASK_FORK,
+            move |caller: Caller, params: ask_fork::AskFork| {
+                let lookout = ask_fork.clone();
+                async move { lookout.ask_fork(&caller, params).await }
             },
         )
         .typed(
