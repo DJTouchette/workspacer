@@ -19,7 +19,7 @@ use wks_native::{
 /// Older steps beyond this stay behind an "earlier steps" toggle.
 const VISIBLE_STEPS: usize = 6;
 
-/// The turns Simplified chat folds, which of them are open, and the view they
+/// The turns Simplified chat gives a line, which of them are open, and the view they
 /// were read from.
 #[derive(Default)]
 pub(in crate::ui) struct FoldsHeld {
@@ -480,11 +480,30 @@ impl Workspace {
         }
     }
 
-    /// The turn row `ix` folds into in Simplified chat, and whether it is open.
-    pub(in crate::ui) fn fold_of(&self, ix: usize) -> Option<(Rc<Folds>, usize, bool)> {
-        if !self.settings.simple_chat {
+    /// The turns as Simplified chat shows them; `None` with it off.
+    fn turn_lines(&self) -> Option<std::cell::Ref<'_, FoldsHeld>> {
+        if !self.settings.simplified_chat {
             return None;
         }
+        self.read_turn_lines();
+        Some(self.folds.borrow())
+    }
+
+    /// The turn row `ix` folds into in Simplified chat, and whether it is open.
+    pub(in crate::ui) fn fold_of(&self, ix: usize) -> Option<(Rc<Folds>, usize, bool)> {
+        let held = self.turn_lines()?;
+        let turn = held.folds.of(ix)?;
+        Some((held.folds.clone(), turn, held.open[turn]))
+    }
+
+    /// The turn whose line stands on row `ix`, and whether it is open.
+    pub(in crate::ui) fn line_at(&self, ix: usize) -> Option<(Rc<Folds>, usize, bool)> {
+        let held = self.turn_lines()?;
+        let turn = held.folds.line(ix)?;
+        Some((held.folds.clone(), turn, held.open[turn]))
+    }
+
+    fn read_turn_lines(&self) {
         let mut held = self.folds.borrow_mut();
         if !std::ptr::eq(held.view.as_ptr(), Arc::as_ptr(&self.view)) {
             let transcript = &self.view.conversation.transcript;
@@ -514,8 +533,6 @@ impl Workspace {
                 open,
             };
         }
-        let turn = held.folds.of(ix)?;
-        Some((held.folds.clone(), turn, held.open[turn]))
     }
 
     fn toggle_turn(&mut self, row: u64, cx: &mut Context<Self>) {
@@ -555,19 +572,15 @@ impl Workspace {
     /// Whether the line over the turn already says how long the reply of row
     /// `key` took.
     pub(in crate::ui) fn worked_says_took(&self, key: u64) -> bool {
-        self.fold_of(0);
-        self.settings.simple_chat
-            && self
-                .folds
-                .borrow()
-                .folds
-                .turns
-                .iter()
-                .any(|turn| turn.reply == Some(key))
+        self.turn_lines().is_some_and(|held| {
+            let mut turns = held.folds.turns.iter();
+            turns.any(|turn| turn.reply == Some(key))
+        })
     }
 
     /// Simplified chat: "Worked for 4 min" in place of a turn's work, which
-    /// opens to it as it reads without Simplified chat.
+    /// opens to it as it reads without Simplified chat. Over a plain reply it
+    /// only says the time: no arrow, and no click.
     pub(in crate::ui) fn render_worked_line(
         &self,
         turn: &TurnWork,
@@ -605,9 +618,7 @@ impl Workspace {
             .gap(px(6.))
             .text_size(px(scale::META))
             .text_color(rgb(p.muted))
-            .cursor_pointer()
-            .hover(move |s| s.text_color(rgb(p.text)))
-            .child(
+            .children((working || turn.opens).then(|| {
                 // As wide as the spinner, so the label stays put when the
                 // work ends.
                 div()
@@ -618,7 +629,7 @@ impl Workspace {
                     .child(if working {
                         brand_spinner(10., p).debug_selector(|| "work-line-working".into())
                     } else {
-                        div().child(
+                        div().debug_selector(|| "work-line-arrow".into()).child(
                             Icon::new(if open {
                                 IconName::ChevronDown
                             } else {
@@ -626,10 +637,14 @@ impl Workspace {
                             })
                             .size(px(icon_size::XS)),
                         )
-                    }),
-            )
+                    })
+            }))
             .child(div().debug_selector(move || selector).child(label))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_turn(key, cx)))
+            .when(turn.opens, |line| {
+                line.cursor_pointer()
+                    .hover(move |s| s.text_color(rgb(p.text)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_turn(key, cx)))
+            })
     }
 
     /// What a folded row still shows: a denial with its note, and a subagent

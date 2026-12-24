@@ -89,7 +89,7 @@ no content (the config can hold secrets), and clients re-read `config.get`. It
 is not forwarded to linked hubs. A write by another process is not announced.
 `ui.simpleChat` (Simplified chat, native and `/m-next`) is deliberately absent from
 `config-defaults.json`: absent means nobody has chosen, and each device then
-keeps its own. Clients that may not call `config.save` always keep their own.
+keeps its own, which is on unless switched off there. Clients that may not call `config.save` always keep their own.
 
 ## Failure outcomes
 

@@ -134,8 +134,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   (Settings, Appearance): one line, "Worked for 4 min", stands for a turn's tool
   calls, thinking and progress notes, and counts up while the agent works. Click
   it to see them as they look without it. Replies, questions, what waits on you
-  and denials with their notes stay in view. It is off by default and replaces
-  the native app's "One card per turn", which carries over if you had it on.
+  and denials with their notes stay in view. A plain reply says how long it took
+  too, with nothing to open. It is on by default; switch it off to see every
+  step. It replaces the native app's "One card per turn".
 - Simplified chat follows you: switch it in the native app or on a phone and every
   device on that hub changes (`ui.simpleChat`). A device whose token may not
   save the hub's settings keeps its own. The hub publishes `config.changed`

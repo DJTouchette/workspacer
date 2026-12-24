@@ -1126,7 +1126,7 @@ fn simplified_chat_folds_a_turns_work_behind_one_line(cx: &mut TestAppContext) {
     let show = |visual: &mut VisualTestContext, view: View, simple: bool| {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
-                this.settings.simple_chat = simple;
+                this.settings.simplified_chat = simple;
                 this.update_view(Arc::new(view), window, cx);
                 this.remeasure_chat();
                 window.clear_debug_bounds();
@@ -1149,6 +1149,7 @@ fn simplified_chat_folds_a_turns_work_behind_one_line(cx: &mut TestAppContext) {
 
     show(&mut visual, view(&items), true);
     let line = visual.debug_bounds("work-line:Worked for 4 min").unwrap();
+    assert!(visual.debug_bounds("work-line-arrow").is_some());
     assert!(line.size.height < px(40.));
     for card in cards {
         assert!(visual.debug_bounds(card).is_none(), "{card} is folded");
@@ -1188,6 +1189,43 @@ fn simplified_chat_folds_a_turns_work_behind_one_line(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("approval-card").is_some());
 }
 
+/// A plain reply says how long it took too, on a line that opens nothing.
+#[gpui::test]
+fn a_plain_reply_has_a_line_that_does_not_open(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    let items: Vec<Item> = serde_json::from_value(serde_json::json!([
+        {"kind":"user_message","text":"Is it on?","timestamp":"2026-01-01T10:00:00Z"},
+        {"kind":"assistant_text","text":"Yes.","timestamp":"2026-01-01T10:02:00Z"}
+    ]))
+    .unwrap();
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 2,
+        first_seq: 1,
+        items,
+    });
+    for simplified in [false, true] {
+        let view = Arc::new(view.clone());
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.settings.simplified_chat = simplified;
+                this.update_view(view, window, cx);
+                this.remeasure_chat();
+                window.clear_debug_bounds();
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        let line = visual.debug_bounds("work-line:Worked for 2 min");
+        assert_eq!(line.is_some(), simplified);
+    }
+    assert!(visual.debug_bounds("work-line-arrow").is_none());
+    let line = visual.debug_bounds("work-line").unwrap();
+    visual.simulate_click(line.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(this.chat.open.is_empty()));
+}
+
 /// A subagent that waits on you shows through the fold; one at work does not.
 #[gpui::test]
 fn a_subagent_that_needs_you_stays_in_view(cx: &mut TestAppContext) {
@@ -1210,7 +1248,7 @@ fn a_subagent_that_needs_you_stays_in_view(cx: &mut TestAppContext) {
         }));
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
-                this.settings.simple_chat = true;
+                this.settings.simplified_chat = true;
                 this.update_view(Arc::new(view), window, cx);
                 window.clear_debug_bounds();
                 cx.notify();

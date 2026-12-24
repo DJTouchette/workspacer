@@ -1027,9 +1027,9 @@ impl Workspace {
         let shared = self.hub_value().and_then(|hub| hub.simple_chat);
         if let Some(on) = shared
             && next.may_call(methods::CONFIG_SAVE)
-            && on != self.settings.simple_chat
+            && on != self.settings.simplified_chat
         {
-            self.settings.simple_chat = on;
+            self.settings.simplified_chat = on;
             self.remeasure_chat();
             self.save_settings(cx);
         }
@@ -1048,12 +1048,12 @@ impl Workspace {
             .child(
                 div().debug_selector(|| "simple-chat-switch".into()).child(
                     Switch::new("settings-simple-chat")
-                        .checked(self.settings.simple_chat)
+                        .checked(self.settings.simplified_chat)
                         .disabled(!own && !self.hub_writable())
                         .tooltip("Simplified chat")
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             if own {
-                                this.settings.simple_chat = *checked;
+                                this.settings.simplified_chat = *checked;
                                 this.remeasure_chat();
                                 this.save_settings(cx);
                             } else {

@@ -73,7 +73,7 @@ impl ContextUsage {
         let owner = self.resolved_window.or(self.usage_limit);
         let from_usage = || {
             let window = owner?;
-            (self.held_tokens > 0).then(|| ContextReading {
+            (self.held_tokens > 0).then_some(ContextReading {
                 pct: self.held_tokens as f64 / window as f64 * 100.,
                 tokens: Some(self.held_tokens),
                 window: Some(window),

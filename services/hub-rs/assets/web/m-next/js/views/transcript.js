@@ -246,11 +246,13 @@ export function workedLabel(ms) {
   const s = Math.max(1, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
   return 'Worked for ' + (h ? `${h} hr${m ? ` ${m} min` : ''}` : m ? `${m} min` : `${s} sec`);
 }
-/** The one line a turn's work folds behind. While the turn works the page
+/** The one line a turn's work folds behind. Without a `key` nothing is behind
+ *  it (a plain reply), so it is no button and has no arrow. While the turn works the page
  *  counts the time up in place (tickWorked), so the line is not redrawn. */
 function workedHtml(time, key, isOpen, working, since) {
   const from = working && time ? (time.running ? time.last : Math.max(time.last, since || 0)) - time.ms : 0;
   const label = from ? `<span class="h" data-worked-from="${from}"></span>` : `<span class="h">${time ? workedLabel(time.ms) : 'Worked'}</span>`;
+  if (!key) return `<div class="workline"><div class="plain">${working ? spinner() : ''}${label}</div></div>`;
   return `<div class="workline${isOpen ? ' open' : ''}"><button data-toggle="${esc(key)}" aria-expanded="${isOpen}">` +
     `${working ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}${label}</button></div>`;
 }
@@ -340,7 +342,7 @@ export function transcriptBlocks(turns, ctx) {
   let work = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
   // Simplified chat: the turn's blocks that may fold, by their place in `out`,
   // and what each still shows folded.
-  let folds = [], first = 0, reply = -1;
+  let folds = [], first = 0, top = 0, reply = -1;
   const anchors = new Map();
   // This page's own trace of an answer stands in only until the conversation
   // carries it: same questions, answered at that place or after.
@@ -365,10 +367,16 @@ export function transcriptBlocks(turns, ctx) {
     out.push(workHtml(work, key, open));
     work = [];
   };
-  /** Put the turn's work behind one line. */
+  /** Put the turn's work behind one line; a plain reply gets the line alone. */
   const foldTurn = (end, last) => {
     const lastWork = folds.findLast((f) => !f.note);
-    if (!lastWork) return false;
+    if (!lastWork) {
+      // It has only its time to tell, so no line without one.
+      const said = turns.slice(first, end);
+      if (reply < 0 || !groupStart || !((last && ctx.working) || said.some((t) => t.timestamp))) return false;
+      out.splice(top, 0, workedHtml(measure(said, groupStart), '', false, last && !!ctx.working, ctx.since));
+      return true;
+    }
     const live = last && !!(ctx.working || ctx.waiting);
     // Work after it does not make an ended turn's last words a remark on the way.
     const gone = folds.filter((f) => !f.note || (f.at < lastWork.at && (live || f.i !== reply)));
@@ -411,6 +419,7 @@ export function transcriptBlocks(turns, ctx) {
       if (ctx.asks && !fleet && !link) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
       out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) })
         : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t));
+      top = out.length;
       continue;
     }
     sawAssistant = true;

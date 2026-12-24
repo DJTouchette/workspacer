@@ -94,7 +94,7 @@ fn a_pending_permission_is_a_card_in_the_chat_and_folds_into_its_call(cx: &mut T
     // Simplified chat folds the work into a closed line, never the denial.
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.settings.simple_chat = true;
+            this.settings.simplified_chat = true;
             this.remeasure_chat();
             cx.notify();
         })

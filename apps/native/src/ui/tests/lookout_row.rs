@@ -1484,7 +1484,7 @@ fn simplified_chat_follows_the_hub(cx: &mut TestAppContext) {
                 this.update_view(view, window, cx);
             })
         });
-        workspace.read_with(visual, |this, _| this.settings.simple_chat)
+        workspace.read_with(visual, |this, _| this.settings.simplified_chat)
     };
     assert!(show(&mut visual, answer(1, Some(true), true)));
     // Nobody has chosen on this hub: this device's own stays.
@@ -1513,6 +1513,6 @@ fn simplified_chat_follows_the_hub(cx: &mut TestAppContext) {
         })
         .collect();
     assert_eq!(sent, [("/ui/simpleChat", true.into())]);
-    assert!(!workspace.read_with(&visual, |this, _| this.settings.simple_chat));
+    assert!(!workspace.read_with(&visual, |this, _| this.settings.simplified_chat));
     assert!(show(&mut visual, answer(6, Some(true), true)));
 }

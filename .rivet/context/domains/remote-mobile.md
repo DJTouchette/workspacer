@@ -270,7 +270,7 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   a merge conflict in a generated file, take either side and rerun it.
 - `scripts/test-mobile-next-transcript.mjs` covers Simplified chat
   (`js/views/transcript.js`). The choice is the hub's `ui.simpleChat`
-  (`js/simple.js`; `localStorage` keeps a copy). Its
+  (`js/simple.js`; `localStorage` keeps a copy; on unless switched off). Its
   rules for what folds and for how long a turn worked mirror the native
   `conversation/turn_work.rs`; change both together. While a turn works its line
   carries only a start (`data-worked-from`) and `tickWorked` writes the time, so

@@ -306,10 +306,9 @@ impl Workspace {
         };
         let fold = self.fold_of(ix);
         // The line that stands for the turn's work, where the work begins.
-        let line = fold.as_ref().and_then(|(folds, turn, open)| {
-            let turn = &folds.turns[*turn];
-            (turn.first == ix).then(|| self.render_worked_line(turn, *open, cx))
-        });
+        let line = self
+            .line_at(ix)
+            .map(|(folds, turn, open)| self.render_worked_line(&folds.turns[turn], open, cx));
         let folded = fold.is_some_and(|(_, _, open)| !open);
         let kept = folded
             .then(|| self.render_folded_row(row, window, cx))

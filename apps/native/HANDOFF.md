@@ -64,8 +64,9 @@ for the revert: renderer `tsc`, `npx vitest run` (1936 pass), and
 - Skill/subagent/workflow calls use the work-card shell; their detail sits
   inside the card and long dispatch briefs fold.
 - **Settings → Chat → Simplified chat** folds a turn's work behind one line
-  (`Settings.simple_chat`, `conversation/turn_work.rs`, default off). It replaced
-  "One card per turn" (`merge_turn_tools`, read once on load).
+  (`Settings.simplified_chat`, `conversation/turn_work.rs`, default on). It replaced
+  "One card per turn". The older keys `simple_chat` and `merge_turn_tools` are not
+  read: every save wrote them, so "off" there says nothing.
 - Nord timestamps brightened (`disabled` 0x616e88); a test pins quiet-text
   contrast for every theme.
 

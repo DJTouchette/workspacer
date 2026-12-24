@@ -104,6 +104,8 @@ pub(super) fn fixture_on(
             // The test platform draws no animation frames: chrome
             // springs would rest mid-flight. Motion has its own tests.
             workspace.settings.reduce_motion = true;
+            // Most tests look at the rows Simplified chat folds away.
+            workspace.settings.simplified_chat = false;
             workspace
         });
         workspace = Some(view.clone());

@@ -222,7 +222,7 @@ impl CacheReport {
     /// undefined, and printing 0% would read as a cache that never hit.
     pub fn hit_rate_pct(&self) -> Option<f64> {
         let total = self.total();
-        (total > 0).then(|| self.read as f64 / total as f64 * 100.0)
+        (total > 0).then_some(self.read as f64 / total as f64 * 100.0)
     }
 }
 
@@ -258,7 +258,7 @@ pub fn derive_stats(agent: &Agent, sl: Option<&StatusLine>) -> DerivedStats {
         let limit = agent.owner_context_window()?;
         agent.usage.as_ref().and_then(|u| {
             (limit > 0 && u.context_tokens > 0)
-                .then(|| u.context_tokens as f64 / limit as f64 * 100.0)
+                .then_some(u.context_tokens as f64 / limit as f64 * 100.0)
         })
     };
     // TWIN: DRIFT_TOLERANCE in modelContextWindows.ts and the desktop

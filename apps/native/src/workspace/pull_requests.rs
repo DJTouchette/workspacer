@@ -562,6 +562,74 @@ pub fn agent_brief(link: &Link, threads: &[&Thread]) -> String {
     out
 }
 
+/// `pr.forBranch`: the open pull request for the branch in a folder, and
+/// what the hub detected there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchLookup {
+    pub pull_request: Option<Link>,
+    /// The branch checked out, when there is one.
+    pub branch: Option<String>,
+    /// Why the hub could not look (no remote, no CLI, ...).
+    pub problem: Option<String>,
+}
+
+/// `pr.detect`: the pull request provider a folder resolves to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detected {
+    pub provider: Option<String>,
+    pub repo: Option<String>,
+    /// How many remotes could serve; more than one means the choice matters.
+    pub candidates: usize,
+    pub problem: Option<String>,
+}
+
+/// One pull request provider CLI on the hub (`pr.providers`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderCli {
+    pub label: String,
+    pub cli: String,
+    pub available: bool,
+    pub signed_in: bool,
+}
+
+/// `pr.providers`: whether `gh` and `az` are installed and signed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderClis(pub Vec<ProviderCli>);
+
+/// `pr.draft`: a proposed title and description for the branch checked out
+/// in a folder, or why it cannot be proposed (`problem`: a detached HEAD,
+/// the default branch, nothing the base lacks, no remote).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proposal {
+    pub branch: Option<String>,
+    /// The base the draft compared against: the default branch unless asked.
+    pub base: Option<String>,
+    pub default_branch: Option<String>,
+    /// The remote the branch is published to.
+    pub remote: Option<String>,
+    /// Commits on the branch that the base lacks.
+    pub ahead: u64,
+    pub problem: Option<String>,
+    pub title: String,
+    pub body: String,
+    /// Why a generated draft fell back to the mechanical one.
+    pub model_error: Option<String>,
+}
+
+/// `pr.create`: the pull request opened, or the one already open for the
+/// branch (`created: false`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    pub created: bool,
+    pub pull_request: Link,
+    /// The branch was pushed first.
+    pub pushed: bool,
+    /// Why new commits were not pushed to an already open pull request.
+    pub push_error: Option<String>,
+    /// Why the session was not linked to it, when one was asked for.
+    pub link_error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,72 +826,4 @@ mod tests {
         assert!(brief.contains("- src/lib.rs:12 (thread T1)"));
         assert!(brief.contains("  > rev: Rename this\n  > and add a test"));
     }
-}
-
-/// `pr.forBranch`: the open pull request for the branch in a folder, and
-/// what the hub detected there.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct BranchLookup {
-    pub pull_request: Option<Link>,
-    /// The branch checked out, when there is one.
-    pub branch: Option<String>,
-    /// Why the hub could not look (no remote, no CLI, ...).
-    pub problem: Option<String>,
-}
-
-/// `pr.detect`: the pull request provider a folder resolves to.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Detected {
-    pub provider: Option<String>,
-    pub repo: Option<String>,
-    /// How many remotes could serve; more than one means the choice matters.
-    pub candidates: usize,
-    pub problem: Option<String>,
-}
-
-/// One pull request provider CLI on the hub (`pr.providers`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProviderCli {
-    pub label: String,
-    pub cli: String,
-    pub available: bool,
-    pub signed_in: bool,
-}
-
-/// `pr.providers`: whether `gh` and `az` are installed and signed in.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProviderClis(pub Vec<ProviderCli>);
-
-/// `pr.draft`: a proposed title and description for the branch checked out
-/// in a folder, or why it cannot be proposed (`problem`: a detached HEAD,
-/// the default branch, nothing the base lacks, no remote).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Proposal {
-    pub branch: Option<String>,
-    /// The base the draft compared against: the default branch unless asked.
-    pub base: Option<String>,
-    pub default_branch: Option<String>,
-    /// The remote the branch is published to.
-    pub remote: Option<String>,
-    /// Commits on the branch that the base lacks.
-    pub ahead: u64,
-    pub problem: Option<String>,
-    pub title: String,
-    pub body: String,
-    /// Why a generated draft fell back to the mechanical one.
-    pub model_error: Option<String>,
-}
-
-/// `pr.create`: the pull request opened, or the one already open for the
-/// branch (`created: false`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Opened {
-    pub created: bool,
-    pub pull_request: Link,
-    /// The branch was pushed first.
-    pub pushed: bool,
-    /// Why new commits were not pushed to an already open pull request.
-    pub push_error: Option<String>,
-    /// Why the session was not linked to it, when one was asked for.
-    pub link_error: Option<String>,
 }
