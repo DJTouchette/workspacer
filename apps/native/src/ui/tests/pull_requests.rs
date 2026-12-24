@@ -514,17 +514,36 @@ fn what_was_typed_stays_until_it_is_posted(cx: &mut TestAppContext) {
         "url": "https://github.com/o/r/pull/13", "provider": "github", "repo": "o/r",
         "number": 13, "title": "Other", "state": "open"}}),
     );
-    show(&workspace, &mut visual, other.clone());
+    // The box is there once the pull request's comments were read.
+    let turn_to = |visual: &mut VisualTestContext, view: &View, number: u64| {
+        let url = view.sessions.roster[0].pull_request.as_ref().unwrap();
+        let pr = Target {
+            url: url.url.clone(),
+            provider: "github".into(),
+        };
+        show(&workspace, visual, view.clone());
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::PrThreads(pr)),
+            number,
+            threads(),
+        );
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+    };
+    let twelve = session_view(true);
+    turn_to(&mut visual, &other, 60);
     assert_eq!(typed(&comment, &visual), "");
-    show(&workspace, &mut visual, session_view(true));
+    turn_to(&mut visual, &twelve, 61);
     assert_eq!(typed(&comment, &visual), "For twelve");
     // Twelve's is posted while thirteen is shown: it does not come back.
-    show(&workspace, &mut visual, other);
+    turn_to(&mut visual, &other, 62);
     let posted = PrAction::Comment {
         pr: target(),
         body: "For twelve".into(),
     };
-    answered(&workspace, &mut visual, posted, 53, None);
-    show(&workspace, &mut visual, session_view(true));
+    answered(&workspace, &mut visual, posted, 63, None);
+    turn_to(&mut visual, &twelve, 64);
     assert_eq!(typed(&comment, &visual), "");
 }
