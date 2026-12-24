@@ -633,6 +633,9 @@ pub(in crate::ui) fn post_attention_alerts(
                 };
                 #[cfg(all(unix, not(target_os = "macos")))]
                 wait_on_alert(handle, alert, clicks);
+                // Neither toasts nor macOS alerts can be taken back here.
+                #[cfg(any(target_os = "macos", windows))]
+                drop(alert.settled);
                 #[cfg(target_os = "windows")]
                 let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
                     if matches!(
@@ -643,7 +646,6 @@ pub(in crate::ui) fn post_attention_alerts(
                         let _ = clicks.send_blocking(alert.session);
                     }
                 });
-                // Neither toasts nor macOS alerts can be taken back here.
                 // macOS reports no clicks, so nothing opens the session.
                 #[cfg(target_os = "macos")]
                 let _ = (handle, clicks, alert.session);
