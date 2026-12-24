@@ -3,6 +3,8 @@
 
   python3 scripts/chat-states/native.py <wks-native> <out dir> [state id...]
 
+WIDTH=640 takes them in a narrow window, without the sidebar.
+
 Linux/X11 with Xvfb, xdotool, tesseract and Pillow. Steps find what to click
 by reading the window, so they hold when a layout moves.
 """
@@ -21,6 +23,7 @@ from PIL import ImageChops, ImageGrab, ImageOps
 
 HERE = Path(__file__).resolve().parent
 SCALE = 2
+WIDTH = int(os.environ.get("WIDTH", "1180"))
 WORKERS = int(os.environ.get("WORKERS", "3"))
 CUSTOM = {"active": "review", "themes": [{"id": "review", "name": "Plum", "base": "dark", "corners": "crisp", "colors": {
     "chat": "#17121c", "base": "#120e16", "surface": "#241b2c", "user": "#33243f", "border": "#3a2d47", "selected": "#3f2f4e",
@@ -30,7 +33,9 @@ CUSTOM = {"active": "review", "themes": [{"id": "review", "name": "Plum", "base"
 class Window:
     def __init__(self, display, binary, state):
         native = state.get("native") or {}
-        self.display, self.size = display, (native.get("width", 1180), native.get("height", 820))
+        self.display, self.size = display, (native.get("width", WIDTH), native.get("height", 820))
+        # The narrow window has no sidebar; the rest of it starts past this.
+        self.left = (320 if self.size[0] >= 900 else 0) * SCALE
         self.home = tempfile.TemporaryDirectory(prefix="wks-chat-states-")
         config = Path(self.home.name) / "workspacer"
         config.mkdir()
@@ -70,7 +75,7 @@ class Window:
         rows = [r for r in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE) if r["text"].strip()]
         want = words.split()
         for i, row in enumerate(rows):
-            if int(row["left"]) > 320 * SCALE and all(i + n < len(rows) and w.lower() in rows[i + n]["text"].lower() for n, w in enumerate(want)):
+            if int(row["left"]) > self.left and all(i + n < len(rows) and w.lower() in rows[i + n]["text"].lower() for n, w in enumerate(want)):
                 return int(row["left"]) + int(row["width"]) / 2, int(row["top"]) + int(row["height"]) / 2
         raise RuntimeError(f"no “{words}” on screen")
 
@@ -112,7 +117,7 @@ def capture(display, binary, state, out):
             before = window.shot()
             window.move(*window.find(steps["react"]))
             time.sleep(0.6)
-            left = 340 * SCALE
+            left = window.left + 20 * SCALE
             box = ImageChops.difference(before, window.shot()).crop((left, 0, *before.size)).getbbox()
             window.move(left + box[0] + 8 * SCALE, (box[1] + box[3]) / 2)
             time.sleep(0.3)
