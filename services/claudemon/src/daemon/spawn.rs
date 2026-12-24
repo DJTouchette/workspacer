@@ -1311,7 +1311,7 @@ pub(crate) async fn claude_fork_plan(
     before: Option<&str>,
 ) -> Result<ForkPlan, (StatusCode, String)> {
     use crate::session::conversation::{
-        items_before_user, replay_transcript, transcript_parent_of,
+        items_before_user, replay_transcript, replay_transcript_before, transcript_parent_of,
     };
     let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
     let live = fork_live_log(conv, source);
@@ -1362,7 +1362,11 @@ pub(crate) async fn claude_fork_plan(
         // rather than seeding an empty history.
         Some(before) => match items_before_user(&live, before) {
             Some(seed) => seed,
-            None => items_before_user(&replayed().await, before).ok_or_else(|| {
+            None => match &path {
+                Some(path) => replay_transcript_before(path, before).await.ok().flatten(),
+                None => None,
+            }
+            .ok_or_else(|| {
                 bad(
                     StatusCode::CONFLICT,
                     "that message is not in the source's visible history",

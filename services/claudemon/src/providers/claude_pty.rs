@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use super::adapter::{BoxFuture, ManagedLaunch, ProviderAdapter, SubagentReplay};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Replay};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState};
 
@@ -108,10 +108,7 @@ impl ProviderAdapter for ClaudePtyAdapter {
         Box::pin(replay_transcript(path))
     }
 
-    fn replay_transcript_shared<'a>(
-        &self,
-        path: &'a Path,
-    ) -> BoxFuture<'a, std::sync::Arc<Vec<ConversationItem>>> {
+    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
         Box::pin(replay_transcript_shared(path))
     }
 
@@ -143,7 +140,7 @@ pub(super) async fn replay_transcript(path: &Path) -> Vec<ConversationItem> {
 }
 
 /// The same, as the replay cache holds it.
-pub(super) async fn replay_transcript_shared(path: &Path) -> std::sync::Arc<Vec<ConversationItem>> {
+pub(super) async fn replay_transcript_shared(path: &Path) -> Replay {
     crate::session::conversation::replay_transcript_shared(&path.to_string_lossy())
         .await
         .unwrap_or_default()

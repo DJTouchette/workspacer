@@ -804,6 +804,17 @@ async fn run(root: PathBuf) {
     assert_eq!(conversation["seq"], 2);
     assert_eq!(conversation["items"][0]["text"], "inspect fixture");
     assert_eq!(conversation["items"][1]["text"], "child fixture result");
+    // A caller that holds the first item is sent only the second.
+    let rest = client
+        .call(
+            "sessions.subagentConversation",
+            json!({"sessionId":codex_id,"agentId":"fixture-codex-child","sinceSeq":1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!((&rest["seq"], &rest["since"]), (&json!(2), &json!(1)));
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rest["items"][0]["text"], "child fixture result");
     for params in [
         json!({"sessionId":codex_id,"agentId":"hidden-codex-child"}),
         json!({"sessionId":codex_id}),

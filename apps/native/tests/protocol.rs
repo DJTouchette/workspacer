@@ -672,6 +672,82 @@ fn shows(v: &View, child: Option<&str>, text: &str) -> bool {
             .any(|r| r.text == text)
 }
 
+/// While a subagent runs its transcript is polled for what is new in it, not
+/// sent whole every time; a hub that does not know to is still understood.
+#[tokio::test]
+async fn a_running_child_is_polled_only_for_what_came_after() {
+    use wks_native::controller::ChildTarget;
+    const READ: &str = "sessions.subagentConversation";
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let mut parent = session("a");
+    parent["subagents"] = json!([{"id":"t1","description":"Audit","status":"running"}]);
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([parent]))
+        .await;
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(5, "Parent reply"))
+        .await;
+    view(&controller, |v| shows(v, None, "Parent reply")).await;
+    controller
+        .command(Command::ViewChild(Some(ChildTarget {
+            parent: "a".into(),
+            agent: "t1".into(),
+        })))
+        .unwrap();
+    let rest = |since: u64, seq: u64, texts: &[&str]| {
+        let mut reply = child_reply("t1", seq, texts);
+        reply["since"] = json!(since);
+        reply
+    };
+    let texts = |v: &View| -> Vec<String> {
+        let rows = &v.conversation.transcript.rows;
+        rows.iter().map(|r| r.text.clone()).collect()
+    };
+
+    // Entered: whole.
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"].get("sinceSeq"), None);
+    read.result(child_reply("t1", 2, &["one", "two"])).await;
+    view(&controller, |v| shows(v, Some("t1"), "two")).await;
+
+    // Polled: only what came after, which lands behind the rows held.
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"]["sinceSeq"], 2);
+    read.result(rest(2, 3, &["three"])).await;
+    let v = view(&controller, |v| shows(v, Some("t1"), "three")).await;
+    assert_eq!(texts(&v), ["one", "two", "three"]);
+
+    // Nothing new, and then a hub that sent the whole of it all the same.
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"]["sinceSeq"], 3);
+    read.result(rest(3, 3, &[])).await;
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"]["sinceSeq"], 3);
+    read.result(child_reply("t1", 4, &["one", "two", "three", "four"]))
+        .await;
+    let v = view(&controller, |v| shows(v, Some("t1"), "four")).await;
+    assert_eq!(texts(&v), ["one", "two", "three", "four"]);
+
+    // Items that do not follow on from the rows held: read whole at once.
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"]["sinceSeq"], 4);
+    read.result(rest(4, 9, &["nine"])).await;
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"].get("sinceSeq"), None);
+    read.result(child_reply("t1", 2, &["new one", "new two"]))
+        .await;
+    let v = view(&controller, |v| shows(v, Some("t1"), "new two")).await;
+    assert_eq!(texts(&v), ["new one", "new two"]);
+
+    // Asked for by hand: the whole of it.
+    controller.command(Command::Refresh).unwrap();
+    let read = hub.frame("call", Some(READ)).await;
+    assert_eq!(read.value["params"].get("sinceSeq"), None);
+}
+
 #[tokio::test]
 async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() {
     use wks_native::controller::ChildTarget;

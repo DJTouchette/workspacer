@@ -492,7 +492,13 @@ not completion evidence for a detached child.
 The parent-scoped `sessions.subagentConversation` route now serves Claude and
 Codex. Claude replay rejects redirected paths and files over 4 MiB, retains
 normalized tool/result blocks and preserves sequence offsets when its 2,000-event
-window clips older events. Native previews are bounded, read-only snapshots with
+window clips older events. With `sinceSeq` (the engine's `?since=`) the reply is
+only the items after it and echoes `since`; without the echo (an older hub or
+engine, or a transcript that no longer continues from there) it is whole. The
+native app polls a running child that way, and reads it whole on entering it, on
+a new connection and on Refresh. Child replays number items one by one, which is
+what makes that a plain slice: a replay that folds items must not echo `since`.
+Native previews are bounded, read-only snapshots with
 explicit refresh; they do not create independent Workspacer sessions for native
 provider children.
 

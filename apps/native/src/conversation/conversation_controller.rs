@@ -121,12 +121,18 @@ impl ControllerLoop {
         self.last_child = Instant::now();
         let backend = self.backend.clone();
         let (epoch, selection) = (self.epoch, self.selection);
+        let mut params = json!({"sessionId":target.parent,"agentId":target.agent});
+        // Read in this visit, on this connection: only what came after. A
+        // child just entered is read whole, also over the rows held for it.
+        if self.child_seen.is_some()
+            && self.transcript_epoch == self.epoch
+            && let Some(seq) = self.view.conversation.transcript.seq
+        {
+            params["sinceSeq"] = json!(seq);
+        }
         self.push_in_flight(Box::pin(async move {
             let result = backend
-                .call(
-                    methods::SESSIONS_SUBAGENT_CONVERSATION,
-                    json!({"sessionId":target.parent,"agentId":target.agent}),
-                )
+                .call(methods::SESSIONS_SUBAGENT_CONVERSATION, params)
                 .await;
             Completion::Child(epoch, selection, result)
         }));
@@ -541,10 +547,43 @@ impl ControllerLoop {
                 PageHeader::parse(&value).belongs_to(target.parent.as_str(), target.agent.as_str()),
                 "Subagent transcript belongs to another session"
             );
-            Ok(serde_json::from_value::<ConversationSnapshot>(value)?)
+            // Echoed when these are only the items after it: a hub or engine
+            // that does not know `sinceSeq` sends the whole transcript.
+            let since = value.get("since").and_then(Value::as_u64);
+            Ok((
+                since,
+                serde_json::from_value::<ConversationSnapshot>(value)?,
+            ))
         });
         match snapshot {
-            Ok(snapshot) => {
+            Ok((Some(_), rest)) => {
+                let fold = self.view.conversation.transcript.delta(
+                    Delta {
+                        seq: rest.seq,
+                        items: rest.items,
+                        ..Default::default()
+                    },
+                    false,
+                );
+                if fold == Fold::Gap {
+                    // Not a continuation of these rows: read it whole.
+                    self.child_seen = None;
+                    self.fetch_child();
+                    return false;
+                }
+                let failed = self
+                    .view
+                    .shell
+                    .notice
+                    .starts_with("Conversation unavailable:");
+                if fold == Fold::Unchanged && !was_loading && !failed {
+                    return false;
+                }
+                if failed {
+                    self.view.shell.notice.clear();
+                }
+            }
+            Ok((None, snapshot)) => {
                 let seen = Some((snapshot.seq, snapshot.items.len()));
                 if seen == self.child_seen
                     && !was_loading

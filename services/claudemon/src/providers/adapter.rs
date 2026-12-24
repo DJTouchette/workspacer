@@ -42,7 +42,7 @@ use axum::http::StatusCode;
 
 use super::{Facade, ModelInfo};
 use crate::daemon::spawn::{ForkPlan, SpawnManagedPayload};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Replay};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -242,15 +242,12 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
-    /// [`Self::replay_transcript`] for a reader that only looks: the items
-    /// shared with the provider's replay cache when it keeps one, so a view
-    /// of a stopped session does not copy its whole history.
-    fn replay_transcript_shared<'a>(
-        &self,
-        path: &'a Path,
-    ) -> BoxFuture<'a, std::sync::Arc<Vec<ConversationItem>>> {
+    /// [`Self::replay_transcript`] for a view of a stopped session: every
+    /// item is within reach, not only the recent ones, and those held are
+    /// shared with the provider's replay cache when it keeps one.
+    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
         let replay = self.replay_transcript(path);
-        Box::pin(async move { std::sync::Arc::new(replay.await) })
+        Box::pin(async move { std::sync::Arc::new(replay.await).into() })
     }
 
     /// The conversation of a child agent the parent's snapshot exposes.

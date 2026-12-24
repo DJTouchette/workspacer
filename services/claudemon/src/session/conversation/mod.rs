@@ -10,6 +10,7 @@
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
 mod decisions;
+mod head;
 mod idle;
 mod replay;
 mod rows;
@@ -32,8 +33,8 @@ pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
 pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
 pub use replay::{
-    items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
-    transcript_parent_of, ReplayedLog,
+    items_before_user, replay_transcript, replay_transcript_before, replay_transcript_plan,
+    replay_transcript_shared, transcript_parent_of, Replay, ReplayedLog,
 };
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
@@ -148,18 +149,6 @@ pub enum ConversationItem {
         is_error: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
-    },
-    /// Token usage riding on one of the main thread's assistant messages.
-    /// `message_id` lets clients dedup the per-block repetition of one
-    /// streamed message. A sub-agent's usage never becomes an item: a chat with
-    /// a few finished children would hold more of those than messages. Its
-    /// spend is folded from the transcripts instead (`session::usage`).
-    Usage {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        usage: Value,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        message_id: Option<String>,
     },
     /// The agent's current plan / checklist (Claude's `TodoWrite`, Codex's
     /// `update_plan`). Last-write-wins full replacement — clients keep the
