@@ -553,7 +553,12 @@ async fn codex_turn_steers_answers_questions_and_delivers_now() {
         .1
         .into_iter()
         .filter_map(|i| match i {
-            ConversationItem::UserMessage { text, .. } => Some(text),
+            ConversationItem::UserMessage {
+                text, timestamp, ..
+            } => {
+                assert!(timestamp.is_some(), "{text:?} says when it was sent");
+                Some(text)
+            }
             _ => None,
         })
         .collect();

@@ -299,6 +299,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Settings can tell whether any current Codex version is signed in.
 
 ### Fixed
+- An agent stopped to save memory still counts as there: it is listed for other
+  agents, hears about the work it handed out, and its watches stay.
+- A message sent to a running agent shows when it was sent, and the line under
+  its reply how long the work took.
+- The phone page counts a diff's added and removed lines as the desktop app does.
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
   it may take ten minutes, and a push, a pull and opening a pull request several
   minutes.

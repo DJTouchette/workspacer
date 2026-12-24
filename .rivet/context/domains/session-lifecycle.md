@@ -618,3 +618,11 @@ message queue reads the engine's row right before it sends (`row_now`) and
 ignores rows older than the send when it counts turn ends. A snapshot is built
 and published under `publishing`, or one built before a change would go out
 after it. To test for this, delay `refresh` before and after its read.
+
+### An ended row may only be paused
+
+A session stopped to save memory (`sessions.idleShutdownMinutes`) has an ended
+row and resumes when it is next messaged. Ask `Row::over()` when deciding
+whether anyone is still there: hidden from `list_agents`, dropped as the target
+of a wake, a progress update or a watch. `Row::ended()` only says that no
+process runs.
