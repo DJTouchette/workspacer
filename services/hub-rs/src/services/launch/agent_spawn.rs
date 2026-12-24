@@ -751,13 +751,12 @@ impl SpawnCoordinator {
         }
         let provider = spawn_plan::launch_provider(params, config);
         let inherited = [
-            "accountFrom",
-            "continuesFrom",
-            "parentSessionId",
-            "dispatchOwnerSessionId",
+            text(params, "accountFrom"),
+            text(params, "continuesFrom"),
+            text(params, "parentSessionId"),
+            text(params, "dispatchOwnerSessionId"),
         ]
-        .iter()
-        .map(|key| text(params, key))
+        .into_iter()
         .filter(|id| !id.is_empty())
         .filter_map(|id| self.lifecycle.record(id))
         .filter_map(|record| {
@@ -766,19 +765,11 @@ impl SpawnCoordinator {
         })
         .find(|profile| profile.serves(&provider));
         let chosen = inherited.or_else(|| self.profiles.default_for(&provider));
-        let map = params
-            .as_object_mut()
-            .ok_or_else(|| anyhow!("spawn parameters must be an object"))?;
-        match chosen {
-            Some(profile) => {
-                map.insert("profileId".into(), json!(profile.id));
-                Ok(true)
-            }
-            None => {
-                map.remove("profileId");
-                Ok(false)
-            }
-        }
+        let Some(profile) = chosen else {
+            return Ok(false);
+        };
+        params["profileId"] = json!(profile.id);
+        Ok(true)
     }
     fn resolve_untimed(
         &self,
@@ -1213,8 +1204,8 @@ impl SpawnCoordinator {
             template = Some(claim.template.clone());
             params = claim.params.clone();
             // The step may name another provider than the caller did.
-            if implied_profile && let Some(map) = params.as_object_mut() {
-                map.remove("profileId");
+            if implied_profile {
+                params["profileId"] = Value::Null;
             }
             implied_profile = match self.choose_profile(&mut params, &config) {
                 Ok(implied) => implied,
