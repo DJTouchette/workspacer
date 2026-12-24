@@ -5,7 +5,7 @@ import { call, can, bus, SEND_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
   sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
-  permissionOf, isPaused, restoreOnSend,
+  permissionOf, isPaused, restoreOnSend, noteReaction,
 } from './store.js';
 import { errText, shortModel } from './util.js';
 
@@ -30,6 +30,17 @@ export async function approve(id, decision, card) {
     notice(decision === 'no' ? 'Denied' : 'Allowed once', 'success');
     return true;
   } catch (e) { notice('Could not answer: ' + errText(e), 'error'); return false; }
+}
+
+/** Leave `emoji` on one of the assistant's messages, or take the reaction
+ *  there back (`emoji` empty). Starts no turn and answers no card. */
+export async function react(id, messageId, emoji) {
+  if (offline(id)) return false;
+  try {
+    await call(qualify(id, 'sessions.react'), { sessionId: id, messageId, emoji: emoji || null });
+    noteReaction(id, messageId, emoji);
+    return true;
+  } catch (e) { notice('Could not react: ' + errText(e), 'error'); return false; }
 }
 
 /** answers: 1-based option picks as strings, or free text per question.

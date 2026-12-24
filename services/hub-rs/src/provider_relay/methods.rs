@@ -43,6 +43,7 @@ const FULL: &[&str] = &[
     "sessions.answer",
     "sessions.signal",
     "sessions.gate",
+    "sessions.react",
     "sessions.compact",
     "sessions.rewindFiles",
     "sessions.revert",

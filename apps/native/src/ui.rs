@@ -134,6 +134,7 @@ bundled_icons!(
     "lucide/message-square-plus.svg",
     "lucide/user-round.svg",
     "lucide/reply.svg",
+    "lucide/smile-plus.svg",
     "lucide/megaphone.svg",
     "lucide/snowflake.svg",
     "lucide/git-pull-request.svg",

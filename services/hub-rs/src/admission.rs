@@ -264,6 +264,7 @@ mod tests {
             "lookout.catchUp",
             "lookout.resume",
             "lookout.askFork",
+            "lookout.react",
             "lookout.skills",
             "lookout.skillWrite",
             "lookout.skillRemove",

@@ -229,6 +229,7 @@ pub(super) async fn get_history(
 /// when nothing is known about the id.
 pub(super) async fn forget_session(
     State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
     State(db): State<Db>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
@@ -287,12 +288,15 @@ pub(super) async fn forget_session(
     }
     let result = result.map(|r| r.map(|(row, copy, _)| (row, copy)));
     match result {
-        Ok(Ok((had_row, copy_removed))) if had_row || resident => Json(json!({
-            "ok": true,
-            "session_id": id,
-            "transcript_copy_removed": copy_removed,
-        }))
-        .into_response(),
+        Ok(Ok((had_row, copy_removed))) if had_row || resident => {
+            conv.forget_reactions(&id);
+            Json(json!({
+                "ok": true,
+                "session_id": id,
+                "transcript_copy_removed": copy_removed,
+            }))
+            .into_response()
+        }
         Ok(Ok(_)) => (StatusCode::NOT_FOUND, "session not found").into_response(),
         Ok(Err(err)) => {
             tracing::warn!(?err, session = %id, "deleting session history failed");
@@ -344,6 +348,10 @@ pub(super) struct ConversationQuery {
     /// input_strings}` with how many of a tool input's strings were cut
     /// (always at their start). Absent: clip as before, and say nothing.
     pub(super) clip: Option<Clip>,
+    /// The `version` of the `reactions` the reader holds. The reply carries
+    /// `reactions: {version, items: [{message_id, by, emoji}]}` when the
+    /// session's are others; without the parameter, whenever it has any.
+    pub(super) reactions: Option<String>,
     /// The uuid of one sent message (see `uuid` on the message route): the
     /// reply says as `message_recorded` whether the provider's own
     /// transcript holds it; see [`message_recorded`].
@@ -775,6 +783,35 @@ async fn decisions(db: &Db, id: &str) -> Vec<crate::session::conversation::Decis
         .unwrap_or_default()
 }
 
+/// Keep `id`'s reactions on their messages as `source` names those.
+pub(super) async fn settle_reactions(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+    source: &Retained,
+) {
+    if conv.reactions(id).is_empty() {
+        return;
+    }
+    let Some((_, items)) = source.snapshot(id) else {
+        return;
+    };
+    let moved = conv.settle_reactions(id, &items);
+    if moved.is_empty() {
+        return;
+    }
+    let (db, id) = (db.clone(), id.to_owned());
+    let kept = tokio::task::spawn_blocking(move || {
+        moved.iter().try_for_each(|(was, reaction)| {
+            db.remove_reaction(&id, was, reaction.by)?;
+            db.set_reaction(&id, reaction)
+        })
+    });
+    if !matches!(kept.await, Ok(Ok(()))) {
+        tracing::warn!("keeping a reaction under its message's new id failed");
+    }
+}
+
 /// Parsed conversation snapshot for one session: item history + the sequence
 /// number of the last item, so a client can join the delta stream without gaps.
 /// With `?since=N`, only items after sequence N are returned (the `seq` field is
@@ -806,6 +843,11 @@ pub(super) async fn get_conversation(
     // Replay before either projection, without first cloning the full log.
     let source = retained_conversation(&store, &conv, &db, &id).await;
     let source = &source;
+    // A page or a first read: a log rebuilt from the provider's transcript
+    // may name a message otherwise than the log it was reacted to in.
+    if q.since.is_none() {
+        settle_reactions(&conv, &db, &id, source).await;
+    }
     if let Some(version) = q.summary_source {
         if version != 1 {
             return (StatusCode::BAD_REQUEST, "unsupported summary projection").into_response();
@@ -892,6 +934,12 @@ pub(super) async fn get_conversation(
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
+    }
+    // Reactions are not items: they change on messages of any age. The whole
+    // list comes with every read, unless the reader names the one it holds.
+    let reactions = conv.reactions(&id);
+    if reactions.version != q.reactions.as_deref().unwrap_or_default() {
+        reply["reactions"] = json!(reactions);
     }
     if source.omits_older() {
         // This is the end of a longer transcript. Its sequences run from 1
@@ -1443,6 +1491,7 @@ mod tests {
             "rec-stream",
             vec![ConversationItem::UserMessage {
                 text: "lost".into(),
+                message_id: None,
                 timestamp: None,
                 uuid: Some(LOST.into()),
                 receipt_uuid: None,
@@ -1653,6 +1702,7 @@ mod tests {
                     text: "task".into(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::ToolResult {
@@ -1708,6 +1758,7 @@ mod tests {
                 text: "first prompt".into(),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1716,6 +1767,7 @@ mod tests {
                 "poll-stream",
                 vec![ConversationItem::AssistantText {
                     text: "x".into(),
+                    message_id: None,
                     timestamp: None,
                 }],
             );
@@ -1736,6 +1788,7 @@ mod tests {
                 text: "follow-up".into(),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1743,6 +1796,7 @@ mod tests {
             "poll-stream",
             vec![ConversationItem::AssistantText {
                 text: "reply to follow-up".into(),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1772,10 +1826,12 @@ mod tests {
             text: text.into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         };
         let chunk = |text: &str| ConversationItem::AssistantText {
             text: text.into(),
+            message_id: None,
             timestamp: None,
         };
         state.conv.push("ids", vec![user("ask")]); // 1
@@ -1821,6 +1877,7 @@ mod tests {
                     text: format!("m{i}"),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 }],
             );
@@ -1847,6 +1904,7 @@ mod tests {
             vec![
                 ConversationItem::AssistantText {
                     text: "a long answer stays whole".into(),
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::ToolResult {
@@ -1985,6 +2043,7 @@ mod tests {
                     text: format!("m{i}"),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 }],
             );
@@ -2036,16 +2095,19 @@ mod tests {
                     text: "one".into(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
                     text: "two".into(),
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::UserMessage {
                     text: "three".into(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 },
             ],
@@ -2145,6 +2207,7 @@ mod tests {
             &sid_live,
             vec![ConversationItem::AssistantText {
                 text: "in-memory".into(),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -2205,6 +2268,7 @@ mod tests {
             "epoch-live",
             vec![ConversationItem::AssistantText {
                 text: "hello".into(),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -2276,6 +2340,7 @@ mod tests {
             "ended-1",
             vec![ConversationItem::AssistantText {
                 text: "hello".into(),
+                message_id: None,
                 timestamp: None,
             }],
         );

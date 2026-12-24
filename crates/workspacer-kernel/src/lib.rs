@@ -45,6 +45,7 @@ mod ids;
 mod project;
 mod protocol;
 mod provider;
+pub mod reactions;
 mod session;
 mod transport;
 #[rustfmt::skip]

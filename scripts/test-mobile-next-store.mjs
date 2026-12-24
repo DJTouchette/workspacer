@@ -326,6 +326,31 @@ for (const [run, method, want] of [
   check(`${method} names its card, or none`, got === JSON.stringify(want), got);
 }
 
+// Reactions: the version held goes with each read, and a list that comes
+// replaces the one held, with or without new items.
+{
+  const st = S.convOf('k');
+  let list = { version: 'aa', items: [{ message_id: 'm1', by: 'user', emoji: '👍' }] };
+  const log = [{ kind: 'user_message', text: 'Hi', message_id: 'u1' }, { kind: 'assistant_text', text: 'One', message_id: 'm1' }, { kind: 'assistant_text', text: 'Two', message_id: 'm2' }];
+  reply('sessions.conversation', ({ reactions, sinceSeq }) => ({ seq: 3, first_seq: 1, window_first_seq: 1, items: sinceSeq ? [] : log, ...(reactions === list.version ? {} : { reactions: list }) }));
+  S.upsert({ sessionId: 'k', mode: 'input', provider: 'claude', transport: 'stream' });
+  S.watchConversation('k');
+  await settle();
+  check('each message is a turn of its own', JSON.stringify(st.turns.map((t) => [t.messageId, t.content])) === JSON.stringify([['u1', 'Hi'], ['m1', 'One'], ['m2', 'Two']]), JSON.stringify(st.turns));
+  check('a read brings the reactions', JSON.stringify(st.reactions) === JSON.stringify(list));
+  reply('sessions.react', () => ({ ok: true }));
+  list = { version: 'bb', items: [{ message_id: 'm1', by: 'user', emoji: '🎉' }] };
+  const done = A.react('k', 'm1', '🎉');
+  await settle();
+  await done;
+  check('a reaction names its message', JSON.stringify(callsOf('sessions.react').at(-1).params) === JSON.stringify({ sessionId: 'k', messageId: 'm1', emoji: '🎉' }));
+  check('and shows at once', st.reactions.items.length === 1 && st.reactions.items[0].emoji === '🎉');
+  mock.timers.tick(1000);
+  await settle();
+  check('the next read names the version held', callsOf('sessions.conversation').at(-1).params.reactions === 'aa');
+  check('and takes the list as the hub has it', JSON.stringify(st.reactions) === JSON.stringify(list));
+}
+
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, chats read on open and reconnect, lineage nesting');

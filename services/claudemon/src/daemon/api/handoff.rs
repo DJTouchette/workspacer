@@ -67,6 +67,7 @@ pub(super) async fn post_handoff(
                     text,
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 }),
         );
@@ -140,10 +141,12 @@ mod tests {
                     text: "add a test".into(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
                     text: "done".into(),
+                    message_id: None,
                     timestamp: None,
                 },
             ],
@@ -172,6 +175,7 @@ mod tests {
                 text: "rename the parser".into(),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -203,6 +207,7 @@ mod tests {
                 text: "now add a test".into(),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -231,6 +236,7 @@ mod tests {
                     text: text.into(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 }],
             );

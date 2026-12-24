@@ -207,3 +207,9 @@ scroll top its layout resolved (`last_scroll_top`). `shows_everything()` says
 whether that layout left nothing to scroll to, counting the padding and rows
 not measured yet. Pinned by `the_turn_rail_marks_what_is_in_view` and
 `a_tall_dock_over_a_fresh_chat_keeps_the_marks` (apps/native UI tests).
+
+`src/platform/linux/text_system.rs`, `load_family` (2026-12-24): Noto Color
+Emoji may be asked for by name. Upstream skips any family without the letter
+"m" and removes it from the font database, so naming the emoji font took colour
+emoji from the whole app. Reactions name it, because fallback finds ❤️ and 😄
+in a text font first (`apps/native/src/ui/conversation/reactions.rs`).

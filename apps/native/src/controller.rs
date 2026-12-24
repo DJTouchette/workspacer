@@ -315,6 +315,8 @@ pub(crate) struct ControllerLoop {
     /// stood. That read is enough when it names the same; anything else
     /// reads again.
     pub(crate) ready_position: Option<crate::conversation::conversation_controller::LogMark>,
+    /// The reactions that `ready` named.
+    pub(crate) ready_reactions: Option<crate::conversation::reactions::ReactionList>,
     /// What the read the transcript shown came from named, and for which
     /// selection (see [`crate::conversation::conversation_controller::ReadMark`]).
     /// `None` when that read named nothing (an older engine), or the
@@ -485,6 +487,7 @@ impl ControllerLoop {
             resync_after_read: false,
             shown_live: None,
             ready_position: None,
+            ready_reactions: None,
             read_mark: None,
             clip_results: true,
             conversation_clipped: false,
@@ -801,6 +804,7 @@ impl ControllerLoop {
             self.fetch_child();
         } else if self.conversation_pending {
             self.ready_position = None;
+            self.ready_reactions = None;
             self.resync_after_read = true;
         } else {
             self.remote_resync = true;
@@ -1088,6 +1092,7 @@ impl ControllerLoop {
             self.read_mark = None;
         }
         self.ready_position = None;
+        self.ready_reactions = None;
         self.view.sessions.selected = id;
         self.view.sessions.child = None;
         self.child_pending = false;

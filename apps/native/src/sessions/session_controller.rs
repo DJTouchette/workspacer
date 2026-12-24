@@ -493,7 +493,7 @@ impl ControllerLoop {
                 (!s.stopped()
                     || action.sent_text().is_some()
                     || matches!(&action, Action::Queue(op) if !op.needs_live_session())
-                    || matches!(&action, Action::Rename(_))
+                    || matches!(&action, Action::Rename(_) | Action::React { .. })
                     // A paused session keeps the pick for its next start.
                     || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
                         && crate::launch::LaunchProvider::resumable(&s.provider))
@@ -557,6 +557,7 @@ impl ControllerLoop {
                             !text.trim().is_empty()
                                 && text.len() <= crate::sessions::message_queue::MAX_TEXT_BYTES
                         }),
+                        Action::React { message, .. } => s.lookout && !message.is_empty(),
                         Action::Stop | Action::Terminate => true,
                         Action::Answers(answers, _) => {
                             // An MCP form's optional fields may be blank; its
@@ -1044,6 +1045,7 @@ impl ControllerLoop {
             Action::Review(_) => format!("Review not started: {error}"),
             Action::Goal(_) => format!("Goal change refused: {error}"),
             Action::SandboxSetup => format!("Sandbox setup refused: {error}"),
+            Action::React { .. } => format!("Reaction not saved: {error}"),
             Action::Rename(_) => {
                 format!("Name saved on this device only; the hub could not rename it: {error}")
             }

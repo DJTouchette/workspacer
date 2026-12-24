@@ -1207,6 +1207,7 @@ async fn a_queued_message_begins_a_turn_of_its_own() {
         id,
         vec![ConversationItem::AssistantText {
             text: "Done".into(),
+            message_id: None,
             timestamp: stamp(),
         }],
     );
@@ -1220,6 +1221,7 @@ async fn a_queued_message_begins_a_turn_of_its_own() {
             text: "queued".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: stamp(),
         }],
     );

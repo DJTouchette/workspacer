@@ -265,6 +265,9 @@ impl CosmicTextSystemState {
             let allowed_bad_font_names = [
                 "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
                 "Segoe Fluent Icons",
+                // WORKSPACER: an emoji font has no letters, and removing it
+                // here takes colour emoji from every other text too.
+                "NotoColorEmoji",
             ];
 
             if font.as_swash().charmap().map('m') == 0

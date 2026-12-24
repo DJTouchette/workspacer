@@ -26,6 +26,8 @@ pub(in crate::ui) struct ChatUi {
     preview_inflight: bool,
     frozen: BTreeMap<String, Frozen>,
     capture_number: u64,
+    /// The message whose reaction is being picked.
+    pub reacting: Option<String>,
 }
 struct Preview {
     image: Option<Arc<gpui::Image>>,
@@ -279,7 +281,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(key.clone(), false, cx)))
     }
     /// The rows that share row `ix`'s work card.
-    fn group_of(&self, ix: usize) -> Option<std::ops::Range<usize>> {
+    pub(super) fn group_of(&self, ix: usize) -> Option<std::ops::Range<usize>> {
         let mut groups = self.groups.borrow_mut();
         if !std::ptr::eq(groups.0.as_ptr(), Arc::as_ptr(&self.view)) {
             let rows = &self.view.conversation.transcript.rows;
@@ -309,7 +311,7 @@ impl Workspace {
         let line = self
             .line_at(ix)
             .map(|(folds, turn, open)| self.render_worked_line(&folds.turns[turn], open, cx));
-        let folded = fold.is_some_and(|(_, _, open)| !open);
+        let folded = fold.is_some_and(|(_, _, open)| !open) || self.hides(ix);
         let kept = folded
             .then(|| self.render_folded_row(row, window, cx))
             .flatten();
@@ -522,6 +524,9 @@ impl Workspace {
             .filter(|_| row.role != "Thinking" && !shows_decision(row));
         let has_meta = duration.is_some() || timestamp.is_some();
         let mut footer = self.timestamp_footer(duration.map(Into::into), timestamp);
+        let reactions = (namespace == "live")
+            .then(|| self.render_reactions(row, cx))
+            .flatten();
         // A fleet/supervisor wake arrives as a user turn but is not the user
         // speaking: it renders as its own card, named for its worker(s).
         if row.role == "You"
@@ -579,6 +584,7 @@ impl Workspace {
                 .items_center()
                 .justify_end()
                 .gap_1()
+                .children(reactions)
                 .child(
                     self.icon_button(
                         SharedString::from(format!("copy-{namespace}:{owner}:{}", row.key)),
@@ -593,6 +599,14 @@ impl Workspace {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                     }),
                 )
+                .child(footer);
+        } else if let Some(reactions) = reactions {
+            footer = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(reactions)
                 .child(footer);
         }
         // Tool cards span the column edge to edge; inset their metadata to

@@ -253,6 +253,20 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .cmd { border: 1px solid var(--wks-border); border-radius: 12px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; align-self: flex-end; max-width: 92%; }
 .cmd .h { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .cmd pre, .tout { font-family: var(--wks-font-mono); font-size: 12px; color: var(--wks-prose); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; background: var(--wks-code-block); border: 1px solid var(--wks-border); border-radius: 10px; padding: 8px 10px; }
+/* Reactions: the assistant's hangs on your bubble, yours sits under its message. */
+.you { position: relative; }
+.you:has(> .reacted) { margin-bottom: 10px; }
+.reacted { position: absolute; left: 12px; bottom: -13px; height: 26px; min-width: 34px; padding: 0 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; border-radius: 13px; background: var(--wks-surface); border: 1px solid var(--wks-border); }
+.react { display: flex; align-items: center; margin-top: -8px; min-height: 32px; }
+.react > * { min-width: 44px; height: 44px; margin: -6px 0; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; line-height: 1; border-radius: 22px; }
+.react > .add { justify-content: flex-start; color: var(--wks-disabled); }
+.react > .mine { height: 30px; min-width: 42px; margin: 1px 0; font-size: 15px; border-radius: 15px; background: var(--wks-surface); border: 1px solid var(--wks-border); position: relative; }
+.react > .mine::after { content: ""; position: absolute; inset: -7px 0; }
+.react.picking { align-self: flex-start; max-width: 100%; margin-top: 0; padding: 0 4px; background: var(--wks-surface); border: 1px solid var(--wks-border); border-radius: 24px; }
+.react.picking > * { flex: 0 1 auto; width: 48px; min-width: 0; margin: 0; }
+.react.picking > [aria-pressed="true"] { background: var(--wks-selected); }
+.react + .meta-line { margin-top: -38px; min-height: 32px; align-items: center; pointer-events: none; }
+.react.picking + .meta-line { margin-top: -4px; min-height: 0; }
 .meta-line { align-self: flex-end; font-size: var(--wks-caption); color: var(--wks-disabled); display: flex; gap: 10px; margin-top: -4px; }
 .work { border: 1px solid var(--wks-border); border-radius: 14px; overflow: hidden; }
 .workrow { display: flex; align-items: center; gap: 10px; padding: 0 12px; min-height: 44px; width: 100%; font-size: 13px; font-weight: 600; }

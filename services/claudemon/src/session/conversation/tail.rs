@@ -447,6 +447,7 @@ pub(super) async fn tail_one(
 
     conv.strip_launch_preambles(session_id, &mut items);
     conv.restore_decisions(session_id, &mut items, reset);
+    super::reactions::name_replayed(&mut items);
     let delta = {
         let mut entry = conv.logs.entry(session_id.to_string()).or_default();
         if reset {
@@ -475,6 +476,7 @@ pub(super) async fn tail_one(
             epoch: entry.epoch.0,
             reset,
             items,
+            reactions: None,
         }
     };
     let _ = conv.tx.send(delta);

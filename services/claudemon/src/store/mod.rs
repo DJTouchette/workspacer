@@ -446,6 +446,71 @@ impl Db {
         }
     }
 
+    /// Keep `reaction`, in place of the one its reactor left on that message
+    /// before.
+    pub fn set_reaction(
+        &self,
+        session_id: &str,
+        reaction: &crate::session::conversation::Reaction,
+    ) -> Result<()> {
+        let body = serde_json::to_string(reaction)?;
+        self.conn.lock().expect("db mutex poisoned").execute(
+            "INSERT OR REPLACE INTO reactions
+             (session_id, message_id, reactor, recorded_at, reaction) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session_id,
+                reaction.message_id,
+                reaction.by.as_str(),
+                OffsetDateTime::now_utc().unix_timestamp(),
+                body
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Drop the reaction `by` left on `message_id`.
+    pub fn remove_reaction(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        by: crate::session::conversation::Reactor,
+    ) -> Result<()> {
+        self.conn.lock().expect("db mutex poisoned").execute(
+            "DELETE FROM reactions WHERE session_id = ?1 AND message_id = ?2 AND reactor = ?3",
+            params![session_id, message_id, by.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// Every session's reactions, oldest first.
+    pub fn reactions(&self) -> Vec<(String, Vec<crate::session::conversation::Reaction>)> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let rows = guard
+            .prepare("SELECT session_id, reaction FROM reactions ORDER BY session_id, id")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        let rows = rows.unwrap_or_else(|err| {
+            tracing::warn!(?err, "reading reactions failed");
+            Vec::new()
+        });
+        let mut sessions: Vec<(String, Vec<_>)> = Vec::new();
+        for (session, body) in rows {
+            // One a later version wrote in a shape this one lacks is skipped.
+            let Ok(reaction) = serde_json::from_str(&body) else {
+                continue;
+            };
+            match sessions.last_mut() {
+                Some((last, kept)) if *last == session => kept.push(reaction),
+                _ => sessions.push((session, vec![reaction])),
+            }
+        }
+        sessions
+    }
+
     /// Everything recorded for `session_id`'s launch preambles.
     pub fn launch_preambles(&self, session_id: &str) -> crate::session::launch_preamble::Preambles {
         let mut known = crate::session::launch_preamble::Preambles::default();

@@ -8,6 +8,7 @@ import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName 
 import { renderMarkdown, assistantBlocks } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
 import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
+import { badgeHtml, reactHtml } from '../reactions.js';
 import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
@@ -18,6 +19,23 @@ const SPAWN = new Set(['agent', 'task']);
 
 const lower = (n) => String(n || '').toLowerCase().replace(/^mcp__[^_]+__/, '');
 const isSpawn = (tc) => SPAWN.has(lower(tc.name)) || /spawn_agent$/.test(String(tc.name || ''));
+/** The hub's own tool of this name (native reactions.rs `hub_tool`): Codex
+ *  leaves the server out; another server's tool is none. */
+function hubTool(name) {
+  const n = String(name || '');
+  const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(n) || [];
+  return tool === undefined ? n : server.startsWith('workspacer') ? tool : '';
+}
+/** The call that left a reaction. One that failed shows as any call does. */
+const isReaction = (tc) => tc.status !== 'failed' && hubTool(tc.name) === 'react';
+/** The turn's whole answer was a reaction: no words, and no work anyone would
+ *  look for. It leaves nothing but the reaction (native turn_work.rs
+ *  `only_reacted`). */
+function onlyReacted(turns) {
+  const quiet = (tc) => isReaction(tc) || (tc.status !== 'failed' && ['ToolSearch', 'lookout_note'].includes(hubTool(tc.name)));
+  const calls = turns.flatMap((t) => t.toolCalls || []);
+  return calls.some(isReaction) && calls.every((c) => quiet(c) && !c.decision) && turns.every((t) => !t.decision && !String(t.content || '').trim());
+}
 function firstString(input) {
   if (!input || typeof input !== 'object') return typeof input === 'string' ? input : '';
   for (const v of Object.values(input)) if (typeof v === 'string' && v) return v;
@@ -95,7 +113,7 @@ export function askText(t) {
   return text || files.map((f) => f.name).join(', ');
 }
 
-function userHtml(t) {
+function userHtml(t, badge = '') {
   if (t.command) {
     const c = t.command;
     return `<div class="cmd"><div class="h">${ic('square-terminal', 's14 t-accent')}<b class="mono">/${esc(c.name)}${c.args ? ' ' + esc(c.args) : ''}</b></div>` +
@@ -103,7 +121,7 @@ function userHtml(t) {
   }
   const { text, files } = splitAttachments(t.content);
   const tags = files.map((f) => `<span class="att">${ic(f.kind === 'Image' ? 'image' : 'file', 's12')}${esc(f.name)}</span>`);
-  return `<div class="you"><div class="lbl">You</div>${tags.length ? `<div class="atts">${tags.join('')}</div>` : ''}<div class="tx">${esc(text)}</div></div>`;
+  return `<div class="you"><div class="lbl">You</div>${tags.length ? `<div class="atts">${tags.join('')}</div>` : ''}<div class="tx">${esc(text)}</div>${badge}</div>`;
 }
 
 // Markdown is the costly part of a render and a turn's text rarely changes
@@ -333,16 +351,25 @@ export function transcriptHtml(turns, ctx) {
  *  earlier turns are not loaded, and `since` when the session was seen to
  *  start working, if it was. `asks` is filled with what you said, not the
  *  wakes and updates the hub delivers as your turns: { block (its index),
- *  text, answer (the last thing said to it) }. */
+ *  text, answer (the last thing said to it) }. `reactions` is what each message
+ *  carries (reactions.js `byMessage`), `canReact` whether the reader may react
+ *  to the agent's, and `picking` the message whose picker is open. */
 export function transcriptBlocks(turns, ctx) {
   const { s, open, simple } = ctx;
+  const reactions = (id) => (id && ctx.reactions && ctx.reactions.get(id)) || {};
   if (!turns.length) return [];
   const out = [];
   // `work` is the run of calls so far.
   let work = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
   // Simplified chat: the turn's blocks that may fold, by their place in `out`,
   // and what each still shows folded.
-  let folds = [], first = 0, top = 0, reply = -1;
+  let folds = [], first = 0, top = 0, reply = -1, quiet = false;
+  /** Whether the turn that begins at `at` only reacted. */
+  const isQuiet = (at) => {
+    if (!simple) return false;
+    const next = turns.findIndex((t, i) => i >= at && t.role === 'user');
+    return onlyReacted(turns.slice(at, next < 0 ? turns.length : next));
+  };
   const anchors = new Map();
   // This page's own trace of an answer stands in only until the conversation
   // carries it: same questions, answered at that place or after.
@@ -402,11 +429,12 @@ export function transcriptBlocks(turns, ctx) {
       out.push(filesHtml(edited, s.cwd, key));
     }
     // "Took" only for a finished turn: not the live one.
-    if (sawAssistant && groupStart && groupEnd > groupStart && !(last && (ctx.working || (folded && ctx.waiting)))) {
+    if (!quiet && sawAssistant && groupStart && groupEnd > groupStart && !(last && (ctx.working || (folded && ctx.waiting)))) {
       out.push(`<div class="meta-line">${folded ? '' : `<span>Took ${esc(fmtElapsed(groupEnd - groupStart))}</span>`}<span>${esc(when(groupEnd))}</span></div>`);
     }
     groupCalls = []; folds = []; reply = -1; first = end + 1; group++; seq = 0; sawAssistant = false;
   };
+  quiet = isQuiet(0);
   const keyFor = (i) => (kind) => `${s.sessionId}:${i}:${kind}`;
   for (let i = 0; i < turns.length; i++) {
     for (const r of anchors.get(i) || []) { flushWork(); out.push(traceHtml(r)); }
@@ -418,8 +446,9 @@ export function transcriptBlocks(turns, ctx) {
       const link = !fleet && !t.command && parseLinkUpdate(t.content);
       if (ctx.asks && !fleet && !link) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
       out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) })
-        : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t));
+        : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t, badgeHtml(reactions(t.messageId).agent, titleOf(s))));
       top = out.length;
+      quiet = isQuiet(i + 1);
       continue;
     }
     sawAssistant = true;
@@ -434,11 +463,17 @@ export function transcriptBlocks(turns, ctx) {
     if (text) {
       flushWork();
       const blocks = assistantHtml(t.content, { key: keyFor(i), open });
+      // Not while it is still being written.
+      const able = !!ctx.canReact && !!t.messageId && !(ctx.working && i === turns.length - 1);
+      const mine = reactHtml(t.messageId, reactions(t.messageId).user, { able, picking: ctx.picking === t.messageId });
+      if (mine) blocks.push(mine);
       if (isAside(text)) folds.push({ at: out.length, count: blocks.length, note: true, i });
       reply = i;
       out.push(...blocks);
     }
     for (const tc of t.toolCalls || []) {
+      // It shows on the message.
+      if (simple && (quiet || isReaction(tc))) continue;
       groupCalls.push(tc);
       if (tc.completedAt) groupEnd = Math.max(groupEnd, tc.completedAt);
       if (isReceipt(tc.decision)) { flushWork(); out.push(receiptHtml(tc.decision, tc, `${s.sessionId}:d:${tc.id || i}`, open)); continue; }

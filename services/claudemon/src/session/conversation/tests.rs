@@ -60,6 +60,7 @@ fn pushed_user_messages_lose_the_recorded_launch_preamble() {
         text,
         uuid: None,
         receipt_uuid: None,
+        message_id: None,
         timestamp: None,
     };
     conv.push(
@@ -190,6 +191,8 @@ fn a_replayed_log_answers_like_a_store_holding_the_same_items() {
             },
             uuid: None,
             receipt_uuid: None,
+            // One without a name gets a different one in each.
+            message_id: Some(format!("m{n}")),
             timestamp: None,
         })
         .collect();
@@ -504,6 +507,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
             "stream",
             vec![ConversationItem::AssistantText {
                 text: "chunk".into(),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -517,6 +521,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
                 text: "task".into(),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             })
             .collect(),
@@ -535,6 +540,7 @@ fn push_then_forget_reclaims_the_log() {
         "s1",
         vec![ConversationItem::AssistantText {
             text: "hi".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -546,6 +552,7 @@ fn push_then_forget_reclaims_the_log() {
         "s1",
         vec![ConversationItem::AssistantText {
             text: "again".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -612,6 +619,7 @@ fn push_bounds_the_in_memory_log() {
     let items: Vec<_> = (0..over)
         .map(|i| ConversationItem::AssistantText {
             text: format!("m{i}"),
+            message_id: None,
             timestamp: None,
         })
         .collect();
@@ -1468,6 +1476,7 @@ fn streamed_assistant_text_folds_into_one_item() {
             "s1",
             vec![ConversationItem::AssistantText {
                 text: chunk.into(),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1489,6 +1498,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
         "s1",
         vec![ConversationItem::AssistantText {
             text: "before".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1505,6 +1515,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
         "s1",
         vec![ConversationItem::AssistantText {
             text: "after".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1519,6 +1530,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
         "s1",
         vec![ConversationItem::AssistantText {
             text: "reply".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1528,6 +1540,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
             text: "next question".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1545,6 +1558,7 @@ fn a_multi_item_batch_is_appended_whole() {
         "s1",
         vec![ConversationItem::AssistantText {
             text: "one".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1553,10 +1567,12 @@ fn a_multi_item_batch_is_appended_whole() {
         vec![
             ConversationItem::AssistantText {
                 text: "two".into(),
+                message_id: None,
                 timestamp: None,
             },
             ConversationItem::AssistantText {
                 text: "three".into(),
+                message_id: None,
                 timestamp: None,
             },
         ],
@@ -1575,6 +1591,7 @@ fn each_chunk_is_still_broadcast_as_its_own_delta() {
             "s1",
             vec![ConversationItem::AssistantText {
                 text: chunk.into(),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1604,6 +1621,7 @@ fn window_returns_the_newest_items_and_marks_older_ones() {
                 text: format!("m{i}"),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1656,6 +1674,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
             text: "go".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1665,6 +1684,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
             "s1",
             vec![ConversationItem::AssistantText {
                 text: format!("chunk{i}"),
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1716,6 +1736,7 @@ fn a_reset_clears_the_item_sequences_with_the_items() {
                 text: format!("m{i}"),
                 uuid: None,
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             }],
         );
@@ -1732,6 +1753,7 @@ fn a_reset_clears_the_item_sequences_with_the_items() {
             text: "after".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -1759,6 +1781,7 @@ fn user_with(uuid: &str, text: &str) -> ConversationItem {
         text: text.into(),
         uuid: Some(uuid.into()),
         receipt_uuid: None,
+        message_id: None,
         timestamp: None,
     }
 }
@@ -1790,6 +1813,7 @@ fn history_item_wire_shapes() {
             text: "hi".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         })
         .unwrap(),
@@ -1836,6 +1860,7 @@ fn reasoning_fragments_fold_per_block() {
 fn assistant(text: &str) -> ConversationItem {
     ConversationItem::AssistantText {
         text: text.into(),
+        message_id: None,
         timestamp: None,
     }
 }
@@ -2327,6 +2352,7 @@ fn replayed_logs_get_their_decisions_back() {
     ];
     let said = |text: &str, when: &str| ConversationItem::AssistantText {
         text: text.into(),
+        message_id: None,
         timestamp: at(when),
     };
     let items = vec![

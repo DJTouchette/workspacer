@@ -58,6 +58,8 @@ pub struct StreamTotals {
     /// The API message the current stream events belong to (`message_start`),
     /// for thinking deltas that do not name it themselves.
     pub(super) message_id: Option<String>,
+    /// The message the assistant text last sent on was of.
+    pub(super) text_message: Option<String>,
     /// The latest API message whose thinking streamed as deltas: its whole
     /// thinking block in the `assistant` frame must not be shown again.
     pub(super) thinking_streamed: Option<String>,
@@ -365,6 +367,15 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     match delta.get("type").and_then(Value::as_str) {
                         Some("text_delta") => {
                             if let Some(text) = text("text") {
+                                let message = value
+                                    .get("api_message_id")
+                                    .and_then(Value::as_str)
+                                    .or(totals.message_id.as_deref())
+                                    .map(str::to_owned);
+                                if message != totals.text_message {
+                                    out.extend(message.clone().map(AgentUpdate::Message));
+                                    totals.text_message = message;
+                                }
                                 out.push(AgentUpdate::AssistantText(text.to_string()));
                             }
                         }

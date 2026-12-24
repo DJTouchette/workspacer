@@ -36,7 +36,9 @@ fn usable(item: &ConversationItem) -> Option<(&'static str, &str, &Option<String
         ConversationItem::UserMessage {
             text, timestamp, ..
         } => Some(("user_message", text.as_str(), timestamp)),
-        ConversationItem::AssistantText { text, timestamp }
+        ConversationItem::AssistantText {
+            text, timestamp, ..
+        }
         | ConversationItem::AssistantQuestions {
             text, timestamp, ..
         } => Some(("assistant_text", text.as_str(), timestamp)),
@@ -139,11 +141,13 @@ mod tests {
             text: "task".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }];
         for i in 0..80 {
             items.push(ConversationItem::AssistantText {
                 text: format!("{i}:{}", "\"\\😀".repeat(2000)),
+                message_id: None,
                 timestamp: None,
             });
             items.push(ConversationItem::ToolResult {
@@ -179,6 +183,7 @@ mod tests {
             text: "task".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }];
         let s = project("s", 1, 1, true, items.iter().zip(1..));
@@ -196,6 +201,7 @@ mod tests {
                 text: "task".into(),
                 uuid: Some("u1".into()),
                 receipt_uuid: None,
+                message_id: None,
                 timestamp: None,
             },
             ConversationItem::Reasoning {

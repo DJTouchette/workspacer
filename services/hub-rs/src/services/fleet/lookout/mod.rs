@@ -49,6 +49,7 @@ pub mod guards;
 pub mod memory;
 pub mod notes;
 pub mod picture;
+pub mod reactions;
 pub mod reading;
 pub mod resume;
 pub mod skills;
@@ -104,6 +105,9 @@ pub const EVENTS_FILE: &str = "lookout-events.json";
 pub const NOTES_FILE: &str = "lookout-notes.json";
 /// The record file's list of every session ever recorded as the Lookout.
 const LOOKOUT_SESSIONS: &str = "lookoutSessions";
+/// The record file's key for the user's reactions the Lookout has yet to hear
+/// of.
+const UNTOLD_REACTIONS: &str = "reactions";
 /// Sessions whose phase this hub run remembers.
 const MAX_TRACKED: usize = 20_000;
 /// Lines of "Since you last looked" at most; the rest is counted.
@@ -557,6 +561,11 @@ struct State {
     /// included), kept in the record file as `lookoutSessions`: none is
     /// ever picked back up as a user's thread.
     lookouts: BTreeSet<String>,
+    /// The user's reactions the Lookout has not been told of, kept in the
+    /// record file as `reactions`: they outlive a reset.
+    untold: Vec<reactions::Untold>,
+    /// Those the message now being delivered tells of.
+    telling: Vec<reactions::Untold>,
     events: EventLog,
     sessions: BTreeMap<String, Tracked>,
     /// Ids read at startup and not observed since: never `spawned`.
@@ -1044,6 +1053,8 @@ pub struct Lookout {
     resuming: Mutex<BTreeSet<String>>,
     /// Where `lookout.askFork` asks: the engine (or a test's stand-in).
     forker: OnceLock<Arc<dyn ask_fork::Forker>>,
+    /// Its own chat, to react in.
+    chat: OnceLock<Arc<dyn reactions::Chat>>,
     /// Threads a fork is being asked about now.
     forking: Mutex<BTreeSet<String>>,
     /// The home folder the Lookout's own folder is under (and the user's
@@ -1182,6 +1193,8 @@ impl Lookout {
                 .filter(|id| valid_id(id))
                 .map(str::to_owned)
                 .collect();
+            state.untold =
+                serde_json::from_value(record[UNTOLD_REACTIONS].clone()).unwrap_or_default();
             state.record = serde_json::from_value::<Record>(record)
                 .ok()
                 .filter(|r| valid_id(&r.session_id));
@@ -1214,6 +1227,7 @@ impl Lookout {
             reviver: OnceLock::new(),
             resuming: Mutex::new(BTreeSet::new()),
             forker: OnceLock::new(),
+            chat: OnceLock::new(),
             forking: Mutex::new(BTreeSet::new()),
             home: OnceLock::new(),
             job_service: OnceLock::new(),
@@ -1322,6 +1336,9 @@ impl Lookout {
                 None => json!({}),
             };
             value[LOOKOUT_SESSIONS] = json!(state.lookouts);
+            if !state.untold.is_empty() {
+                value[UNTOLD_REACTIONS] = json!(state.untold);
+            }
             crate::services::platform::atomic_json(&dir.join(RECORD_FILE), &value, true)?;
         }
         Ok(())
@@ -3257,7 +3274,7 @@ impl LookoutObserver for Lookout {
         // the state lock: it reads the rows and triage).
         let fleet = baseline.then(|| self.fleet());
         let summaries = self.summaries_on();
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let record = state.record.as_ref()?;
         if record.session_id != target {
             return None;
@@ -3278,7 +3295,9 @@ impl LookoutObserver for Lookout {
             now_ms(),
         );
         let mut delivered = String::new();
-        for block in [opening, digest].into_iter().flatten() {
+        let reactions = reactions::told_block(&state.untold, now_ms());
+        state.telling = state.untold.clone();
+        for block in [opening, digest, reactions].into_iter().flatten() {
             delivered.push_str(&block);
             delivered.push('\n');
         }
@@ -3310,6 +3329,8 @@ impl LookoutObserver for Lookout {
         record.may_tell = true;
         record.last_received_depth = None;
         record.last_received_from = None;
+        let shown = std::mem::take(&mut state.telling);
+        reactions::settle_told(&mut state.untold, &shown);
         if let Err(error) = self.save_record(&state) {
             eprintln!("lookout: could not save what the Lookout has seen: {error}");
         }
@@ -3320,6 +3341,14 @@ impl LookoutObserver for Lookout {
         self.heard(target, text);
         // One more exchange toward the next running recap.
         self.exchanged(target);
+    }
+
+    fn takes_reactions(&self, id: &str) -> bool {
+        Lookout::takes_reactions(self, id)
+    }
+
+    fn reacted(&self, reaction: crate::services::sessions::fleet_hooks::UserReaction) {
+        self.hear_reaction(reaction);
     }
 
     fn route_user_message(&self, target: &str) -> BoxFuture<'static, Result<LookoutRoute>> {
@@ -3370,6 +3399,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     );
     let catch_up = lookout.clone();
     let ask_fork = lookout.clone();
+    let react = lookout.clone();
     let (skills, skill_write, skill_remove, job_write, job_remove) = (
         lookout.clone(),
         lookout.clone(),
@@ -3463,6 +3493,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             move |caller: Caller, params: ask_fork::AskFork| {
                 let lookout = ask_fork.clone();
                 async move { lookout.ask_fork(&caller, params).await }
+            },
+        )
+        .typed(
+            methods::LOOKOUT_REACT,
+            move |caller: Caller, params: reactions::React| {
+                let lookout = react.clone();
+                async move { lookout.react(&caller, params).await }
             },
         )
         .typed(
