@@ -2211,3 +2211,177 @@ fn the_search_for_a_missing_transcript_backs_off_only_while_the_session_is_idle(
     let search = search.again(&state, after(2));
     assert!(search.due(&state, after(4)));
 }
+
+fn tool_use(id: &str, name: &str, input: Value) -> ConversationItem {
+    ConversationItem::ToolUse {
+        id: id.into(),
+        name: name.into(),
+        input,
+        timestamp: None,
+    }
+}
+
+fn approval_card(raw: Value) -> crate::session::Pending {
+    crate::session::Pending::Approval {
+        tool: Some("Bash".into()),
+        summary: Some("cargo test".into()),
+        raw,
+    }
+}
+
+/// The wire shape both clients read, and what a card's answer becomes.
+#[test]
+fn a_decision_says_what_was_decided_on_its_card() {
+    use crate::session::store::{ManagedAnswer, ManagedDecision};
+    let card = approval_card(json!({"pending_id":"r1","tool_use_id":"t1",
+        "always_options":[{"id":"r1:0","label":"Always allow Bash(cargo test:*) this session"}]}));
+    let of = |decision| Decision::of_approval(&card, &decision).unwrap();
+    assert_eq!(of(true.into()).outcome, Outcome::Allowed);
+    let always = of(ManagedDecision {
+        approve: true,
+        always_option: Some("r1:0".into()),
+        ..Default::default()
+    });
+    let mut wire = serde_json::to_value(ConversationItem::Decision(always)).unwrap();
+    assert!(wire.as_object_mut().unwrap().remove("timestamp").is_some());
+    assert_eq!(
+        wire,
+        json!({"kind":"decision","subject":"approval","outcome":"allowed_always",
+            "request_id":"r1","tool_use_id":"t1","tool":"Bash","summary":"cargo test",
+            "rule":"Always allow Bash(cargo test:*) this session"})
+    );
+    let denied = of(ManagedDecision {
+        note: Some(" Open a PR instead ".into()),
+        ..Default::default()
+    });
+    assert_eq!(denied.outcome, Outcome::Denied);
+    assert_eq!(denied.note.as_deref(), Some("Open a PR instead"));
+
+    let ask = |raw: Value| crate::session::Pending::Question {
+        questions: serde_json::from_value(raw).unwrap(),
+        raw: json!({"pending_id":"q1"}),
+    };
+    let card = ask(json!([
+        {"question":"Which DB?","header":"DB","options":[{"label":"Postgres"},{"label":"SQLite"}]},
+        {"question":"How many?","options":[]},
+        {"question":"Token?","options":[],"secret":true}]));
+    let answered = Decision::of_answer(
+        &card,
+        &ManagedAnswer {
+            answers: Some(vec!["2".into(), "2".into(), "hunter2".into()]),
+            answer_kinds: Some(vec!["option".into(), "text".into(), "text".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let answers: Vec<_> = answered
+        .questions
+        .iter()
+        .map(|q| q.answer.as_deref())
+        .collect();
+    assert_eq!(answers, [Some("SQLite"), Some("2"), None]);
+    assert!(!serde_json::to_string(&answered)
+        .unwrap()
+        .contains("hunter2"));
+
+    // An MCP server's form keeps only whether it was sent.
+    let crate::session::Pending::Question { mut questions, raw } = ask(json!([
+        {"question":"Email?","options":[]},
+        {"question":"Send?","options":[{"label":"Submit"},{"label":"Decline"}]}]))
+    else {
+        unreachable!()
+    };
+    questions[1].elicitation = Some("github".into());
+    let card = crate::session::Pending::Question { questions, raw };
+    let sent = |last: &str| {
+        let answer = ManagedAnswer {
+            answers: Some(vec!["me@example.com".into(), last.into()]),
+            ..Default::default()
+        };
+        Decision::of_answer(&card, &answer).unwrap()
+    };
+    assert_eq!(sent("Submit").outcome, Outcome::Answered);
+    assert_eq!(sent("2").outcome, Outcome::Declined);
+    assert!(sent("Submit").questions.is_empty());
+}
+
+/// A log that starts over from the provider's transcript, and a read-only
+/// replay, both show each decision after the call it settled, once.
+#[test]
+fn replayed_logs_get_their_decisions_back() {
+    let at = |s: &str| Some(format!("2026-10-07T10:00:{s}Z"));
+    let decision = |id: &str, call: Option<&str>, when: &str| {
+        let mut d = Decision::of_approval(
+            &approval_card(json!({"pending_id": id, "tool_use_id": call})),
+            &true.into(),
+        )
+        .unwrap();
+        d.timestamp = at(when);
+        d
+    };
+    let known = vec![
+        decision("r1", Some("t1"), "02"),
+        decision("r2", None, "05"),
+        decision("r3", Some("not-here"), "06"),
+    ];
+    let said = |text: &str, when: &str| ConversationItem::AssistantText {
+        text: text.into(),
+        timestamp: at(when),
+    };
+    let items = vec![
+        said("running", "00"),
+        tool_use("t1", "Bash", json!({"command":"cargo test"})),
+        tool_use("t2", "Bash", json!({"command":"ls"})),
+        said("done", "09"),
+    ];
+    let order = |items: &[ConversationItem]| -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                ConversationItem::ToolUse { id, .. } => id.clone(),
+                ConversationItem::Decision(d) => d.request_id.clone().unwrap(),
+                _ => "text".into(),
+            })
+            .collect()
+    };
+    let want = ["text", "t1", "r1", "t2", "r2", "text"];
+
+    let shared = Arc::new(items.clone());
+    let log = ReplayedLog::new(shared.clone(), Preambles::default()).with_decisions(&known);
+    assert_eq!(order(&log.snapshot("s").1), want);
+    assert_eq!(shared.len(), 4, "the cached replay is untouched");
+    let window = log.snapshot_window("s", None, None, Some(2));
+    assert_eq!((window.seq, window.window_first_seq), (6, Some(5)));
+
+    let conv = ConversationStore::new();
+    conv.set_decisions("s", known);
+    conv.push("s", items);
+    let (seq, live) = conv.snapshot("s").unwrap();
+    assert_eq!((order(&live), seq), (want.map(String::from).to_vec(), 6));
+}
+
+/// A live decision is one item whichever client answers twice, and a card that
+/// names no call is matched to the one that raised it.
+#[test]
+fn a_live_decision_is_recorded_once_on_its_call() {
+    let conv = ConversationStore::new();
+    conv.push(
+        "s",
+        vec![tool_use("t1", "Bash", json!({"command":"cargo test"}))],
+    );
+    let decide =
+        || Decision::of_approval(&approval_card(json!({"pending_id":"r1"})), &true.into()).unwrap();
+    let kept = conv.record_decision("s", decide()).unwrap();
+    assert_eq!(kept.tool_use_id.as_deref(), Some("t1"));
+    assert!(conv.record_decision("s", decide()).is_none());
+    // The call arriving again (a tail behind the hook) does not repeat it.
+    conv.push(
+        "s",
+        vec![tool_use("t1", "Bash", json!({"command":"cargo test"}))],
+    );
+    let decisions = conv.snapshot("s").unwrap().1;
+    let decisions = decisions
+        .iter()
+        .filter(|i| matches!(i, ConversationItem::Decision(_)));
+    assert_eq!(decisions.count(), 1);
+}

@@ -87,6 +87,10 @@ enum Command {
         /// window is spent (plan card and limit card captures).
         #[arg(long)]
         plan_and_limit: bool,
+        /// The conversation carries settled decisions (answers, a plan, an
+        /// allowed and a denied call), and settling the pending card adds one.
+        #[arg(long)]
+        decisions: bool,
         /// Serve believable Projects, project groups, Jobs and
         /// History data (fixture paths under /home/dev); live sessions run in
         /// those project folders.
@@ -226,6 +230,7 @@ async fn main() -> Result<()> {
             pending_questions,
             child_lifecycle,
             plan_and_limit,
+            decisions,
             catalog,
             sidebar_mix,
         } => {
@@ -241,6 +246,7 @@ async fn main() -> Result<()> {
                     pending_questions,
                     child_lifecycle,
                     plan_and_limit,
+                    decisions,
                     catalog,
                     sidebar_mix,
                 },

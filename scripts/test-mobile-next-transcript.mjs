@@ -66,4 +66,53 @@ assert.ok(!render([user, says('', agent)]).join('').includes('Read every file.')
 assert.ok(render([user, says('', agent)], { open: new Set(['s:a:a']) }).join('').includes('Read every file.'));
 assert.ok(render([user, says('', agent)], { simple: false }).join('').includes('Read every file.'));
 
-console.log('test-mobile-next-transcript: Simple mode folds work and nothing else');
+// Settled cards: a permission is a chip on its call, a denial keeps its note
+// in view even in closed work, questions and plans are receipts.
+const { applyItems } = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/store.js')).href);
+const fold = (items, provider = 'claude') => {
+  const st = { turns: [], tools: new Map() };
+  applyItems(st, items, { transport: 'stream', provider });
+  return st.turns;
+};
+const stamp = (s) => `2026-01-01T00:00:0${s}Z`;
+const use = { kind: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git push -f' }, timestamp: stamp(1) };
+const settledBy = (over) => ({ kind: 'decision', subject: 'approval', outcome: 'allowed', tool_use_id: 't1', request_id: 'r1', timestamp: stamp(2), ...over });
+const refusedBy = settledBy({ outcome: 'denied', note: 'Open a <PR>' });
+const result = { kind: 'tool_result', tool_use_id: 't1', content: 'no', is_error: true, timestamp: stamp(3) };
+for (const simple of [true, false]) {
+  for (const items of [[use, refusedBy, result], [refusedBy, use, result], [use, result, refusedBy, refusedBy]]) {
+    const turns = fold(items);
+    assert.equal(turns.length, 1, 'a decision folds into its call, whichever came first');
+    const closed = render(turns, { simple }).join('');
+    assert.ok(closed.includes('Denied') && closed.includes('Open a &lt;PR&gt;') && closed.includes('git push -f'), 'closed work shows a denial and its note');
+    assert.ok(!closed.includes('failed') && !closed.includes('circle-x'), 'a denied call did not fail');
+  }
+  const key = 's:w:t1';
+  const opened = render(fold([use, settledBy({ outcome: 'allowed_always', rule: 'git push' })]), { simple, open: new Set([key]) }).join('');
+  assert.match(opened, /class="dchip" title="git push">.*Allowed this session/s);
+}
+// No call names it: a line of its own, once, and no reply runs into it.
+let turns = fold([settledBy({ tool_use_id: undefined, tool: 'Bash', summary: 'ls' }), settledBy({ tool_use_id: undefined, tool: 'Bash', summary: 'ls' }), { kind: 'assistant_text', text: 'Done.' }]);
+assert.equal(turns.length, 2);
+assert.match(render(turns).join(''), /class="dline".*Allowed once.*ls.*class="prose".*Done\./s);
+assert.equal(fold([settledBy({ outcome: 'deferred' })]).length, 0, 'an outcome this page cannot word is left out');
+
+const answered = { kind: 'decision', subject: 'question', outcome: 'answered', tool_use_id: 'q', request_id: 'r2', timestamp: stamp(2),
+  questions: [{ question: 'Which checks?', header: 'Checks', multi_select: true, options: ['Tests', 'Lint', 'Format'], answer: 'Tests, Lint' }, { question: 'Token?', header: 'Token', secret: true }] };
+turns = fold([{ kind: 'tool_use', id: 'q', name: 'AskUserQuestion', input: {}, timestamp: stamp(1) }, answered]);
+let receipt = render(turns).join('');
+assert.ok(receipt.startsWith('<div class="receipt"') && receipt.includes('2 questions answered') && receipt.includes('Tests, Lint') && receipt.includes('Answered, not shown'));
+receipt = render(turns, { open: new Set(['s:d:q']) }).join('');
+assert.equal(receipt.match(/class="ro on"/g).length, 2, 'the chosen options are lit');
+// The page's own trace of an answer gives way to the receipt, not to an
+// older one with the same questions.
+const trace = { sig: 'Which checks?\u0000Token?', questions: answered.questions, answers: ['Tests', 'x'] };
+assert.ok(!render(turns, { resolved: [{ ...trace, anchorLen: 1 }] }).join('').includes('class="trace"'));
+assert.ok(render([...turns, user, user, user, user], { resolved: [{ ...trace, anchorLen: 5 }] }).join('').includes('class="trace"'));
+
+const planned = fold([{ kind: 'tool_use', id: 'p', name: 'ExitPlanMode', input: { plan: 'Intro\n\n## Move it\n\nSteps' } },
+  { kind: 'decision', subject: 'plan', outcome: 'denied', tool_use_id: 'p', note: 'Split it' }]);
+assert.match(render(planned).join(''), /Kept planning.*Move it.*Split it/s);
+assert.match(render(planned, { open: new Set(['s:d:p']) }).join(''), /Hide plan.*Steps/s);
+
+console.log('test-mobile-next-transcript: Simple mode folds work and nothing else, settled cards read as chips, lines and receipts');

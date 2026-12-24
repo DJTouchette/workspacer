@@ -485,10 +485,13 @@ pub(super) async fn whole_conversation(
     .flatten()
     .filter(|items| !items.is_empty());
     match whole {
-        Some(items) => Retained::Replayed(ReplayedLog::new(
-            std::sync::Arc::new(items),
-            launch_preambles(conv, db, id).await,
-        )),
+        Some(items) => Retained::Replayed(
+            ReplayedLog::new(
+                std::sync::Arc::new(items),
+                launch_preambles(conv, db, id).await,
+            )
+            .with_decisions(&decisions(db, id).await),
+        ),
         // The rollout went away between the two reads: the tail is what is left.
         None => retained,
     }
@@ -534,6 +537,7 @@ async fn replayed_conversation(
     // carry the launch preamble a driver prepended: take it back off with
     // what the engine recorded for this session (`session::launch_preamble`).
     let preambles = launch_preambles(conv, db, id).await;
+    let decided = decisions(db, id).await;
     // A row with a Claude transcript recorded is no Codex thread: skip the
     // sidecar probe for it. Anything less certain is still looked up.
     let claude = store.get(id).is_some_and(|state| {
@@ -557,6 +561,7 @@ async fn replayed_conversation(
                 if conv.launch_preambles(id).is_none() {
                     conv.set_launch_preambles(id, preambles.clone());
                 }
+                conv.set_decisions(id, decided.clone());
                 conv.push(id, items);
             }
             // Only the end of a long one: served, never stored. A resume
@@ -564,6 +569,7 @@ async fn replayed_conversation(
             Some(CodexView::Tail(items, source)) if !items.is_empty() => {
                 return Retained::Replayed(
                     ReplayedLog::new(items, preambles)
+                        .with_decisions(&decided)
                         .tail_of_longer()
                         .from_source(source),
                 );
@@ -585,7 +591,9 @@ async fn replayed_conversation(
                 let items = adapter.replay_transcript_shared(&path).await;
                 if !items.is_empty() {
                     return Retained::Replayed(
-                        ReplayedLog::new(items, preambles).from_source(source),
+                        ReplayedLog::new(items, preambles)
+                            .with_decisions(&decided)
+                            .from_source(source),
                     );
                 }
             }
@@ -629,7 +637,11 @@ async fn replayed_conversation(
             let source = stamp_of(&path).await;
             let items = adapter.replay_transcript_shared(&path).await;
             if !items.is_empty() {
-                return Retained::Replayed(ReplayedLog::new(items, preambles).from_source(source));
+                return Retained::Replayed(
+                    ReplayedLog::new(items, preambles)
+                        .with_decisions(&decided)
+                        .from_source(source),
+                );
             }
         }
     }
@@ -736,6 +748,15 @@ pub(super) async fn launch_preambles(
     }
     let (db, owned) = (db.clone(), id.to_owned());
     tokio::task::spawn_blocking(move || db.launch_preambles(&owned))
+        .await
+        .unwrap_or_default()
+}
+
+/// What the store recorded as decided in `id` (see
+/// [`crate::session::conversation::Decision`]).
+async fn decisions(db: &Db, id: &str) -> Vec<crate::session::conversation::Decision> {
+    let (db, owned) = (db.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || db.decisions(&owned))
         .await
         .unwrap_or_default()
 }

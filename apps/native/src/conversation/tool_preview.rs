@@ -411,6 +411,8 @@ pub struct WorkSummary {
     pub added: usize,
     pub removed: usize,
     pub failed: usize,
+    /// Calls turned down: they never ran, so they are not failures.
+    pub denied: usize,
     pub running: usize,
     /// First call to last result, only once every call has finished.
     pub duration_ms: Option<i64>,
@@ -429,7 +431,9 @@ pub fn summarize_work<'a>(
         let preview = parse(&tool.name, &tool.input, None);
         summary.added += preview.added;
         summary.removed += preview.removed;
-        if tool.is_error {
+        if row.decision.as_ref().is_some_and(|d| d.denied()) {
+            summary.denied += 1;
+        } else if tool.is_error {
             summary.failed += 1;
         } else if !tool.complete {
             summary.running += 1;
@@ -557,6 +561,10 @@ fn part(
     grouping: Grouping,
 ) -> Option<Part> {
     let simple = grouping == Grouping::Simple;
+    // A question's or a plan's receipt is a card of its own.
+    if row.decision.as_ref().is_some_and(|d| d.is_receipt()) {
+        return None;
+    }
     match &row.tool {
         Some(tool) => match tool.category() {
             "Subagent" | "Workflow" => None,

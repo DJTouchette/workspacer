@@ -1,6 +1,8 @@
 //! The conversation page: the transcript under a floating title header, and
-//! the dock below it with the pending cards (approval, questions, children)
-//! above the composer.
+//! the dock below it with the composer. What the agent waits on (an approval,
+//! a plan, questions) is a card at the end of the chat ([`decisions`]); the
+//! dock keeps it only while there is no transcript to put it in.
+pub(super) mod decisions;
 pub(super) mod island;
 pub(super) mod plan;
 pub(super) mod quotes;
@@ -128,6 +130,22 @@ struct ChatLayout {
     working: bool,
 }
 
+/// How a pending card stands out: afloat in the dock, or outlined in the
+/// chat, where it is part of the conversation.
+pub(in crate::ui) fn pending_frame<E: gpui::Styled>(
+    card: E,
+    docked: bool,
+    color: u32,
+    p: Palette,
+) -> E {
+    if docked {
+        card.shadow(chrome::floating_shadow(p))
+    } else {
+        card.border_1()
+            .border_color(gpui::Hsla::from(rgb(color)).opacity(0.45))
+    }
+}
+
 /// The tool rail's width and its gap from the chat's right edge.
 const RAIL_ROOM: f32 = 56.;
 
@@ -168,6 +186,7 @@ impl Workspace {
             enabled,
             working,
         };
+        self.begin_decision_frame(layout);
         // Decided before anything is laid out against the dock's height.
         // A linked machine's read-only assistant shows its notice in the
         // composer's place, with no status tab.
@@ -262,7 +281,11 @@ impl Workspace {
                 self.tools_float(narrow) && selected.is_some() && self.viewed_child().is_none(),
                 |d| d.child(self.render_tool_rail(enabled, cx)),
             )
-            .when(!self.follow, |d| d.child(self.render_jump_latest(cx)))
+            .child(self.watch_decision(cx))
+            .map(|d| match self.render_waiting_pill(cx) {
+                Some(pill) => d.child(pill),
+                None => d.when(!self.follow, |d| d.child(self.render_jump_latest(cx))),
+            })
             .children(self.render_link_status())
             .child(self.render_dock(layout, selected.as_ref(), window, cx));
         div()
@@ -516,14 +539,13 @@ impl Workspace {
                     .debug_selector(|| "jump-latest".into())
                     .mx_auto()
                     .rounded_full()
+                    .border_1()
+                    .border_color(rgb(p.border))
                     .bg(rgb(p.surface))
                     .occlude()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.follow = true;
-                        this.list.scroll_to(ListOffset {
-                            item_ix: this.view.conversation.transcript.rows.len(),
-                            offset_in_item: px(0.),
-                        });
+                        this.scroll_to_tail();
                         cx.notify();
                     })),
             )
@@ -547,6 +569,7 @@ impl Workspace {
         let read_only = selected
             .filter(|_| composer_docked)
             .and_then(Session::read_only_notice);
+        let docked = selected.filter(|_| self.decision_docked());
         // Gutters and the gap above the composer stay inside this clip, so
         // card shadows keep their room.
         let cards = chrome::chat_column()
@@ -572,11 +595,11 @@ impl Workspace {
             .when(self.view.sessions.child.is_none(), |d| {
                 d.child(self.render_pending(window, cx))
             })
-            .when_some(selected.and_then(|s| s.approval.as_ref()), |d, approval| {
+            .when_some(docked.and_then(|s| s.approval.as_ref()), |d, approval| {
                 d.child(self.render_approval_card(approval, layout, window, cx))
             })
             .children(selected.and_then(|session| self.render_limit_card(session, compact, cx)))
-            .when_some(selected.filter(|s| s.questions.is_some()), |d, session| {
+            .when_some(docked.filter(|s| s.questions.is_some()), |d, session| {
                 d.child(self.render_questions(session, layout.enabled, compact, window, cx))
             })
             .children(
@@ -685,6 +708,7 @@ impl Workspace {
         // waiting on. A question set's own list scrolls inside its card; an
         // approval read in full still leaves the queue below it in view.
         let decision_pending = self.view.sessions.child.is_none()
+            && self.decision_docked()
             && selected.is_some_and(|s| {
                 s.questions.is_some() || (s.approval.is_some() && self.extras.approval_details)
             });
@@ -718,7 +742,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let (compact, enabled) = (layout.compact, layout.enabled);
+        let (compact, enabled) = (layout.compact, layout.enabled && !self.deciding());
+        let docked = self.decision_docked();
         if let Some(plan) = &approval.plan {
             return self.render_plan_card(plan, layout, window, cx);
         }
@@ -737,7 +762,7 @@ impl Workspace {
             .w_full()
             .p(px(if compact { 8. } else { 12. }))
             .rounded(px(p.panel_radius))
-            .shadow(chrome::floating_shadow(p))
+            .map(|d| pending_frame(d, docked, p.warning, p))
             .bg(rgb(p.surface))
             .flex_shrink_0()
             .flex()
@@ -814,6 +839,7 @@ impl Workspace {
             .when(self.extras.deny_open, |d| {
                 d.child(self.render_deny_note(enabled, "Deny and tell it", cx))
             })
+            .children(self.decision_status())
             .child(
                 div()
                     .flex()
@@ -825,7 +851,7 @@ impl Workspace {
                             .debug_selector(|| "approve".into())
                             .when(enabled, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.act(Action::Approve(true, card.clone()), cx)
+                                    this.decide(Action::Approve(true, card.clone()), cx)
                                 }))
                             })
                     })
@@ -845,7 +871,7 @@ impl Workspace {
                                 let Some(card) = card.clone() else {
                                     return;
                                 };
-                                this.act(
+                                this.decide(
                                     Action::AlwaysAllow {
                                         option: option.id.clone(),
                                         label: option.label.clone(),
@@ -862,7 +888,7 @@ impl Workspace {
                             .debug_selector(|| "deny".into())
                             .when(enabled, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.act(Action::Approve(false, card.clone()), cx)
+                                    this.decide(Action::Approve(false, card.clone()), cx)
                                 }))
                             })
                     })
@@ -906,7 +932,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let (compact, enabled) = (layout.compact, layout.enabled);
+        let (compact, enabled) = (layout.compact, layout.enabled && !self.deciding());
+        let docked = self.decision_docked();
         let card = self.selected_session().and_then(Session::card);
         let note_card = card.clone();
         div()
@@ -915,7 +942,7 @@ impl Workspace {
             .w_full()
             .p(px(if compact { 8. } else { 12. }))
             .rounded(px(p.panel_radius))
-            .shadow(chrome::floating_shadow(p))
+            .map(|d| pending_frame(d, docked, p.accent, p))
             .bg(rgb(p.surface))
             .flex_shrink_0()
             .flex()
@@ -935,9 +962,12 @@ impl Workspace {
                 div()
                     .id("plan-body")
                     .debug_selector(|| "plan-body".into())
-                    .max_h(px(if compact { 140. } else { 320. }))
-                    .overflow_y_scroll()
-                    .occlude()
+                    // In the chat it reads in full, scrolling with it.
+                    .when(docked, |d| {
+                        d.max_h(px(if compact { 140. } else { 320. }))
+                            .overflow_y_scroll()
+                            .occlude()
+                    })
                     .px_3()
                     .py_2()
                     .rounded(px(p.control_radius))
@@ -949,6 +979,7 @@ impl Workspace {
             .when(self.extras.deny_open, |d| {
                 d.child(self.render_deny_note(enabled, "Keep planning", cx))
             })
+            .children(self.decision_status())
             .child(
                 div()
                     .flex()
@@ -958,7 +989,7 @@ impl Workspace {
                             .debug_selector(|| "plan-approve".into())
                             .when(enabled, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.act(Action::Approve(true, card.clone()), cx)
+                                    this.decide(Action::Approve(true, card.clone()), cx)
                                 }))
                             }),
                     )
@@ -1135,7 +1166,7 @@ impl Workspace {
             .deny_note
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.extras.deny_open = false;
-        self.act(Action::DenyWithNote(note, self.tools.deny_card.clone()), cx);
+        self.decide(Action::DenyWithNote(note, self.tools.deny_card.clone()), cx);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
     }
