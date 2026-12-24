@@ -84,6 +84,9 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
   Its line counts are then short, so native shows the branch list's or none.
 - `operand` resolves the folders of a path but never the last component: a
   symlink is staged, diffed and discarded as itself.
+  `git diff --no-index /dev/null <link to a folder>` still reads `<folder>/null`,
+  also outside the repository, so an untracked link to a folder has no diff
+  (`new_file`).
 - A staged rename needs both names (`git.diff` with `oldPath`, from the
   status row's `orig_path`), as in Branch.
 - `git status` columns are `" "` when unchanged, never empty, and `?` when new.

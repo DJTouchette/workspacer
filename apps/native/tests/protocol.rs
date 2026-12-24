@@ -2505,6 +2505,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
             WorkspaceRequest::Diff {
                 cwd: "/test".into(),
                 path: "old.rs".into(),
+                old_path: None,
                 staged: false,
                 untracked: false,
             },
@@ -2516,6 +2517,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
             WorkspaceRequest::Diff {
                 cwd: "/test".into(),
                 path: "new.rs".into(),
+                old_path: None,
                 staged: true,
                 untracked: false,
             },
@@ -2529,7 +2531,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
         v.workspace
             .diff
             .ready()
-            .is_some_and(|diff| diff.0 == "+new")
+            .is_some_and(|diff| diff.text == "+new")
     })
     .await;
     controller.command(Command::Select("b".into())).unwrap();

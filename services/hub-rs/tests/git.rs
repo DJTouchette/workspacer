@@ -1458,9 +1458,31 @@ async fn branch_reads_refuse_options_escapes_and_short_hashes() {
     #[cfg(unix)]
     {
         let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("private"), "private").unwrap();
-        std::os::unix::fs::symlink(outside.path().join("private"), root.join("link")).unwrap();
-        let params = json!({"cwd":root,"commit":start,"path":"link","untracked":true});
-        assert!(call("git.branchDiff", params).await.is_err());
+        // Git looks for "null" in a folder it compares with /dev/null.
+        for name in ["file", "null"] {
+            std::fs::write(outside.path().join(name), "SECRET").unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path().join("file"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("folder")).unwrap();
+        for method in ["git.branchDiff", "git.diff"] {
+            let ask = |path: &str| {
+                let mut params = json!({"cwd":root,"path":path,"untracked":true});
+                if method == "git.branchDiff" {
+                    params["commit"] = json!(start);
+                }
+                call(method, params)
+            };
+            // The link itself: where it points, not what is there.
+            let link = ask("link").await.unwrap();
+            let link = link["diff"].as_str().unwrap();
+            assert!(
+                link.contains("120000") && !link.contains("SECRET"),
+                "{link}"
+            );
+            for path in ["folder", "folder/null", "folder/file"] {
+                let reply = ask(path).await;
+                assert!(reply.is_err(), "{method} {path}: {reply:?}");
+            }
+        }
     }
 }

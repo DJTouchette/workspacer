@@ -628,6 +628,16 @@ fn operand(root: &Path, path: &str) -> Result<String> {
         relative.to_string_lossy().into()
     })
 }
+/// [`operand`] for `git diff --no-index`, which shows a link to a file as the
+/// link, but looks inside a link to a folder, wherever that is.
+fn new_file(root: &Path, path: &str) -> Result<String> {
+    let file = operand(root, path)?;
+    let full = root.join(&file);
+    if is_link(&full) && full.is_dir() {
+        bail!("a new link to a folder has no diff to show");
+    }
+    Ok(file)
+}
 fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
@@ -979,7 +989,7 @@ async fn diff(params: Diff) -> Result<Value> {
             bail!("untracked diff path is a directory");
         }
         argv.extend(args(&["--no-index", "--", "/dev/null"]));
-        argv.push(operand(&root, path)?);
+        argv.push(new_file(&root, path)?);
     } else {
         if params.staged.unwrap_or(false) {
             argv.push("--staged".into());
