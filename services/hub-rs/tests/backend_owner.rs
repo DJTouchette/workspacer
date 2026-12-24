@@ -194,11 +194,16 @@ async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up(
     // Someone else's agent on this machine, not started by the hub.
     #[cfg(target_os = "linux")]
     let bystander = {
+        // A copy of the shell, waiting on a pipe nobody writes. (Not `sleep`:
+        // where that is one binary of many tools, it runs only by its name.)
         let program = root.path().join("claude");
-        std::fs::copy("/bin/sleep", &program).unwrap();
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let script =
+            r#"mkfifo "$1" && { "$0" -c 'read x < "$0"' "$1" >/dev/null 2>&1 & echo $!; }"#;
         let started = std::process::Command::new("sh")
-            .args(["-c", "\"$0\" 120 >/dev/null 2>&1 & echo $!"])
+            .args(["-c", script])
             .arg(&program)
+            .arg(root.path().join("never"))
             .output()
             .unwrap();
         let pid = String::from_utf8(started.stdout).unwrap();
