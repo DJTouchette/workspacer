@@ -76,7 +76,7 @@ pub async fn run(
                         "Server requested a reconnect pause; probe did not wake it"
                     ));
                 }
-                Event::Data { .. } => {}
+                Event::Missed | Event::Data { .. } => {}
             }
         }
     })

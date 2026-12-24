@@ -15,7 +15,55 @@ pub struct Connection {
     pub(super) release: mpsc::UnboundedSender<u64>,
 }
 
+/// In [`Connection::desynced`]: an event that no topic-specific repair covers
+/// was dropped because this connection's event queue was full.
+pub(super) const MISSED: &str = "";
+
+/// Told to an in-process [`crate::client::Client`] in place of the events its
+/// connection had no room for, after every older one that did fit: whatever it
+/// follows by events must be read again. Never sent over a socket.
+pub const EVENTS_MISSED: &str = "events.missed";
+
+/// Room for one command, once the hub's queue has some. Waiting keeps its
+/// place in line, so a busy producer cannot starve it.
+pub(crate) type Room = futures_util::future::BoxFuture<'static, Option<RoomFor>>;
+pub(crate) struct RoomFor {
+    id: u64,
+    permit: mpsc::OwnedPermit<Command>,
+}
+impl RoomFor {
+    pub(crate) fn send(self, frame: Frame) {
+        self.permit.send(Command::Frame(self.id, Box::new(frame)));
+    }
+}
+
 impl Connection {
+    /// Submit `frame` if the hub's command queue has room now; `Ok(Some(_))`
+    /// hands it back when the queue is full. A full queue says the hub is
+    /// busy, not that this connection is gone: only that is an error.
+    pub(crate) fn try_submit(&self, frame: Frame) -> Result<Option<Frame>> {
+        if *self.closed.borrow() {
+            bail!("connection closed; command was not submitted");
+        }
+        match self
+            .handle
+            .tx
+            .try_send(Command::Frame(self.id, Box::new(frame)))
+        {
+            Ok(()) => Ok(None),
+            Err(mpsc::error::TrySendError::Full(Command::Frame(_, frame))) => Ok(Some(*frame)),
+            Err(_) => bail!("hub stopped; command was not submitted"),
+        }
+    }
+    /// Waits for room; `None` once the hub has stopped. Send at once with
+    /// what it returns: room held is room nobody else has.
+    pub(crate) fn room(&self) -> Room {
+        let (id, tx) = (self.id, self.handle.tx.clone());
+        Box::pin(async move {
+            let permit = tx.reserve_owned().await.ok()?;
+            Some(RoomFor { id, permit })
+        })
+    }
     pub(crate) fn mark_network_transport(&self) {
         self.network.store(true, Ordering::Release);
     }
@@ -44,6 +92,13 @@ impl Connection {
     /// Like `recv`, but bus events stay shared with every other subscriber so
     /// network transports can reuse one serialization of large payloads.
     pub(crate) async fn recv_outgoing(&mut self) -> Option<Outgoing> {
+        self.next(false).await
+    }
+    /// `recv`, saying where events were dropped ([`EVENTS_MISSED`]).
+    pub(crate) async fn recv_or_missed(&mut self) -> Option<Frame> {
+        self.next(true).await.map(Outgoing::into_frame)
+    }
+    async fn next(&mut self, tell_missed: bool) -> Option<Outgoing> {
         if *self.closed.borrow() {
             return None;
         }
@@ -56,8 +111,13 @@ impl Connection {
             frame = self.reliable.recv() => frame.map(|frame| Outgoing::Frame(Box::new(frame))),
             frame = self.events.recv() => {
                 let frame = frame.map(Outgoing::Event);
-                let desynced = std::mem::take(&mut *self.desynced.lock().unwrap());
-                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {
+                // Held until the backlog is drained: the broker marks a drop
+                // under this lock too, so a mark never lands behind it.
+                let desynced = self.desynced.clone();
+                let mut marks = desynced.lock().unwrap();
+                let mut desynced = std::mem::take(&mut *marks);
+                let missed = desynced.remove(MISSED) && tell_missed;
+                if frame.is_none() {None} else if desynced.is_empty() && !missed {frame} else if !missed && !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {
                     // Preserve the established PTY byte-then-desync contract.
                     for topic in desynced {
                         if let Some(id)=topic.strip_prefix("pty.bytes.") {
@@ -86,6 +146,10 @@ impl Connection {
                         }else{continue;};
                         ev.time=now();self.desync_frames.push_back(Outgoing::event(ev));
                     }
+                    if missed {
+                        let mut ev=Event::new(EVENTS_MISSED,"hub",Value::Null);
+                        ev.time=now();self.desync_frames.push_back(Outgoing::event(ev));
+                    }
                     self.desync_frames.pop_front()
                 }
             }
@@ -100,11 +164,17 @@ pub(crate) struct Inbound {
     closed: watch::Receiver<bool>,
 }
 impl Inbound {
-    pub(crate) fn send(&self, frame: Frame) -> Result<()> {
+    /// Waits while the hub's command queue is full: a busy hub slows a peer
+    /// down and never hangs up on it.
+    pub(crate) async fn send(&self, frame: Frame) -> Result<()> {
         if *self.closed.borrow() {
             bail!("connection closed; command was not submitted");
         }
-        self.handle.submit(Command::Frame(self.id, Box::new(frame)))
+        self.handle
+            .tx
+            .send(Command::Frame(self.id, Box::new(frame)))
+            .await
+            .map_err(|_| anyhow!("hub stopped; command was not submitted"))
     }
 }
 
@@ -196,3 +266,6 @@ impl Drop for Connection {
         let _ = self.release.send(self.id);
     }
 }
+
+#[cfg(test)]
+mod full_queue_tests;

@@ -332,6 +332,8 @@ pub(crate) struct ControllerLoop {
     /// generation, so live deltas wait for the re-read.
     pub(crate) reset_pending: bool,
     pub(crate) push_ready: bool,
+    /// Events were lost since the last resync: read again what they carried.
+    pub(crate) missed: bool,
     pub(crate) dirty: bool,
     pub(crate) fleet_dirty: bool,
     /// What just changed is what the user is waiting on (a conversation
@@ -488,6 +490,7 @@ impl ControllerLoop {
             older_clipped: false,
             reset_pending: false,
             push_ready: false,
+            missed: false,
             dirty: false,
             fleet_dirty: false,
             urgent: false,
@@ -598,6 +601,7 @@ impl ControllerLoop {
                 }
                 _ = maintenance.tick() => {
                     let _timer = crate::shell::perf::MAINTAIN.time();
+                    self.resync_missed().await;
                     self.maintain()
                 }
             }
@@ -777,6 +781,89 @@ impl ControllerLoop {
         self.read_on_stop();
         updates.send_replace(Arc::new(self.view.clone()));
         self.dirty = false;
+    }
+
+    /// Reads again everything events keep current here, after some were lost
+    /// ([`Event::Missed`]). Once a second at most, however many are lost: a
+    /// view that cannot keep up must not add reads to what it is behind on.
+    /// The last loss is always followed by one, so what is shown ends right.
+    /// The connection is the same one: calls on their way still settle.
+    pub(crate) async fn resync_missed(&mut self) {
+        if !self.view.shell.connected || !std::mem::take(&mut self.missed) {
+            return;
+        }
+        // One on its way may have been answered before the loss.
+        self.fetch_fleet_fresh();
+        if self.view.sessions.child.is_some() {
+            self.fetch_child();
+        } else if self.conversation_pending {
+            self.ready_position = None;
+            self.resync_after_read = true;
+        } else {
+            self.remote_resync = true;
+            self.fetch_conversation();
+        }
+        self.read_shared_documents();
+        self.read_hub_settings();
+        if self.view.status("project-groups").is_some() {
+            self.request(WorkspaceRequest::ProjectGroups);
+        }
+        if self.hosts_watch {
+            self.request(TopologyRequest::Hosts);
+            self.request(WorkspaceRequest::ProjectLinks);
+        }
+        // Lost output leaves a screen wrong until its shell replays it.
+        let attached: Vec<_> = self
+            .shells
+            .iter()
+            .filter(|(_, shell)| shell.wanted && shell.attached)
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        for agent in attached {
+            self.attach_shell(&agent).await;
+        }
+        self.dirty = true;
+    }
+
+    /// The documents this client shares with others and hears about by
+    /// events, which have no replay.
+    fn read_shared_documents(&mut self) {
+        // Re-read the shared archive on every connect: changes made by
+        // another client while this one was away have no replay.
+        self.request(SessionsRequest::Archive);
+        // The same for the shared open set, which says what is Paused.
+        self.request(SessionsRequest::OpenSessions);
+        // And the finished-turn marks another client may have cleared.
+        self.request(SessionsRequest::Unseen);
+        // And the pins and Later/Done marks (the Triage view's). A hub
+        // without them shows none: never another hub's, held from
+        // before this connection.
+        if self.view.may_call(methods::SESSION_TRIAGE_GET) {
+            self.request(SessionsRequest::Triage);
+        } else {
+            self.view.sessions.set_triage(None);
+        }
+        // What agents propose to change in the issue tracker: the
+        // hub shows it to its owner only, and an older one to nobody.
+        if self.view.may_call(methods::TICKETS_PROPOSALS) {
+            self.request(WorkspaceRequest::TicketProposals);
+        }
+        // A hub without the Lookout refuses the read, and its row stays
+        // hidden.
+        if self.view.may_call(methods::LOOKOUT_STATUS) {
+            self.request(SessionsRequest::Lookout);
+        }
+    }
+
+    /// Reads the shared settings again, unless a save is on its way: it
+    /// answers with the whole config, and its receipt says whether it held.
+    fn read_hub_settings(&mut self) {
+        let saving = self.view.shell.hub_settings.status().is_some_and(|s| {
+            s.loading && matches!(s.request, ShellRequest::HubSettings { set: Some(_) })
+        });
+        if !saving && self.view.may_call(methods::CONFIG_GET) {
+            self.request(ShellRequest::HubSettings { set: None });
+        }
     }
 
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
@@ -1162,6 +1249,8 @@ impl ControllerLoop {
         match event {
             Event::Connected => {
                 self.epoch += 1;
+                // Everything is read anew below.
+                self.missed = false;
                 self.view.shell.connection = self.epoch;
                 // Only this hub's own seed (fetched below) names the aliases.
                 crate::launch::model_catalog::forget_alias_guesses();
@@ -1188,37 +1277,14 @@ impl ControllerLoop {
                 self.drive_prewarm();
                 self.fetch_installed();
                 self.fetch_model_seed();
-                // Re-read the shared archive on every connect: changes made by
-                // another client while this one was away have no replay.
-                self.request(SessionsRequest::Archive);
-                // The same for the shared open set, which says what is Paused.
-                self.request(SessionsRequest::OpenSessions);
-                // And the finished-turn marks another client may have cleared.
-                self.request(SessionsRequest::Unseen);
-                // And the pins and Later/Done marks (the Triage view's). A hub
-                // without them shows none: never another hub's, held from
-                // before this connection.
-                if self.view.may_call(methods::SESSION_TRIAGE_GET) {
-                    self.request(SessionsRequest::Triage);
-                } else {
-                    self.view.sessions.set_triage(None);
-                }
-                // What agents propose to change in the issue tracker: the
-                // hub shows it to its owner only, and an older one to nobody.
-                if self.view.may_call(methods::TICKETS_PROPOSALS) {
-                    self.request(WorkspaceRequest::TicketProposals);
-                }
+                // The Lookout's status: never one held from another hub or
+                // from before this connection.
+                self.view.sessions.set_lookout(None);
+                self.read_shared_documents();
                 // What this client follows from the shared config (Simple mode),
                 // from a hub that says it can be read.
-                if self.view.shell.methods.is_some() && self.view.may_call(methods::CONFIG_GET) {
-                    self.request(ShellRequest::HubSettings { set: None });
-                }
-                // The Lookout's status: never one held from another hub or
-                // from before this connection. A hub without the Lookout
-                // refuses the read, and its row stays hidden.
-                self.view.sessions.set_lookout(None);
-                if self.view.may_call(methods::LOOKOUT_STATUS) {
-                    self.request(SessionsRequest::Lookout);
+                if self.view.shell.methods.is_some() {
+                    self.read_hub_settings();
                 }
                 // The tracker's status names the projects whose ticket keys
                 // link in chat, before the Tickets page or `#` menu opens.
@@ -1246,6 +1312,10 @@ impl ControllerLoop {
             }
             Event::Disconnected(reason) => self.disconnected(reason, false),
             Event::PowerPaused => self.disconnected(String::new(), true),
+            Event::Missed => {
+                self.missed = true;
+                return;
+            }
             Event::Data { topic, data, hub } => {
                 // Host and queue events, this hub's and forwarded peers', only
                 // feed the Hosts view; they own nothing locally.
@@ -1344,14 +1414,7 @@ impl ControllerLoop {
                         self.dirty = true;
                     }
                 } else if topic == events::CONFIG_CHANGED {
-                    // A save in flight answers with the whole config, and its
-                    // receipt says whether it held: leave it its slot.
-                    let saving = self.view.shell.hub_settings.status().is_some_and(|s| {
-                        s.loading && matches!(s.request, ShellRequest::HubSettings { set: Some(_) })
-                    });
-                    if !saving && self.view.may_call(methods::CONFIG_GET) {
-                        self.request(ShellRequest::HubSettings { set: None });
-                    }
+                    self.read_hub_settings();
                 } else if topic == events::LOOKOUT_CHANGED {
                     if self.view.sessions.adopt_lookout_document(&data) {
                         self.dirty = true;

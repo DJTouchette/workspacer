@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
     mem,
-    ops::Range,
+    ops::{ControlFlow, Range},
     rc::Rc,
     sync::Arc,
 };
@@ -322,6 +322,19 @@ struct TextLayoutInner {
     bounds: Option<Bounds<Pixels>>,
 }
 
+/// One line of a [`TextLayout`], up to a newline; it can wrap onto several
+/// rows (Workspacer patch).
+pub struct TextLayoutLine<'a> {
+    /// The byte index the line starts at.
+    pub start: usize,
+    /// Where its first row is drawn.
+    pub origin: Point<Pixels>,
+    /// The height of all its rows.
+    pub height: Pixels,
+    /// Its glyphs and where it wraps.
+    pub layout: &'a WrappedLineLayout,
+}
+
 impl TextLayout {
     fn layout(
         &self,
@@ -589,6 +602,36 @@ impl TextLayout {
         }
 
         None
+    }
+
+    /// Visit the lines of the text, top to bottom, until `visit` breaks. For
+    /// a caller that needs many positions: each call of
+    /// [`Self::position_for_index`] walks the lines from the first
+    /// (Workspacer patch).
+    pub fn visit_lines(&self, mut visit: impl FnMut(TextLayoutLine) -> ControlFlow<()>) {
+        let element_state = self.0.borrow();
+        let element_state = element_state
+            .as_ref()
+            .expect("measurement has not been performed");
+        let mut origin = element_state
+            .bounds
+            .expect("prepaint has not been performed")
+            .origin;
+        let mut start = 0;
+        for line in &element_state.lines {
+            let height = line.size(element_state.line_height).height;
+            let visited = visit(TextLayoutLine {
+                start,
+                origin,
+                height,
+                layout: &line.layout,
+            });
+            if visited.is_break() {
+                return;
+            }
+            origin.y += height;
+            start += line.len() + 1;
+        }
     }
 
     /// The bounds of this layout.

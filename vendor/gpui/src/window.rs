@@ -841,6 +841,10 @@ pub struct Window {
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     /// The width a [`List`](crate::List) is laying its items out at (Workspacer patch).
     pub(crate) list_item_width: Option<Pixels>,
+    /// See [`Window::list_held_line`] (Workspacer patch).
+    pub(crate) list_held_line: Option<Pixels>,
+    /// See [`Window::relayout_list_item`] (Workspacer patch).
+    pub(crate) list_item_relayout: Option<Pixels>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -1242,6 +1246,8 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             list_item_width: None,
+            list_held_line: None,
+            list_item_relayout: None,
             element_opacity: 1.0,
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -2668,6 +2674,24 @@ impl Window {
         self.list_item_width
     }
 
+    /// While the enclosing [`List`](crate::List) prepaints its items and can
+    /// still lay them out again this frame: the window position of the
+    /// content the reader is on, which should not move when a height above it
+    /// is corrected. That is the content that was topmost in the last frame,
+    /// or the topmost now after a jump (Workspacer patch).
+    pub fn list_held_line(&self) -> Option<Pixels> {
+        self.list_held_line
+    }
+
+    /// Ask the enclosing [`List`](crate::List) to lay its items out again
+    /// before this frame is painted, because the item being prepainted has
+    /// other heights than it was laid out with. `shift` is how far that moves
+    /// the held line down within the item; the list scrolls by as much. Only
+    /// while [`Self::list_held_line`] is `Some` (Workspacer patch).
+    pub fn relayout_list_item(&mut self, shift: Pixels) {
+        *self.list_item_relayout.get_or_insert_default() += shift;
+    }
+
     /// Provide elements in the called function with a new namespace in which their identifiers must be unique.
     /// This can be used within a custom element to distinguish multiple sets of child elements.
     pub fn with_element_namespace<R>(
@@ -3299,6 +3323,20 @@ impl Window {
             content_mask,
             image_buffer,
         });
+    }
+
+    /// Forget where elements with a debug selector were painted: the frames
+    /// keep the bounds of elements that are gone (Workspacer patch).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear_debug_bounds(&mut self) {
+        self.rendered_frame.debug_bounds.clear();
+        self.next_frame.debug_bounds.clear();
+    }
+
+    /// How many images have a tile in this window's atlas (Workspacer patch).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn image_tiles(&self) -> usize {
+        self.sprite_atlas.image_tiles()
     }
 
     /// Removes an image from the sprite atlas.

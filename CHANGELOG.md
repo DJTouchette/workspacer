@@ -84,6 +84,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   is laid out, so a long reply no longer slows down as it streams in, a chat
   continued in another provider no longer redraws everything said before the
   switch on every frame, and scrolling back does not format messages again.
+- Native app: a chat continued in another provider opens, and follows a window
+  resize, without a pause of about half a second.
+- Native app: selecting text in a long code block no longer lags behind the
+  pointer.
+- Native app: memory used by pictures you looked at (in the file viewer, or in
+  a chat) is given back once they are off screen, all but the most recent.
 - Native app: Settings is easier to find your way around. Categories sit in three
   groups (this app, agents, connections). The assistant has its own page, Jira
   and pull requests are under Integrations, and fonts are part of Appearance.
@@ -208,6 +214,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - On Windows, saving a project brief, settings or a saved list no longer fails with
   "Access is denied" when something else is reading the file at that moment.
+- Many agents streaming at once no longer stop the native app's backend, and
+  every agent with it, while the window stays open. A busy hub now makes the
+  window (and phones and other clients) wait instead of cutting it off, and a
+  window that fell behind reads again what it missed.
 - The server no longer hangs, very rarely, when it is stopped just after it
   started.
 - Windows: quitting, or restarting the server, right after it started no longer

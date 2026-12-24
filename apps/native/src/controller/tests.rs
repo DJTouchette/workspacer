@@ -2790,8 +2790,62 @@ mod republish_tests {
         }
     }
 
-    /// The embedded hub's event stream: a lagged receiver reads as a drop
-    /// and an immediate reconnect while the call itself carries on, and a
+    /// Lost events are read back once however many losses there were, over the
+    /// same connection: nothing on its way is given up, and a read that may
+    /// have been answered before the loss is made again.
+    #[tokio::test]
+    async fn missed_events_are_read_back_once_without_a_disconnect() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(
+            epoch,
+            Ok(json!([{"sessionId":"a","mode":"input","transport":"stream"}])),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.request(SessionsRequest::MarkSeen {
+            session: "a".into(),
+        });
+        assert!(!ctl.fleet_pending && ctl.conversation_pending);
+        ctl.dirty = false;
+        for _ in 0..3 {
+            ctl.event(Event::Missed).await;
+        }
+        assert!(!ctl.fleet_pending && !ctl.dirty, "left to the next tick");
+
+        let archive = ctl.view.status("archive").unwrap().number;
+        ctl.resync_missed().await;
+        assert!(ctl.view.shell.connected && ctl.view.shell.notice.is_empty());
+        assert_eq!(ctl.epoch, epoch, "what is on its way still counts");
+        assert!(ctl.view.status("session-seen").unwrap().loading);
+        assert!(ctl.fleet_pending && !ctl.fleet_again);
+        assert!(ctl.resync_after_read, "the read on its way may be older");
+        assert!(ctl.view.status("archive").unwrap().number > archive);
+
+        // One loss while the reads are out: they are made again after.
+        let archive = ctl.view.status("archive").unwrap().number;
+        ctl.resync_missed().await;
+        assert_eq!(ctl.view.status("archive").unwrap().number, archive);
+        ctl.event(Event::Missed).await;
+        ctl.resync_missed().await;
+        assert!(ctl.fleet_again);
+        // An end that only the read tells of.
+        let ended = json!([{"sessionId":"a","mode":"stopped","transport":"stream"}]);
+        ctl.complete(Completion::Fleet(epoch, Ok(ended))).await;
+        assert!(ctl.sessions["a"].stopped());
+        assert!(ctl.fleet_pending, "read again");
+
+        // A reconnect reads everything itself.
+        ctl.event(Event::Missed).await;
+        ctl.event(Event::Disconnected("gone".into())).await;
+        ctl.resync_missed().await;
+        ctl.event(Event::Connected).await;
+        assert!(!ctl.missed);
+    }
+
+    /// The embedded hub's event stream: a view that fell behind is told so
+    /// while the call itself carries on, and a
     /// local hub that stops says so before its calls fail ("hub connection
     /// lost"). Through the first, a launch on its way lands as usual; on the
     /// second, what it showed is taken back. Neither leaves it starting.
@@ -2810,14 +2864,12 @@ mod republish_tests {
             ctl.handle_command(Command::Create(launch(None))).await;
             let number = ctl.action_number;
             let proposed = ctl.view.launch.shown.clone().expect("shown early");
-            let reason = if stopped {
-                "Local Rust backend stopped"
+            if stopped {
+                ctl.event(Event::Disconnected("Local Rust backend stopped".into()))
+                    .await;
             } else {
-                "Local event stream requires reconciliation"
-            };
-            ctl.event(Event::Disconnected(reason.into())).await;
-            if !stopped {
-                ctl.event(Event::Connected).await;
+                ctl.event(Event::Missed).await;
+                ctl.resync_missed().await;
                 assert!(!ctl.view.conversation.loading);
             }
             let reply = if stopped {

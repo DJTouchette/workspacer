@@ -122,6 +122,128 @@ async fn native_backend_uses_in_memory_calls_and_events() {
     assert!(backend.snapshots().await.is_err());
 }
 
+/// Nobody reads the app's events while thousands arrive: they are kept to a
+/// fixed number, the app is told it missed some in place of being cut off, and
+/// what it reads after being told is where things ended.
+#[tokio::test]
+async fn a_view_that_stops_reading_stays_connected_and_is_told_what_it_missed() {
+    let options = workspacer_hub::Options::default()
+        .handler("sessions.snapshots", |_, _| async { Ok(json!(["now"])) });
+    let hub = workspacer_hub::Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let (backend, events) = Backend::in_process(&hub.handle()).await.unwrap();
+    assert!(matches!(events.recv().await.unwrap(), Event::Connected));
+    backend
+        .topics(["sessions.snapshot".into()].into())
+        .await
+        .unwrap();
+    const LAST: u64 = 5_000;
+    for n in 0..=LAST {
+        hub.handle()
+            .publish_wait(workspacer_hub::protocol::Event::new(
+                "sessions.snapshot",
+                "fixture",
+                json!(n),
+            ))
+            .await
+            .unwrap();
+    }
+    assert_eq!(backend.snapshots().await.unwrap(), json!(["now"]));
+    assert!(events.len() <= 256, "{} events held", events.len());
+    // `behind`: something is gone, and nothing since has said so.
+    let (mut newest, mut behind, mut told) = (0, false, false);
+    while let Ok(event) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await {
+        match event.unwrap() {
+            Event::Data { data, .. } => {
+                let n = data.as_u64().unwrap();
+                assert!(n >= newest, "{n} after {newest}");
+                behind |= n > newest + 1 && !told;
+                (newest, told) = (n, false);
+            }
+            Event::Missed => (behind, told) = (false, true),
+            other => panic!("still connected, but got {other:?}"),
+        }
+    }
+    assert!(!behind && (newest == LAST || told), "ended at {newest}");
+    drop((backend, events));
+    tokio::task::spawn_blocking(move || hub.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The hub does close a connection that leaves its answers unread. That ends
+/// neither the app's event stream, which would shut the backend down, nor its
+/// calls: it joins again.
+#[tokio::test]
+async fn a_connection_the_hub_closed_is_replaced_while_the_hub_is_up() {
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let options = workspacer_hub::Options::default()
+        .handler("sessions.snapshots", |_, _| async { Ok(json!([])) })
+        .handler("fixture.wait", move |_, _| {
+            let mut gate = gate.clone();
+            async move {
+                gate.wait_for(|open| *open).await?;
+                Ok(json!(null))
+            }
+        });
+    let hub = workspacer_hub::Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let (backend, events) = Backend::in_process(&hub.handle()).await.unwrap();
+    assert!(matches!(events.recv().await.unwrap(), Event::Connected));
+    // As many answers as the hub holds for one connection, and one more, all
+    // while this (single) thread, which would read them, is held.
+    let calls: Vec<_> = (0..256)
+        .map(|_| {
+            let backend = backend.clone();
+            tokio::spawn(async move { backend.call("fixture.wait", json!({})).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Work ahead of the subscription, so that its answer comes only once this
+    // thread is held.
+    for _ in 0..200 {
+        let ahead = workspacer_hub::protocol::Event::new("sessions.snapshot", "fixture", json!(0));
+        let _ = hub.handle().publish(ahead);
+    }
+    backend
+        .topics(["sessions.snapshot".into()].into())
+        .await
+        .unwrap();
+    open.send(true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let next = async || {
+        tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .expect("the event stream goes on")
+    };
+    assert!(matches!(next().await, Event::Disconnected(_)));
+    assert!(matches!(next().await, Event::Connected));
+    for call in calls {
+        let _ = call.await.unwrap();
+    }
+    assert_eq!(backend.snapshots().await.unwrap(), json!([]));
+    backend
+        .topics(["sessions.snapshot".into()].into())
+        .await
+        .unwrap();
+    backend.snapshots().await.unwrap(); // actor barrier after subscription
+    hub.handle()
+        .publish(workspacer_hub::protocol::Event::new(
+            "sessions.snapshot",
+            "fixture",
+            json!({"sessionId":"one"}),
+        ))
+        .unwrap();
+    assert!(matches!(next().await, Event::Data { .. }));
+    drop((backend, events));
+    tokio::task::spawn_blocking(move || hub.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn embedded_power_pause_keeps_owner_alive_without_reconnecting() {
     use futures_util::future::BoxFuture;

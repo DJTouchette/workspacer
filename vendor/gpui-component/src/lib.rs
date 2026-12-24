@@ -80,7 +80,7 @@ pub use event::InteractiveElementExt;
 pub use geometry::*;
 pub use icon::*;
 pub use index_path::IndexPath;
-pub use lazy_block::{BlockHeights, LazyBlock, blocks_built};
+pub use lazy_block::{BlockHeights, Estimate, LazyBlock, blocks_built};
 pub use input::{Rope, RopeExt, RopeLines};
 #[cfg(any(feature = "inspector", debug_assertions))]
 pub use inspector::*;

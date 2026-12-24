@@ -1,5 +1,7 @@
 use std::{
-    ops::Range,
+    cell::Cell,
+    iter::Peekable,
+    ops::{ControlFlow, Range},
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -7,9 +9,11 @@ use std::{
 use gpui::{
     App, BorderStyle, Bounds, CursorStyle, Edges, Element, ElementId, GlobalElementId, Half,
     HighlightStyle, Hsla, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout,
+    TextLayoutLine, Window,
     point, px, quad,
 };
+use smallvec::SmallVec;
 
 use crate::{ActiveTheme, global_state::GlobalState, input::Selection, text::node::LinkMark};
 
@@ -232,11 +236,8 @@ impl Inline {
         let Some((anchor, head)) = text_view_state.selection_points() else {
             return (is_selectable, false, None);
         };
-        let boxes = self.text.char_indices().filter_map(|(offset, c)| {
-            let (origin, width) = char_box(text_layout, c, offset)?;
-            Some((offset, c, origin, width))
-        });
-        let [start, end] = selection_carets(boxes, [anchor, head], text_layout.line_height());
+        let [start, end] =
+            [anchor, head].map(|point| caret_for_point(&self.text, text_layout, point));
         let selection = (start != end).then(|| (start.min(end)..start.max(end)).into());
         (true, true, selection)
     }
@@ -572,51 +573,172 @@ fn visual_box(
     }
 }
 
-/// The caret each selection point puts in the text: after every character
-/// that precedes the point in reading order. `boxes` are the characters in
-/// text order with where they are drawn (`visual_box`). Selecting between
-/// the two carets keeps the drag's direction, which a rectangle between the
-/// points does not.
-fn selection_carets(
-    boxes: impl Iterator<Item = (usize, char, Point<Pixels>, Pixels)>,
-    points: [Point<Pixels>; 2],
-    line_height: Pixels,
-) -> [usize; 2] {
-    let mut carets = [0; 2];
-    let mut settled = [false; 2];
-    for (offset, c, origin, width) in boxes {
-        for ix in 0..2 {
-            if settled[ix] {
-                continue;
-            }
-            let point = points[ix];
-            let precedes = if origin.y + line_height <= point.y {
-                // On a line above the point's.
-                true
-            } else if point.y < origin.y {
-                // On a line below it.
-                false
-            } else {
-                // On the point's line, which a newline ends: before the
-                // point once the point is past the character's middle.
-                c != '\n' && origin.x + width.half() <= point.x
+thread_local! {
+    static CARET_CHARS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many characters this thread has placed to find carets. For tests.
+#[doc(hidden)]
+pub fn caret_chars_placed() -> usize {
+    CARET_CHARS.get()
+}
+
+/// The caret a selection point puts in `text`: after every character that
+/// precedes the point in reading order (workspacer).
+///
+/// This runs on every frame while text is selected. Rows that lie wholly
+/// above the point are skipped by their height, and the glyphs of a line are
+/// walked once: asking the layout for each character's position walks the
+/// text from its start each time, which took over 100 ms a frame in a 57 KB
+/// code block.
+#[doc(hidden)]
+pub fn caret_for_point(text: &str, layout: &TextLayout, point: Point<Pixels>) -> usize {
+    let line_height = layout.line_height();
+    // Row positions are sums of floats; only skip rows clear of the point.
+    let above = |bottom: Pixels| bottom + line_height.half() <= point.y;
+    let mut caret = 0;
+    layout.visit_lines(|line| {
+        let end = line.start + line.layout.len();
+        if above(line.origin.y + line.height) {
+            // With the newline that ends the line, if it is there.
+            caret = match text.get(end..) {
+                Some(rest) => end + rest.chars().next().map_or(0, char::len_utf8),
+                None => end.min(text.len()),
             };
-            if precedes {
-                carets[ix] = offset + c.len_utf8();
-            } else {
-                settled[ix] = true;
-            }
+            return ControlFlow::Continue(());
         }
-        if settled == [true; 2] {
-            break;
+        let mut places = LinePlaces::new(&line, line_height);
+        let mut from = line.start;
+        if places.ordered {
+            // Every character before a wrap is on a row above it.
+            let rows = places.row_ends.len() - 1;
+            for (row, row_end) in places.row_ends[..rows].iter().enumerate() {
+                if !above(line.origin.y + line_height * (row + 1)) {
+                    break;
+                }
+                from = line.start + row_end;
+            }
+            caret = caret.max(from);
+        }
+        let left = layout.bounds().left();
+        let mut position = None;
+        let Some(rest) = text.get(from..) else {
+            return ControlFlow::Break(());
+        };
+        for (offset, c) in rest.char_indices() {
+            let offset = from + offset;
+            if offset > end {
+                break;
+            }
+            CARET_CHARS.set(CARET_CHARS.get() + 1);
+            let next_offset = offset + c.len_utf8();
+            let mut place = |ix: usize| match places.ordered {
+                true => places.position(ix - line.start),
+                false => layout.position_for_index(ix),
+            };
+            let Some(at) = position.take().or_else(|| place(offset)) else {
+                break;
+            };
+            position = (next_offset <= end).then(|| place(next_offset)).flatten();
+            let (origin, width) = visual_box(c, at, position, left, line_height);
+            if !precedes(c, origin, width, point, line_height) {
+                return ControlFlow::Break(());
+            }
+            caret = next_offset;
+        }
+        ControlFlow::Continue(())
+    });
+    caret
+}
+
+/// Where the byte indexes of one line are drawn, asked for in rising order:
+/// what [`TextLayout::position_for_index`] answers, in one walk of the
+/// line's glyphs.
+struct LinePlaces<'a> {
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    width: Pixels,
+    /// The index each row ends at.
+    row_ends: SmallVec<[usize; 4]>,
+    /// The rows end in rising order. Not so where right-to-left text wraps.
+    ordered: bool,
+    row: usize,
+    row_x: Pixels,
+    glyphs: Peekable<Box<dyn Iterator<Item = (usize, Pixels)> + 'a>>,
+}
+
+impl<'a> LinePlaces<'a> {
+    fn new(line: &TextLayoutLine<'a>, line_height: Pixels) -> Self {
+        let layout = line.layout;
+        let row_ends: SmallVec<[usize; 4]> = layout
+            .wrap_boundaries()
+            .iter()
+            .map(|wrap| layout.runs()[wrap.run_ix].glyphs[wrap.glyph_ix].index)
+            .chain([layout.len()])
+            .collect();
+        let glyphs: Box<dyn Iterator<Item = _>> = Box::new(
+            layout
+                .runs()
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|g| (g.index, g.position.x))),
+        );
+        Self {
+            origin: line.origin,
+            line_height,
+            width: layout.unwrapped_layout.width,
+            ordered: row_ends.is_sorted(),
+            row_ends,
+            row: 0,
+            row_x: layout.unwrapped_layout.x_for_index(0),
+            glyphs: glyphs.peekable(),
         }
     }
-    carets
+
+    /// The first glyph at or after `index`, like `LineLayout::x_for_index`.
+    fn x(&mut self, index: usize) -> Pixels {
+        while self.glyphs.next_if(|(at, _)| *at < index).is_some() {}
+        self.glyphs.peek().map_or(self.width, |(_, x)| *x)
+    }
+
+    fn position(&mut self, index: usize) -> Option<Point<Pixels>> {
+        if index > *self.row_ends.last()? {
+            return None;
+        }
+        while index > self.row_ends[self.row] {
+            self.row_x = self.x(self.row_ends[self.row]);
+            self.row += 1;
+        }
+        let x = self.x(index) - self.row_x;
+        Some(self.origin + point(x, self.row as f32 * self.line_height))
+    }
+}
+
+/// Whether character `c`, drawn at `origin`, comes before `point` in reading
+/// order. Selecting between the carets of a drag's two ends keeps its
+/// direction, which a rectangle between the points does not.
+fn precedes(
+    c: char,
+    origin: Point<Pixels>,
+    width: Pixels,
+    point: Point<Pixels>,
+    line_height: Pixels,
+) -> bool {
+    if origin.y + line_height <= point.y {
+        // On a line above the point's.
+        true
+    } else if point.y < origin.y {
+        // On a line below it.
+        false
+    } else {
+        // On the point's line, which a newline ends: before the
+        // point once the point is past the character's middle.
+        c != '\n' && origin.x + width.half() <= point.x
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{selection_carets, visual_box};
+    use super::{precedes, visual_box};
     use gpui::{Pixels, Point, point, px};
 
     const CHAR: f32 = 10.;
@@ -652,7 +774,13 @@ mod tests {
 
     fn selected(anchor: (f32, f32), head: (f32, f32)) -> &'static str {
         let points = [anchor, head].map(|(x, y)| point(px(x), px(y)));
-        let [a, b] = selection_carets(boxes().into_iter(), points, px(LINE));
+        let [a, b] = points.map(|point| {
+            boxes()
+                .into_iter()
+                .take_while(|(_, c, origin, width)| precedes(*c, *origin, *width, point, px(LINE)))
+                .last()
+                .map_or(0, |(ix, c, ..)| ix + c.len_utf8())
+        });
         &"abc def\nghi"[a.min(b)..a.max(b)]
     }
 

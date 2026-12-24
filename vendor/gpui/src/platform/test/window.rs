@@ -359,4 +359,10 @@ impl PlatformAtlas for TestAtlas {
         let mut state = self.0.lock();
         state.tiles.remove(key);
     }
+
+    fn image_tiles(&self) -> usize {
+        let state = self.0.lock();
+        let image = |key: &&AtlasKey| matches!(key, AtlasKey::Image(_));
+        state.tiles.keys().filter(image).count()
+    }
 }

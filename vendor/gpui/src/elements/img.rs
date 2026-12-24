@@ -2,22 +2,25 @@ use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
     Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
-    SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri, StyleRefinement, Styled, SvgSize, Task,
-    Window, px, swap_rgba_pa_to_bgra,
+    SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri, Size, Style, StyleRefinement, Styled,
+    SvgSize, Task, Window, hash, px, swap_rgba_pa_to_bgra,
 };
 use anyhow::{Context as _, Result};
+use collections::FxHashMap;
 
-use futures::{AsyncReadExt, Future};
+use futures::{AsyncReadExt, Future, future::Shared};
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageBuffer, ImageError, ImageFormat, Rgba,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
 use smallvec::SmallVec;
 use std::{
+    any::TypeId,
     fs,
     io::{self, Cursor},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    rc::Rc,
     str::FromStr,
     sync::Arc,
     time::{Duration, Instant},
@@ -332,36 +335,7 @@ impl Element for Img {
                                 state.started_loading = None;
                             }
 
-                            let image_size = data.render_size(frame_index);
-                            style.aspect_ratio = Some(image_size.width / image_size.height);
-
-                            if let Length::Auto = style.size.width {
-                                style.size.width = match style.size.height {
-                                    Length::Definite(DefiniteLength::Absolute(abs_length)) => {
-                                        let height_px = abs_length.to_pixels(window.rem_size());
-                                        Length::Definite(
-                                            px(image_size.width.0 * height_px.0
-                                                / image_size.height.0)
-                                            .into(),
-                                        )
-                                    }
-                                    _ => Length::Definite(image_size.width.into()),
-                                };
-                            }
-
-                            if let Length::Auto = style.size.height {
-                                style.size.height = match style.size.width {
-                                    Length::Definite(DefiniteLength::Absolute(abs_length)) => {
-                                        let width_px = abs_length.to_pixels(window.rem_size());
-                                        Length::Definite(
-                                            px(image_size.height.0 * width_px.0
-                                                / image_size.width.0)
-                                            .into(),
-                                        )
-                                    }
-                                    _ => Length::Definite(image_size.height.into()),
-                                };
-                            }
+                            size_to_image(&mut style, data.render_size(frame_index), window);
 
                             if global_id.is_some() && data.frame_count() > 1 {
                                 window.request_animation_frame();
@@ -378,6 +352,13 @@ impl Element for Img {
                             }
                         }
                         None => {
+                            // Workspacer: an image decoded before keeps its room
+                            // while it is decoded again, so nothing moves.
+                            if let ImageSource::Image(image) = &self.source
+                                && let Some(size) = cx.decoded_images.size(image.id())
+                            {
+                                size_to_image(&mut style, size, window);
+                            }
                             if let Some(state) = &mut state {
                                 if let Some((started_loading, _)) = state.started_loading {
                                     if started_loading.elapsed() > LOADING_DELAY
@@ -511,6 +492,32 @@ impl IntoElement for Img {
 
 impl StatefulInteractiveElement for Img {}
 
+/// Give an image element the proportions of its image, and the image's own
+/// size where the style leaves one open.
+fn size_to_image(style: &mut Style, image_size: Size<Pixels>, window: &Window) {
+    style.aspect_ratio = Some(image_size.width / image_size.height);
+
+    if let Length::Auto = style.size.width {
+        style.size.width = match style.size.height {
+            Length::Definite(DefiniteLength::Absolute(abs_length)) => {
+                let height_px = abs_length.to_pixels(window.rem_size());
+                Length::Definite(px(image_size.width.0 * height_px.0 / image_size.height.0).into())
+            }
+            _ => Length::Definite(image_size.width.into()),
+        };
+    }
+
+    if let Length::Auto = style.size.height {
+        style.size.height = match style.size.width {
+            Length::Definite(DefiniteLength::Absolute(abs_length)) => {
+                let width_px = abs_length.to_pixels(window.rem_size());
+                Length::Definite(px(image_size.height.0 * width_px.0 / image_size.width.0).into())
+            }
+            _ => Length::Definite(image_size.height.into()),
+        };
+    }
+}
+
 impl ImageSource {
     pub(crate) fn use_data(
         &self,
@@ -528,7 +535,10 @@ impl ImageSource {
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),
             ImageSource::Render(data) => Some(Ok(data.to_owned())),
-            ImageSource::Image(data) => window.use_asset::<AssetLogger<ImageDecoder>>(data, cx),
+            ImageSource::Image(data) => {
+                DecodedImages::hold(data, window, cx);
+                window.use_asset::<AssetLogger<ImageDecoder>>(data, cx)
+            }
         }
     }
 
@@ -548,7 +558,10 @@ impl ImageSource {
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),
             ImageSource::Render(data) => Some(Ok(data.to_owned())),
-            ImageSource::Image(data) => window.get_asset::<AssetLogger<ImageDecoder>>(data, cx),
+            ImageSource::Image(data) => {
+                DecodedImages::hold(data, window, cx);
+                window.get_asset::<AssetLogger<ImageDecoder>>(data, cx)
+            }
         }
     }
 
@@ -559,7 +572,10 @@ impl ImageSource {
                 cx.remove_asset::<ImgResourceLoader>(resource);
             }
             ImageSource::Custom(_) | ImageSource::Render(_) => {}
-            ImageSource::Image(data) => cx.remove_asset::<AssetLogger<ImageDecoder>>(data),
+            ImageSource::Image(data) => {
+                cx.decoded_images.forget(data.id());
+                cx.remove_asset::<AssetLogger<ImageDecoder>>(data)
+            }
         }
     }
 }
@@ -577,6 +593,135 @@ impl Asset for ImageDecoder {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
         async move { source.to_image_data(renderer).map_err(Into::into) }
+    }
+}
+
+/// The most memory decoded [`Image`]s that nothing shows may keep. Their
+/// tiles in the texture atlas take as much again.
+const DECODED_BUDGET: usize = 16 * 1024 * 1024;
+
+/// The decoded [`Image`]s held in [`App::loading_assets`], so that the ones
+/// shown least recently can be released (Workspacer patch). Upstream kept
+/// every image an app ever drew, decoded and in the atlas.
+///
+/// A window's frame keeps an [`ImageInUse`] in its element state for every
+/// image it drew, also in a cached view it drew again without rendering, so
+/// what any window shows is never released.
+#[derive(Default)]
+pub(crate) struct DecodedImages {
+    /// By [`Image::id`], a hash of the image's bytes.
+    images: FxHashMap<u64, DecodedImage>,
+    /// The size of images released since, to keep their room while they are
+    /// decoded again.
+    released: FxHashMap<u64, Size<Pixels>>,
+    /// Counts uses, to order them.
+    uses: u64,
+    bytes: usize,
+}
+
+struct DecodedImage {
+    asset: (TypeId, u64),
+    task: Shared<Task<Result<Arc<RenderImage>, ImageCacheError>>>,
+    in_use: Rc<()>,
+    last_use: u64,
+    /// `None` until it is known to be decoded.
+    bytes: Option<usize>,
+}
+
+struct ImageInUse(#[allow(dead_code)] Rc<()>);
+
+impl DecodedImages {
+    /// Note that the frame being drawn uses `image`.
+    fn hold(image: &Arc<Image>, window: &mut Window, cx: &mut App) {
+        let id = image.id();
+        if !cx.decoded_images.images.contains_key(&id) {
+            let (task, _) = cx.fetch_asset::<AssetLogger<ImageDecoder>>(image);
+            cx.decoded_images.images.insert(
+                id,
+                DecodedImage {
+                    asset: (TypeId::of::<AssetLogger<ImageDecoder>>(), hash(image)),
+                    task,
+                    in_use: Rc::default(),
+                    last_use: 0,
+                    bytes: None,
+                },
+            );
+        }
+        let images = &mut cx.decoded_images;
+        images.uses += 1;
+        if let Some(entry) = images.images.get_mut(&id) {
+            entry.last_use = images.uses;
+            let in_use = entry.in_use.clone();
+            let key = GlobalElementId(SmallVec::from_iter([ElementId::NamedInteger(
+                "decoded-image".into(),
+                id,
+            )]));
+            window.with_element_state(&key, |_: Option<ImageInUse>, _| ((), ImageInUse(in_use)));
+        }
+    }
+
+    fn size(&self, id: u64) -> Option<Size<Pixels>> {
+        self.released.get(&id).copied()
+    }
+
+    fn forget(&mut self, id: u64) {
+        if let Some(image) = self.images.remove(&id) {
+            self.bytes -= image.bytes.unwrap_or(0);
+        }
+    }
+
+    /// Count the images decoded since the last call. True when over budget.
+    pub(crate) fn settle(&mut self) -> bool {
+        for image in self.images.values_mut().filter(|i| i.bytes.is_none()) {
+            let bytes = match image.task.peek() {
+                Some(Ok(data)) => (0..data.frame_count())
+                    .filter_map(|frame| data.as_bytes(frame))
+                    .map(<[u8]>::len)
+                    .sum(),
+                Some(Err(_)) => 0,
+                None => continue,
+            };
+            image.bytes = Some(bytes);
+            self.bytes += bytes;
+        }
+        self.bytes > DECODED_BUDGET
+    }
+
+    /// Take the images to release, least recently used first, until the rest
+    /// fits the budget or is in use.
+    pub(crate) fn take_unused(&mut self) -> Vec<((TypeId, u64), Option<Arc<RenderImage>>)> {
+        let mut unused: Vec<_> = self
+            .images
+            .iter()
+            .filter(|(_, image)| image.bytes.is_some() && Rc::strong_count(&image.in_use) == 1)
+            .map(|(id, image)| (image.last_use, *id))
+            .collect();
+        unused.sort_unstable();
+        let mut taken = Vec::new();
+        for (_, id) in unused {
+            if self.bytes <= DECODED_BUDGET {
+                break;
+            }
+            let Some(image) = self.images.remove(&id) else {
+                continue;
+            };
+            self.bytes -= image.bytes.unwrap_or(0);
+            let data = image.task.peek().and_then(|data| data.clone().ok());
+            if let Some(data) = &data {
+                // Sizes are small, but an app can run for weeks.
+                if self.released.len() >= 4096 {
+                    self.released.clear();
+                }
+                self.released.insert(id, data.render_size(0));
+            }
+            taken.push((image.asset, data));
+        }
+        taken
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn held(&self) -> (usize, usize) {
+        (self.images.len(), self.bytes)
     }
 }
 
