@@ -879,6 +879,10 @@ it: refuse calls (an in-process `PreToolUse` hook plus `dontAsk`). It writes no
 transcript, is not a session, and is not in usage reports. The embedded engine
 gives this one command 210 s instead of `COMMAND_TIMEOUT` and runs it in the
 provider lane.
+Any other thread is answered by the hub instead: a tool-less one-shot Claude
+reads its stored conversation (hub `lookout/transcript.rs`, `POST /oneshot` with
+`report: true`). Codex is not forked: its read-only sandbox does not cover MCP
+servers (see the 2026-12-24 learning).
 
 ## ACP client (`providers/acp/`) and configured ACP agents
 

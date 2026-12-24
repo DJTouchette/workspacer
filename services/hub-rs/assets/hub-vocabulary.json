@@ -585,7 +585,7 @@
       "Server": "claudemon-api",
       "Pattern": "/sessions/:id/ask-fork",
       "Disposition": "loopback-confined",
-      "Reason": "asks a read-only, one-shot fork of a running Claude stream session one question: a second CLI on the session's own launch configuration, every tool but Read, Grep and Glob refused, no transcript, killed when it answers. lookout.askFork is OPERATOR-tier on the bus and the Lookout's alone; the caller names a session and a question only, never a path or an argument",
+      "Reason": "asks one question of a session: of a read-only, one-shot fork when it is a running Claude stream session, else of a one-shot Claude without tools that reads the stored conversation. The fork is a second CLI on the session's own launch configuration, every tool but Read, Grep and Glob refused, no transcript, killed when it answers. lookout.askFork is OPERATOR-tier on the bus and the Lookout's alone; the caller names a session and a question only, never a path or an argument",
       "Twin": "lookout.askFork",
       "TwinKind": "bus-method",
       "Gate": ""

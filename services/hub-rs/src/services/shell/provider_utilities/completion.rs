@@ -86,6 +86,42 @@ pub async fn title(
 ) -> Outcome<String> {
     oneshot(provider, model, config, home, engine, prompt, Limits::TITLE).await
 }
+/// How long one reading of a conversation may take, CLI start included.
+pub const READER_TIMEOUT: Duration = Duration::from_secs(120);
+/// One disposable Claude turn over a conversation someone else wrote: the
+/// engine's `{text, model?, usage, cost_usd?}`. Claude only, because it is the
+/// only harness whose one-shot confirms that it has no tools (the engine
+/// drops the answer otherwise); `codex exec --sandbox read-only`, for one,
+/// still runs the user's MCP servers.
+pub async fn reader(
+    model: &str,
+    config: &Value,
+    engine: Option<&EmbeddedClient>,
+    prompt: &str,
+) -> Outcome<Value> {
+    let binary = binary("claude", config).ok_or(Failure::Missing)?;
+    let argv = tools::launcher("claude", &binary).map_err(|_| Failure::Unsupported)?;
+    let engine = engine.ok_or(Failure::Unsupported)?;
+    let value = tokio::time::timeout(
+        READER_TIMEOUT + Duration::from_secs(5),
+        engine.request(EngineCommand::Request {
+            method: "POST".into(),
+            path: "/oneshot".into(),
+            payload: Some(json!({"argv":argv,"model":model,"prompt":prompt,
+                "timeout_secs":READER_TIMEOUT.as_secs(),"report":true})),
+        }),
+    )
+    .await
+    .map_err(|_| Failure::Timeout)?
+    .map_err(|_| Failure::Error)?;
+    if value["ok"] != true {
+        return Err(text::classify(value["error"].as_str().unwrap_or("failed")));
+    }
+    if value["text"].as_str().is_none_or(|t| t.trim().is_empty()) {
+        return Err(Failure::Empty);
+    }
+    Ok(value)
+}
 /// One disposable turn with the configured harness: the prompt in, text out.
 pub async fn oneshot(
     provider: &str,

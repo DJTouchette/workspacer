@@ -7,9 +7,11 @@
 //! A fork knows what the thread knew when it was asked, its reasoning
 //! included, and nothing after; it re-reads the thread's whole context from
 //! the prompt cache, so it costs more than a narrow read (one message), and
-//! far less than the Lookout reading through a long conversation. It is for running Claude stream Sessions; others are refused, naming what to
-//! read instead.
-use super::Lookout;
+//! far less than the Lookout reading through a long conversation. Only a
+//! running Claude stream Session can be forked; for any other a separate
+//! model reads the stored conversation ([`transcript`]). The reply's `source`
+//! says which: `fork` or `transcript`.
+use super::{Lookout, transcript};
 use crate::{
     Caller,
     services::sessions::{
@@ -25,15 +27,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const METHOD: &str = "lookout.askFork";
+pub(super) const METHOD: &str = "lookout.askFork";
 
 /// The longest question, in bytes (the engine's own bound).
 pub const MAX_QUESTION_BYTES: usize = 16 * 1024;
 
-/// Forks answering at once, across all threads.
+/// Threads being asked at once, by fork or by reader.
 pub const MAX_ASKS: usize = 2;
 
-const READ_INSTEAD: &str = "read it with get_conversation instead";
+pub(super) const READ_INSTEAD: &str = "read it with get_conversation instead";
 
 /// `lookout.askFork` parameters: the thread and the question for its fork.
 #[derive(Deserialize, Default)]
@@ -91,9 +93,11 @@ impl Lookout {
     }
 
     /// `lookout.askFork`: ask a read-only fork of a running thread
-    /// `question`. Returns `{sessionId, working, answer, note, model?,
-    /// firstRequest, usage, requests, costUsd?, toolsUsed, toolsRefused,
-    /// durationMs}`.
+    /// `question`, or a reader of its stored conversation when it cannot be
+    /// forked. Returns `{sessionId, working, source, answer, note, model?,
+    /// usage, costUsd?, durationMs}`, plus `{firstRequest, requests,
+    /// toolsUsed, toolsRefused}` from a fork and `{transcript}` from a
+    /// reader.
     pub async fn ask_fork(&self, caller: &Caller, params: AskFork) -> Result<Value> {
         let record = self.require_lookout(caller, params.caller_session_id.as_deref(), METHOD)?;
         let id = params
@@ -130,19 +134,12 @@ impl Lookout {
         if session.is_remote() {
             bail!("{METHOD}: {PEER}");
         }
-        if !resident || roster::ended(&row) {
-            bail!("{METHOD}: {id} is not running; {READ_INSTEAD}");
-        }
-        // Another Provider (or a terminal) has no fork the engine can hold
-        // read-only.
-        if session.provider_wire().is_some_and(|p| p != "claude") || !session.is_stream() {
-            bail!("{METHOD}: only a Claude session in chat mode can be asked; {READ_INSTEAD}");
-        }
-        let forker = self
-            .forker
-            .get()
-            .cloned()
-            .ok_or_else(|| anyhow!("{METHOD}: this hub runs no sessions of its own"))?;
+        // Another Provider, a terminal and a stopped thread have no fork the
+        // engine can hold read-only: their stored conversation is read.
+        let forks = resident
+            && !roster::ended(&row)
+            && session.is_stream()
+            && session.provider_wire().is_none_or(|p| p == "claude");
         {
             let mut forking = self.forking.lock().unwrap();
             if forking.contains(id) {
@@ -154,13 +151,28 @@ impl Lookout {
             forking.insert(id.to_owned());
         }
         let _asking = Asking(self, id.to_owned());
-        let working = phase(&row) == Some(Phase::Working);
+        let working = resident && !roster::ended(&row) && phase(&row) == Some(Phase::Working);
+        if !forks {
+            let source = self
+                .source()
+                .ok_or_else(|| anyhow!("{METHOD}: this hub cannot read conversations"))?;
+            let mut reply = transcript::ask(source.as_ref(), id, question, working).await?;
+            reply["sessionId"] = json!(id);
+            reply["working"] = json!(working);
+            return Ok(reply);
+        }
+        let forker = self
+            .forker
+            .get()
+            .cloned()
+            .ok_or_else(|| anyhow!("{METHOD}: this hub runs no sessions of its own"))?;
         let mut reply = forker.ask(id, question).await.map_err(|error| {
             anyhow!("{METHOD}: {id} could not be asked ({error:#}); {READ_INSTEAD}")
         })?;
         if !reply["answer"].is_string() {
             bail!("{METHOD}: {id} gave no answer; {READ_INSTEAD}");
         }
+        reply["source"] = json!("fork");
         reply["sessionId"] = json!(id);
         reply["working"] = json!(working);
         reply["note"] = json!(if working {

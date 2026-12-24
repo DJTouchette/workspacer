@@ -52,6 +52,7 @@ pub mod picture;
 pub mod reading;
 pub mod resume;
 pub mod skills;
+pub mod transcript;
 
 use crate::{
     Caller, Handle, Registrar,

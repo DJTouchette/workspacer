@@ -585,7 +585,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
 | `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesMore?}], note}`; Lookout caller only (see *Old sessions*) |
-| `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, answer, note, model?, firstRequest, usage, requests, costUsd?, toolsUsed, toolsRefused, durationMs}`; Lookout caller only (see *Asking a fork*) |
+| `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, source: "fork"\|"transcript", answer, note, model?, usage, costUsd?, durationMs}`, plus `{firstRequest, requests, toolsUsed, toolsRefused}` from a fork or `{transcript: {entries, leftOut, olderUnread}}` from a reader; Lookout caller only (see *Asking a fork*) |
 | `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
 | `lookout.skills` | view | — | `{skills:[{name, description, body, by?, at?, request?}], skipped:[{name, reason}], max}`; the Lookout or a user's client (see *Skills and jobs*) |
 | `lookout.skillWrite` | operator | `{name, description, body, request?}` | `{name, description, created, by}`; the Lookout or a user's operator client |
@@ -999,9 +999,36 @@ cover that; none needs a model unless asked.
     reports do not count it.
   - The user's own Claude Code hooks (`SessionStart`, `Stop` and so on) run
     for a fork as for any CLI launch; only tool calls are refused.
-  - At most 8 requests and 180 seconds; one fork per session and two in
-    all. Another Provider, a terminal session, a stopped one, a Peer's and
-    an assistant's own are refused, naming `get_conversation`.
+  - At most 8 requests and 180 seconds; one ask per session and two in
+    all, forks and readers together. A Peer's session and an assistant's
+    own are refused.
+  - **A thread that cannot be forked** (another Provider's, a terminal's, a
+    stopped one) is read instead, and the reply says `source:
+    "transcript"`. A separate one-shot Claude reads the stored
+    conversation; only its answer reaches the Lookout. A fork that was
+    started and failed is an error, not a reason to read.
+    - It gets the messages, the shown reasoning, the tool names and which
+      calls failed; never what tools printed. Credentials are masked in
+      what it reads and in its answer.
+    - It has no tools: the engine drops the answer unless the CLI itself
+      reports that it started with no tool and no MCP server. Only Claude
+      Code confirms that, so the reader is always Claude, whatever wrote the
+      conversation. The model is `agents.lookout.summaryModel` when
+      `summaryProvider` is `claude`, else Haiku.
+    - The conversation is given as data, between markers with a random id.
+    - It pays for what it reads uncached. Measured with Haiku 5.5: $0.0007
+      for a short chat, about $0.01 for one at the limit. Past 100k tokens
+      the whole prompt costs five times as much, which is why the limit is
+      where it is.
+    - It reads at most 240,000 bytes, back at most 10,000 items. A longer
+      conversation keeps its opening (a quarter) and its end; `leftOut`
+      counts the entries dropped between them, and `olderUnread` says that
+      it began before what was read (the engine serves only the end of a
+      long stopped Codex rollout).
+    - What is stored decides what can be read: a stopped Claude or Codex
+      session is replayed from its own files; any other Provider's only while
+      the engine still holds it. With nothing stored it is refused, and no
+      model is asked.
 - **Catch-up.** `lookout.catchUp {rootId}` (tool `catch_up_lineage`,
   Lookout-only like the other Lookout methods) summarises one lineage the
   log has no current summary for. Any member names its lineage; it must

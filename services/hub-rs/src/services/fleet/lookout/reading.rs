@@ -298,7 +298,7 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
 }
 
 /// One `sessions.conversation` page.
-async fn page(client: &Client, params: Value) -> Option<Value> {
+pub(super) async fn page(client: &Client, params: Value) -> Option<Value> {
     client
         .call_with_timeout(methods::SESSIONS_CONVERSATION, params, READ_TIMEOUT)
         .await
