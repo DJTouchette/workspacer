@@ -837,3 +837,20 @@ fn failure_reader_replays_marker_reason_overage_and_remedy_contract() {
         201
     );
 }
+
+#[tokio::test]
+async fn a_parent_paused_for_idleness_is_woken_and_a_closed_one_is_not() {
+    for (reason, woken) in [("idle", 1), ("", 0)] {
+        let f = Fixture::new(false);
+        {
+            let mut rows = f.rows.lock().unwrap();
+            let parent = rows.get_mut("parent").unwrap();
+            parent["status"] = "ended".into();
+            parent["mode"] = "stopped".into();
+            parent["stop_reason"] = reason.into();
+        }
+        f.mode("one", "idle", 1000);
+        f.wakes.tick(2500).await.unwrap();
+        assert_eq!(f.sent.lock().unwrap().len(), woken, "{reason:?}");
+    }
+}

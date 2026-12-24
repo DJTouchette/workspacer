@@ -244,7 +244,9 @@ enum Compaction {
     Boundary,
 }
 
-fn now_rfc3339() -> Option<String> {
+/// Now, as conversation items carry it. A message sent to a live agent takes
+/// it as it is echoed: nothing later tells when it was sent.
+pub(crate) fn now_rfc3339() -> Option<String> {
     OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .ok()

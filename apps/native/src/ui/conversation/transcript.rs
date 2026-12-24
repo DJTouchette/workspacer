@@ -675,7 +675,11 @@ impl Workspace {
                     .debug_selector(|| "message-receipt".into())
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.disabled))
-                    .child(format!("{label} ·"))
+                    .child(if row.timestamp_ms.is_some() {
+                        format!("{label} ·")
+                    } else {
+                        label.to_owned()
+                    })
             }))
             .child(footer);
         div()

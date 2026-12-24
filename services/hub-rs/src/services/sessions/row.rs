@@ -119,6 +119,12 @@ impl<'a> SessionRow<'a> {
         self.status_ended() || self.mode().is_stopped()
     }
 
+    /// Ended for good. A session the engine paused for idleness is stopped
+    /// too, but any message resumes it, so it can still be told things.
+    pub fn over(&self) -> bool {
+        self.ended() && !crate::services::sessions::session_open::idle_stopped(self.0)
+    }
+
     /// The managing session (`parentSessionId`), when one is named.
     pub fn parent(&self) -> Option<&'a str> {
         self.non_empty("parentSessionId")

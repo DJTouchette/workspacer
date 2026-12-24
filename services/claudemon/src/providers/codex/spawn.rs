@@ -497,7 +497,7 @@ pub(super) async fn run_rollout_fallback(
                     // what the agent actually receives — same contract as the ws
                     // path, which is what carries the `wks-result` schema.
                     if store.with_generation(session_id, evidence.generation, || {
-                        conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, message_id: None, timestamp: None }]);
+                        conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, message_id: None, timestamp: crate::providers::updates::now_rfc3339() }]);
                     }).is_none() { break; }
                     let sent = with_instructions(&mut pending_instructions, text);
                     write_prompt(&tui, &sent).await;

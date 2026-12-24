@@ -133,9 +133,8 @@ impl Progress {
             .is_some_and(|state| state.held(&parent).is_some());
         if remote.is_none()
             && !held
-            && (self.lookup)(&parent).is_none_or(|row| {
-                crate::services::sessions::row::SessionRow::new(&row).status_ended()
-            })
+            && (self.lookup)(&parent)
+                .is_none_or(|row| crate::services::sessions::row::SessionRow::new(&row).over())
         {
             bail!(
                 "report_progress: your parent session ({parent}) has ended — there is nobody to receive this. Carry on and put it in your final message."
@@ -222,7 +221,7 @@ impl Progress {
             .map(|state| state.admit(&[&parent]))
             .transpose()?;
         if (self.lookup)(&parent)
-            .is_none_or(|row| crate::services::sessions::row::SessionRow::new(&row).status_ended())
+            .is_none_or(|row| crate::services::sessions::row::SessionRow::new(&row).over())
         {
             bail!("report_progress: parent changed before delivery; the note was not sent");
         }

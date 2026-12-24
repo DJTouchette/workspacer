@@ -19,7 +19,7 @@ fn provider(value: &str) -> String {
     value.trim().to_lowercase()
 }
 fn ended(row: &Value) -> bool {
-    SessionRow::new(row).ended()
+    SessionRow::new(row).over()
 }
 fn working(row: &Value) -> bool {
     matches!(
@@ -878,6 +878,27 @@ mod tests {
             moments_of(json!(["blocked"]), "streaming", &[("idle", "ended", 1000)]).await,
             "ended",
         );
+    }
+    #[tokio::test]
+    async fn a_session_paused_for_idleness_is_neither_over_nor_deaf() {
+        for paused in ["worker", "parent"] {
+            let (service, rows, sent) = fixture(false);
+            service
+                .arm(&json!({"sessionId":"worker","on":["finished"]}), now())
+                .unwrap();
+            {
+                let mut rows = rows.lock().unwrap();
+                rows.get_mut("worker").unwrap()["ambientState"] = json!("idle");
+                let row = rows.get_mut(paused).unwrap();
+                row["status"] = json!("ended");
+                row["mode"] = json!("stopped");
+                row["stop_reason"] = json!("idle");
+            }
+            service.sweep(now()).await;
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1, "{paused}");
+            assert!(sent[0].1.contains("finished its turn"), "{paused}");
+        }
     }
     #[tokio::test]
     async fn a_short_turn_between_two_sweeps_is_a_finish() {

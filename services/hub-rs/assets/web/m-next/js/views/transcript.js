@@ -80,6 +80,8 @@ function patchLines(diff) {
 }
 export function editedFiles(calls) {
   const out = new Map();
+  // A newline ends the last line; it does not start another.
+  const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
   const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
     if (!EDIT.has(lower(tc.name))) continue;
@@ -91,10 +93,10 @@ export function editedFiles(calls) {
     let added = 0, removed = 0;
     const edits = Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string, new_string: i.new_string }];
     for (const e of edits) {
-      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += e.old_string.split('\n').length;
-      if (typeof (e && e.new_string) === 'string' && e.new_string) added += e.new_string.split('\n').length;
+      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += lineCount(e.old_string);
+      if (typeof (e && e.new_string) === 'string' && e.new_string) added += lineCount(e.new_string);
     }
-    if (typeof i.content === 'string' && i.content) added += i.content.split('\n').length;
+    if (typeof i.content === 'string' && i.content) added += lineCount(i.content);
     bump(p, added, removed);
   }
   return out;

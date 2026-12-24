@@ -192,7 +192,7 @@ impl Wakes {
         self.replacements
             .as_ref()
             .is_some_and(|state| state.held(parent).is_some())
-            || (self.lookup)(parent).is_some_and(|row| !ended(&row))
+            || (self.lookup)(parent).is_some_and(|row| !SessionRow::new(&row).over())
     }
     fn block_targets(&self, row: &Value) -> Vec<(String, bool)> {
         let id = text(row, "sessionId");
@@ -207,7 +207,7 @@ impl Wakes {
         if blocked(mode) {
             for manager in (self.list)() {
                 if SessionRow::new(&manager).is_wake_target()
-                    && !ended(&manager)
+                    && !SessionRow::new(&manager).over()
                     && text(&manager, "sessionId") != id
                 {
                     let target = self

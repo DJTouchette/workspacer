@@ -227,3 +227,16 @@ async fn identity_note_and_parent_refusals_have_no_delivery_or_budget_effect() {
     );
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_parent_paused_for_idleness_still_hears_progress() {
+    let (reports, sent, rows) = fixture(false);
+    // A message resumes such a parent; one that was closed gets none.
+    rows.lock().unwrap()[1] =
+        json!({"sessionId":"parent","status":"ended","mode":"stopped","stop_reason":"idle"});
+    reports
+        .report(json!({"callerSessionId":"worker","note":"landed"}), 0)
+        .await
+        .unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}

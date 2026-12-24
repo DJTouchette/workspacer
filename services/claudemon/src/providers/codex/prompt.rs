@@ -721,7 +721,7 @@ pub(super) async fn run_session(
                             uuid: Some(uuid.clone()),
                             receipt_uuid: None,
                             message_id: None,
-                            timestamp: None,
+                            timestamp: crate::providers::updates::now_rfc3339(),
                         }],
                     );
                     note_user_send(store, session_id, &mut cur_mode);

@@ -79,13 +79,13 @@ fn camel(key: &str) -> String {
 }
 
 /// `include_ended` keeps stopped sessions, which the hub holds for days after
-/// they end; the overview is of the ones that run.
+/// they end; the overview is of the ones that run or that a message resumes.
 pub(super) fn overview(rows: Value, include_ended: bool) -> Value {
     let Value::Array(rows) = rows else {
         return rows;
     };
     rows.into_iter()
-        .filter(|row| include_ended || !SessionRow::new(row).ended())
+        .filter(|row| include_ended || !SessionRow::new(row).over())
         .map(|row| {
             let mut row = fleet_view(row);
             compact(&mut row);
@@ -151,6 +151,7 @@ mod tests {
     fn ended_sessions_are_left_out_unless_asked_for() {
         let rows = json!([
             {"sessionId": "live", "status": "active", "mode": "input"},
+            {"sessionId": "paused", "status": "ended", "mode": "stopped", "stop_reason": "idle"},
             {"sessionId": "over", "status": "ended", "mode": "stopped"},
         ]);
         let ids = |rows: Value| -> Vec<String> {
@@ -159,8 +160,8 @@ mod tests {
                 .map(|row| row["sessionId"].as_str().unwrap().to_owned())
                 .collect()
         };
-        assert_eq!(ids(overview(rows.clone(), false)), ["live"]);
-        assert_eq!(ids(overview(rows, true)), ["live", "over"]);
+        assert_eq!(ids(overview(rows.clone(), false)), ["live", "paused"]);
+        assert_eq!(ids(overview(rows, true)), ["live", "paused", "over"]);
     }
 
     #[test]
