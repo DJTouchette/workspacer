@@ -290,7 +290,9 @@ alone and can use its existing direct-mode fallback. Start a complete Rust backe
 through that engine's owner to use shared bus services. Newly created pairing
 credentials are reread after bootstrap before connecting.
 
-By default it talks to `http://127.0.0.1:7891`. Override with:
+With no address or token given, it joins the desktop app running on this machine,
+read from the app's own data folder. Otherwise it talks to
+`http://127.0.0.1:7891`. Override with:
 
 ```sh
 wks-tui --claudemon-url http://my-host:7891

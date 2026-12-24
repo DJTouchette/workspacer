@@ -15,7 +15,7 @@ use wks_native::requests::WorkspaceRequest;
 /// Rows a tree draws before it says the rest are hidden.
 const MAX_ROWS: usize = 4_000;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::ui) struct Dir {
     pub loading: bool,
     pub error: Option<String>,
@@ -212,6 +212,63 @@ impl Workspace {
         self.explore(&root, cx);
     }
 
+    /// Read every listed folder in the tree holding `root` again. What is on
+    /// screen stays until its new listing arrives.
+    pub(in crate::ui) fn reread_explorer(&mut self, root: &str, cx: &mut Context<Self>) {
+        use wks_native::conversation::links::within;
+        let root = root.trim_end_matches(['/', '\\']);
+        if root.is_empty() {
+            return;
+        }
+        let mut listed: Vec<_> = self
+            .explorer
+            .dirs
+            .iter()
+            .filter(|(path, dir)| {
+                !dir.loading
+                    && (within(root, path) || within(path, root))
+                    && !self.explorer.queue.contains(path)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        // Parents first: a folder that is gone leaves the tree with its row.
+        listed.sort();
+        self.explorer.queue.extend(listed);
+        self.pump_explorer(cx);
+    }
+
+    /// Whether a file tree is on screen, here or in the editor's own window.
+    fn explorer_on_screen(&self, cx: &App) -> bool {
+        self.showing_pane()
+            .is_some_and(|pane| pane.read(cx).lists_files())
+            || self.screen == Screen::Changes && self.review.mode == super::review::Mode::Files
+    }
+
+    /// An agent's turn ended: it may have added, moved or deleted files.
+    fn reread_explorer_after_turn(&mut self, next: &View, cx: &mut Context<Self>) {
+        if self.explorer.dirs.is_empty() || !self.explorer_on_screen(cx) {
+            return;
+        }
+        let ended: Vec<_> = next
+            .sessions
+            .roster
+            .iter()
+            .filter(|now| {
+                !now.working()
+                    && self
+                        .view
+                        .sessions
+                        .roster
+                        .iter()
+                        .any(|was| was.id == now.id && was.working())
+            })
+            .map(|session| session.cwd.to_string())
+            .collect();
+        for cwd in ended {
+            self.reread_explorer(&cwd, cx);
+        }
+    }
+
     fn pump_explorer(&mut self, cx: &mut Context<Self>) {
         if self.explorer.inflight.is_some() || !self.view.shell.connected {
             return;
@@ -231,6 +288,7 @@ impl Workspace {
 
     /// Adopt a finished listing and start the next queued one.
     pub(in crate::ui) fn sync_explorer(&mut self, next: &View, cx: &mut Context<Self>) {
+        self.reread_explorer_after_turn(next, cx);
         let tree = &next.workspace.file_tree;
         if let Some(state) = tree.status()
             && !state.loading
@@ -271,7 +329,13 @@ impl Workspace {
                             .collect(),
                     },
                 };
-                if current {
+                // A folder read again keeps its listing when the read fails,
+                // and an unchanged one leaves the drawn tree alone.
+                let held = self.explorer.dirs.get(path);
+                let kept = held.is_some_and(|held| {
+                    *held == dir || dir.error.is_some() && !held.loading && held.error.is_none()
+                });
+                if current && !kept {
                     self.explorer.dirs_mut().insert(path.clone(), dir);
                 }
                 self.refresh_popout(cx);

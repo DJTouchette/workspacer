@@ -72,6 +72,7 @@ mod triage_view;
 mod turn_changes;
 mod turn_rail;
 mod viewer;
+mod waiting;
 mod window;
 
 /// A demo workspace in a 1000×700 window, with the commands it issues and
