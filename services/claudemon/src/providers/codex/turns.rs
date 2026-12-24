@@ -327,6 +327,12 @@ impl HistoryControls {
             let _ = reply.send(self.fork_point(user_message_id));
             return;
         }
+        if let SessionControlAction::LaunchConfig = action {
+            let _ = reply.send(Err(
+                "only a Claude stream session can be asked through a fork".into(),
+            ));
+            return;
+        }
         let Some(thread) = thread_id else {
             let _ = reply.send(Err("the codex thread is not open yet".into()));
             return;
@@ -371,7 +377,9 @@ impl HistoryControls {
                     "params": { "threadId": thread, "beforeTurnId": turn }
                 }));
             }
-            SessionControlAction::RewindFiles { .. } | SessionControlAction::ForkPoint { .. } => {}
+            SessionControlAction::RewindFiles { .. }
+            | SessionControlAction::ForkPoint { .. }
+            | SessionControlAction::LaunchConfig => {}
         }
     }
 

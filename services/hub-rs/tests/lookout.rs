@@ -262,7 +262,8 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
         .handler("lookout.note", echo)
         .handler("lookout.triage", echo)
         .handler("lookout.catchUp", echo)
-        .handler("lookout.resume", echo);
+        .handler("lookout.resume", echo)
+        .handler("lookout.askFork", echo);
     options.control_plane_only = true;
     options.token = "owner".into();
     options.scoped_tokens = Some(tokens);
@@ -348,6 +349,13 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
     )
     .await;
     assert_eq!(resumed["callerSessionId"], "worker-1", "{resumed}");
+    let asked = tool(
+        session.token.clone(),
+        "ask_fork",
+        json!({"sessionId": "s1", "question": "why?"}),
+    )
+    .await;
+    assert_eq!(asked["callerSessionId"], "worker-1", "{asked}");
     // A credential with no session stamps none.
     let sent = tool(
         phone.token.clone(),
@@ -371,6 +379,7 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
         "lookout.triage",
         "lookout.catchUp",
         "lookout.resume",
+        "lookout.askFork",
     ] {
         let echoed = direct
             .call(method, json!({"callerSessionId": "lookout-1"}))

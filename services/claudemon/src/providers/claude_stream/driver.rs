@@ -1052,7 +1052,7 @@ pub(super) async fn drive(
             control = scrx.recv() => {
                 if let Some(control) = control {
                     session_control(
-                        control, store, conv, &session_id, &out_tx, &mut next_ctl,
+                        control, cfg, store, conv, &session_id, &out_tx, &mut next_ctl,
                         &mut pending_controls, &mut totals.protocol, &mut cur_mode,
                     );
                 }
@@ -1659,10 +1659,12 @@ pub(super) fn send_switch(
 /// * `RewindFiles` is the CLI's `rewind_files {user_message_id, dry_run}`
 ///   control request; its result object (`canRewind`, `error`,
 ///   `filesChanged`, `insertions`, `deletions`, `skippedLinks`) is the reply.
+/// * `LaunchConfig` answers with this session's live [`SpawnConfig`].
 /// * `Revert` is Codex's; Claude rewinds files, not turns.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn session_control(
     control: ManagedSessionControl,
+    cfg: &SpawnConfig,
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
@@ -1731,6 +1733,11 @@ pub(super) fn session_control(
             let _ = reply.send(Err(
                 "a Claude fork point is resolved from the session transcript".into(),
             ));
+        }
+        SessionControlAction::LaunchConfig => {
+            let _ = reply.send(
+                serde_json::to_value(ask::live_config(cfg, protocol)).map_err(|e| e.to_string()),
+            );
         }
         SessionControlAction::Revert { .. } => {
             let _ = reply.send(Err(
@@ -1946,6 +1953,7 @@ pub(super) fn handle_line(
                 }
                 (PendingControl::SetEffort { effort, ack }, None) => {
                     tracing::info!(session = %session_id, effort = %effort, "claude stream: effort switched (next turn)");
+                    totals.protocol.live_effort = Some(effort);
                     if let Some(ack) = ack {
                         ack.settle(None);
                     }
@@ -1973,6 +1981,7 @@ pub(super) fn handle_line(
                         cur_mode,
                         acc,
                     );
+                    totals.protocol.live_model = Some(model);
                 }
                 (PendingControl::SetModel { model, ack }, Some(err)) => {
                     // Same reporting rule as a refused effort switch above.

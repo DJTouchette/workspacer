@@ -5083,3 +5083,178 @@ async fn the_assistants_proposals_count_against_its_cap() {
     rewrite["name"] = json!("Rewritten");
     assert_eq!(write(rewrite).unwrap()["approval"], false);
 }
+
+/// Answers every ask, or holds it until told.
+#[derive(Default)]
+struct FakeForker {
+    asked: Mutex<Vec<(String, String)>>,
+    fail: AtomicBool,
+    hold: AtomicBool,
+    release: tokio::sync::Notify,
+}
+
+impl ask_fork::Forker for FakeForker {
+    fn ask<'a>(
+        &'a self,
+        session: &'a str,
+        question: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((session.into(), question.into()));
+            if self.hold.load(Ordering::SeqCst) {
+                self.release.notified().await;
+            }
+            if self.fail.load(Ordering::SeqCst) {
+                bail!("the fork gave no answer (error_max_turns)");
+            }
+            Ok(json!({"answer": "Because of X.", "costUsd": 0.03}))
+        })
+    }
+}
+
+/// A Lookout over running sessions, one per kind an ask meets.
+fn askable() -> (Arc<Lookout>, Arc<FakeForker>) {
+    let live = |id: &str, mode: &str| {
+        let mut row = session(id, None, mode, id, 1_000);
+        row["transport"] = json!("stream");
+        row
+    };
+    let with = |mut row: Value, key: &str, value: Value| {
+        row[key] = value;
+        row
+    };
+    let (lookout, _, _) = fleet_of(vec![
+        live("busy", "responding"),
+        live("quiet", "input"),
+        live("third", "responding"),
+        with(live("done", "stopped"), "status", json!("ended")),
+        with(live("codex", "responding"), "provider", json!("codex")),
+        with(live("terminal", "responding"), "transport", json!("pty")),
+        with(live("old-juno", "input"), "lookout", json!(true)),
+    ]);
+    let forker = Arc::new(FakeForker::default());
+    lookout.set_forker(forker.clone());
+    (lookout, forker)
+}
+
+fn question(id: &str, question: &str, session: Option<&str>) -> ask_fork::AskFork {
+    ask_fork::AskFork {
+        session_id: Some(id.into()),
+        question: Some(question.into()),
+        caller_session_id: session.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn an_ask_answers_from_a_copy_and_says_so() {
+    let (lookout, forker) = askable();
+    let me = caller(true, false);
+    let reply = lookout
+        .ask_fork(&me, question(" busy ", " why? ", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(
+        *forker.asked.lock().unwrap(),
+        [("busy".to_owned(), "why?".to_owned())]
+    );
+    assert_eq!(reply["answer"], "Because of X.");
+    assert_eq!(reply["sessionId"], "busy");
+    assert_eq!(reply["working"], true);
+    assert_eq!(reply["costUsd"], 0.03);
+    assert!(
+        reply["note"]
+            .as_str()
+            .unwrap()
+            .contains("nothing the session did since")
+    );
+    let reply = lookout
+        .ask_fork(&me, question("quiet", "why?", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["working"], false);
+}
+
+#[tokio::test]
+async fn only_the_lookout_asks_and_only_a_running_claude_thread() {
+    let (lookout, forker) = askable();
+    for (who, session) in [
+        (caller(true, false), Some("busy")),
+        (caller(true, false), None),
+        (caller(false, false), Some("lookout-1")),
+        (caller(true, true), Some("lookout-1")),
+    ] {
+        let error = lookout
+            .ask_fork(&who, question("busy", "why?", session))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("only the current Lookout"),
+            "{error}"
+        );
+    }
+    let me = caller(true, false);
+    let long = "x".repeat(ask_fork::MAX_QUESTION_BYTES + 1);
+    for (id, text, says) in [
+        ("hub:peer/busy", "why?", "ask_peer_lookout"),
+        ("../busy", "why?", "ask_peer_lookout"),
+        ("", "why?", "sessionId"),
+        ("busy", "  ", "question"),
+        ("busy", long.as_str(), "at most"),
+        ("lookout-1", "why?", "assistant's own"),
+        ("old-juno", "why?", "assistant's own"),
+        ("nobody", "why?", "no session"),
+        ("done", "why?", "not running; read it with get_conversation"),
+        ("codex", "why?", "only a Claude session"),
+        ("terminal", "why?", "only a Claude session"),
+    ] {
+        let error = lookout
+            .ask_fork(&me, question(id, text, Some("lookout-1")))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(says), "{id}: {error}");
+    }
+    assert!(forker.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn asks_are_bounded_and_a_failed_or_dropped_one_frees_its_place() {
+    let (lookout, forker) = askable();
+    let me = caller(true, false);
+    forker.fail.store(true, Ordering::SeqCst);
+    let error = lookout
+        .ask_fork(&me, question("busy", "why?", Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("error_max_turns"), "{error}");
+    assert!(error.to_string().contains("get_conversation"), "{error}");
+    forker.fail.store(false, Ordering::SeqCst);
+    forker.hold.store(true, Ordering::SeqCst);
+    let ask = |id: &'static str| {
+        let (lookout, me) = (lookout.clone(), me.clone());
+        tokio::spawn(async move {
+            lookout
+                .ask_fork(&me, question(id, "why?", Some("lookout-1")))
+                .await
+        })
+    };
+    let (first, second) = (ask("busy"), ask("quiet"));
+    while forker.asked.lock().unwrap().len() < 3 {
+        tokio::task::yield_now().await;
+    }
+    let refused = |id| lookout.ask_fork(&me, question(id, "why?", Some("lookout-1")));
+    let error = refused("busy").await.unwrap_err();
+    assert!(error.to_string().contains("already being asked"), "{error}");
+    let error = refused("third").await.unwrap_err();
+    assert!(error.to_string().contains("being asked already"), "{error}");
+    second.abort();
+    assert!(second.await.is_err());
+    let third = ask("third");
+    while forker.asked.lock().unwrap().len() < 4 {
+        tokio::task::yield_now().await;
+    }
+    forker.release.notify_waiters();
+    assert!(first.await.unwrap().is_ok() && third.await.unwrap().is_ok());
+}

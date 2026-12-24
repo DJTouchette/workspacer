@@ -2444,6 +2444,20 @@ async fn live_switches_wait_for_the_clis_verdict() {
     let sent = logged(&log);
     assert!(sent.iter().any(|v| v["request"]
         == json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low" } })));
+    // A fork of the session launches with what it runs now: the confirmed
+    // switches, not the launch's values and not the refused one.
+    let (reply, launch) = tokio::sync::oneshot::channel();
+    let control = store.managed_session_control(sid).expect("session control");
+    control
+        .send(ManagedSessionControl {
+            action: SessionControlAction::LaunchConfig,
+            reply,
+        })
+        .unwrap();
+    let launch = launch.await.unwrap().expect("a running session has one");
+    assert_eq!(launch["session_id"], sid);
+    assert_eq!(launch["effort"], "high");
+    assert_eq!(launch["model"], "opus");
     let items = serde_json::to_string(&conv.snapshot(sid).map(|s| s.1)).unwrap();
     assert!(!items.contains("Error"), "{items}");
     // A session with no confirming driver falls back to the plain path.

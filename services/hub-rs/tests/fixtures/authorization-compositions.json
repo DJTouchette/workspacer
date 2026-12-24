@@ -106,6 +106,7 @@
     "lookout.open",
     "lookout.tell",
     "lookout.triage",
+    "lookout.askFork",
     "lookout.catchUp",
     "lookout.resume",
     "lookout.jobRemove",

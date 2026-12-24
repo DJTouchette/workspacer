@@ -73,6 +73,10 @@ pub struct CliProtocol {
     /// the end of work — our message's turn follows — so its Idle is
     /// swallowed instead of flashing the session idle (see `handle_line`).
     pub(super) fallback_interrupt_owed: bool,
+    /// The model and effort the CLI confirmed switching to since its launch:
+    /// with them, a fork runs exactly as this session does (see [`super::ask`]).
+    pub(super) live_model: Option<String>,
+    pub(super) live_effort: Option<String>,
 }
 
 /// The first CLI whose `priority: "now"` + `origin: {kind: "human"}` moves

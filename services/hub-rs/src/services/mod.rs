@@ -323,6 +323,10 @@ impl Services {
                 // Sessions the Lookout starts belong to the user: whichever
                 // launcher names it as their parent, the launch drops it.
                 if let Some(lookout) = &lookout {
+                    // It asks forks of running ones (`lookout.askFork`).
+                    if let Some(engine) = host.engine.clone() {
+                        lookout.attach_engine(engine);
+                    }
                     // The Lookout picks threads back up (`lookout.resume`)
                     // as ordinary launches.
                     lookout.attach_launcher(Arc::downgrade(&coordinator));

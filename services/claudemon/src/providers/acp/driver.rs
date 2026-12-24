@@ -1586,6 +1586,11 @@ impl<P: Preset> Driver<P> {
             SessionControlAction::Revert { .. } => {
                 let _ = reply.send(Err(format!("turn revert is not supported by {label}")));
             }
+            SessionControlAction::LaunchConfig => {
+                let _ = reply.send(Err(
+                    "only a Claude stream session can be asked through a fork".into(),
+                ));
+            }
             SessionControlAction::ForkPoint { .. } => {
                 let _ = reply.send(Err(format!("session fork is not supported by {label}")));
             }

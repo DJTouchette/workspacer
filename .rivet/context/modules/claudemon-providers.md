@@ -863,6 +863,17 @@ launch.spawn caller can name a fork source. After routing the plan must be a
 managed stream launch of the source's provider; the coordinator then sets
 `request.{resume, fork, fork_before}` and `metadata.forkedFrom`.
 
+Ask a fork (claudemon `POST /sessions/:id/ask-fork {question}`, hub
+`lookout.askFork`, tool `ask_fork`; `providers/claude_stream/ask.rs`): a
+one-shot, read-only fork of a RUNNING Claude stream session. The live driver
+hands over its launch (`SessionControlAction::LaunchConfig`, with the model and
+effort switched to since) so the fork's prompt prefix, and with it the cache
+hit, is the session's own. Never remove tools or change instructions to restrict
+it: refuse calls (an in-process `PreToolUse` hook plus `dontAsk`). It writes no
+transcript, is not a session, and is not in usage reports. The embedded engine
+gives this one command 210 s instead of `COMMAND_TIMEOUT` and runs it in the
+provider lane.
+
 ## ACP client (`providers/acp/`) and configured ACP agents
 
 One ACP client drives both Antigravity and every configured ACP agent.

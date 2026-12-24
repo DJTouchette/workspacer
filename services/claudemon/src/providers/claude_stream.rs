@@ -24,6 +24,7 @@
 //! driver needs a real `claude` binary.
 
 mod adapter;
+pub mod ask;
 mod config;
 mod control;
 mod driver;
