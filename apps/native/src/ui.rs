@@ -303,13 +303,15 @@ fn rows_signature(view: &View) -> RowsSignature {
     )
 }
 
-// Electron BrandSpinner: an 0.8s eased journey in each direction.
+/// The working indicator, `{ | }`: still, muted braces around a centred accent
+/// bar that fades down and back every 2.4s. Nothing travels, so many at once
+/// stay calm. Under reduced motion the bar rests at full strength.
 fn brand_spinner(size: f32, p: Palette) -> Div {
-    let bar_width = (size * 0.18).max(2.);
+    let bar_width = (size * 0.18).round().max(2.);
     let track_width = (size * 0.85).round();
-    let progress = gpui::bounce(gpui::ease_in_out)(motion::looping(
-        std::time::Duration::from_millis(1600),
-        0.25,
+    let faded = gpui::bounce(gpui::ease_in_out)(motion::looping(
+        std::time::Duration::from_millis(2400),
+        0.,
     ));
     div()
         .flex()
@@ -319,7 +321,7 @@ fn brand_spinner(size: f32, p: Palette) -> Div {
         .font_family(mono_font())
         .text_size(px(size))
         .font_weight(FontWeight::BOLD)
-        .text_color(rgb(p.accent))
+        .text_color(rgb(p.muted))
         .child("{")
         .child(
             div()
@@ -334,7 +336,8 @@ fn brand_spinner(size: f32, p: Palette) -> Div {
                         .h_full()
                         .rounded(px((size * 0.05).max(1.)))
                         .bg(rgb(p.accent))
-                        .left(px((track_width - bar_width) * progress)),
+                        .left(px((track_width - bar_width) / 2.))
+                        .opacity(1. - 0.8 * faded),
                 ),
         )
         .child("}")

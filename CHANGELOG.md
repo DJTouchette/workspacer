@@ -15,6 +15,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- The working indicator is calmer: its braces are grey and still, and the bar
+  between them fades down and back instead of bouncing, in the native app and on
+  the new phone page.
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
   box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the
