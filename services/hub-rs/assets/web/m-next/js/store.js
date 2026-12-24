@@ -411,6 +411,9 @@ export function modelOf(s) {
     (s.usage && s.usage.model) || (s.statusLine && s.statusLine.modelDisplay) || s.model || '';
 }
 export const effortOf = (s) => (s && ((s.settings && s.settings.effort) || s.effort || (s.statusLine && s.statusLine.effort))) || '';
+/** The access to show: what the agent's own program says it is in (it leaves
+ *  plan mode when a plan is approved), else what was asked for. */
+export const accessOf = (s) => (s && s.observedPermissionMode) || permissionOf(s);
 export const permissionOf = (s) => (s && (s.livePermissionMode || (s.settings && s.settings.permissionMode))) || '';
 
 /** How far occupancy may pass a claimed window before the claim is false.

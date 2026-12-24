@@ -5,7 +5,7 @@
 import { loadTickets } from '../tickets.js';
 import { call, can, isOperator, bus } from '../bus.js';
 import {
-  sessions, status, isLive, isWorking, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
+  sessions, status, isLive, isWorking, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
   costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
   triageView, triageOf, isPinned, canTriage, rootOf, listedPins, pinRoot, unpinRoot, doneRoot, restoreRoot, movePin, untilLabel,
@@ -81,7 +81,7 @@ export function openMenu(s, { go }) {
       <div class="group menu">
         ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(permissionOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(accessOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
@@ -120,7 +120,7 @@ export function openMenu(s, { go }) {
       close();
       const modes = act.modesFor(providerOf(cur));
       const v = await pick('Access', modes.map((m) => ({
-        value: m.id, label: m.label, detail: m.detail, on: permissionOf(cur) === m.id,
+        value: m.id, label: m.label, detail: m.detail, on: accessOf(cur) === m.id,
         disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
       })));
       if (v) act.setAccess(id, v);
@@ -169,8 +169,11 @@ export async function openModelPicker(s) {
   let models;
   try { models = await act.listModels(provider === 'claude' ? 'claude' : provider, s.cwd, s.sessionId); }
   catch (e) { close(); notice('Could not load models: ' + errText(e), 'error'); return; }
-  const current = modelOf(s);
-  const v = await pick('Model', models.map((m) => ({ value: m, label: m.label, detail: m.contextWindow ? `${fmtTokens(m.contextWindow)} context` : '', on: m.id === current || m.legacy === current })));
+  const current = modelOf(s), size = (context(s) || {}).window || s.resolvedContextWindow;
+  // One model may be listed at two context sizes; only one of them runs.
+  const same = models.filter((m) => m.id === current || m.legacy === current);
+  const running = same.find((m) => size && m.contextWindow === size) || same.find((m) => m.legacy === current) || same[0];
+  const v = await pick('Model', models.map((m) => ({ value: m, label: m.label, detail: m.contextWindow ? `${fmtTokens(m.contextWindow)} context` : '', on: m === running })));
   if (v) act.setModel(s.sessionId, v.legacy, v.id, v.contextWindow);
 }
 

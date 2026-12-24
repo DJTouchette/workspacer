@@ -500,6 +500,11 @@ impl Workspace {
                             Some(*staged)
                         }
                         _ => None,
+                    })
+                    // Staging, unstaging or a commit may have emptied that side.
+                    .filter(|staged| match staged {
+                        true => change.has_staged(),
+                        false => change.has_unstaged(),
                     });
                 self.show_diff(&change, staged, cx)
             }
@@ -691,7 +696,8 @@ impl Workspace {
             .p_6()
             .text_size(px(chrome::scale::META))
             .text_color(rgb(p.muted))
-            .child(text.into())
+            // Free to shrink, so a long line wraps instead of running off both sides.
+            .child(div().min_w_0().text_center().child(text.into()))
     }
 
     /// The parsed rows of a loaded diff (kept while it is read again), parsed

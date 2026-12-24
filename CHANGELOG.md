@@ -304,6 +304,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - A message sent to a running agent shows when it was sent, and the line under
   its reply how long the work took.
 - The phone page counts a diff's added and removed lines as the desktop app does.
+- A Codex chat opened again after a restart keeps the times of its messages.
+- Changing the model after a reply no longer adds the wait to "Worked for".
+- In Changes, staging or unstaging everything no longer leaves the open file
+  without its diff. "Pushed" and "Opened pull request" read as done, not as
+  warnings, and the note for a clean folder fits its panel.
+- Phone page: a long "Always allow…" button stays on the screen, the model list
+  marks only the model that runs, and Access follows a plan you approved.
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
   it may take ten minutes, and a push, a pull and opening a pull request several
   minutes.

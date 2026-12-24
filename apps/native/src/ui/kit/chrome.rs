@@ -288,7 +288,9 @@ pub(in crate::ui) fn notice_tone(text: &str) -> Tone {
         || lower.starts_with("unpinned")
         || lower.ends_with(" applied")
         || lower == "committed."
-        || lower == "pushed."
+        || lower.starts_with("pushed.")
+        || lower.starts_with("opened pull request")
+        || lower.starts_with("removed from ")
         || lower == "pulled."
         || lower.starts_with("discarded changes to ")
         || lower.contains(" change accepted:")
@@ -1833,6 +1835,11 @@ mod tests {
             Tone::Success
         );
         assert_eq!(notice_tone("Pinned /work/api"), Tone::Success);
+        assert_eq!(
+            notice_tone("Pushed. Now tracking origin/fix-login."),
+            Tone::Success
+        );
+        assert_eq!(notice_tone("Opened pull request #12."), Tone::Success);
         assert_eq!(notice_tone("Saving project…"), Tone::Loading);
         assert_eq!(notice_tone("Attachment failed: too large"), Tone::Error);
         assert_eq!(

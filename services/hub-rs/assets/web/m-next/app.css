@@ -87,6 +87,8 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .btn.quiet { border-color: transparent; color: var(--wks-muted); }
 .btn.sm { min-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 10px; }
 .btn.block { width: 100%; min-height: 48px; font-size: 15px; }
+/* It names the rules it saves, however long they are. */
+.btn[data-always] { white-space: normal; overflow-wrap: anywhere; padding-block: 8px; }
 .btn.big { min-height: 48px; padding: 0 20px; font-size: 15px; }
 .link { color: var(--wks-accent); font-weight: 500; display: inline-flex; align-items: center; gap: 3px; }
 .badge { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 11px; font-size: var(--wks-caption); font-weight: 600; white-space: nowrap; flex-shrink: 0; }

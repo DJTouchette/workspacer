@@ -1788,6 +1788,21 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
             }
             other => panic!("expected one git write, got {} commands", other.len()),
         };
+    let shown = WorkspaceRequest::Diff {
+        cwd: "/repo/sub".into(),
+        path: "src/lib.rs".into(),
+        old_path: None,
+        staged: false,
+        untracked: false,
+    };
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(shown),
+        1,
+        serde_json::json!({"diff": "@@ -1 +1 @@\n-a\n+b\n"}),
+    );
+    effects(&mut commands);
     // A row's own button stages it, without also opening its diff.
     click(&mut visual, "review-stage-src/lib.rs");
     let stage = git(&mut commands);
@@ -1823,7 +1838,10 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
         &workspace,
         &mut visual,
     );
-    effects(&mut commands);
+    // Its change is staged now, so that is the side shown.
+    assert!(effects(&mut commands).iter().any(|command| matches!(command,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff { path, staged: true, .. }))
+            if path == "src/lib.rs")));
     // No message: nothing is sent and the box asks for one.
     click(&mut visual, "review-commit");
     assert!(effects(&mut commands).is_empty());
