@@ -244,8 +244,8 @@ async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up(
     client
         .call(
             "jobs.upsert",
-            json!({"name":"yearly","enabled":true,
-                "trigger":{"kind":"cron","cron":"0 0 1 1 *"},
+            json!({"name":"weekly","enabled":true,
+                "trigger":{"kind":"interval","everyMinutes":7 * 24 * 60},
                 "action":{"kind":"shell","command":"true"}}),
         )
         .await

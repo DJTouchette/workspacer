@@ -121,7 +121,7 @@ used to put the token in the URL. It now uses a cookie instead:
    the origin the request was sent to: the same host and port as `Host`, and
    the same scheme as the request. The request is HTTPS on the hub's own TLS
    listener or behind a proxy that sends `X-Forwarded-Proto: https`
-   (Tailscale Serve and the Fly proxy do), so an `http://` page of the same
+   (Tailscale Serve and Railway's proxy do), so an `http://` page of the same
    host and port is refused there. `Origin: null` and a missing `Origin` are
    refused. `SameSite=Strict` alone is not enough: another port on the same
    machine (`localhost:5173`) is the same "site". Only a device session is
@@ -132,8 +132,8 @@ secret, and answers `Cache-Control: no-store`. It refuses a client after ten
 failed attempts in a minute (`429` with `Retry-After`). Clients are counted
 by address: behind a proxy on the same machine, such as Tailscale Serve, by
 the address the proxy appends last to `X-Forwarded-For`; behind a remote TLS
-proxy (a listener started with `--allow-insecure-remote`, such as the Fly
-deployments) by `Fly-Client-IP`, else the last `X-Forwarded-For` hop;
+proxy (a listener started with `--allow-insecure-remote`, such as the Railway
+deployment) by the last `X-Forwarded-For` hop;
 otherwise by the connection's own address. An IPv6 client counts as its /64.
 A ceiling of 200 failures a minute applies to all clients together. A client
 that can reach the port without going through the proxy can forge those
@@ -219,8 +219,8 @@ a tailnet WireGuard already encrypts them. `100.64.0.0/10` is the shared CGNAT
 range (RFC 6598): it includes every Tailscale address, but some carriers and
 VPNs use it too, and on such a network the exemption covers more than your
 tailnet. The low-level `wks-hub` binary, which has no TLS, applies the same
-refusal. The Fly deployments pass the flag because
-their machines are reached only through the Fly proxy (TLS) or WireGuard.
+refusal. The Railway deployment passes the flag because
+its container is reached only through Railway's proxy (TLS).
 Refusing, rather than warning, is deliberate: a warning scrolls past, and the
 cost of the mistake is every credential and transcript in cleartext.
 
@@ -320,7 +320,9 @@ Three fixed tiers (`services/hub-rs/assets/hub-vocabulary.json`, pinned by
 - `view` — read-only: snapshots, transcripts, listings.
 - `triage` — view, plus approving tool use (`sessions.approve`), replying in
   chat (`sessions.sendMessage`), interrupting (`sessions.signal`), the work
-  queue, archive/seen/open marks, uploads and `push.subscribe`.
+  queue, archive/seen/open marks, uploads and `push.subscribe`. Not messages
+  to an agent that runs with permission checks off, unless the owner allows it
+  (below).
 - `operator` — everything.
 
 **Triage is the default share** (`remote.pairingCode` with no scope, `token
@@ -330,6 +332,30 @@ agent's multiple-choice question) is **operator only**, because its answer is
 written into the agent's terminal as keystrokes. A triage phone can reply in
 chat instead. `launch.spawn`, `terminals.create`, `git.push` and `config.save`
 are operator only too.
+
+**A message is as strong as the agent that reads it.** An agent does what a
+message says, files and commands included. One that asks for permission still
+asks, so Triage can message it. One that runs with permission checks off (Full
+access, `bypassPermissions`, a flag in its arguments, and Juno unless
+`agents.lookout.fullAccess: false`) would do it unasked, which is full control
+of the machine by another name. The hub refuses a Triage caller's
+`sessions.sendMessage`, `queueAdd`, `queueUpdate`, `queueSendNow`,
+`queueResume`, and an `approve` that carries a note, to such a session, and to
+one whose access it cannot tell
+(`services/hub-rs/src/services/sessions/full_access.rs`). Approving, denying,
+interrupting and emptying the queue still work.
+
+- The owner can allow it when pairing: "Can message agents that don't ask for
+  permission" in Settings → Remote, `remote.pairingCode {scope: "triage",
+  drivesFullAccess: true}`, or `workspacer token pair --drives-full-access`. It
+  is off by default, is set for one device, and is off for every phone and
+  Triage token from before it: pair again to allow it. It applies to Triage only.
+- It is read from the stored record for each call, and a paired device is listed
+  with it.
+- On a linked machine's session the hub the device is paired with checks it. For
+  a session on a Node, the central hub tells the Node whether the caller may; a
+  Node must run this release for Triage devices to message its sessions, and an
+  older one is not asked.
 
 Scoped tokens are still tiered **by verb only**: there is no per-path or
 per-session confinement.

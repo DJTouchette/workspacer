@@ -559,8 +559,9 @@ async fn a_link_that_cannot_connect_says_why() {
         assert!(error.contains(reason), "{name}: {error}");
         assert!(!error.contains("wrong-secret"), "{name}: {error}");
         assert_eq!(peer["connected"], false);
-        let call = owner.call(&format!("hub:{name}/sessions.snapshots"), json!({}));
-        let error = call.await.unwrap_err().to_string();
+        let method = format!("hub:{name}/sessions.snapshots");
+        let error = owner.call(&method, json!({})).await;
+        let error = error.unwrap_err().to_string();
         assert!(error.contains(reason), "{name}: {error}");
     }
     owner.close();

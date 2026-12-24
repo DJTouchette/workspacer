@@ -2,7 +2,7 @@
 
 One Railway service runs the Rust backend (hub + embedded claudemon engine) and
 the agents it launches. Clients connect over HTTPS: the native app as a remote
-host, or a browser/phone through the hub's `/m` page. The service sleeps when
+host, or a browser/phone through the hub's `/m-next/` page. The service sleeps when
 nothing is happening and wakes on the next request.
 
 Almost all of this is generic **server mode** in the hub
@@ -18,10 +18,16 @@ it (a cold start). So the host controls sleep by controlling its own traffic:
 
 | Phase | When | What the host does |
 |---|---|---|
-| `ACTIVE` | an agent is mid-turn, a client is attached, a job is due | nothing extra; agents make their own traffic |
+| `ACTIVE` | an agent is mid-turn, a client is attached, a job is running or has a next run | nothing extra; agents make their own traffic |
 | `WAITING_ON_USER` | only a permission prompt or question is outstanding | heartbeat every 3.5 min if `keepAwakeWhileWaiting`, else treated as idle |
 | `IDLE` | nothing outstanding for `idleGraceSeconds` | quiesce |
 | `QUIESCED` | after quiesce | sends nothing until an inbound request |
+
+**Scheduled jobs keep the host awake.** Nothing outside wakes a sleeping host
+when a job's time comes, so a job with a next run, however far off, would be
+missed. While one exists the host stays `ACTIVE` and the status page lists it as
+a `job-scheduled` blocker. To let the host sleep, turn its schedule off or run
+that job on a machine that is always on.
 
 **Quiesce** pauses every quiet session (its `claude` process stops and the
 session reads *Paused*). If any session could not be paused (mid-turn,
@@ -76,7 +82,7 @@ shows up in `settings.warnings` on the status page.
 3. **Set `WKS_HUB_TOKEN`** to a long random string (`openssl rand -base64 36`).
    It seeds the host token on the volume on first boot. Every route that reads
    or acts on the host requires it or a token paired from it; only the bare
-   `/health`, the static `/m` and `/remote` page shells and the rate-limited
+   `/health`, the static `/m-next/`, `/m` and `/remote` page shells and the rate-limited
    pairing endpoint answer without one. To rotate it, delete
    `/data/home/.config/workspacer/remote-token` and redeploy with a new value.
    Agents run as the same user as the backend, so an agent can read that
@@ -97,7 +103,7 @@ shows up in `settings.warnings` on the status page.
    `claude setup-token`) also works.
 
 Connect the native app to `https://<domain>` with the token, or open
-`https://<domain>/m` on a phone.
+`https://<domain>/m-next/` on a phone.
 
 ## Checking it
 

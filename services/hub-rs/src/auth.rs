@@ -234,7 +234,7 @@ impl Record {
     }
 
     /// This record with that right, or refused: only Triage can hold it.
-    pub(crate) fn allow_full_access(&mut self) -> Result<()> {
+    pub fn allow_full_access(&mut self) -> Result<()> {
         if self.scope() != Some(Scope::Triage) {
             bail!(
                 "only Triage access can be allowed to message agents that don't ask for permission: Full control already may, and Read-only sends nothing"

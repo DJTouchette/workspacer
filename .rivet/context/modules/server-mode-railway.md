@@ -57,6 +57,13 @@ quiesced host; work starting without one (a job) wakes it too.
 The hello frame carries `sleepsWhenIdle`, and so does `/health`, so clients can
 tell a sleeping host from a broken one.
 
+A job with a next run keeps the host ACTIVE (`Tunables::keep_jobs_awake`,
+blocker `job-scheduled`), shell jobs included: nothing external wakes a sleeping
+host for it. The hub's own services must connect with `Client::connect_service`,
+never `Client::connect`: an ordinary connection counts as an attached client and
+keeps the host awake for good (the library watcher did).
+`tests/backend_owner.rs` runs a whole idle host to `QUIESCED`.
+
 ## Clients
 
 m-next: on hello `sleepsWhenIdle`, a page hidden 30 s detaches (no dialling

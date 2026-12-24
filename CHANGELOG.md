@@ -14,6 +14,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
+### Security
+- A phone paired with Triage can no longer message agents that run without
+  asking for permission, Juno included: the hub refuses and the phone says why.
+  Such an agent would do what the message says unasked, which made Triage as
+  strong as full control. This applies to phones already paired, and to sessions
+  on linked machines and Nodes. To allow it for one phone, pair it again with
+  "Can message agents that don't ask for permission" on (Settings, Remote, or
+  `workspacer token pair --drives-full-access`), or with Full control. Nodes need
+  this release for a Triage phone to message their sessions.
+- The limit on wrong pairing codes no longer trusts the `Fly-Client-IP` header,
+  which a client could forge to lock everyone else out of pairing.
+
 ### Changed
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
@@ -114,6 +126,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
+- `workspacer --version`, and the release each linked machine runs beside it in
+  Settings, Remote.
+- A [guide to running a Node](docs/node-relay.md).
 - Reactions in Juno's chat, in the native app and on the new phone page. Juno
   can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
   that says it all there is no reply and no "Worked for" line. You can react to
@@ -229,6 +244,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- An always-on host goes to sleep when idle: Workspacer's own library
+  watcher counted as a client, so it never did. A host with a scheduled job stays
+  awake for it, since nothing could wake it in time.
+- A linked machine that cannot connect says why (a refused token, an untrusted
+  certificate, nothing listening, a name that does not resolve) instead of only
+  "Unreachable".
+- `workspacer token` changes the tokens of the hub that is running, the desktop
+  app's included, or warns when it cannot tell, instead of writing to a store no
+  hub reads.
+- A Node that cannot start says which step is missing instead of "backend
+  readiness timed out".
+- The share screen says what Triage allows.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as
