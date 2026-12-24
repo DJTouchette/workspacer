@@ -276,7 +276,7 @@ impl Lookout {
     /// The row this hub holds for `id`: the projection's, else the one the
     /// sidebar lists from the engine's history. `true` with a projection
     /// row (the engine runs it, or held it when it stopped).
-    fn session_row(&self, id: &str) -> Option<(Value, bool)> {
+    pub(super) fn session_row(&self, id: &str) -> Option<(Value, bool)> {
         if let Some(row) = self
             .rows
             .as_ref()

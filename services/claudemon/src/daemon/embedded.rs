@@ -43,7 +43,7 @@ const PROVIDER_CONCURRENCY: usize = 8;
 /// Whether `command` runs a provider CLI (see [`PROVIDER_CONCURRENCY`]).
 fn is_provider_command(command: &Command) -> bool {
     matches!(command, Command::Request { method, path, .. } if match method.as_str() {
-        "POST" => path == "/oneshot",
+        "POST" => path == "/oneshot" || is_ask(path),
         "GET" => {
             let path = path.split('?').next().unwrap_or_default();
             path.starts_with("/providers/") && path.ends_with("/models")
@@ -59,8 +59,26 @@ fn lane_full(envelope: Envelope, message: &str) {
         message: message.into(),
     })));
 }
-/// The longest one [`EmbeddedClient::request`] takes to answer.
+/// The longest one [`EmbeddedClient::request`] takes to answer, but for an
+/// ask of a fork ([`command_timeout`]).
 pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether `path` asks a read-only fork of a session a question.
+fn is_ask(path: &str) -> bool {
+    path.starts_with("/sessions/") && path.ends_with("/ask-fork")
+}
+
+/// How long `command` may take: a fork reads a whole conversation and may
+/// look at files before it answers, and bounds itself (with time to start
+/// and stop its CLI).
+fn command_timeout(command: &Command) -> std::time::Duration {
+    match command {
+        Command::Request { path, .. } if is_ask(path) => {
+            crate::providers::claude_stream::ask::ASK_TIMEOUT + COMMAND_TIMEOUT
+        }
+        _ => COMMAND_TIMEOUT,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ReadyInfo {
@@ -383,6 +401,7 @@ impl EmbeddedClient {
         self.status.clone()
     }
     pub async fn request(&self, command: Command) -> Result<Value> {
+        let limit = command_timeout(&command);
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(Envelope { command, reply })
@@ -394,7 +413,7 @@ impl EmbeddedClient {
                     anyhow!("embedded daemon has stopped; command was not submitted")
                 }
             })?;
-        tokio::time::timeout(COMMAND_TIMEOUT, result)
+        tokio::time::timeout(limit, result)
             .await
             .context(
                 "embedded daemon reply timed out; outcome is unknown, do not automatically retry",
@@ -581,7 +600,8 @@ pub(super) fn serve_commands(
             // Once started, caller cancellation does not undo a
             // possible effect. Keep the existing unknown-outcome
             // semantics and finish under the same dispatch bound.
-            let result = tokio::time::timeout(COMMAND_TIMEOUT, dispatch(router, envelope.command))
+            let limit = command_timeout(&envelope.command);
+            let result = tokio::time::timeout(limit, dispatch(router, envelope.command))
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("embedded command timed out; outcome is unknown, do not automatically retry")));
             let _ = envelope.reply.send(result);

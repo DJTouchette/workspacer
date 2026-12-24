@@ -68,6 +68,7 @@
     "layout.get",
     "layout.set",
     "lookout.ask",
+    "lookout.askFork",
     "lookout.briefing",
     "lookout.catchUp",
     "lookout.close",
@@ -577,6 +578,15 @@
       "Disposition": "loopback-confined",
       "Reason": "drops one turn and every later one from a Codex session's thread history through codex's own thread/revert (files are untouched). sessions.revert is FULL-tier on the bus; the caller names a session and a message or turn id only",
       "Twin": "sessions.revert",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/ask-fork",
+      "Disposition": "loopback-confined",
+      "Reason": "asks a read-only, one-shot fork of a running Claude stream session one question: a second CLI on the session's own launch configuration, every tool but Read, Grep and Glob refused, no transcript, killed when it answers. lookout.askFork is OPERATOR-tier on the bus and the Lookout's alone; the caller names a session and a question only, never a path or an argument",
+      "Twin": "lookout.askFork",
       "TwinKind": "bus-method",
       "Gate": ""
     },

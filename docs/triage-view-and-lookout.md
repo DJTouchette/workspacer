@@ -585,6 +585,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
 | `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesMore?}], note}`; Lookout caller only (see *Old sessions*) |
+| `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, answer, note, model?, firstRequest, usage, requests, costUsd?, toolsUsed, toolsRefused, durationMs}`; Lookout caller only (see *Asking a fork*) |
 | `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
 | `lookout.skills` | view | — | `{skills:[{name, description, body, by?, at?, request?}], skipped:[{name, reason}], max}`; the Lookout or a user's client (see *Skills and jobs*) |
 | `lookout.skillWrite` | operator | `{name, description, body, request?}` | `{name, description, created, by}`; the Lookout or a user's operator client |
@@ -733,6 +734,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - `tell_peer_lookout {hub, text}`
   - `triage_lineage {action, sessionId, until?, reason?}`
   - `catch_up_lineage {rootId}`
+  - `ask_fork {sessionId, question}`
   - `resume_session {sessionId, message}`
   - `list_skills`, `write_skill {name, description, body, request}`,
     `remove_skill {name}`
@@ -972,6 +974,34 @@ cover that; none needs a model unless asked.
     `resumed`/`delivered` null and a note to check `get_conversation`
     before sending again, never a refusal. `delivered: false` says the
     launch did not confirm the first message.
+- **Asking a fork.** `lookout.askFork {sessionId, question}` (tool
+  `ask_fork`, Lookout-only) asks a running Claude stream session a question
+  without messaging or interrupting it. The engine starts a second CLI on
+  the session's own live launch configuration with `--resume <id>
+  --fork-session --no-session-persistence`, asks it, returns the answer and
+  kills it (`POST /sessions/:id/ask-fork`).
+  - The fork knows what the session knew at that moment, its reasoning
+    included, and nothing after. It is told that a tool call without a
+    result is still running in the original (the CLI reports it as
+    interrupted), and answers carry a `note` saying it is a copy.
+  - Read-only: a `PreToolUse` hook over the control protocol refuses every
+    tool but Read, Grep and Glob, and must be accepted before the question
+    is sent; the permission mode is `dontAsk`, never the session's own, so
+    a full-access session's fork has no access either. The tools are
+    refused rather than removed, because a different tool list would miss
+    the prompt cache.
+  - Cost: the session's context at the cached-read price per request, plus
+    the answer (measured on Opus 5.6: $0.04 to $0.11 at 106k to 161k
+    tokens). A narrow `get_conversation` is cheaper; the Lookout reading
+    through the same conversations to answer the same questions cost $0.43
+    and $0.53, and put 37k and 49k tokens into its own context. `firstRequest` says whether the cache was reused. The
+    amounts are only in the answer: a fork is not a session, so usage
+    reports do not count it.
+  - The user's own Claude Code hooks (`SessionStart`, `Stop` and so on) run
+    for a fork as for any CLI launch; only tool calls are refused.
+  - At most 8 requests and 180 seconds; one fork per session and two in
+    all. Another Provider, a terminal session, a stopped one, a Peer's and
+    an assistant's own are refused, naming `get_conversation`.
 - **Catch-up.** `lookout.catchUp {rootId}` (tool `catch_up_lineage`,
   Lookout-only like the other Lookout methods) summarises one lineage the
   log has no current summary for. Any member names its lineage; it must

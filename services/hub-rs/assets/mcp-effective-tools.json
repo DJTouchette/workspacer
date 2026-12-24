@@ -1873,6 +1873,28 @@
       "name": "catch_up_lineage"
     },
     {
+      "description": "Ask a running session a question without interrupting it: a read-only copy of its conversation (a fork) answers from everything the session has seen and thought, then is thrown away; the session is not told. For what its messages do not say: why it chose something, what it ruled out, what it plans or is unsure of, how its parts fit. For what it last said or is doing now, a narrow get_conversation (lastMessage, textOnly, sinceSeq) is cheaper and current; but ask this rather than read through a long conversation, which costs you far more. The copy knows only what the session knew when you asked, not how the step it is running ends; it may look at files (Read, Grep, Glob) but change nothing. Costs a re-read of the session's whole context at the cached price (see costUsd), so ask one complete question, not several. Running Claude sessions only. To change what a session does, use send_message. Only the current assistant session (the Lookout) may call this.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "description": "The question, complete in itself: the copy sees the session's conversation, not yours",
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "Running session to ask: the sessionId of a list_agents row on this hub",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "sessionId"
+        ],
+        "type": "object"
+      },
+      "name": "ask_fork"
+    },
+    {
       "description": "Pick an old (stopped) thread back up for the user: the hub resumes it with its whole history, as the same session (same id, label, working directory, Provider, model, access and parent, so its lineage stays whole), and sends it the user's next instruction as its next turn. It never starts the thread over: when its conversation cannot be rejoined it is refused, or the thread stops with an error. Use it only when the user asks you to pick a thread back up, never on your own initiative. message is the user's instruction, passed on faithfully. It is not for new work (start a session with spawn_agent) and not for a running session (give it the message with send_message). A thread the user marked Done or set aside comes back into view, shown as moved by you. When the result says uncertain, the thread may still be starting: check it with get_conversation and never send the instruction again blindly. Sessions on a Peer hub, archived sessions, terminal shells, your own and earlier assistants' sessions, and threads whose Provider cannot resume a conversation are refused (for those, start a new session with spawn_agent, or continue the work in another Provider with respawn_with). Only the current assistant session (the Lookout) may call this.",
       "inputSchema": {
         "additionalProperties": false,

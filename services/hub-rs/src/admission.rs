@@ -263,6 +263,7 @@ mod tests {
             "lookout.triage",
             "lookout.catchUp",
             "lookout.resume",
+            "lookout.askFork",
             "lookout.skills",
             "lookout.skillWrite",
             "lookout.skillRemove",

@@ -25,7 +25,7 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 114
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 115
 operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 

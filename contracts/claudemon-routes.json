@@ -86,6 +86,11 @@
       "server": "claudemon-api"
     },
     {
+      "method": "POST",
+      "pattern": "/sessions/:id/ask-fork",
+      "server": "claudemon-api"
+    },
+    {
       "method": "GET",
       "pattern": "/sessions/:id/checkpoints",
       "server": "claudemon-api"

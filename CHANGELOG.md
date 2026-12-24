@@ -114,6 +114,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
+- Juno can ask a busy Claude session a question without interrupting it. It asks
+  a read-only copy of the session, which knows what the session knew at that
+  moment and why, and is then thrown away.
 - Native app: a rail at the left edge of a chat has a mark for every message you
   sent, with the ones in view brighter. Point at a mark to see what you asked
   and how it was answered, click to go there, or drag along the rail to scrub

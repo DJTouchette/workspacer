@@ -275,6 +275,9 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // Up to a minute behind the summary in progress, then the lineage's
         // conversations and the summary model.
         "lookout.catchUp" => 300,
+        // A fork of a working thread reads its whole context and may look at
+        // files; the engine ends one after 180 s (210 s for the command).
+        "lookout.askFork" => 240,
         // A launch (resuming a stopped thread), or a message whose send
         // resumes an idle-stopped one.
         "lookout.resume" => 420,

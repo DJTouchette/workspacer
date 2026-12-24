@@ -77,6 +77,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAYOUT_GET,
     methods::LAYOUT_SET,
     methods::LOOKOUT_ASK,
+    methods::LOOKOUT_ASK_FORK,
     methods::LOOKOUT_BRIEFING,
     methods::LOOKOUT_CATCH_UP,
     methods::LOOKOUT_CLOSE,
@@ -444,6 +445,8 @@ pub mod methods {
     pub const LAYOUT_SET: &str = "layout.set";
     /// `lookout.ask`
     pub const LOOKOUT_ASK: &str = "lookout.ask";
+    /// `lookout.askFork`
+    pub const LOOKOUT_ASK_FORK: &str = "lookout.askFork";
     /// `lookout.briefing`
     pub const LOOKOUT_BRIEFING: &str = "lookout.briefing";
     /// `lookout.catchUp`
