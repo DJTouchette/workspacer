@@ -150,6 +150,54 @@ platform shapes text with `CosmicTextSystem` (Linux) instead of
 `NoopTextSystem`, so `make bench-native-long-chat` measures real shaping and
 wrapping. Tests do not set it.
 
+`TextLayout::visit_lines` and `TextLayoutLine` (`src/elements/text.rs`,
+2026-12-23): walks a text's lines once, giving each line's start, origin,
+height and shaped layout. `position_for_index` starts from the first line on
+every call, so a caller that needs a position per character was quadratic.
+gpui-component's selection scan uses it.
+
+Decoded images are released (`DecodedImages` in `src/elements/img.rs`,
+`App::release_unused_images` in `src/app.rs`, 2026-12-23). Upstream keeps every
+`ImageSource::Image` it ever drew, decoded and in the texture atlas, until the
+app exits. Now the ones shown least recently go once they take more than 16 MB:
+
+- What any frame shows is never released. `img` puts an `ImageInUse` in the
+  window's element state for each image it draws. GPUI carries that state from
+  frame to frame, also for a cached view it draws again without rendering, and
+  drops it with the last frame that used it. This holds per window, so an image
+  open in two windows stays until both are done with it.
+- It runs at the end of `flush_effects`, and waits for a later one while any
+  window has a frame drawn but not presented, or is being updated. Before that
+  frame is presented the GPU can still read the one before, and removing a tile
+  whose upload is pending would panic in the Blade atlas. The test platform
+  never presents, so tests skip only this wait.
+- An image that comes back is decoded again off the UI thread. Its size is
+  remembered, so it keeps its room meanwhile and nothing moves.
+- `ImageSource::Resource` (paths, URLs), `Render` and `Custom` are as upstream.
+
+Native tests: `apps/native/src/ui/tests/images.rs`, through the test-only
+`App::decoded_images()` and `Window::image_tiles()`.
+
+A list item can correct its height in the frame that finds it wrong
+(`src/elements/list.rs`, `src/window.rs`, 2026-12-23):
+
+- While `List` prepaints its items, `Window::list_held_line()` is the line the
+  reader is on: the top of the last frame while that is still in view, else the
+  top of the list. An item calls `Window::relayout_list_item(shift)` when its
+  content has other heights than it was laid out with. The list then drops the
+  pass, scrolls by `shift` (how far the held line moved within the item), and
+  lays out again before anything is painted. Upstream only did this once, for
+  autoscroll.
+- A list pinned to its end stays pinned, and `scroll_to` keeps its target.
+- At most 12 passes a frame; if the last still found something, what it drew
+  stands and the view is notified for another frame. Items that never call it
+  take one pass, as before.
+
+gpui-component's `LazyBlock` uses it. Native tests:
+`apps/native/src/ui/tests/switched_chat.rs`. Test support only:
+`Window::clear_debug_bounds()`, since a frame never forgets the bounds of an
+element that is gone.
+
 `src/elements/list.rs`, `ListState::item_at(y)` (2026-12-23): the item the
 last layout put at a window height. The chat's turn rail marks the turns in
 view with it, painting after the list in the same frame. Upstream has only

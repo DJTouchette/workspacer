@@ -302,3 +302,27 @@ in full, so one reply many screens tall cost its full height on every frame:
 
 `parsed_while_drawing()` and `blocks_built()` are counters for tests. Native
 tests: `apps/native/src/ui/tests/long_chat.rs`.
+
+Estimated heights (`src/lazy_block.rs`, 2026-12-23). `BlockHeights::begin`
+builds every block once to measure it, and all of them again after a change of
+width. For the earlier parts of a switched conversation (hundreds of rows in
+one list item) that froze the first draw and every step of a resize:
+
+- `BlockHeights::begin_estimated` takes an `Estimate` per block instead. After
+  a change of width a block's old height is its estimate. Only blocks that show
+  are built, plus one typical block of each kind the first time, whose height
+  corrects the guesses for the rest of its kind.
+- A block that shows is measured before it is painted. When its guess was
+  wrong, the column's `end()` element asks the list to lay out again in the
+  same frame (`Window::relayout_list_item`), moved so that what the reader is
+  on stays put. A guess that is wrong is therefore never painted.
+- `begin` is unchanged, and `TextView` still uses it.
+
+Selecting text (`src/text/inline.rs`, 2026-12-23): `caret_for_point` finds the
+selected range in one walk over the lines. Upstream asked `TextLayout` for the
+position of every character, and each answer started from the first line, so a
+frame with a selection cost the square of a code block's length. Lines clearly
+above the point are skipped whole. A wrapped line whose rows are not in reading
+order (right-to-left text) still takes the old way. The rule for which character a point selects is
+unchanged. Native tests: `apps/native/src/ui/tests/text_selection.rs`, with the
+test counter `caret_chars_placed()`.

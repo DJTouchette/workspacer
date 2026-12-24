@@ -6,7 +6,7 @@ use super::*;
 /// One request and what an agent did for it: prose with code and a table,
 /// commands with long output, edits, a pasted log and now and then a long
 /// report. About ten items a turn.
-fn turns(count: usize) -> Vec<Item> {
+pub(super) fn turns(count: usize) -> Vec<Item> {
     let output = (1..=120)
         .map(|n| format!("{n:>4} test module_{n}::case_{n} ... ok (src/module_{n}.rs:{n})"))
         .collect::<Vec<_>>()
@@ -61,7 +61,7 @@ fn turns(count: usize) -> Vec<Item> {
     items
 }
 
-fn folded(items: Vec<Item>) -> Transcript {
+pub(super) fn folded(items: Vec<Item>) -> Transcript {
     let mut transcript = Transcript::default();
     transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
@@ -71,7 +71,7 @@ fn folded(items: Vec<Item>) -> Transcript {
     transcript
 }
 
-fn reply(text: String) -> View {
+pub(super) fn reply(text: String) -> View {
     let mut view = state("a");
     view.conversation.transcript = folded(vec![Item {
         kind: "assistant_text".into(),
@@ -83,7 +83,7 @@ fn reply(text: String) -> View {
 
 /// A conversation switched to another provider: `earlier` was said before
 /// the switch, and shows above its own first row.
-fn switched(earlier: Vec<Item>) -> View {
+pub(super) fn switched(earlier: Vec<Item>) -> View {
     use wks_native::conversation::state::{EarlierPart, EarlierParts};
     let mut view = state("a");
     view.conversation.transcript = folded(turns(1)[..2].to_vec());
@@ -107,6 +107,30 @@ fn paragraphs(count: usize) -> String {
         .join("\n\n")
 }
 
+/// One fenced block of about `bytes` of code.
+pub(super) fn code_block(bytes: usize) -> String {
+    let mut code = String::from("```rust\n");
+    for n in 1.. {
+        if code.len() >= bytes {
+            break;
+        }
+        code += &format!("    let value_{n} = compute({n}).context(\"step {n}\")?;\n");
+    }
+    code + "```\n"
+}
+
+/// Select by dragging between two window positions.
+pub(super) fn drag(visual: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+    let at = |(x, y)| gpui::point(px(x), px(y));
+    let none = gpui::Modifiers::default();
+    visual.simulate_mouse_down(at(from), gpui::MouseButton::Left, none);
+    visual.run_until_parked();
+    visual.simulate_mouse_move(at(to), Some(gpui::MouseButton::Left), none);
+    visual.run_until_parked();
+    visual.simulate_mouse_up(at(to), gpui::MouseButton::Left, none);
+    visual.run_until_parked();
+}
+
 /// Every paragraph has one code span, and each drawn one paints one fill.
 fn spans_drawn(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) -> usize {
     let color = workspace.read_with(visual, |this, _| {
@@ -125,7 +149,7 @@ fn column(visual: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
     visual.debug_bounds("chat-content-column").unwrap()
 }
 
-fn wheel(visual: &mut VisualTestContext, distance: f32) {
+pub(super) fn wheel(visual: &mut VisualTestContext, distance: f32) {
     visual.simulate_event(gpui::ScrollWheelEvent {
         position: gpui::point(px(600.), px(300.)),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(distance))),
@@ -466,6 +490,42 @@ fn bench_long_chat(cx: &mut TestAppContext) {
             }));
         }
         idle.report();
+        // Every step is a width no height is known for.
+        let mut resize = Samples("switched chat, resize step", vec![]);
+        for n in 0..40 {
+            resize.1.push(ms(&mut || {
+                visual.simulate_resize(size(px(1000. - 6. * n as f32), px(1000.)));
+                visual.run_until_parked();
+            }));
+        }
+        resize.report();
+        visual.simulate_resize(size(px(1400.), px(1000.)));
+        let mut up = Samples("switched chat, scroll up", vec![]);
+        for _ in 0..200 {
+            up.1.push(ms(&mut || wheel(&mut visual, 60.)));
+        }
+        up.report();
+    }
+    if want("select") {
+        for (kb, plain, selected) in [
+            (12, "12KB code, idle", "12KB code, text selected"),
+            (57, "57KB code, idle", "57KB code, text selected"),
+        ] {
+            show(&mut visual, &reply(code_block(kb * 1024)));
+            let idle = |visual: &mut VisualTestContext, label| {
+                let mut idle = Samples(label, vec![]);
+                for _ in 0..30 {
+                    idle.1.push(ms(&mut || {
+                        visual.update(|_, cx| workspace.update(cx, |_, cx| cx.notify()));
+                        visual.run_until_parked();
+                    }));
+                }
+                idle.report();
+            };
+            idle(&mut visual, plain);
+            drag(&mut visual, (500., 300.), (700., 500.));
+            idle(&mut visual, selected);
+        }
     }
     if want("cards") {
         // One agent run of 300 calls; a card holds at most twelve of them.

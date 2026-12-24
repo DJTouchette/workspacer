@@ -1781,13 +1781,29 @@ impl Workspace {
         match &loaded {
             Some(parts) => {
                 // Hundreds of rows in one list item: each is built only
-                // while it shows, once its height is known.
+                // while it shows, and takes a guessed height until then.
                 if !std::ptr::eq(self.extras.earlier_heights.0.as_ptr(), Arc::as_ptr(parts)) {
                     self.extras.earlier_heights = (Arc::downgrade(parts), Default::default());
                 }
                 let heights = self.extras.earlier_heights.1.clone();
-                let count = parts.parts.iter().map(|part| part.rows.len()).sum();
-                let lazy = heights.begin(count, window, cx);
+                let rows: Vec<Option<&Row>> = parts
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(ix, part)| {
+                        let shown = move |row| (!hidden_takeover(ix, row)).then_some(row);
+                        part.rows.iter().map(shown)
+                    })
+                    .collect();
+                let text_size = f32::from(self.settings.text_size);
+                let width = window
+                    .list_item_width()
+                    .unwrap_or_default()
+                    .min(px(CHAT_WIDTH + 40.))
+                    - px(40.);
+                let lazy = heights.begin_estimated(rows.len(), window, cx, |ix| {
+                    row_estimate(rows[ix], width, text_size)
+                });
                 let mut before = 0;
                 for (ix, part) in parts.parts.iter().enumerate() {
                     let first = before;
@@ -1808,7 +1824,7 @@ impl Workspace {
                         );
                     }
                     for (row_ix, row) in part.rows.iter().enumerate() {
-                        if ix > 0 && row.role == "You" && row.text.starts_with(TAKEOVER_LEAD) {
+                        if hidden_takeover(ix, row) {
                             continue;
                         }
                         let (this, parts) = (cx.entity(), parts.clone());
@@ -1820,6 +1836,9 @@ impl Workspace {
                                 let row = &parts.parts[ix].rows[row_ix];
                                 this.update(cx, |this, cx| {
                                     div()
+                                        .debug_selector(|| {
+                                            format!("earlier-row-{}", first + row_ix)
+                                        })
                                         .w_full()
                                         .py_1()
                                         .child(
@@ -1831,6 +1850,7 @@ impl Workspace {
                         ));
                     }
                 }
+                column = column.child(heights.end());
             }
             None => {
                 let failed = slot.error.clone().filter(|_| !slot.loading);
@@ -1860,6 +1880,48 @@ impl Workspace {
 }
 
 use wks_native::launch::handoff::TAKEOVER_LEAD;
+
+/// The brief a later part of a switched conversation opened with: the
+/// divider above it says what happened.
+fn hidden_takeover(part: usize, row: &Row) -> bool {
+    part > 0 && row.role == "You" && row.text.starts_with(TAKEOVER_LEAD)
+}
+
+/// About how tall an earlier row is, before it is ever drawn: its lines
+/// wrapped at the column's width, or a closed card. Only the first frame
+/// relies on it; the rows it shows correct the rest of their kind.
+fn row_estimate(
+    row: Option<&Row>,
+    width: gpui::Pixels,
+    text_size: f32,
+) -> gpui_component::Estimate {
+    let Some(row) = row else {
+        return gpui_component::Estimate {
+            kind: 0,
+            height: px(0.),
+        };
+    };
+    let (kind, prose) = match row.role.as_str() {
+        _ if row.tool.is_some() => (1, false),
+        "You" => (2, true),
+        "Assistant" => (3, true),
+        "Thinking" => (4, false),
+        _ => (5, true),
+    };
+    let lines = if prose {
+        let columns = (f32::from(width) / (text_size * 0.5)).max(1.);
+        row.text
+            .lines()
+            .map(|line| (line.chars().count() as f32 / columns).ceil().max(1.))
+            .sum()
+    } else {
+        1.
+    };
+    gpui_component::Estimate {
+        kind,
+        height: px((lines * text_size * 1.6 + 40.).round()),
+    }
+}
 
 /// "Switched to Codex · GPT-6 Astra": where `session`'s part of the
 /// conversation begins.
