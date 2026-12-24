@@ -3,7 +3,10 @@
 //! Admission (remote dispatch, workflows, worktrees and plugin ownership) must
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
-use crate::services::{launch::spawn_plan::Plan, platform::atomic_bytes};
+use crate::services::{
+    launch::spawn_plan::Plan,
+    platform::{atomic_bytes, paths},
+};
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use serde::{Deserialize, Serialize};
@@ -551,6 +554,12 @@ impl Lifecycle {
                                 snapshot["settings"][key] = value.clone();
                             }
                         }
+                    } else if key == "projectCwd" {
+                        // Recorded resolved, which Windows spells `\\?\C:\…`;
+                        // clients match it against the project folders people
+                        // registered.
+                        snapshot[key] =
+                            json!(paths::plain_path(value.as_str().unwrap_or_default()));
                     } else if key == "autoTitle" {
                         // State and result only; the recorded opening request
                         // stays in the private journal.

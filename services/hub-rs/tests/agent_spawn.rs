@@ -559,7 +559,13 @@ async fn a_worktree_launch_names_its_task_project_and_setup() {
         .coordinator
         .lifecycle
         .enrich(json!({"sessionId":id}));
-    assert_eq!(row["projectCwd"], fixture.project);
+    // The registered folder's own spelling, never Windows' `\\?\C:\…`.
+    let project = std::fs::canonicalize(&fixture.project).unwrap();
+    let project = project.to_string_lossy();
+    assert_eq!(
+        row["projectCwd"],
+        project.strip_prefix(r"\\?\").unwrap_or(&project)
+    );
     for (index, command) in [(1, "true"), (2, "echo ready")] {
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
             .await

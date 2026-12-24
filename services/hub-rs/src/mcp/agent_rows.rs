@@ -15,6 +15,7 @@
 //! path they typed, or with `git` output, match. Stored identity keeps the
 //! canonical spelling (see `platform::paths::git_argument`); every tool that
 //! takes a cwd canonicalizes it again, so either spelling is accepted back.
+use crate::services::platform::paths::plain_path;
 use crate::services::sessions::service::fleet_list::fleet_view;
 use serde_json::Value;
 
@@ -33,24 +34,6 @@ pub(super) fn overview(rows: Value) -> Value {
             row
         })
         .collect()
-}
-
-/// Drop the verbatim prefix only where it adds nothing: a drive path or a UNC
-/// share. Device namespaces (`\\?\GLOBALROOT`, `\\?\Volume{..}`) keep it,
-/// because they have no other spelling.
-fn plain_path(path: &str) -> String {
-    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{unc}");
-    }
-    match path.strip_prefix(r"\\?\") {
-        Some(rest)
-            if rest.as_bytes().get(1) == Some(&b':')
-                && rest.as_bytes()[0].is_ascii_alphabetic() =>
-        {
-            rest.to_owned()
-        }
-        _ => path.to_owned(),
-    }
 }
 
 #[cfg(test)]
@@ -92,18 +75,6 @@ mod tests {
                 "not-an-object"
             ])
         );
-    }
-
-    #[test]
-    fn only_drive_and_unc_verbatim_prefixes_are_dropped() {
-        assert_eq!(plain_path(r"\\?\C:\work"), r"C:\work");
-        assert_eq!(plain_path(r"\\?\UNC\server\share\x"), r"\\server\share\x");
-        assert_eq!(
-            plain_path(r"\\?\GLOBALROOT\Device\HarddiskVolume1"),
-            r"\\?\GLOBALROOT\Device\HarddiskVolume1"
-        );
-        assert_eq!(plain_path(r"C:\work"), r"C:\work");
-        assert_eq!(plain_path("/home/me"), "/home/me");
     }
 
     #[test]
