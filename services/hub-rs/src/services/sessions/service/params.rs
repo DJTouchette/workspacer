@@ -8,6 +8,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
         "sessions.approve" => &["reason", "alwaysOption", "requestId"],
         "sessions.sendMessage" => &["fromSessionId", "callerSessionId"],
         "sessions.answer" => &["text", "requestId"],
+        "sessions.signal" => &["requestId"],
         "sessions.compact" => &["instructions"],
         "sessions.rewindFiles" => &["userMessageId"],
         "sessions.revert" => &["userMessageId", "beforeTurnId"],
@@ -341,6 +342,7 @@ mod tests {
             ("sessions.approve", "alwaysOption"),
             ("sessions.approve", "requestId"),
             ("sessions.answer", "requestId"),
+            ("sessions.signal", "requestId"),
         ] {
             for bad in [json!(3), json!(["x"]), json!({"id":"x"}), json!(true)] {
                 let error = validate(method, &mut json!({ key: bad })).unwrap_err();

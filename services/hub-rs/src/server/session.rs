@@ -683,6 +683,51 @@ pub(crate) async fn pair(
     no_store(response)
 }
 
+/// `DELETE /auth/pair`: sign this browser out. Its device session is revoked
+/// (so its open sockets close and it leaves the owner's device list) and the
+/// cookie cleared. A session's own origin must ask: nothing else may sign a
+/// phone out, a request that names no origin included. The cookie goes only once the session is revoked, so a failure
+/// leaves the page signed in and able to try again.
+pub(crate) async fn sign_out(
+    State(auth): State<Auth>,
+    tls: Option<Extension<Tls>>,
+    headers: HeaderMap,
+) -> Response {
+    let held = cookie(&headers);
+    if (held.is_some() || headers.contains_key(header::ORIGIN))
+        && !same_origin(&headers, tls.is_some())
+    {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
+    if auth.token.is_empty() {
+        return no_store(Json(json!({"paired":false,"open":true})).into_response());
+    }
+    if let Some(secret) = held {
+        let auth = auth.clone();
+        let revoked = tokio::task::spawn_blocking(move || {
+            let Some(found) = auth.session_checked(&secret)? else {
+                return anyhow::Ok(());
+            };
+            if let Some(path) = &auth.scoped_tokens {
+                auth::revoke(path, &found.id())?;
+            }
+            Ok(())
+        })
+        .await;
+        if !matches!(revoked, Ok(Ok(()))) {
+            return no_store(
+                (StatusCode::SERVICE_UNAVAILABLE, "pairing store unavailable").into_response(),
+            );
+        }
+    }
+    let mut response = Json(json!({"paired":false})).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        clear_cookie(secure(&headers, tls.is_some())),
+    );
+    no_store(response)
+}
+
 /// Whether a legacy-link request is a person opening the page, worth a
 /// device session: not a speculative prefetch or prerender, and (where the
 /// browser says) a navigation rather than a subresource fetch. Anything else

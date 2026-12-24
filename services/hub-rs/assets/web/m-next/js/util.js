@@ -14,6 +14,15 @@ export const firstLine = (c) => String(c || '').trim().split('\n')[0].replace(/^
 export const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 export const errText = (e) => String((e && e.message) || e || 'failed').replace(/^Error:\s*/, '');
 
+/** `errText` in the engine's own words, without the transport's wrapping
+ *  ("daemon returned 409 Conflict: {"error": …}"). */
+export function plainError(e) {
+  const text = errText(e), at = text.indexOf('{');
+  if (at < 0) return text;
+  try { const said = JSON.parse(text.slice(at, text.lastIndexOf('}') + 1)).error; if (typeof said === 'string' && said) return said; } catch { /* not a wrapped one */ }
+  return text;
+}
+
 /** "624K", "1.2M" — native's gauge::token_label. */
 export function fmtTokens(n) {
   n = Number(n) || 0;
