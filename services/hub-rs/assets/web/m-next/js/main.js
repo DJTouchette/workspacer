@@ -7,10 +7,10 @@
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
 //   #/tickets[/<id>]      Ticket changes agents propose
 import { bus, start, on as onBus } from './bus.js';
-import { onChange, changed, drafts } from './store.js';
+import { onChange, changed } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate } from './push.js';
-import { closeSheet } from './ui.js';
+import { closeSheet, closeOverlay, popped, backSteps } from './ui.js';
 import * as sessionsView from './views/sessions.js';
 import * as chatView from './views/chat.js';
 import * as childView from './views/child.js';
@@ -45,19 +45,17 @@ const ctx = {
   },
   back() {
     closeSheet();
-    if (depth > 0) { depth--; history.back(); }
+    if (depth > 0) { depth--; history.go(-backSteps()); }
     else location.replace(location.pathname + location.search + '#/');
   },
 };
 
 function route() {
-  const overlay = document.getElementById('overlay');
-  if (overlay && !overlay.hidden && overlay.classList.contains('menu')) { overlay.hidden = true; overlay.innerHTML = ''; overlay.classList.remove('show', 'menu'); }
+  closeOverlay();
   if (bus.machinePaused) { destroy(); viewKey = 'machine'; machineGate(app); return; }
   if (!bus.token) { destroy(); viewKey = 'gate'; tokenGate(app); return; }
   const { parts, params, key } = parse();
   if (key === viewKey && view) return;
-  closeSheet();
   destroy();
   viewKey = key;
   const [head, id, sub, agent] = parts;
@@ -77,7 +75,8 @@ function destroy() {
   view = null;
 }
 
-window.addEventListener('hashchange', route);
+window.addEventListener('popstate', popped);
+window.addEventListener('hashchange', () => { popped(); route(); });
 // Escape closes whatever sits on top (a sheet, or the expanded island).
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -179,11 +178,10 @@ applyViewport();
 
 // A new shell is installed: load it at a moment nobody is looking, so the
 // next time the app is opened it is simply the new client. Never over
-// something half-written.
+// something half-written (a message to a session is kept, see `drafts`).
 let shellStale = false;
 function reloadIfUnseen() {
   if (!shellStale || document.visibilityState !== 'hidden') return;
-  for (const text of drafts.values()) if (text && text.trim()) return;
   const el = document.activeElement;
   if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && el.value) return;
   location.reload();

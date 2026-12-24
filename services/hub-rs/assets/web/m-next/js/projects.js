@@ -89,7 +89,11 @@ export async function setPinned(dir, pinned) {
 
 /** exists / branch / uncommitted count for a launch folder (native inspect_project). */
 export async function inspect(path) {
-  try { await call('fs.listDir', { path }); } catch (e) { return { exists: false, error: String((e && e.message) || e) }; }
+  try { await call('fs.listDir', { path }); } catch (e) {
+    const error = String((e && e.message) || e);
+    // No answer says nothing about the folder.
+    return error === 'offline' || error === 'timeout' ? { unreached: true, error } : { exists: false, error };
+  }
   try {
     const st = await call('git.status', { cwd: path });
     return { exists: true, branch: st && st.branch, changes: Array.isArray(st && st.files) ? st.files.length : 0 };

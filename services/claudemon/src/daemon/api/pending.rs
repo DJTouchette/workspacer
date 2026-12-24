@@ -597,6 +597,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_decline_naming_another_card_does_not_interrupt() {
+        let state = test_state();
+        let (h, mut rx) = wrapper();
+        state.store.register_wrapper("sess-1", "/w", h);
+        state.store.set_managed_mode(
+            "sess-1",
+            SessionMode::Question,
+            PendingWrite::Park(
+                PendingOwner::Primary,
+                crate::session::Pending::Question {
+                    questions: vec![],
+                    raw: json!({ "pending_id": "q-2" }),
+                },
+            ),
+        );
+        let decline = |card: &str| {
+            post_json(
+                "/sessions/sess-1/signal",
+                json!({ "signal": "SIGINT", "requestId": card }),
+            )
+        };
+        let (status, body) = request(state.clone(), decline("q-1")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["current"],
+            "q-2"
+        );
+        assert!(rx.try_recv().is_err(), "nothing was interrupted");
+        let (status, _) = request(state, decline("q-2")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
     async fn an_accepted_decision_is_kept_and_a_refused_one_is_not() {
         let state = test_state();
         state.store.register_managed("sess-1", "/tmp/proj", "codex");

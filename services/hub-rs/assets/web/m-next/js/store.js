@@ -1121,6 +1121,8 @@ export let recents = [];
 export let nodes = null;
 export let usage = null;
 export let jobs = null;
+/** Why the last read of the jobs failed, or ''. */
+export let jobsError = '';
 export const nodeState = { pending: new Set(), sleeping: new Set(), errors: new Map() };
 
 export async function loadConfig() {
@@ -1226,9 +1228,10 @@ export async function loadUsage(force) {
   changed();
 }
 export async function loadJobs() {
+  jobsError = '';
   if (!can('jobs.list')) { jobs = null; return; }
   try { const r = await call('jobs.list', {}); jobs = Array.isArray(r && r.jobs) ? r.jobs : []; }
-  catch { jobs = null; }
+  catch (e) { jobs = null; jobsError = errText(e); }
   changed();
 }
 export const proposals = () => (jobs || []).filter((j) => j && String(j.proposedBy || '').trim());
@@ -1515,7 +1518,15 @@ export function noteReaction(id, messageId, emoji) {
 const reacted = (st, id) => !!id && !!st.reactions && st.reactions.items.some((r) => r.message_id === id);
 export function applyItems(st, items, s) {
   const streaming = !!s && (s.transport === 'stream' || (s.provider && s.provider !== 'claude'));
-  const dup = (role, content) => st.turns.slice(-5).some((t) => t.role === role && t.content === content);
+  // The same message told twice: by its name, or a stream's echo, which has
+  // no time, met by the provider's transcript, which has (native
+  // transcript.rs). The same words said again are another message, and a
+  // reply is never one from before the last thing you said.
+  const told = (role, content, at, messageId) => {
+    const from = Math.max(0, st.turns.length - 5);
+    const near = st.turns.slice(role === 'assistant' ? Math.max(from, st.turns.findLastIndex((t) => t.role === 'user')) : from).filter((t) => t.role === role && t.content === content);
+    return near.find((t) => messageId && t.messageId === messageId) || near.find((t) => at && (!t.timestamp || t.timestamp === at));
+  };
   for (const it of items) {
     const kind = it.kind || it.type;
     const at = tsOf(it);
@@ -1524,7 +1535,7 @@ export function applyItems(st, items, s) {
       if (!text) continue;
       // A stream send is echoed without a timestamp, then the transcript
       // delivers the same turn with one: merge rather than duplicate.
-      const echo = st.turns.slice(-5).find((t) => t.role === 'user' && t.content === text && (!t.timestamp || !at));
+      const echo = told('user', text, at, it.message_id);
       if (echo) {
         if (at) echo.timestamp = at;
         // The provider's own name for it, unless the first is reacted to.
@@ -1541,8 +1552,10 @@ export function applyItems(st, items, s) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) last.timestamp = at;
-      } else if (!dup('assistant', text)) {
-        st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId });
+      } else {
+        const same = told('assistant', text, at, messageId);
+        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId });
+        else if (at) same.timestamp = at;
       }
     } else if (kind === 'tool_use') {
       const tid = it.id || '';
@@ -1609,8 +1622,32 @@ export async function fetchChild(parentId, agentId) {
   changed(parentId);
 }
 
-/** Composer drafts survive navigation (and carry a handoff's staged message). */
-export const drafts = new Map();
+/** Composer drafts survive navigation (and carry a handoff's staged message),
+ *  and a reload or a phone that closed the app: what you typed, nothing of the
+ *  session, kept on this device for the newest few until sent or signed out. */
+const DRAFTS_KEY = 'wks-drafts', DRAFTS_KEPT = 30, DRAFT_MAX = 20000;
+class Drafts extends Map {
+  set(id, text) {
+    super.delete(id);
+    if (text && text.trim()) super.set(id, text);
+    this.save();
+    return this;
+  }
+  delete(id) { const had = super.delete(id); if (had) this.save(); return had; }
+  clear() { super.clear(); this.save(); }
+  save() {
+    if (!this.ready) return;
+    try {
+      const kept = [...this].slice(-DRAFTS_KEPT).filter(([, text]) => text.length <= DRAFT_MAX);
+      if (kept.length) localStorage.setItem(DRAFTS_KEY, JSON.stringify(kept)); else localStorage.removeItem(DRAFTS_KEY);
+    } catch { /* full or blocked: this visit only */ }
+  }
+}
+export const drafts = new Drafts();
+try {
+  for (const [id, text] of JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]')) if (typeof id === 'string' && typeof text === 'string') drafts.set(id, text);
+} catch { /* none, or not ours */ }
+drafts.ready = true;
 
 // ── answered questions (client-side trace, anchored by turn count) ────────
 export const resolved = new Map();

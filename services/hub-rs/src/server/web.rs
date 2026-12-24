@@ -348,7 +348,12 @@ pub(crate) fn router(auth: Auth) -> anyhow::Result<Router> {
         Router::new()
             .route("/remote", get(remote))
             .route("/m", get(mobile))
-            .route("/auth/pair", get(session::status).post(session::pair))
+            .route(
+                "/auth/pair",
+                get(session::status)
+                    .post(session::pair)
+                    .delete(session::sign_out),
+            )
             .route("/m-next", get(m_next_redirect))
             .route("/m-next/", get(m_next_index))
             .route(

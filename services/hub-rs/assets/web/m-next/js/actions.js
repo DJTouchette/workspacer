@@ -5,9 +5,9 @@ import { call, can, bus, SEND_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
   sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
-  permissionOf, isPaused, restoreOnSend, noteReaction,
+  permissionOf, isPaused, restoreOnSend, noteReaction, cardId,
 } from './store.js';
-import { errText, shortModel } from './util.js';
+import { errText, plainError, shortModel } from './util.js';
 
 /** Refuse (and say why) a control the session's hub cannot take: its link
  *  is down, or it is a linked machine's assistant, which is read-only here. */
@@ -22,14 +22,29 @@ const offline = (id) => {
  *  names a card no longer waiting, so it cannot land on a newer request. */
 const bound = (params, card) => (card ? { ...params, requestId: card } : params);
 
-/** `card`: the id drawn on the card that was tapped (store.js `cardId`). */
-export async function approve(id, decision, card) {
+/** The engine's refusals of a decision on a card that is not up any more. */
+const SETTLED = /no longer the one awaiting|not awaiting approval|not asking a question|no parked decision|does not offer that always/i;
+const settledNotice = () => notice('Already settled: it was answered elsewhere, or the agent moved on.', 'warning');
+function decisionFailed(e, what) {
+  const text = plainError(e);
+  if (SETTLED.test(text)) settledNotice();
+  else if (sendUnknown(e)) notice('No answer from the hub: that may have gone through. Look at the card again before deciding.', 'warning');
+  else notice(`${what}: ${text}`, 'error');
+}
+
+/** `card`: the id drawn on the card that was tapped (store.js `cardId`).
+ *  `always`: the id of the card's "always allow" choice, with "yes".
+ *  `reason`: what the agent is told with a "no". */
+export async function approve(id, decision, card, { always = '', reason = '', said } = {}) {
   if (offline(id)) return false;
+  const params = { sessionId: id, decision };
+  if (always) params.alwaysOption = always;
+  if (reason) params.reason = reason;
   try {
-    await call(qualify(id, 'sessions.approve'), bound({ sessionId: id, decision }, card));
-    notice(decision === 'no' ? 'Denied' : 'Allowed once', 'success');
+    await call(qualify(id, 'sessions.approve'), bound(params, card));
+    notice(said || (decision === 'no' ? 'Denied' : always ? 'Allowed for this session' : 'Allowed once'), 'success');
     return true;
-  } catch (e) { notice('Could not answer: ' + errText(e), 'error'); return false; }
+  } catch (e) { decisionFailed(e, 'Could not answer'); return false; }
 }
 
 /** Leave `emoji` on one of the assistant's messages, or take the reaction
@@ -43,7 +58,8 @@ export async function react(id, messageId, emoji) {
   } catch (e) { notice('Could not react: ' + errText(e), 'error'); return false; }
 }
 
-/** answers: 1-based option picks as strings, or free text per question.
+/** answers: each question's answer in words, a picked option by its label.
+ *  Said to be text, so a typed "3" is never read as the third option.
  *  `card` as for `approve`. */
 export async function answer(id, answers, labels, card) {
   if (offline(id)) return false;
@@ -51,21 +67,29 @@ export async function answer(id, answers, labels, card) {
   const questions = (s && s.pendingQuestions) || [];
   const anchorLen = s ? turnsOf(s).length : 0;
   try {
-    await call(qualify(id, 'sessions.answer'), bound({ sessionId: id, answers }, card));
+    await call(qualify(id, 'sessions.answer'), bound({ sessionId: id, answers, answerKinds: answers.map(() => 'text') }, card));
     recordResolved(id, false, labels, questions, anchorLen);
     notice('Answer sent', 'success');
     changed(id);
     return true;
-  } catch (e) { notice('Could not send the answer: ' + errText(e), 'error'); return false; }
+  } catch (e) { decisionFailed(e, 'Could not send the answer'); return false; }
 }
 
-export async function declineQuestion(id) {
-  if (offline(id)) return;
+/** Decline the question on `card`. It interrupts the agent, so it must be the
+ *  question that was read: checked here, and by the engine as it arrives. */
+export async function declineQuestion(id, card) {
+  if (offline(id)) return false;
   const s = sessions.get(id);
-  recordResolved(id, true, null, (s && s.pendingQuestions) || [], s ? turnsOf(s).length : 0);
-  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Declined'); }
-  catch (e) { notice('Could not decline: ' + errText(e), 'error'); }
-  changed(id);
+  const questions = (s && s.pendingQuestions) || [];
+  if (!questions.length || cardId(s) !== (card || '')) { settledNotice(); return false; }
+  const anchorLen = turnsOf(s).length;
+  try {
+    await call(qualify(id, 'sessions.signal'), bound({ sessionId: id, signal: 'SIGINT' }, card));
+    recordResolved(id, true, null, questions, anchorLen);
+    notice('Declined');
+    changed(id);
+    return true;
+  } catch (e) { decisionFailed(e, 'Could not decline'); return false; }
 }
 
 export async function interrupt(id) {
@@ -98,14 +122,16 @@ export async function send(id, text) {
     return false;
   }
 }
-/** Whether a failed send may still have gone through: no answer in time,
- *  the phone's wait or the hub's own ("call timed out; outcome is
- *  unknown"). Never "Not sent" then. */
+/** Whether a failed send may still have gone through: the connection dropped
+ *  after it left (bus.js `sent`), or no answer in time, the phone's wait or
+ *  the hub's own ("call timed out; outcome is unknown"). Never "Not sent"
+ *  then. */
 export function sendUnknown(e) {
+  if (e && e.sent) return true;
   const text = errText(e);
   return text === 'timeout' || /outcome is unknown/i.test(text);
 }
-export const SEND_UNKNOWN = 'No answer in time: the message may have been sent. Check the conversation before sending it again.';
+export const SEND_UNKNOWN = 'No answer from the hub: the message may have been sent. Check the conversation before sending it again.';
 /** The session a send went to instead of `id`, from its reply; '' if none. */
 export function redirectedTo(id, sent) {
   const to = sent && sent.redirected === true && typeof sent.sessionId === 'string' ? sent.sessionId : '';
@@ -160,7 +186,11 @@ export async function resumeWith(id, text) {
     notice(isPaused(s) ? 'Picking up where it left off' : 'Resumed', 'success');
     await seed();
     return (r && r.sessionId) || id;
-  } catch (e) { notice('Could not resume this session: ' + errText(e), 'error'); return false; }
+  } catch (e) {
+    if (sendUnknown(e)) notice('No answer from the hub: the session may have resumed' + (text ? ' with your message' : '') + '. Check before trying again.', 'warning');
+    else notice('Could not resume this session: ' + errText(e), 'error');
+    return false;
+  }
 }
 
 // ── live switches (model / effort / access) ──────────────────────────────
