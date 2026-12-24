@@ -11,12 +11,26 @@ use std::{
 use workspacer_kernel::methods;
 
 pub type Deliver = Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Budget {
     count: usize,
     last_at: i64,
     last_note: String,
 }
+/// A delivery that may have arrived. It is not given back to the sender's
+/// budget: sending the same note again could show it twice.
+#[derive(Debug)]
+pub struct UncertainDelivery(pub String);
+impl std::fmt::Display for UncertainDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "progress delivery outcome is unknown; do not retry automatically: {}",
+            self.0
+        )
+    }
+}
+impl std::error::Error for UncertainDelivery {}
 pub struct Progress {
     budgets: Mutex<HashMap<String, Budget>>,
     lookup: OwnerLookup,
@@ -127,7 +141,7 @@ impl Progress {
                 "report_progress: your parent session ({parent}) has ended — there is nobody to receive this. Carry on and put it in your final message."
             );
         }
-        {
+        let before = {
             let mut budgets = self.budgets.lock().unwrap();
             let budget = budgets.entry(caller.into()).or_default();
             if budget.count >= 20 {
@@ -147,12 +161,41 @@ impl Progress {
                     (since as f64 / 1000. + 0.5).floor()
                 );
             }
+            let before = budget.clone();
             budget.count += 1;
             budget.last_at = now;
             budget.last_note = note.clone();
+            before
+        };
+        // Charged up front so two reports at once cannot both pass; a report
+        // that was not delivered is given back, so the agent can retry it.
+        let result = self.send(&params, &me, caller, parent, note, remote).await;
+        if result
+            .as_ref()
+            .is_err_and(|error| error.downcast_ref::<UncertainDelivery>().is_none())
+        {
+            let mut budgets = self.budgets.lock().unwrap();
+            if let Some(budget) = budgets.get_mut(caller)
+                && budget.last_at == now
+            {
+                *budget = before;
+            }
         }
+        result
+    }
+    async fn send(
+        &self,
+        params: &Value,
+        me: &Value,
+        caller: &str,
+        parent: String,
+        note: String,
+        remote: Option<
+            &Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>,
+        >,
+    ) -> Result<Value> {
         if let Some(receiver) = remote {
-            let entry = json!({"label":label(&me),"sessionId":caller,"cwd":me["cwd"],"note":note,"needsDecision":params["needsDecision"]==true});
+            let entry = json!({"label":label(me),"sessionId":caller,"cwd":me["cwd"],"note":note,"needsDecision":params["needsDecision"]==true});
             if !receiver
                 .report(
                     caller.into(),
@@ -167,7 +210,7 @@ impl Progress {
             }
             return Ok(json!({"queuedTo":"dispatching-hub","route":"remote-dispatch"}));
         }
-        let message = message(&me, &note, params["needsDecision"] == true);
+        let message = message(me, &note, params["needsDecision"] == true);
         if let Some(state) = &self.replacements
             && state.hold_message(&parent, &message, &[])?
         {
@@ -232,9 +275,7 @@ pub(crate) fn engine_delivery(
                     } => Err(anyhow!("progress delivery rejected: {reason}")),
                     crate::services::fleet::manager_replacements::SendOutcome::Uncertain(
                         reason,
-                    ) => Err(anyhow!(
-                        "progress delivery outcome is unknown; do not retry automatically: {reason}"
-                    )),
+                    ) => Err(UncertainDelivery(reason.to_string()).into()),
                 };
             }
             let id = url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>();

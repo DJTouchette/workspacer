@@ -802,6 +802,8 @@ struct Answer {
     text: Option<String>,
     #[serde(deserialize_with = "lenient")]
     answers: Option<Vec<Value>>,
+    #[serde(deserialize_with = "lenient")]
+    request_id: Option<String>,
 }
 
 /// `sessions.signal { sessionId, signal }`.
@@ -1472,6 +1474,12 @@ impl Sessions {
             self.request("POST", format!("{root}/answer"), Some(payload))
                 .await?;
         } else {
+            // Typed into the terminal, where the engine cannot check the card.
+            if let Some(request) = non_empty(&params.request_id)
+                && row["pending"]["raw"]["pending_id"].as_str() != Some(request)
+            {
+                bail!("sessions.answer: that question is no longer the one awaiting the user");
+            }
             let texts = if let Some(option) = params.option {
                 vec![option.to_string()]
             } else if let Some(text) = params.text {

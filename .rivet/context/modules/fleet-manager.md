@@ -94,8 +94,11 @@ the wake grammar still renders a `reviewEvidenceId` an entry carries.)
 
 Completion and escalation batches are separate. A valid escalation is not a
 successful result, and malformed/missing result data does not waive the requested
-contract. Deduplication includes the meaningful finish signature; unchanged
-repeated idle observations do not wake the parent again.
+contract. Deduplication includes the meaningful finish signature, which names the
+message the turn answered (`wakes.rs::final_turn`): the same words answering a new
+message are a new finish, unchanged repeated idle observations are not. A worker
+that ends while it is blocked has no working→idle edge, so `observe` takes
+blocked→ended as its finish.
 
 Delivery follows current worker ownership through the replacement journal.
 A message may be held durably during handoff or sent through
@@ -121,10 +124,20 @@ wakes, and parked successors are not prematurely awakened.
 from current parentage; the caller cannot nominate an arbitrary manager. The
 desktop implementation flattens a note to one line, limits it to 500 string code
 units, requires at least one minute between reports, and caps a worker at 20.
-Refusals are explicit. Check the Go twin when changing these bounds or recipient
+Refusals are explicit. The budget is charged before the send, so two reports at
+once cannot both pass, and given back when the send fails, except when the
+outcome is unknown (`UncertainDelivery`): the note may have arrived. Check the Go twin when changing these bounds or recipient
 rules; semantic progress is not a substitute for host-observed completion.
 
-`notify_when` is a separate one-shot, in-memory watch service. Cumulative token,
+`notify_when` is a separate one-shot, in-memory watch service: a hub restart
+clears it. Through the MCP facade it wakes the caller unless `notifySessionId`
+names another session; on the bus the default is still the target's parent. `on`
+watches moments (`finished`, `blocked`, `ended`) and is how the Lookout hears about
+sessions it starts, which belong to the user and send it no wakes. Only a finish
+after arming counts; the sweep runs every 3 seconds while such a watch exists and
+also reads `user_prompts`, because a short turn can fall between two reads. A
+watch whose session ends reports that, unless its watcher is the parent, which
+gets the finish wake anyway. Cumulative token,
 cost and idle predicates are distinct from `contextUsedPct`. The latter requires
 fresh, consistent runtime context-health evidence, compatible provider identity
 and a valid decimal epoch; requested/catalog capacity does not authorize an
@@ -189,6 +202,8 @@ manager’s fleet brief also carries user preferences and cross-project state.
 The shared doctrine directs first-turn reading of its own fleet brief, then
 project context relevant to the request, not an unconditional scan/write of every
 project. A brief is durable task memory, not a runtime liveness database.
+A linked worktree's brief is its main checkout's (`briefs/mod.rs::brief_home`),
+unless Git tracks the worktree's own copy.
 
 `briefs.append` is an inspect-then-edit addition under an advisory lock with
 outside-write checks; overlong lines are refused rather than truncated.
