@@ -317,6 +317,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Juno's own folder. A project counts its paused sessions as stopped, not ended.
 - The Sign in button also comes with the words Claude uses when it runs without a
   terminal ("Failed to authenticate. API Error: 401 …").
+- A linked machine that connects just as the desktop app reads its list of
+  machines no longer shows as unreachable until its next connection.
 - The phone page says when a session was paused for sitting idle, shows the whole
   time of each session in history, and no longer starts New agent in Juno's own
   folder.

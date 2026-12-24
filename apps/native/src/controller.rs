@@ -250,8 +250,9 @@ pub(crate) enum Completion {
     /// (call number, session, whether it was a discard, the reply).
     Prewarm(u64, SessionId, bool, Result<Value>),
     Fleet(u64, Result<Value>),
-    /// The connected hub's links (`federation.peers`).
-    Peers(u64, Result<Value>),
+    /// (epoch, `peers_news` when asked, the connected hub's links from
+    /// `federation.peers`).
+    Peers(u64, u64, Result<Value>),
     /// (epoch, peer, its `sessions.snapshots`).
     PeerFleet(u64, String, Result<Value>),
     Usage(u64, Result<Value>),
@@ -288,6 +289,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Counts what events said of the links, so a `federation.peers` answer
+    /// can tell that it is older than some of it.
+    pub(crate) peers_news: u64,
     /// Resumes whose message is not yet known read or not, oldest first.
     pub(crate) resumes: Vec<crate::sessions::resumes::Resume>,
     pub(crate) conversation_pending: bool,
@@ -479,6 +483,7 @@ impl ControllerLoop {
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
+            peers_news: 0,
             resumes: Vec::new(),
             conversation_pending: false,
             conversation_since: None,
@@ -1598,9 +1603,14 @@ impl ControllerLoop {
                     return;
                 }
             }
-            Completion::Peers(epoch, result) if epoch == self.epoch => {
+            Completion::Peers(epoch, news, result) if epoch == self.epoch => {
                 if !self.peers_read(result) {
                     return;
+                }
+                if news != self.peers_news {
+                    // A link changed while the list was on its way, and the
+                    // answer may be from before that: ask again.
+                    self.fetch_peers();
                 }
             }
             Completion::PeerFleet(epoch, host, result) => {

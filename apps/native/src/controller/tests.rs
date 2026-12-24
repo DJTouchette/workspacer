@@ -2425,6 +2425,26 @@ mod republish_tests {
         }
     }
 
+    /// A machine links while the list of links is on its way: the older list
+    /// must not leave it out of reach until its next event.
+    #[tokio::test]
+    async fn a_links_answer_older_than_a_links_event_is_asked_for_again() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let offline = || Ok(json!([{"name":"box","connected":false}]));
+        let asked = ctl.peers_news;
+        ctl.event(data("hub.peer.connected", json!({"peer":"box"})))
+            .await;
+        ctl.in_flight.clear();
+        ctl.complete(Completion::Peers(ctl.epoch, asked, offline()))
+            .await;
+        assert_eq!(ctl.in_flight.len(), 1, "asked again");
+        ctl.in_flight.clear();
+        ctl.complete(Completion::Peers(ctl.epoch, ctl.peers_news, offline()))
+            .await;
+        assert!(ctl.in_flight.is_empty(), "nothing newer to ask for");
+    }
+
     /// The machine a resumed session is on was unlinked: nothing more will
     /// be heard of it, and its message comes back unclaimed.
     #[tokio::test]
