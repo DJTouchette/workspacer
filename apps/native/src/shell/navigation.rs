@@ -294,9 +294,29 @@ impl Settings {
         }
     }
     pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Self::load_with_problem(path).map(|(settings, _)| settings)
+    }
+
+    /// The saved settings, and what to tell the user when part of the file
+    /// could not be read. Each setting is read on its own: one bad value
+    /// falls back to its default and the rest stay. The file as it was is
+    /// copied beside itself first, since the next change saves over it.
+    /// `Err`: the file could not be read or kept, and must not be written.
+    pub fn load_with_problem(path: &Path) -> anyhow::Result<(Self, Option<String>)> {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let mut settings: Self = serde_json::from_slice(&bytes)?;
+                let (mut settings, unread) = Self::parse(&bytes);
+                let problem = if unread.is_empty() {
+                    None
+                } else {
+                    let kept = path.with_extension("json.unreadable");
+                    std::fs::copy(path, &kept)?;
+                    Some(format!(
+                        "Some saved settings could not be read and are back to their defaults ({}). The file as it was is kept at {}.",
+                        unread.join(", "),
+                        kept.display()
+                    ))
+                };
                 settings.text_size = settings.text_size.clamp(12, 20);
                 settings.sidebar_width = sidebar_width(settings.sidebar_width, 2000.);
                 settings.portrait_dock_share = portrait_dock_share(settings.portrait_dock_share);
@@ -304,18 +324,52 @@ impl Settings {
                 if !settings.default_provider.launchable() {
                     settings.default_provider = Provider::Claude;
                 }
-                Ok(settings)
+                Ok((settings, problem))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Self::default(), None)),
             Err(e) => Err(e.into()),
         }
     }
+
+    /// The settings `bytes` holds, and the names of those it does not hold
+    /// readably ("everything" when it is not a settings file at all).
+    fn parse(bytes: &[u8]) -> (Self, Vec<String>) {
+        if let Ok(settings) = serde_json::from_slice(bytes) {
+            return (settings, vec![]);
+        }
+        let Ok(serde_json::Value::Object(saved)) = serde_json::from_slice(bytes) else {
+            return (Self::default(), vec!["everything".into()]);
+        };
+        let (mut good, mut unread) = (serde_json::Map::new(), vec![]);
+        for (key, value) in saved {
+            let alone = serde_json::json!({ key.as_str(): value.clone() });
+            if serde_json::from_value::<Self>(alone).is_ok() {
+                good.insert(key, value);
+            } else {
+                unread.push(key.replace('_', " "));
+            }
+        }
+        match serde_json::from_value(good.into()) {
+            Ok(settings) => (settings, unread),
+            Err(_) => (Self::default(), vec!["everything".into()]),
+        }
+    }
+
+    /// Replaces the file whole: a crash or a full disk part way leaves the
+    /// one that was there.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        // A linked file (dotfiles) is replaced where it lives.
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_vec_pretty(self)?)?;
-        Ok(())
+        let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let written = std::fs::write(&staged, serde_json::to_vec_pretty(self)?)
+            .and_then(|()| std::fs::rename(&staged, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&staged);
+        }
+        Ok(written?)
     }
     pub fn bookmarks(&self, hub: &str) -> &[String] {
         self.projects
@@ -540,6 +594,41 @@ mod tests {
         assert_eq!(settings.bookmarks("hub-b"), ["C:\\work\\app"]);
     }
     #[test]
+    fn one_unreadable_setting_keeps_the_others_and_the_file() {
+        let dir = std::env::temp_dir().join(format!("native-settings-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("native-settings.json");
+        let was = br#"{"text_size":17,"window_layout":"hologram","projects":{"hub":["/app"]}}"#;
+        std::fs::write(&path, was).unwrap();
+        let (settings, problem) = Settings::load_with_problem(&path).unwrap();
+        assert_eq!(settings.text_size, 17);
+        assert_eq!(settings.bookmarks("hub"), ["/app"]);
+        assert_eq!(settings.window_layout, WindowLayout::Auto);
+        assert!(problem.unwrap().contains("(window layout)"));
+        settings.save(&path).unwrap();
+        let kept = dir.join("native-settings.json.unreadable");
+        assert_eq!(std::fs::read(&kept).unwrap(), was);
+        assert_eq!(Settings::load_with_problem(&path).unwrap().1, None);
+        // Cut off part way: nothing to read, and still kept.
+        std::fs::write(&path, br#"{"text_size":1"#).unwrap();
+        let (settings, problem) = Settings::load_with_problem(&path).unwrap();
+        assert_eq!(settings.text_size, 15);
+        assert!(problem.unwrap().contains("(everything)"));
+        assert_eq!(std::fs::read(&kept).unwrap(), br#"{"text_size":1"#);
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["native-settings.json", "native-settings.json.unreadable"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn settings_defaults_and_persistence() {
         let path = std::env::temp_dir().join(format!(
             "native-settings-{}-{}.json",
@@ -615,8 +704,6 @@ mod tests {
         assert_eq!(read.text_size, 20);
         assert!(read.interface_font.is_empty());
         assert!(read.code_font.is_empty());
-        std::fs::write(&path, b"{").unwrap();
-        assert!(Settings::load(&path).is_err());
         std::fs::remove_file(path).unwrap();
     }
 }

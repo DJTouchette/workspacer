@@ -438,6 +438,9 @@ actions!(
         CreateSession,
         NextSession,
         PreviousSession,
+        NextWaiting,
+        AllowPending,
+        DenyPending,
         FocusComposer,
         QuoteSelection,
         Refresh,
@@ -622,6 +625,11 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("alt-down", NextSession, Some("Workspace")),
         KeyBinding::new("alt-up", PreviousSession, Some("Workspace")),
+        KeyBinding::new("ctrl-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("cmd-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("g n", NextWaiting, Some("VimNormal")),
+        KeyBinding::new("y", AllowPending, Some("Deciding")),
+        KeyBinding::new("x", DenyPending, Some("Deciding")),
         KeyBinding::new("ctrl-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("cmd-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("ctrl-r", Refresh, Some("Workspace")),
@@ -1594,7 +1602,9 @@ impl Workspace {
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
+        self.note_pending(&view);
         self.sync_message_action(&view, cx);
+        self.sync_message_fork(&view, window, cx);
         self.sync_turn_changes(&view, cx);
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);

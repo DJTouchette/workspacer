@@ -134,6 +134,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Juno can tell you when a session is done: `notify_when` takes
   `on: ["finished", "blocked", "ended"]`, and wakes the agent that asked.
 - The `get_conversation` tool takes a `limit`.
+- Ctrl/Cmd+J (or `g n`) opens the next session waiting on you, from anywhere in
+  the desktop app; Ctrl+K lists it too. With a permission request or a plan on
+  screen and nothing being typed, `y` allows it once and `x` denies it (on a
+  plan, `x` asks what to change). A card that only just appeared ignores both.
+- Ctrl+K finds settings by name, and more commands: open the editor, write a
+  message, interface size, Vim navigation, Usage, Refresh and Quit.
+- Closing the desktop app while a terminal is still running a command asks
+  first, and names the command (Linux and macOS).
 - Reactions in Juno's chat, in the native app and on the new phone page. Juno
   can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
   that says it all there is no reply and no "Worked for" line. You can react to
@@ -282,6 +290,22 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   copy that no other session reads and that goes with the worktree. A brief
   kept in Git stays on its branch.
 - A progress update that could not be delivered can be sent again.
+- Desktop alerts say what is wanted: the command to allow, the question, or that
+  a plan is ready. On Linux an alert goes away once its request is answered,
+  here or on another device. An agent finishing work for its parent no longer
+  raises one, nor does a turn that only handed work to other agents.
+- One unreadable value in the desktop app's settings file no longer resets every
+  setting: the rest are kept, the file as it was is saved beside it, and the app
+  says so. Settings are also written so that a crash cannot leave half a file.
+- Terminals have colour when the app is started from a launcher: programs are
+  told what terminal they run in (`TERM=xterm-256color`, `COLORTERM=truecolor`).
+- The file tree shows files an agent added: open folders are read again when a
+  turn ends and when the tree opens.
+- `wks-tui`, and a second desktop window started without `--local`, find the
+  desktop app running on this machine, with its port and token, instead of being
+  refused or starting another server.
+- A fork from a message that is refused says why, and one that works brings the
+  message into the new session's message box.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as

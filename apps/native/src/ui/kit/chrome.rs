@@ -463,6 +463,7 @@ impl Workspace {
                 "omitted" => text == omitted,
                 "context" => bands.contains(text),
                 "checkpoints" => *text == checkpoints,
+                "settings" => *text == self.extras.settings_problem,
                 _ => false,
             });
         let shown = |slot: &str, text: &str| {
@@ -600,6 +601,30 @@ impl Workspace {
                     slot: "checkpoints",
                     key: checkpoints.clone(),
                     text: checkpoints,
+                    tone: Tone::Warning,
+                    dismissible: true,
+                },
+                row,
+            ));
+        }
+        // The saved settings did not load whole: said until dismissed,
+        // whatever is opened meanwhile.
+        let problem = self.extras.settings_problem.clone();
+        if shown("settings", &problem) {
+            let row = self.island_notice(
+                "settings",
+                problem.clone(),
+                Tone::Warning,
+                None,
+                Some(problem.clone()),
+                compact,
+                cx,
+            );
+            rows.push((
+                Notice {
+                    slot: "settings",
+                    key: problem.clone(),
+                    text: problem,
                     tone: Tone::Warning,
                     dismissible: true,
                 },

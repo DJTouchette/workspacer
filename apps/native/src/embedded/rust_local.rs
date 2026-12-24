@@ -204,6 +204,9 @@ pub(super) async fn run(
             if let Some(address)=mcp_address && keeps_port(saved_mcp_port,preferred_mcp_port,address.port()) && let Err(error)=std::fs::write(&mcp_port_file,format!("{}\n",address.port())){
                 eprintln!("could not save the MCP port: {error:#}");
             }
+            if let Some(address)=address && let Some(config)=port_file.parent() && let Err(error)=crate::shell::instance::record_ports(config,address.port(),engine.api_addr.port()){
+                eprintln!("could not record the ports for other clients: {error:#}");
+            }
             owned_listeners.extend(address);owned_listeners.extend(mcp_address);
         }
         else{anyhow::bail!("Owned hub stopped before native readiness");}

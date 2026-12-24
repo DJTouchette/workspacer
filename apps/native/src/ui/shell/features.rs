@@ -17,7 +17,7 @@ use wks_native::requests::LaunchRequest;
 use wks_native::requests::SessionsRequest;
 use wks_native::requests::TopologyRequest;
 use wks_native::requests::WorkspaceRequest;
-use wks_native::sessions::session::attention_transition;
+use wks_native::sessions::session::{attention_transition, wanted};
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -63,6 +63,12 @@ pub(in crate::ui) struct Extras {
     pub pr_base: Entity<InputState>,
     /// Sessions whose OS alert was clicked, sent from the alert's thread.
     pub alert_clicks: async_channel::Sender<String>,
+    pub closing: super::closing::Closing,
+    /// Why some saved settings are back to their defaults.
+    pub settings_problem: String,
+    /// The alerts posted for a session's pending request; dropping one takes
+    /// it off the desktop.
+    pub open_alerts: HashMap<String, async_channel::Sender<()>>,
     /// A live access switch was sent and its receipt has not come back.
     pub access_switching: bool,
     /// The approval card's "Deny with note" box, open while it is shown.
@@ -387,6 +393,9 @@ impl Extras {
         });
         Self {
             alert_clicks,
+            closing: Default::default(),
+            settings_problem: String::new(),
+            open_alerts: HashMap::new(),
             _alert_clicks,
             access_switching: false,
             deny_note: cx.new(|cx| {
@@ -576,6 +585,16 @@ pub(in crate::ui) struct Alert {
     pub title: String,
     pub body: String,
     pub session: String,
+    /// Closes the alert when the other end goes: its request was answered.
+    pub settled: Option<async_channel::Receiver<()>>,
+}
+
+/// Bodies are markup on Linux and BSD desktops, and a command is not.
+#[cfg(all(unix, not(target_os = "macos"), not(all(test, feature = "ui-tests"))))]
+fn plain_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// OS notifications for sessions that need attention while the window is in
@@ -600,7 +619,9 @@ pub(in crate::ui) fn post_attention_alerts(
                     .body(&alert.body)
                     .appname("Workspacer Native");
                 #[cfg(all(unix, not(target_os = "macos")))]
-                notification.action("default", "Open");
+                notification
+                    .body(&plain_markup(&alert.body))
+                    .action("default", "Open");
                 #[cfg(target_os = "windows")]
                 notification.app_id("Workspacer.Native");
                 let handle = match notification.show() {
@@ -611,11 +632,10 @@ pub(in crate::ui) fn post_attention_alerts(
                     }
                 };
                 #[cfg(all(unix, not(target_os = "macos")))]
-                handle.wait_for_action(|action| {
-                    if action == "default" {
-                        let _ = clicks.send_blocking(alert.session);
-                    }
-                });
+                wait_on_alert(handle, alert, clicks);
+                // Neither toasts nor macOS alerts can be taken back here.
+                #[cfg(any(target_os = "macos", windows))]
+                drop(alert.settled);
                 #[cfg(target_os = "windows")]
                 let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
                     if matches!(
@@ -633,6 +653,46 @@ pub(in crate::ui) fn post_attention_alerts(
         if let Err(error) = spawned {
             eprintln!("Native notification unavailable: {error}");
         }
+    }
+}
+
+/// Until the alert is clicked or closed, or its request is settled, which
+/// closes it.
+#[cfg(all(unix, not(target_os = "macos"), not(all(test, feature = "ui-tests"))))]
+fn wait_on_alert(
+    handle: notify_rust::NotificationHandle,
+    alert: Alert,
+    clicks: async_channel::Sender<String>,
+) {
+    use futures_util::future::{Either, select};
+    let clicked = std::cell::Cell::new(false);
+    let acted = handle.wait_for_action_async(|response: &notify_rust::NotificationResponse| {
+        clicked.set(match response {
+            notify_rust::NotificationResponse::Default => true,
+            notify_rust::NotificationResponse::Action(action) => action == "default",
+            _ => false,
+        })
+    });
+    let settled = async {
+        match &alert.settled {
+            Some(settled) => {
+                let _ = settled.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    };
+    // One small runtime per alert thread; the bus connection has its own.
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build() else {
+        return;
+    };
+    runtime.block_on(async {
+        let (acted, settled) = (std::pin::pin!(acted), std::pin::pin!(settled));
+        if let Either::Right(_) = select(acted, settled).await {
+            handle.close_async().await;
+        }
+    });
+    if clicked.get() {
+        let _ = clicks.send_blocking(alert.session);
     }
 }
 
@@ -869,6 +929,7 @@ impl Workspace {
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
         self.sync_assistant_name(next, window, cx);
+        self.close_settled_alerts(next);
         if self.settings.notifications
             && self.view.shell.connected
             && next.shell.connected
@@ -999,9 +1060,32 @@ impl Workspace {
             }
         }
     }
+    /// Take back the alerts whose request was answered, here, on another
+    /// device or by the agent moving on.
+    fn close_settled_alerts(&mut self, next: &View) {
+        // An offline roster is only the last one seen.
+        if self.extras.open_alerts.is_empty() || !next.shell.connected {
+            return;
+        }
+        let find = |view: &View, id: &str| {
+            view.sessions
+                .roster
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| (s.approval.clone(), s.questions.clone()))
+        };
+        self.extras.open_alerts.retain(|id, _| {
+            find(next, id).is_some_and(|now| {
+                (now.0.is_some() || now.1.is_some()) && Some(now) == find(&self.view, id)
+            })
+        });
+    }
+
     /// OS notifications for sessions that newly need the user, while this
     /// window is in the background.
-    fn alert_attention(&self, next: &View, cx: &mut Context<Self>) {
+    fn alert_attention(&mut self, next: &View, cx: &mut Context<Self>) {
+        use wks_native::sessions::child_agents::{Delegated, delegated};
+        let mut opened = Vec::new();
         let alerts: Vec<_> = next
             .sessions
             .roster
@@ -1014,13 +1098,37 @@ impl Workspace {
                     .iter()
                     .find(|old| old.id == s.id)?;
                 let title = attention_transition(old, s)?;
+                // A child's result goes to its parent, and a turn that only
+                // handed work to agents is not done: neither waits on you.
+                if title == wks_native::sessions::session::WORK_COMPLETED
+                    && (!s.parent_session_id.as_str().is_empty()
+                        || delegated(s, &next.sessions.roster) == Some(Delegated::Agents))
+                {
+                    return None;
+                }
+                let request = (s.approval.is_some() && s.approval != old.approval)
+                    || (s.questions.is_some() && s.questions != old.questions);
+                let name = self.session_title(s);
+                let (body, settled) = if request {
+                    let (open, settled) = async_channel::bounded(1);
+                    opened.push((s.id.to_string(), open));
+                    let body = match wanted(s) {
+                        Some(wanted) => format!("{name}\n{wanted}"),
+                        None => name,
+                    };
+                    (body, Some(settled))
+                } else {
+                    (name, None)
+                };
                 Some(Alert {
                     title: title.to_owned(),
-                    body: self.session_title(s),
+                    body,
                     session: s.id.to_string(),
+                    settled,
                 })
             })
             .collect();
+        self.extras.open_alerts.extend(opened);
         if !alerts.is_empty() {
             post_attention_alerts(alerts, self.extras.alert_clicks.clone(), cx);
         }

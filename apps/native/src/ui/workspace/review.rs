@@ -285,7 +285,10 @@ impl Workspace {
             return;
         };
         match mode {
-            Mode::Files => self.explore(&root, cx),
+            Mode::Files => {
+                self.explore(&root, cx);
+                self.reread_explorer(&root, cx);
+            }
             Mode::Commits => {
                 self.request(WorkspaceRequest::Log { cwd }, cx);
                 if let Some(hash) = self.review.commit.clone() {

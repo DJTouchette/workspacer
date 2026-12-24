@@ -460,6 +460,10 @@ fn wire_native_pty(
     let cwd = payload.cwd.clone();
     let is_claude =
         !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref());
+    // Neither an agent's own TUI: a person's terminal.
+    if !is_claude && payload.rollout_provider.is_none() {
+        crate::shell_jobs::watch(&pty_handle);
+    }
     // daemon → child input pump (mpsc<WrapperMessage> → PTY)
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();
     let pty_for_input = pty_handle.clone();
@@ -1816,6 +1820,32 @@ mod tests {
         let mut unsupported = vec!["opencode".to_string()];
         set_context_window_in_argv(&mut unsupported, "opencode", Some(1_000_000));
         assert_eq!(unsupported, vec!["opencode"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_command_running_in_a_terminal_is_reported_until_it_ends() {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let db = crate::store::Db::open(crate::testtmp::db_path("pty-job")).unwrap();
+        // The payload the hub's `terminals.create` sends.
+        let payload: SpawnPayload = serde_json::from_value(json!({
+            "argv": ["/bin/sh", "-i", "-c", "sleep 3; true"], "cwd": std::env::temp_dir(),
+            "cols": 80, "rows": 24, "plain": false,
+        }))
+        .unwrap();
+        let id = format!("pty-job-{}", std::process::id());
+        let response = start_native_pty(&store, &conv, &db, &id, payload, None);
+        assert_eq!(response.status(), StatusCode::OK);
+        for want in [true, false] {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while crate::shell_jobs::running().contains(&"sleep".to_owned()) != want {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("reported running: {want}"));
+        }
     }
 
     /// A terminal Claude whose hooks never arrived is known by its

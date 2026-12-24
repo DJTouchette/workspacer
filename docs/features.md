@@ -63,7 +63,7 @@ deleted.
 | Inspector rail | Files / Plan / Workflows / Subagents / Usage (5h / 7d / monthly rate windows) for the active session | 🔵 Working |
 | Composer | Send messages with file attach (drag / paste / picker); streaming + cancel; model / effort / permission-mode pills | 🔵 Working |
 | Live model & mode switching | Switch model and permission mode mid-session without a respawn (PTY-verified or control-protocol per transport) | 🔵 Working |
-| Approvals & questions | One-key approve/deny, AskUserQuestion answering with multi-select and "Decline & stop", persistent answered cards — on every provider (managed providers get `AskUserQuestion` via claudemon's per-session MCP shim) | 🔵 Working |
+| Approvals & questions | One-key approve/deny (`y` / `x` while the card shows and nothing is being typed), AskUserQuestion answering with multi-select and "Decline & stop", persistent answered cards — on every provider (managed providers get `AskUserQuestion` via claudemon's per-session MCP shim) | 🔵 Working |
 | Cross-provider handoff | `POST /sessions/:id/handoff` builds a brief in `~/.workspacer/handoffs/`; successor spawns pre-pointed at it | 🔵 Working |
 | Subagent & workflow telemetry | Live phases, per-agent tokens/tools surfaced from the daemon's workflow watcher; dedicated watch panes | 🔵 Working |
 | Claude profiles | Named profiles (model, config dir, extra args, MCP items) selectable at spawn | 🔵 Working |
@@ -107,7 +107,7 @@ deleted.
 |---|---|---|
 | Sidebar status | Expanded sidebar is a live activity feed: per-agent cards with provider-tinted status (waiting/working/done), last tool calls + assistant message, context-fill bar with context %, tokens/cost footer, inline Approve/Reply; finished agents collapse into EARLIER, resumable daemon sessions under RECENT; needs-you count badges the collapsed rail (rail tiles keep the per-agent status dot) | 🔵 Working |
 | Triage Inbox | Top-level drawer of attention items (approve/answer/dismiss/snooze) fed by live session snapshots | 🔵 Working |
-| Jump-to-next-attention | Hotkey to cycle to the next agent waiting on you | 🔵 Working |
+| Jump-to-next-attention | Ctrl/Cmd+J (or `g n`) opens the next session waiting on you; also in Ctrl+K | 🔵 Working |
 | OS notifications | Fire on needs-approval / needs-input and (optionally) done; suppressed for the watched agent; taskbar flash | 🔵 Working |
 | Notification config | `enabled` / `notifyDone` / `onlyWhenUnwatched` / `sound` | 🔵 Working |
 | Mobile push | Background Web Push to the `/m` and `/m-next` PWAs on needs-approval / needs-input, landed, ended, a proposed ticket change (only to a device that may decide it) and (opt-in) still-running (hub `topology/push`, VAPID, needs HTTPS), also under a headless `workspacer serve`. Per-kind TTL/Urgency, retries with backoff, delivery history per device, re-subscription and stale-key replacement, per-device test; owner device list in native Settings → Remote → Phone notifications. Fixes in place, not yet verified on a real device | 🟡 Partial |

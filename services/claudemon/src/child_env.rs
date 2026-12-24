@@ -116,6 +116,15 @@ mod tests {
         assert!(String::from_utf8_lossy(&bytes)
             .lines()
             .any(|line| line.starts_with("SHELL=")));
+        // A desktop launcher gives no TERM; the terminal says what it is.
+        for line in ["TERM=xterm-256color", "COLORTERM=truecolor"] {
+            assert!(
+                String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .any(|l| l.trim_end() == line),
+                "{line}"
+            );
+        }
         assert_eq!(std::env::var("HUB_TOKEN").unwrap(), "parent-owner");
         assert_eq!(std::env::var("WKS_MCP_TOKEN").unwrap(), "parent-mcp-owner");
         assert_eq!(

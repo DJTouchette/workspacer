@@ -1451,6 +1451,61 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_turn_that_ends_lists_the_open_folders_again(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, WorkspaceRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let turn = |visual: &mut VisualTestContext, mode: &str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                if view.sessions.selected.is_none() {
+                    view = state("a");
+                }
+                let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+                session.cwd = "/work/proj".into();
+                session.mode = Some(mode.into());
+                this.update_view(Arc::new(view), window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    let list = || {
+        ContextRequest::Workspace(WorkspaceRequest::ListDir {
+            path: "/work/proj".into(),
+            include_ignored: false,
+        })
+    };
+    let listed = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands)
+            .iter()
+            .filter(|c| {
+                matches!(c, Command::Request(ContextRequest::Workspace(
+                    WorkspaceRequest::ListDir { path, .. })) if path == "/work/proj")
+            })
+            .count()
+    };
+    let file = |name: &str| serde_json::json!({"name": name, "path": format!("/work/proj/{name}"), "isDir": false});
+    turn(&mut visual, "input");
+    visual.simulate_keystrokes("ctrl-shift-e");
+    visual.run_until_parked();
+    settle(&mut visual);
+    assert_eq!(listed(&mut commands), 1);
+    let first = serde_json::json!({"entries": [file("old.rs")]});
+    request_state(&workspace, &mut visual, list(), 1, first);
+    turn(&mut visual, "responding");
+    assert_eq!(listed(&mut commands), 0, "nothing while it works");
+    turn(&mut visual, "input");
+    assert_eq!(listed(&mut commands), 1);
+    assert!(
+        visual.debug_bounds("file-viewer-tree-row-old.rs").is_some(),
+        "the listing stays until the new one arrives"
+    );
+    let second = serde_json::json!({"entries": [file("new.rs"), file("old.rs")]});
+    request_state(&workspace, &mut visual, list(), 2, second);
+    assert!(visual.debug_bounds("file-viewer-tree-row-new.rs").is_some());
+}
+
+#[gpui::test]
 fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppContext) {
     use wks_native::requests::ContextRequest;
     use wks_native::requests::WorkspaceRequest;

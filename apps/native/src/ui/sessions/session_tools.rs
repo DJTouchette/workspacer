@@ -37,6 +37,16 @@ pub(in crate::ui) struct MessageAction {
     pub asked_at: std::time::Instant,
 }
 
+/// A fork from one message on its way. The fork's conversation stops before
+/// the message, so its text goes to the fork's composer to edit and send.
+pub(in crate::ui) struct ForkOut {
+    session: String,
+    uuid: String,
+    text: String,
+    /// The last fork request made before this one.
+    after: u64,
+}
+
 /// How long a rewind may go unanswered before the panel offers Retry (the
 /// daemon itself gives up after 30 seconds).
 pub(in crate::ui) const REWIND_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
@@ -86,6 +96,8 @@ impl ReviewKind {
 /// Inputs and choices the Session page's cards keep between frames.
 pub(in crate::ui) struct ToolsUi {
     pub message_action: Option<MessageAction>,
+    /// A fork from one message, until the hub answers it.
+    pub fork_out: Option<ForkOut>,
     /// The card id the question picker was built for (captured when the
     /// question set appeared), sent with its answers.
     pub question_card: Option<wks_native::kernel::PendingRequestId>,
@@ -109,6 +121,7 @@ impl ToolsUi {
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         Self {
             message_action: None,
+            fork_out: None,
             question_card: None,
             deny_card: None,
             open_after: None,
@@ -439,6 +452,43 @@ impl Workspace {
         }
     }
 
+    /// Before a new view lands: what became of the fork from a message.
+    pub(in crate::ui) fn sync_message_fork(
+        &mut self,
+        next: &View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(out) = &self.tools.fork_out else {
+            return;
+        };
+        let slot = &next.launch.fork;
+        let Some(state) = slot
+            .status()
+            .filter(|state| state.number > out.after && !state.loading)
+        else {
+            return;
+        };
+        let ours = matches!(state.request, LaunchRequest::Fork { session, at: Some(at), .. }
+            if *session == out.session && *at == out.uuid);
+        let error = state.error.map(str::to_owned);
+        let Some(out) = self.tools.fork_out.take().filter(|_| ours) else {
+            return;
+        };
+        match error {
+            Some(error) => {
+                self.extras.notice = format!("Could not fork: {}", refusal(&error));
+                cx.notify();
+            }
+            None => {
+                if let Some(forked) = slot.value.as_deref() {
+                    let session = forked.session.to_string();
+                    self.set_draft_of(&session, out.text, window, cx);
+                }
+            }
+        }
+    }
+
     /// The confirmation under a message, while one is open for it.
     pub(in crate::ui) fn render_message_action(
         &self,
@@ -650,6 +700,12 @@ impl Workspace {
             MessageActionKind::Fork => {
                 let (session, uuid) = (action.session.clone(), action.uuid.clone());
                 let forking = self.view.loading("fork");
+                // A shortened row does not hold the whole message to resend.
+                let text = if row.truncated {
+                    String::new()
+                } else {
+                    row.text.clone()
+                };
                 card.child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
@@ -657,7 +713,7 @@ impl Workspace {
                         .child("Fork from this message?"),
                 )
                 .child(div().text_color(rgb(p.muted)).child(
-                    "A new session starts with the conversation before this message. This one keeps running unchanged.",
+                    "A new session starts with the conversation before this message, and the message waits in its composer. This one keeps running unchanged.",
                 ))
                 .child(
                     div()
@@ -670,6 +726,13 @@ impl Workspace {
                                 .debug_selector(|| "fork-confirm".into())
                                 .when(enabled && !forking, |d| {
                                     d.on_click(cx.listener(move |this, _, _, cx| {
+                                        let last = this.view.launch.fork.status();
+                                        this.tools.fork_out = Some(ForkOut {
+                                            session: session.clone(),
+                                            uuid: uuid.clone(),
+                                            text: text.clone(),
+                                            after: last.map_or(0, |state| state.number),
+                                        });
                                         this.request(
                                             LaunchRequest::Fork {
                                                 session: session.clone(),

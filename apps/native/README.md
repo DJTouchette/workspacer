@@ -681,7 +681,9 @@ Captured during a real Codex round trip through an isolated backend:
 - Streaming messages, composer drafts per session, approvals, free-text answers,
   and interrupt controls. Failed/unknown-outcome sends preserve their drafts.
 - Reconnection, snapshot reseeding, delta-gap recovery, and stale-response guards.
-- `Alt+Up/Down` switches sessions; `Ctrl/Cmd+L` focuses the composer;
+- `Alt+Up/Down` switches sessions; `Ctrl/Cmd+J` opens the next one waiting on
+  you, where `y` allows and `x` denies while no text field has the focus;
+  `Ctrl/Cmd+L` focuses the composer;
   `Ctrl/Cmd+Enter` sends; plain Enter inserts a newline; `Ctrl/Cmd+R` refreshes
   (the title bar no longer carries a refresh button; **Retry conversation** and
   **Reconnect and wake** remain where a read failed or the server paused).

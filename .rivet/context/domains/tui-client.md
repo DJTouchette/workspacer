@@ -17,7 +17,11 @@ last_reviewed: 2026-09-26
 it. A nondefault CLI/environment bus URL wins; when it equals the compiled
 default, `tui.json` can supply `hubUrl`. Thus an explicitly supplied default
 URL is not distinguished from an omitted default. Token precedence is explicit
-CLI/environment, config, then the local saved hub token.
+CLI/environment, config, then the local saved hub token. When none of those
+names a hub, engine or token, `running_app.rs` first looks for the desktop app:
+it keeps its token and ports in its own data folder (`config/remote-token`,
+`config/running-ports.json`), not in `~/.config/workspacer`, which is
+`workspacer serve`'s.
 
 `daemons.rs` optionally starts `workspacer-rust serve` for a missing loopback
 bus. `--no-spawn` disables bootstrap. The Rust binary comes from an explicit

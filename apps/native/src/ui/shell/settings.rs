@@ -117,7 +117,7 @@ impl SettingsSection {
         Self::About,
     ];
 
-    fn label(self) -> &'static str {
+    pub(in crate::ui) fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
@@ -353,7 +353,45 @@ impl Entry {
     }
 }
 
+/// A setting as the palette lists it.
+#[derive(Clone)]
+pub(in crate::ui) struct SettingHit {
+    pub section: SettingsSection,
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub keywords: &'static str,
+}
+
 impl Workspace {
+    /// Every setting this app offers now, for the palette's search.
+    pub(in crate::ui) fn setting_hits(&self, cx: &mut Context<Self>) -> Vec<SettingHit> {
+        self.settings_entries(true, cx)
+            .into_iter()
+            .map(|entry| SettingHit {
+                section: entry.section,
+                id: entry.id,
+                title: entry.title,
+                description: entry.description,
+                keywords: entry.keywords,
+            })
+            .collect()
+    }
+
+    /// Settings, narrowed to the one named `title`.
+    pub(in crate::ui) fn open_setting(
+        &mut self,
+        section: SettingsSection,
+        title: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_settings_section(section, cx);
+        self.show_screen(Screen::Settings, window, cx);
+        self.settings_search
+            .update(cx, |input, cx| input.set_value(title, window, cx));
+    }
+
     /// Pill-group choice used for small enumerations (text size, agent).
     pub(in crate::ui) fn segmented<T: Clone + PartialEq + 'static>(
         &self,
@@ -1094,6 +1132,14 @@ impl Workspace {
                     ("g r", "Pull requests"),
                     ("g s", "Settings"),
                     ("g c", "Conversation"),
+                    (
+                        "Ctrl/Cmd J",
+                        "Next session waiting on you (g n in Normal mode)",
+                    ),
+                    (
+                        "y / x",
+                        "Allow once / deny the request on screen, while you are not typing",
+                    ),
                     ("r", "Quote the selected chat text in your reply"),
                     ("n", "New session in the selected project"),
                     (
