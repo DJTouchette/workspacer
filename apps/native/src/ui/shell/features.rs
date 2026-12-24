@@ -1,7 +1,6 @@
 //! Secondary views keep the conversation uncluttered and preserve its draft/scroll.
 use super::*;
 use crate::ui::conversation::quotes;
-use crate::ui::fleet::jobs;
 use crate::ui::sessions::history;
 use crate::ui::sessions::titles;
 use crate::ui::topology::hosts;
@@ -61,8 +60,8 @@ pub(in crate::ui) struct Extras {
     pub pr_title: Entity<InputState>,
     pub pr_body: Entity<InputState>,
     pub pr_base: Entity<InputState>,
-    /// Sessions whose OS alert was clicked, sent from the alert's thread.
-    pub alert_clicks: async_channel::Sender<String>,
+    /// What a clicked OS alert opens, sent from the alert's thread.
+    pub alert_clicks: async_channel::Sender<AlertTarget>,
     pub closing: super::closing::Closing,
     /// Why some saved settings are back to their defaults.
     pub settings_problem: String,
@@ -378,13 +377,11 @@ impl Extras {
                 this.refresh_pr_lookup(cx);
             }
         });
-        let (alert_clicks, clicked) = async_channel::unbounded::<String>();
+        let (alert_clicks, clicked) = async_channel::unbounded::<AlertTarget>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(id) = clicked.recv().await {
+            while let Ok(target) = clicked.recv().await {
                 if this
-                    .update_in(cx, |this, window, cx| {
-                        this.open_alerted_session(id, window, cx)
-                    })
+                    .update_in(cx, |this, window, cx| this.open_alert(target, window, cx))
                     .is_err()
                 {
                     break;
@@ -579,12 +576,19 @@ impl Extras {
         }
     }
 }
-/// An OS alert for one session; clicking it opens that session.
+/// What clicking an OS alert opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum AlertTarget {
+    Session(String),
+    Jobs,
+}
+
+/// An OS alert, for a session or about a job.
 #[cfg_attr(all(test, feature = "ui-tests"), allow(dead_code))]
 pub(in crate::ui) struct Alert {
     pub title: String,
     pub body: String,
-    pub session: String,
+    pub opens: AlertTarget,
     /// Closes the alert when the other end goes: its request was answered.
     pub settled: Option<async_channel::Receiver<()>>,
 }
@@ -605,7 +609,7 @@ fn plain_markup(text: &str) -> String {
 #[cfg(not(all(test, feature = "ui-tests")))]
 pub(in crate::ui) fn post_attention_alerts(
     alerts: Vec<Alert>,
-    clicks: async_channel::Sender<String>,
+    clicks: async_channel::Sender<AlertTarget>,
     _: &mut Context<Workspace>,
 ) {
     for alert in alerts.into_iter().take(5) {
@@ -643,12 +647,12 @@ pub(in crate::ui) fn post_attention_alerts(
                         notify_rust::NotificationResponse::Default
                             | notify_rust::NotificationResponse::Action(_)
                     ) {
-                        let _ = clicks.send_blocking(alert.session);
+                        let _ = clicks.send_blocking(alert.opens);
                     }
                 });
                 // macOS reports no clicks, so nothing opens the session.
                 #[cfg(target_os = "macos")]
-                let _ = (handle, clicks, alert.session);
+                let _ = (handle, clicks, alert.opens);
             });
         if let Err(error) = spawned {
             eprintln!("Native notification unavailable: {error}");
@@ -662,7 +666,7 @@ pub(in crate::ui) fn post_attention_alerts(
 fn wait_on_alert(
     handle: notify_rust::NotificationHandle,
     alert: Alert,
-    clicks: async_channel::Sender<String>,
+    clicks: async_channel::Sender<AlertTarget>,
 ) {
     use futures_util::future::{Either, select};
     let clicked = std::cell::Cell::new(false);
@@ -692,7 +696,7 @@ fn wait_on_alert(
         }
     });
     if clicked.get() {
-        let _ = clicks.send_blocking(alert.session);
+        let _ = clicks.send_blocking(alert.opens);
     }
 }
 
@@ -704,7 +708,7 @@ fn wait_on_alert(
 #[cfg(all(test, feature = "ui-tests"))]
 pub(in crate::ui) fn post_attention_alerts(
     alerts: Vec<Alert>,
-    _: async_channel::Sender<String>,
+    _: async_channel::Sender<AlertTarget>,
     _: &mut Context<Workspace>,
 ) {
     POSTED_ALERTS.with_borrow_mut(|posted| {
@@ -1123,7 +1127,7 @@ impl Workspace {
                 Some(Alert {
                     title: title.to_owned(),
                     body,
-                    session: s.id.to_string(),
+                    opens: AlertTarget::Session(s.id.to_string()),
                     settled,
                 })
             })
@@ -1134,7 +1138,25 @@ impl Workspace {
         }
     }
 
-    /// A clicked alert: bring this window forward on its session. A window
+    /// A clicked alert: bring this window forward on what it is about.
+    pub(in crate::ui) fn open_alert(
+        &mut self,
+        target: AlertTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            AlertTarget::Session(id) => self.open_alerted_session(id, window, cx),
+            AlertTarget::Jobs => {
+                window.activate_window();
+                if self.requested_session.is_none() {
+                    self.open_feature(Screen::Jobs, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Bring this window forward on a session. A window
     /// pinned to another session only comes forward.
     pub(in crate::ui) fn open_alerted_session(
         &mut self,
@@ -1182,7 +1204,7 @@ impl Workspace {
                 "Session history",
                 Some("Every session this connection knows about, including ended ones.".into()),
             ),
-            Screen::Jobs => ("Jobs", Some(jobs::JOBS_DESCRIPTION.into())),
+            Screen::Jobs => ("Jobs", Some(self.jobs_description().into())),
             Screen::Hosts => ("Hosts", Some(hosts::HOSTS_DESCRIPTION.into())),
             Screen::History => ("Conversation history", Some(HISTORY_DESCRIPTION.into())),
             // The session itself is the hero; its facts follow underneath.

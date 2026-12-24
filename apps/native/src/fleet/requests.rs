@@ -61,6 +61,16 @@ impl Policy for Request {
         }
     }
 
+    /// The rows and runs on screen stay while a run's end re-reads them.
+    fn keeps(&self, before: &Self, before_failed: bool) -> bool {
+        !before_failed
+            && match (self, before) {
+                (Self::Jobs, Self::Jobs) | (Self::JobRuns, Self::JobRuns) => true,
+                (Self::JobHistory { id }, Self::JobHistory { id: was }) => id == was,
+                _ => false,
+            }
+    }
+
     fn never_superseded(&self) -> bool {
         matches!(self, Self::JobAction(_) | Self::SkillRemove { .. })
     }

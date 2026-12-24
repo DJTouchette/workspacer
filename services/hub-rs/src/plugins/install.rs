@@ -407,6 +407,19 @@ pub fn prepare_directory_cancellable_with_runtime(
         runtime,
     )
 }
+/// The end of what an install command printed, enough to see why it failed.
+fn last_output(mut output: std::fs::File) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const KEPT: u64 = 2000;
+    let mut said = Vec::new();
+    let start = output
+        .metadata()
+        .map_or(0, |m| m.len().saturating_sub(KEPT));
+    let _ = output
+        .seek(SeekFrom::Start(start))
+        .and_then(|_| output.take(KEPT).read_to_end(&mut said));
+    String::from_utf8_lossy(&said).trim().to_owned()
+}
 fn prepare_staged(
     temporary: tempfile::TempDir,
     source: PathBuf,
@@ -434,14 +447,16 @@ fn prepare_staged(
         // A child is always reaped, including timeout; no shell evaluation.
         let (command, env) = runtime_command(command, runtime);
         let mut command = Command::new(command);
+        // Unnamed, and only read when the command fails.
+        let output = tempfile::tempfile()?;
         command
             .scrub_host_authority()
             .envs(env)
             .args(args.iter().map(|a| platform(a)))
             .current_dir(&source)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?);
         #[cfg(windows)]
         let (child, job) = super::supervisor::windows_job::Job::spawn(
             &mut command,
@@ -461,7 +476,12 @@ fn prepare_staged(
             }
             if let Some(status) = child.process.try_wait()? {
                 if !status.success() {
-                    bail!("plugin install command failed: {status}")
+                    match last_output(output) {
+                        said if said.is_empty() => {
+                            bail!("plugin install command failed: {status}")
+                        }
+                        said => bail!("plugin install command failed: {status}\n{said}"),
+                    }
                 }
                 break;
             }
@@ -682,6 +702,7 @@ pub fn build_in_place_with_runtime(
         directory: source.to_path_buf(),
         env,
         health_url: None,
+        errors: None,
         log: Some(std::sync::Arc::new(|stream, line| {
             eprintln!("[install {stream}] {line}")
         })),

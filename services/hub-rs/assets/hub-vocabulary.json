@@ -1437,6 +1437,13 @@
       "Publisher": ""
     },
     {
+      "Pattern": "jobs.changed",
+      "Disposition": "open-by-decision",
+      "Method": "",
+      "Reason": "a refetch signal with no fields at all: a job was saved, removed, started or finished. The jobs and their runs are read with jobs.list and jobs.history, which are the owner's only, so a receiver learns that something about some job moved and cannot follow it. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge it",
+      "Publisher": ""
+    },
+    {
       "Pattern": "sessionArchive.changed",
       "Disposition": "open-by-decision",
       "Method": "",

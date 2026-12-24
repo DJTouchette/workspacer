@@ -1969,6 +1969,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         "tickets.providers" => json!([]),
                         // What agents propose to change there: nothing.
                         "tickets.proposals" => json!({"proposals":[]}),
+                        // The jobs, read for the menu's count: none.
+                        "jobs.list" => json!({"jobs":[]}),
                         // The linked machines, read with the fleet: none.
                         "federation.peers" => json!([]),
                         other => panic!("unexpected live harness method {other}"),

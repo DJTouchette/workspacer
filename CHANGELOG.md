@@ -32,6 +32,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Settings names Juno in "Sidebar view", and "Fleet Manager provider" is now
   "Assistant provider", which is what it still chooses. The Fleet workers switch
   shows only where it was left on.
+- Scheduled jobs survive a restart. One that came due while Workspacer was
+  closed runs once when it starts again, an interval keeps the wait it had left,
+  and a run the stop cut short is listed as interrupted instead of vanishing.
+- The native Jobs page follows runs as they start and end, says what closing the
+  window does to jobs, with "Keep running when closed" beside it, and shows why a
+  job can no longer run. Notices about jobs open it, and the Workspace menu says
+  how many wait for approval.
+- A pull request's draft names the ticket attached to the session it is opened
+  from: its key in the title, its link in the description.
+- Tickets that already have a session are marked in the native Tickets page, and
+  the mark opens the session.
+- The plugin list tells the hub's owner when a plugin could not be loaded or
+  keeps stopping, with its last error and output. A broken plugin is named by its
+  folder, and a failed install command shows what it printed.
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
   box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the
@@ -328,6 +342,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   refused or starting another server.
 - A fork from a message that is refused says why, and one that works brings the
   message into the new session's message box.
+- A job that calls a method the hub no longer has can be turned off.
+- `workspacer serve` says how to go on when a `config.yaml` written before its
+  first start makes it refuse to start.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as

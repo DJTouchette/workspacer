@@ -2144,7 +2144,8 @@ impl Workspace {
     ) -> Option<gpui::AnyElement> {
         let at = self.nav_menu?;
         let p = self.palette();
-        let waiting = self.proposals_waiting();
+        let tickets = self.proposals_waiting();
+        let jobs = self.jobs_waiting();
         let hints = self.settings.vim_navigation;
         let workspace = cx.entity().downgrade();
         let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -2183,6 +2184,11 @@ impl Workspace {
                     })
                     .map(|(screen, id, label, icon, chord)| {
                         let current = !self.new_session && self.screen == screen;
+                        let waiting = match screen {
+                            Screen::Tickets => tickets,
+                            Screen::Jobs => jobs,
+                            _ => 0,
+                        };
                         chrome::interactive_control(div().id(id), p, true)
                             .debug_selector(move || id.into())
                             .px_2()
@@ -2202,10 +2208,10 @@ impl Workspace {
                                     .text_color(rgb(p.muted)),
                             )
                             .child(div().flex_1().child(label))
-                            .when(screen == Screen::Tickets && waiting > 0, |d| {
+                            .when(waiting > 0, |d| {
                                 d.child(
                                     div()
-                                        .debug_selector(|| "nav-tickets-waiting".into())
+                                        .debug_selector(move || format!("{id}-waiting"))
                                         .text_size(px(chrome::scale::CAPTION))
                                         .text_color(rgb(p.warning))
                                         .child(format!("{waiting} to approve")),

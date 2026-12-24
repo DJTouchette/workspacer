@@ -7,6 +7,7 @@
 use super::*;
 use crate::ui::shell::features;
 use gpui::AnyElement;
+use gpui_component::tooltip::Tooltip;
 use wks_native::{
     kernel::methods,
     requests::WorkspaceRequest,
@@ -394,8 +395,47 @@ impl Workspace {
                         )
                     }),
             )
+            .children(self.ticket_session_mark(ix, &ticket.key, cx))
             .child(status_pill(ticket, p))
             .on_click(cx.listener(move |this, _, _, cx| this.open_ticket(key.clone(), cx)))
+    }
+
+    /// A ticket some session already works on, and the way to it: starting
+    /// it twice is easy to do and hard to notice.
+    fn ticket_session_mark(
+        &self,
+        ix: usize,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        use wks_native::sessions::session_references::Kind;
+        let mut on_it = self.view.sessions.roster.iter().filter(|session| {
+            session
+                .references
+                .iter()
+                .any(|r| r.kind == Kind::Ticket && r.key.eq_ignore_ascii_case(key))
+        });
+        let first = on_it.next()?;
+        let id = first.id.to_string();
+        let title = self.session_title(first);
+        let label = match on_it.count() {
+            0 => "In a session",
+            _ => "In sessions",
+        };
+        let selector = format!("ticket-session-{key}");
+        Some(
+            self.quiet_button(format!("ticket-session-{ix}"), label, IconName::Bot, true)
+                .debug_selector(move || selector.clone())
+                .flex_shrink_0()
+                .py_1()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(format!("Open “{title}”")).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_alerted_session(id.clone(), window, cx)
+                })),
+        )
     }
 
     fn render_ticket(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -513,6 +553,7 @@ impl Workspace {
                             .join(" · "),
                     )
                     .child(div().flex_1())
+                    .children(self.ticket_session_mark(usize::MAX, &summary.key, cx))
                     .child(self.render_ticket_status(ticket, status_pill(summary, p), cx)),
             )
             .child(

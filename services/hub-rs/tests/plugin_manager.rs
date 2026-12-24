@@ -223,6 +223,7 @@ fn fake_process_restarts_and_stop_joins_owner() {
             command: "fake".into(),
             health_url: None,
             log: None,
+            errors: None,
             args: vec![],
             directory: ".".into(),
             env: Default::default(),
@@ -614,6 +615,7 @@ fn failed_health_probe_does_not_restart_live_child() {
             env: Default::default(),
             health_url: Some("http://fixture/health".into()),
             log: None,
+            errors: None,
         },
         factory.clone(),
         Timing {
@@ -654,6 +656,7 @@ fn native_supervisor_streams_lines_and_flushes_partial_without_reader_threads() 
             env: Default::default(),
             health_url: None,
             log: Some(log),
+            errors: None,
         },
         Arc::new(workspacer_hub::plugins::supervisor::NativeFactory),
         Timing::default(),
@@ -1165,4 +1168,107 @@ async fn ui_settings_require_a_current_plugin_credential() {
     let _ = task.await;
     manager.lock().await.stop().await.unwrap();
     hub.shutdown().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_hosts_list_says_what_is_wrong_with_a_plugin_and_names_a_broken_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let write = |folder: &str, manifest: &str| {
+        let directory = root.path().join(folder);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("plugin.json"), manifest).unwrap();
+    };
+    write("half-edited", "{\"id\":");
+    write(
+        "looping",
+        &json!({"id":"t.looping","apiVersion":"1","server":{"command":"sh",
+            "args":["-c","echo noise; echo 'missing API key' >&2; exit 3"]}})
+        .to_string(),
+    );
+    write(
+        "quiet",
+        &json!({"id":"t.quiet","apiVersion":"1"}).to_string(),
+    );
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let mut manager = Manager::new(root.path().into(), hub.handle(), String::new());
+    let errors = manager.load().await;
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("half-edited: "), "{errors:?}");
+    let row = |manager: &Manager, id: &str| {
+        let rows = manager.report().unwrap();
+        rows.into_iter().find(|row| row["id"] == id).unwrap()
+    };
+    let broken = row(&manager, "half-edited")["status"].clone();
+    assert_eq!(broken["state"], "failed");
+    assert!(broken["lastError"].as_str().unwrap().contains("EOF"));
+    assert!(row(&manager, "t.quiet").get("status").is_none());
+    let status = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = row(&manager, "t.looping")["status"].clone();
+            if status["crashes"].as_u64().unwrap_or(0) > 0 {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(status["lastError"], "exit status 3: missing API key");
+    // Its stdout is nobody's business unless it is being developed.
+    assert!(
+        status["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|line| line == "missing API key")
+    );
+    // What launches read stays the loaded manifests.
+    assert_eq!(manager.list().len(), 2);
+    // Fixed and loaded again, or deleted: no longer listed as broken.
+    write(
+        "half-edited",
+        &json!({"id":"t.mended","apiVersion":"1"}).to_string(),
+    );
+    let mended = Manifest::load(&root.path().join("half-edited/plugin.json")).unwrap();
+    manager.add(mended).await.unwrap();
+    assert!(
+        manager
+            .report()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != "half-edited")
+    );
+    manager.stop().await.unwrap();
+    hub.shutdown().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_install_command_says_what_it_printed() {
+    use workspacer_hub::plugins::install::{Consent, prepare_directory};
+    let root = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let install = [
+        "sh",
+        "-c",
+        "echo building; echo 'no such package' >&2; exit 4",
+    ];
+    std::fs::write(
+        source.path().join("plugin.json"),
+        json!({"id":"t.install","apiVersion":"1","install":install}).to_string(),
+    )
+    .unwrap();
+    let consent = Consent {
+        allow_install_command: true,
+        consented_argv: install.map(str::to_owned).to_vec(),
+    };
+    let error = match prepare_directory(root.path(), source.path(), &consent) {
+        Ok(_) => panic!("the command failed"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("exit status: 4"), "{error}");
+    assert!(error.ends_with("building\nno such package"), "{error}");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }

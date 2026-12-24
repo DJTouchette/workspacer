@@ -6,7 +6,8 @@
 //! model (`agents.autoTitle`) to write it instead, and falls back to the
 //! mechanical draft (saying why in `modelError`) when titles are off, the
 //! model fails, or it takes longer than a minute. Generation spends model
-//! time, so it needs a caller that may create pull requests.
+//! time, so it needs a caller that may create pull requests. Either way the
+//! ticket attached to the folder's session is named in both.
 //!
 //! `pr.create {cwd, title, body, base?, draft?, sessionId?, source?}` opens a
 //! pull request for the checked-out branch:
@@ -89,6 +90,17 @@ pub(crate) type OpenedLinker = Arc<
         + Send
         + Sync,
 >;
+
+/// A ticket attached to a session, as a pull request names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ticket {
+    /// `PROJ-7`, `owner/repo#12`.
+    pub key: String,
+    pub url: Option<String>,
+}
+/// The tickets attached to the sessions working in a folder (see
+/// `Sessions::tickets_in`).
+pub(crate) type TicketLookup = Arc<dyn Fn(&Path) -> Vec<Ticket> + Send + Sync>;
 
 /// Whether `caller` may create pull requests: what generation of a draft
 /// requires, since it spends model time on the user's account.
@@ -459,6 +471,79 @@ pub(crate) fn mechanical(
     )
 }
 
+/// A key as words in a branch name: "PROJ-7" → "proj 7".
+fn words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The one ticket a branch is for: the one its folder's sessions carry, or
+/// of several, the one the branch is named after. None when that is unsure.
+fn branch_ticket(tickets: Vec<Ticket>, branch: &str) -> Option<Ticket> {
+    let mut known: Vec<Ticket> = Vec::new();
+    for ticket in tickets {
+        if !known
+            .iter()
+            .any(|t| t.key.eq_ignore_ascii_case(&ticket.key))
+        {
+            known.push(ticket);
+        }
+    }
+    if known.len() > 1 {
+        let branch = format!(" {} ", words(branch));
+        known.retain(|t| branch.contains(&format!(" {} ", words(&t.key))));
+    }
+    match known.len() {
+        1 => known.pop(),
+        _ => None,
+    }
+}
+
+/// Name `ticket` in a draft: its key opens the title, which is what trackers
+/// link by, and the description ends with its address.
+fn name_ticket(
+    (title, body): (String, String),
+    ticket: &Ticket,
+    kind: Option<Kind>,
+) -> (String, String) {
+    let key = ticket.key.as_str();
+    // Only a key that reads as one: not `owner/repo#12`, nor a web address.
+    let short = !key.contains(['/', '#', ':', ' ']);
+    let named = title.to_lowercase().contains(&key.to_lowercase());
+    let title = if !short || named {
+        title
+    } else {
+        // "Proj 7 fix login", from the branch's name, says it already.
+        let spelled = format!("{} ", words(key));
+        let rest = title
+            .split_at_checked(spelled.len())
+            .filter(|(start, rest)| start.eq_ignore_ascii_case(&spelled) && !rest.trim().is_empty())
+            .map_or(title.as_str(), |(_, rest)| rest.trim());
+        clip_chars(&format!("{key}: {rest}"), TITLE_MAX)
+    };
+    let line = match &ticket.url {
+        Some(url) if body.contains(url.as_str()) => return (title, body),
+        Some(url) => format!("Ticket: [{key}]({url})"),
+        None if named || short => return (title, body),
+        None => format!("Ticket: {key}"),
+    };
+    // Room for the line is kept: a long description is cut before it.
+    let limit = match kind {
+        Some(Kind::AzureDevops) => super::azure::DESCRIPTION_LIMIT,
+        _ => BODY_MAX,
+    };
+    let room = limit.saturating_sub(line.chars().count() + 2);
+    let body = clip_chars(&body, room);
+    let body = match body.is_empty() {
+        true => line,
+        false => format!("{body}\n\n{line}"),
+    };
+    (title, fit_body(&body, kind))
+}
+
 /// The instructions for a generated draft, over bounded material.
 fn prompt(branch: &str, base: &str, commits: &[Commit], stat: &str) -> String {
     let mut log = String::new();
@@ -548,7 +633,15 @@ pub(crate) async fn draft_within(
     let kind = plan.repo.as_ref().map(|r| r.kind);
     let commits = commits(cwd, base_ref).await?;
     let (stat, short) = diffstat(cwd, base_ref).await?;
-    let (title, body) = mechanical(branch, &commits, &short, kind);
+    let ticket = service
+        .ticket_lookup
+        .get()
+        .and_then(|lookup| branch_ticket(lookup(cwd), branch));
+    let named = |draft: (String, String)| match &ticket {
+        Some(ticket) => name_ticket(draft, ticket, kind),
+        None => draft,
+    };
+    let (title, body) = named(mechanical(branch, &commits, &short, kind));
     reply["title"] = json!(title);
     reply["body"] = json!(body);
     reply["commits"] = json!(
@@ -580,7 +673,8 @@ pub(crate) async fn draft_within(
                         Err(reason) => Some(reason),
                         Ok(text) => match parse_written(&text, kind) {
                             None => Some("the model wrote no title".to_owned()),
-                            Some((title, body)) => {
+                            Some(written) => {
+                                let (title, body) = named(written);
                                 reply["title"] = json!(title);
                                 reply["body"] = json!(body);
                                 reply["generated"] = json!(true);

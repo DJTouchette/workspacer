@@ -303,3 +303,63 @@ fn unavailable_request_notice_is_a_compact_card_with_actions(cx: &mut TestAppCon
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| assert!(this.ui_bus.notice.is_empty()));
 }
+
+#[gpui::test]
+fn a_notice_about_a_job_opens_the_jobs_page(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let notify = |visual: &mut VisualTestContext, number, data: serde_json::Value| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let (intent, payload) =
+                    wks_native::shell::ui_requests::parse("notifications.posted", &data)
+                        .unwrap()
+                        .unwrap();
+                let mut next = state("a");
+                next.shell
+                    .ui_requests
+                    .push(wks_native::shell::ui_requests::Request {
+                        number,
+                        intent,
+                        payload,
+                    });
+                this.update_view(Arc::new(next), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    notify(
+        &mut visual,
+        1,
+        serde_json::json!({"title":"Job failed: nightly","body":"exit 2",
+            "paneType":"settings","paneSection":"jobs"}),
+    );
+    click(&mut visual, "open-ui-jobs");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.screen, Screen::Jobs);
+        assert!(this.ui_bus.notice.is_empty());
+    });
+    // Another notice offers nothing, and a clicked OS alert goes there too.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Conversation, window, cx)
+        })
+    });
+    notify(
+        &mut visual,
+        2,
+        serde_json::json!({"title":"Tests are green"}),
+    );
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("dismiss-ui-request").is_some());
+    assert!(visual.debug_bounds("open-ui-jobs").is_none());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_alert(features::AlertTarget::Jobs, window, cx);
+            assert_eq!(this.screen, Screen::Jobs);
+        })
+    });
+}

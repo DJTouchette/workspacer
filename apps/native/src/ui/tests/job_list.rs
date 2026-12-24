@@ -290,3 +290,83 @@ fn jobs_that_cannot_load_explain_and_retry(cx: &mut TestAppContext) {
     });
     assert!(visual.debug_bounds("job-row-0").is_some());
 }
+
+#[gpui::test]
+fn the_workspace_menu_counts_jobs_waiting_for_approval(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let open_menu = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.nav_menu = Some(gpui::point(px(20.), px(600.)));
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+    };
+    open_menu(&mut visual);
+    assert!(visual.debug_bounds("nav-jobs").is_some());
+    assert!(visual.debug_bounds("nav-jobs-waiting").is_none());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        listed(),
+    );
+    open_menu(&mut visual);
+    assert!(visual.debug_bounds("nav-jobs-waiting").is_some());
+    workspace.read_with(&visual, |this, _| assert_eq!(this.jobs_waiting(), 1));
+}
+
+#[gpui::test]
+fn the_jobs_page_says_what_closing_the_window_does(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_feature(Screen::Jobs, window, cx))
+    });
+    visual.run_until_parked();
+    // Another machine's hub: closing this window changes nothing there.
+    assert!(visual.debug_bounds("jobs-keep-running").is_none());
+    let says =
+        |visual: &VisualTestContext| workspace.read_with(visual, |this, _| this.jobs_description());
+    assert!(says(&visual).contains("even while this window is closed"));
+    let kept = std::rc::Rc::new(std::cell::Cell::new(false));
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.configure_local(true, kept.clone());
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("jobs-keep-running").is_some());
+    assert!(says(&visual).contains("Closing this window stops jobs"));
+    visual.update(|_, cx| workspace.update(cx, |this, cx| this.set_keep_running(true, cx)));
+    assert!(kept.get(), "what the close button reads");
+    assert!(says(&visual).contains("keep running"));
+}
+
+#[gpui::test]
+fn a_job_the_hub_can_no_longer_run_says_why_and_pauses_without_the_live_fields(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_feature(Screen::Jobs, window, cx))
+    });
+    let mut rows = listed();
+    rows["jobs"][0]["problems"] = serde_json::json!(["it calls old.method, which is gone"]);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        rows,
+    );
+    assert!(visual.debug_bounds("job-problem-1").is_some());
+    assert!(visual.debug_bounds("job-problem-0").is_none());
+    workspace.read_with(&visual, |this, _| {
+        let rows = this.job_rows().unwrap();
+        assert!(rows[1].with_enabled(false).get("problems").is_none());
+    });
+}

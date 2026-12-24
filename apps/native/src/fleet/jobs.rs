@@ -15,7 +15,7 @@ use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 
 /// Fields `jobs.list` adds to the spec; never sent back.
-const LIVE_FIELDS: [&str; 3] = ["nextRunAt", "running", "lastRun"];
+const LIVE_FIELDS: [&str; 4] = ["nextRunAt", "running", "lastRun", "problems"];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +90,9 @@ pub struct Job {
     pub next_run_at: Option<i64>,
     pub running: bool,
     pub last_run: Option<Run>,
+    /// Why it cannot work as written (it calls a method the hub no longer
+    /// has).
+    pub problems: Vec<String>,
     /// The stored spec exactly as listed, without the live fields.
     pub spec: Value,
 }
@@ -112,6 +115,12 @@ impl Job {
             next_run_at: value["nextRunAt"].as_i64(),
             running: value["running"] == true,
             last_run: Run::parse(&value["lastRun"]),
+            problems: value["problems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|problem| problem.as_str().map(str::to_owned))
+                .collect(),
             spec,
         })
     }
