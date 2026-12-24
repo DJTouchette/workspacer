@@ -48,11 +48,11 @@ session, under the agent's own credential.
 | Command | Does |
 |---|---|
 | `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
-| `ps` | List running agents; `--all` adds ended ones |
+| `ps` | List agents, paused ones included; `--all` adds ended ones |
 | `logs AGENT` | Print the transcript; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
 | `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
 | `wait AGENT…` | Block until each has finished or needs you |
-| `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval |
+| `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval; `approve --always=N` also grants the "always allow" choice `ps` lists as N |
 | `answer AGENT ANSWER…` | Answer a question, one argument per question |
 | `stop AGENT…` | End the agent; `--interrupt` ends only the current turn |
 | `serve --detach` / `shutdown` | Start and stop the background hub |
@@ -74,7 +74,7 @@ One rule decides, and every command uses it:
 5. Otherwise there is none.
 
 With no hub, `run` starts one in the background (`--no-start` turns that off)
-and says so. Every other command fails with exit code 3: listing or messaging
+and says so. Two `run`s at once start one hub between them. Every other command fails with exit code 3: listing or messaging
 agents on a hub started a moment ago would answer "none" and hide the mistake.
 Nothing is started for an explicit `--hub`, nor inside a session.
 
@@ -85,7 +85,7 @@ agents and one owner of the ports and the database.
 
 `serve --detach` starts `serve` in a session of its own, with no terminal, waits
 until it is ready and returns. It listens on loopback unless told otherwise, logs
-to `background-hub.log` in the config folder, and runs until `shutdown`, a reboot
+errors to `background-hub.log` in the config folder, and runs until `shutdown`, a reboot
 or a crash. `shutdown` refuses while agents are working unless given `--force`;
 agents it stops read Paused and carry on with the next `send`. It only stops a
 hub started with `--detach`: a `serve` in a terminal or under systemd belongs to
@@ -212,7 +212,12 @@ tools already use. So:
 - `run` makes a child session; `send` is marked as from the agent, not the user;
 - the owner's credential is never used as a fallback. If the session has none,
   the command fails;
-- an agent cannot settle its own request.
+- an agent cannot settle its own request, message itself, or start, stop or link
+  the hub.
+
+These keep an agent from acting as you by accident. They are not a sandbox: an
+agent with full access to your files can read the owner's credential like any
+other program you run.
 
 MCP tools remain the better route for an agent that has them; the CLI is for
 scripts an agent runs. A sandboxed Codex session cannot reach the hub from its
@@ -221,7 +226,9 @@ shell.
 ## How it is built
 
 `cli/target.rs` picks the hub, `cli/background.rs` owns the detached one,
-`cli/agents.rs` holds the commands and `cli/watch.rs` follows a session. Launches
+`cli/agents.rs` holds the commands, `cli/watch.rs` follows a session and
+`cli/transcript.rs` prints one. `tests/background_agents.rs` runs them all
+against a real background hub with a fake provider. Launches
 go through the function behind the MCP `spawn_agent` tool and then `launch.spawn`;
 no launch logic lives in the CLI. Calls use the method's own time budget (six
 minutes for a launch), not the 20 seconds of the admin commands.

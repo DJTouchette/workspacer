@@ -7,6 +7,8 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString>,
 {
+    /// One command's own flags: the same letter may take a value in one
+    /// subcommand and none in another.
     fn collect(command: &clap::Command, out: &mut BTreeMap<String, (usize, usize, bool, bool)>) {
         for arg in command.get_arguments() {
             let (minimum, maximum) = if arg.get_action().takes_values() {
@@ -16,27 +18,21 @@ where
             } else {
                 (0, 0)
             };
-            if let Some(long) = arg.get_long() {
-                out.insert(
-                    long.into(),
-                    (minimum, maximum, true, arg.is_require_equals_set()),
-                );
+            for (name, long) in arg
+                .get_long()
+                .map(|name| (name.to_owned(), true))
+                .into_iter()
+                .chain(arg.get_short().map(|name| (name.to_string(), false)))
+            {
+                out.insert(name, (minimum, maximum, long, arg.is_require_equals_set()));
             }
-            if let Some(short) = arg.get_short() {
-                out.insert(
-                    short.to_string(),
-                    (minimum, maximum, false, arg.is_require_equals_set()),
-                );
-            }
-        }
-        for sub in command.get_subcommands() {
-            collect(sub, out)
         }
     }
     let mut command = super::CommandLine::command();
     command.build();
     let mut flags = BTreeMap::new();
     collect(&command, &mut flags);
+    let mut current = &command;
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
     let mut out = Vec::with_capacity(args.len());
     let mut value = false;
@@ -60,6 +56,11 @@ where
             continue;
         }
         let Some(body) = text.strip_prefix("--").or_else(|| text.strip_prefix('-')) else {
+            // The first words name the subcommand; a later one is a value.
+            if let Some(sub) = current.find_subcommand(text) {
+                current = sub;
+                collect(sub, &mut flags);
+            }
             out.push(arg.clone());
             continue;
         };
@@ -110,6 +111,33 @@ pub(super) fn boolean(value: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use crate::cli::{Command, CommandLine, TokenCommand};
+    #[test]
+    fn one_letter_may_mean_different_things_in_two_subcommands() {
+        let parse = |list: &[&str]| CommandLine::try_parse_compatible_from(list).unwrap();
+        let Command::Logs(logs) = parse(&["workspacer", "logs", "-f", "login"]).command else {
+            panic!()
+        };
+        assert!(logs.follow);
+        assert_eq!(logs.agent, "login");
+        let args = parse(&[
+            "workspacer",
+            "-json",
+            "run",
+            "-n",
+            "x",
+            "fix",
+            "ps",
+            "-",
+            "-wait",
+        ]);
+        assert!(args.json);
+        let Command::Run(run) = args.command else {
+            panic!()
+        };
+        assert_eq!(run.name.as_deref(), Some("x"));
+        assert_eq!(run.prompt, ["fix", "ps", "-"]);
+        assert!(run.wait);
+    }
     #[test]
     fn legacy_aliases_preserve_flag_values_inline_values_and_end_of_options() {
         let args = CommandLine::try_parse_compatible_from([

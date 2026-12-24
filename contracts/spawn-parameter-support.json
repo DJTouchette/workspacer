@@ -417,6 +417,18 @@
       }
     },
     {
+      "name": "requireWorktree",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|if params[\"requireWorktree\"]==true&&result[\"ok\"]!=true"
+        ]
+      }
+    },
+    {
       "name": "resultSchema",
       "rust": {
         "observed": true,

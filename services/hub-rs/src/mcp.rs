@@ -18,7 +18,7 @@ mod project_status;
 mod pull_request;
 mod references;
 mod respawn;
-mod spawn;
+pub(crate) mod spawn;
 mod tickets;
 mod ui;
 mod wire;
