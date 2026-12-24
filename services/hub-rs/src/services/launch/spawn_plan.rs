@@ -61,8 +61,7 @@ pub const DEFAULT_PROVIDER: &str = "claude";
 /// The provider this launch runs on: the one it names, else a manager's
 /// configured one, else [`DEFAULT_PROVIDER`].
 pub fn launch_provider(params: &Value, config: &Value) -> String {
-    let named = text(params, "provider");
-    if !named.is_empty() {
+    if let Some(named) = params["provider"].as_str().filter(|p| !p.is_empty()) {
         return named.to_owned();
     }
     let configured = text(&config["agents"], "managerProvider").trim();

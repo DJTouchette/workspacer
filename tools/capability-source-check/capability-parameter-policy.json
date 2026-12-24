@@ -1299,6 +1299,12 @@
         "reason": "plain words of at most 100 characters, never a pattern: one URL-encoded query value to Jira Cloud's project search, or a lowercase substring compared with Jira Server's own project list; never a path, argv or JQL"
       }
     },
+    "launch.models": {
+      "profileId": {
+        "kind": "id",
+        "reason": "names a stored launch profile whose account's model list to read. An unknown id lists the default login's models; the reply carries model ids and names, never the profile's folder, arguments or environment"
+      }
+    },
     "launch.prewarm": {
       "launchIntegrationId": {
         "kind": "id",
