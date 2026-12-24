@@ -34,6 +34,7 @@ const overlay = Object.assign(node(), { innerHTML: '' });
 const target = () => ({ addEventListener() {} });
 globalThis.WebSocket = FakeSocket;
 globalThis.location = { search: '', hash: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example', pathname: '/m-next/' };
+globalThis.history = { state: null, pushState() {}, back() {} };
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 globalThis.document = Object.assign(target(), { visibilityState: 'visible', getElementById: () => overlay, createElement: () => ({}) });
 globalThis.window = target();

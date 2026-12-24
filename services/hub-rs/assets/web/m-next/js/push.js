@@ -132,6 +132,14 @@ export async function ensurePush(silent) {
   } catch (e) { return silent ? '' : "Couldn't enable: " + errText(e); }
 }
 
+/** Signed out: this device takes no more notifications. */
+export async function stopPush() {
+  try {
+    const sub = pushOk && swReg && (await swReg.pushManager.getSubscription());
+    if (sub) await sub.unsubscribe();
+  } catch { /* the hub drops a subscription whose session is gone, or refuses it */ }
+}
+
 /** What a `push.test` reply means for the person. Scoped to this device, it
  *  names the push service's reason; an older hub answers with counts only. */
 export function testMessage(r) {

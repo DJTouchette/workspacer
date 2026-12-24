@@ -15,7 +15,7 @@ import {
 } from '../store.js';
 import * as tickets from '../tickets.js';
 import { esc, ic, mark, spinner, brand, modelName, resetsIn } from '../util.js';
-import { notice, pick, patchRows } from '../ui.js';
+import { notice, pick, patchRows, setHtml } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
 import { nodesHtml, bindNodes } from './nodes.js';
 
@@ -27,6 +27,7 @@ const FILTERS = [
 ];
 let filter = 'all';
 let query = '';
+let leftAt = 0;   // how far down the list was, for the way back from a chat
 const DAY_MS = 86400000;
 
 /** The hub's cleanup prompt, or the Undo that follows a cleanup. */
@@ -285,8 +286,6 @@ function usageHtml() {
 /** The same row across updates: a session's (or subagent's), a section that
  *  folds, the Lookout's. Anything else is redrawn whole when it changes. */
 const rowKey = ({ dataset: d }) => (d.id ? 'row ' + d.id : d.fold ? 'fold ' + d.fold : d.lookout ? 'lookout' : '');
-/** Set markup only when it changed. */
-function setHtml(el, html) { if (el.__html !== html) { el.__html = html; el.innerHTML = html; } }
 
 function hubName() {
   const h = location.hostname;
@@ -491,6 +490,8 @@ export function mount(root, ctx) {
   // Clock-driven state (cache going cold, elapsed) redraws on a slow tick.
   const tick = setInterval(() => { if (document.visibilityState === 'visible' && !drag) update(); }, 15000);
   update();
-  return { update, destroy() { clearInterval(usageTimer); clearInterval(tick); } };
+  // Back from a chat finds the list where it was left.
+  list.scrollTop = leftAt;
+  return { update, destroy() { leftAt = list.scrollTop; clearInterval(usageTimer); clearInterval(tick); } };
 }
 
