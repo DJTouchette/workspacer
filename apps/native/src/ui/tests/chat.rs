@@ -1887,6 +1887,41 @@ fn usage_limit_replies_render_as_a_card(cx: &mut TestAppContext) {
     assert!(card.size.height <= px(72.), "card {:?}", card.size);
 }
 
+/// `/login` cannot run in a chat: the reply comes with the way to sign in,
+/// under the profile the session runs with.
+#[gpui::test]
+fn a_signed_out_reply_offers_the_sign_in_window(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as Term;
+    let (workspace, mut visual, mut commands, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = limit_reply_view("Not logged in · Please run /login");
+            let mut roster = (*view.sessions.roster).clone();
+            for session in roster.iter_mut() {
+                session.status.profile_id = Some("work".into());
+            }
+            view.sessions.roster = Arc::new(roster);
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("signed-out-card").is_some());
+    while commands.try_effect().is_ok() {}
+    let button = visual.debug_bounds("signed-out-sign-in").unwrap();
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let sent: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok()).collect();
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            Command::Terminal(Term::Open { agent, .. }) if agent == "sign-in:work"
+        )),
+        "no sign-in terminal among {} commands",
+        sent.len()
+    );
+}
+
 #[gpui::test]
 fn codex_limit_errors_keep_their_advice_under_the_card(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);

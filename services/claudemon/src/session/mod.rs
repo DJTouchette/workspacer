@@ -37,6 +37,6 @@ pub use state::{
 };
 pub use store::{
     ConfirmedModelSwitch, Delivery, ManagedAnswer, ManagedDecision, ManagedPermissionSwitch,
-    ManagedPrompt, MessageOutcome, MessageSender, ModelSwitch, SessionStore,
+    ManagedPrompt, MessageOutcome, MessageSender, ModelSwitch, ScheduledWake, SessionStore,
     MODEL_SWITCH_CONFIRM_TIMEOUT,
 };

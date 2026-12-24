@@ -1944,7 +1944,7 @@ fn provider_settings_options_stay_inside_their_rows(cx: &mut TestAppContext) {
                 &[
                     "manager-provider-0",
                     "manager-provider-2",
-                    "manager-provider-4",
+                    "manager-provider-3",
                 ],
             ),
         ] {

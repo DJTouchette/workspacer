@@ -562,6 +562,179 @@ mod tests {
         );
     }
 
+    /// A stand-in `claude` in stream-json that does what its prompt says:
+    /// "wait" never finishes the turn, "ask" asks permission, "background"
+    /// leaves a shell running, "later" schedules its own wake, "die" is
+    /// killed; anything else is answered.
+    #[cfg(unix)]
+    fn obedient_claude() -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = crate::testtmp::dir().join(format!("obedient-{}.sh", uuid::Uuid::new_v4()));
+        let script = r#"#!/bin/sh
+[ "$1" = --version ] && { echo "2.1.358 (Claude Code)"; exit 0; }
+say() { printf '%s\n' "$1"; }
+result() { say '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'; }
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  case "$line" in
+    *'"wait"'*) say '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}' ;;
+    *'"ask"'*) say '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"tu1"}}' ;;
+    *'"background"'*)
+      say '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1","task_type":"local_bash","description":"sleep 30"}]}'
+      result ;;
+    *'"later"'*)
+      say '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu2","name":"ScheduleWakeup","input":{"delaySeconds":600,"reason":"later","prompt":"go on"}}]}}'
+      result ;;
+    *'"die"'*) kill -9 $$ ;;
+    *'"use a tool"'*)
+      say '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu3","name":"Read","input":{"file_path":"/x"}}]}}'
+      say '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu3","content":"x"}]}}'
+      result ;;
+    *) result ;;
+  esac
+done
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    async fn spawn_obedient(state: &ApiState, bin: &std::path::Path, id: &str, resume: bool) {
+        let mut body = json!({
+            "provider": "claude",
+            "cwd": std::env::temp_dir(),
+            "bin": bin,
+            "session_id": id,
+        });
+        if resume {
+            body["resume"] = json!(id);
+        }
+        let (status, body) =
+            request(state.clone(), post_json("/sessions/spawn-managed", body)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{id}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        // The driver opens its input a moment after the reply.
+        eventually("the driver takes messages", || state.store.is_managed(id)).await;
+    }
+
+    #[cfg(unix)]
+    async fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if holds() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("never happened: {what}");
+    }
+
+    /// The idle sweep over sessions started the way every client starts them.
+    /// Each spawned session is bound to an engine, which once kept all of
+    /// them from ever pausing while tests that registered sessions by hand
+    /// passed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sessions_started_through_the_spawn_route_pause_when_quiet() {
+        use crate::session::state::SessionMode;
+        let state = test_state();
+        let store = &state.store;
+        let bin = obedient_claude();
+        let mode = |id: &str| store.get(id).map(|s| s.mode);
+        for id in ["quiet", "wait", "ask", "background", "later"] {
+            spawn_obedient(&state, &bin, id, false).await;
+            store.submit_message(id, id.into());
+        }
+        eventually("every session settles", || {
+            let tasks = store.get("background").is_some_and(|s| {
+                s.mode == SessionMode::Input
+                    && s.background_task_list.iter().any(|t| t.is_running())
+            });
+            tasks
+                && mode("quiet") == Some(SessionMode::Input)
+                && mode("wait") == Some(SessionMode::Responding)
+                && store.get("ask").is_some_and(|s| s.pending().is_some())
+                && mode("later") == Some(SessionMode::Input)
+        })
+        .await;
+        // "Input" is also what a session reads before its first turn.
+        for id in ["quiet", "later"] {
+            eventually("the turn ran", || {
+                store
+                    .get(id)
+                    .and_then(|s| s.status_line)
+                    .is_some_and(|sl| sl.cost_usd.is_some())
+            })
+            .await;
+        }
+
+        assert_eq!(
+            store.stop_idle_sessions(std::time::Duration::ZERO),
+            ["quiet"]
+        );
+        eventually("the quiet session stops", || {
+            mode("quiet") == Some(SessionMode::Stopped) && !store.is_managed("quiet")
+        })
+        .await;
+        let quiet = store.get("quiet").unwrap();
+        assert_eq!(quiet.stop_reason.as_deref(), Some("idle"));
+        assert_eq!(quiet.provider_status.exit_reason, None);
+        for id in ["wait", "ask", "background", "later"] {
+            assert!(store.is_managed(id), "{id} must keep its process");
+        }
+
+        // The next message's resume brings the same session back.
+        spawn_obedient(&state, &bin, "quiet", true).await;
+        assert!(store.is_managed("quiet"));
+        assert_eq!(store.get("quiet").unwrap().stop_reason, None);
+        for id in ["quiet", "wait", "ask", "background", "later"] {
+            store.terminate_managed(id);
+        }
+    }
+
+    /// A session whose process is killed says so; one stopped from here, and
+    /// one started again, does not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_agent_says_how_it_ended() {
+        use crate::session::state::SessionMode;
+        let state = test_state();
+        let store = &state.store;
+        let bin = obedient_claude();
+        let reason = |id: &str| store.get(id).unwrap().provider_status.exit_reason;
+        let stopped = |id: &str| {
+            store
+                .get(id)
+                .is_some_and(|s| s.mode == SessionMode::Stopped)
+        };
+        spawn_obedient(&state, &bin, "killed", false).await;
+        // It did something, so this is no start that failed.
+        store.submit_message("killed", "use a tool".into());
+        eventually("a first turn", || {
+            store
+                .get("killed")
+                .and_then(|s| s.status_line)
+                .is_some_and(|sl| sl.cost_usd.is_some())
+        })
+        .await;
+        store.submit_message("killed", "die".into());
+        eventually("the killed session stops", || stopped("killed")).await;
+        assert_eq!(
+            reason("killed").as_deref(),
+            Some("it was stopped by signal 9")
+        );
+        spawn_obedient(&state, &bin, "killed", true).await;
+        assert_eq!(reason("killed"), None, "a new life starts clean");
+
+        store.terminate_managed("killed");
+        eventually("the ended session stops", || stopped("killed")).await;
+        assert_eq!(reason("killed"), None, "it was ended on purpose");
+    }
+
     #[tokio::test]
     async fn execution_engine_unavailable_and_incompatible_refuse_before_publication() {
         for uri in ["/sessions/spawn", "/sessions/spawn-managed"] {
@@ -606,10 +779,15 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("unknown identity"));
         assert!(state.store.list().is_empty());
 
-        let (status, _) = request(state.clone(), post_json("/sessions/spawn-managed", json!({
+        let (status, body) = request(state.clone(), post_json("/sessions/spawn-managed", json!({
             "provider":"claude", "cwd":std::env::temp_dir(), "bin":"/missing-engine-binary", "session_id":"missing"
         }))).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        // A definite refusal, worded for the person who has to install it.
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            "Claude Code can't start: there is no program to run at /missing-engine-binary"
+        );
         assert!(state.store.list().is_empty());
         assert!(state.db.execution_lease("missing").unwrap().is_none());
     }

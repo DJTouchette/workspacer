@@ -100,7 +100,7 @@ struct FakePing {
     release: tokio::sync::Notify,
 }
 impl Ping for FakePing {
-    fn ping<'a>(&'a self, _: Context, _: PathBuf) -> Operation<'a, completion::Outcome<()>> {
+    fn ping<'a>(&'a self, _: Context, _: PathBuf) -> Operation<'a, completion::Outcome<Checked>> {
         Box::pin(async move {
             use std::sync::atomic::Ordering;
             struct Active(Arc<std::sync::atomic::AtomicUsize>);
@@ -114,7 +114,7 @@ impl Ping for FakePing {
             let _active = Active(self.active.clone());
             self.entered.notify_one();
             self.release.notified().await;
-            Ok(Ok(()))
+            Ok(Ok(Checked::Responding))
         })
     }
 }
@@ -314,6 +314,50 @@ async fn readiness_never_executes_unrecognized_script_launchers() {
         Err(text::Failure::Unsupported)
     );
     assert!(!marker.exists());
+}
+/// A Codex the pinned check does not cover is asked only whether it is signed
+/// in: no request, and no claim that it answered one.
+#[cfg(unix)]
+#[tokio::test]
+async fn other_codex_versions_report_whether_they_are_signed_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("codex");
+    let stub = |answer: &str| {
+        std::fs::write(
+            &binary,
+            format!("#!/bin/sh\n[ \"$*\" = 'login status' ] || exit 9\n{answer}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    stub("echo 'WARNING: proceeding' >&2; echo 'Logged in using ChatGPT' >&2");
+    assert_eq!(
+        codex::check(&binary, root.path()).await,
+        Ok(Checked::SignedIn)
+    );
+    stub("echo 'WARNING: proceeding' >&2; echo 'Not logged in' >&2; exit 1");
+    assert_eq!(
+        codex::check(&binary, root.path()).await,
+        Err(text::Failure::Authentication)
+    );
+    // A CLI without the command, and one that runs on another provider.
+    stub("exit 2");
+    assert_eq!(
+        codex::check(&binary, root.path()).await,
+        Err(text::Failure::Unsupported)
+    );
+    stub("echo 'Not logged in' >&2; exit 1");
+    std::fs::create_dir_all(root.path().join(".codex")).unwrap();
+    std::fs::write(
+        root.path().join(".codex/config.toml"),
+        "model_provider = \"local\"\n[model_providers.local]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        codex::check(&binary, root.path()).await,
+        Err(text::Failure::Unsupported)
+    );
 }
 #[test]
 fn windows_shim_resolution_uses_declared_package_without_shell_or_path_escape() {

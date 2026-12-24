@@ -1681,7 +1681,7 @@ impl Workspace {
             "manager-provider",
             "Fleet Manager provider",
             "Which provider a new Fleet Manager runs on.",
-            "fleet manager provider claude codex antigravity copilot opencode harness",
+            "fleet manager provider claude codex antigravity copilot harness",
             Layout::Block,
             self.render_manager_provider(cx),
         ));
@@ -1978,7 +1978,7 @@ impl Workspace {
                                 "manager-provider",
                                 "Fleet Manager provider",
                                 "Which provider a new Fleet Manager runs on.",
-                                "fleet manager provider claude codex antigravity copilot opencode harness",
+                                "fleet manager provider claude codex antigravity copilot harness",
                                 Layout::Block,
                                 self.render_manager_provider(cx),
                             ),

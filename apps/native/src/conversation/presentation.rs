@@ -983,6 +983,17 @@ fn strip_error_marker(text: &str) -> &str {
     text
 }
 
+/// Whether the whole row is Claude saying it has no working login ("Not
+/// logged in · Please run /login", "Please run /login · API Error: 401 …").
+/// `/login` cannot run in a chat, so the row needs another way in.
+pub fn signed_out(text: &str) -> bool {
+    let text = strip_error_marker(text);
+    text.len() <= 400
+        && !text.contains("\n\n")
+        && text.contains("Please run /login")
+        && (text.starts_with("Please run /login") || text.contains(" · Please run /login"))
+}
+
 /// `Some` only when the whole row is a usage-limit notice: a short, single
 /// paragraph, so an agent that merely talks about limits keeps its prose.
 pub fn usage_limit(text: &str) -> Option<UsageLimit> {
@@ -1104,6 +1115,24 @@ impl Tool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_missing_login_is_told_from_prose_about_one() {
+        for text in [
+            "Not logged in · Please run /login",
+            "Please run /login · API Error: 401 OAuth token has expired",
+            "⚠️ Error: Invalid API key · Please run /login\n",
+        ] {
+            assert!(signed_out(text), "{text}");
+        }
+        for text in [
+            "The CLI prints \"Please run /login\" when the token expired.",
+            "Not logged in",
+            "",
+        ] {
+            assert!(!signed_out(text), "{text}");
+        }
+    }
+
     #[test]
     fn usage_limit_reads_each_providers_wording() {
         let text = |s: &str| Some(LimitReset::Text(s.into()));

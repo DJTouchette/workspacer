@@ -575,6 +575,19 @@ impl Workspace {
                 .child(card)
                 .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
         }
+        // Nor is Claude saying it is signed out: `/login` does not run here,
+        // so the card carries the way to sign in.
+        if row.tool.is_none() && row.role == "Assistant" && content::signed_out(&row.text) {
+            let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
+            let card = self.render_signed_out_card(&key, row.copy_text(), cx);
+            return div()
+                .w_full()
+                .py_1()
+                .flex()
+                .flex_col()
+                .child(card)
+                .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
+        }
         if row.tool.is_none() && row.role == "Assistant" {
             // Hover-only copy lives on the metadata line so it reserves no row.
             let owner = self.chat_owner();

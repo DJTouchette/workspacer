@@ -1958,7 +1958,7 @@ impl Workspace {
             "unchecked"
         };
         let color = match status {
-            "responding" => p.success,
+            "responding" | "signed-in" => p.success,
             "unchecked" | "unsupported" => p.muted,
             _ => p.warning,
         };
@@ -1967,6 +1967,7 @@ impl Workspace {
         } else {
             match status {
                 "responding" => "Ready · the agent responded",
+                "signed-in" => "Signed in",
                 "unauthenticated" => "Sign-in required",
                 "limited" => "Account limit reached",
                 "timeout" => "The connection check timed out",

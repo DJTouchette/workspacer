@@ -100,6 +100,18 @@ fn message_text(payload: &Value) -> String {
     }
 }
 
+/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md): sent
+/// to the model with the prompt, never typed by anyone.
+fn injected_context(text: &str) -> bool {
+    [
+        "<environment_context",
+        "<user_instructions",
+        "# AGENTS.md instructions for",
+    ]
+    .iter()
+    .any(|start| text.trim_start().starts_with(start))
+}
+
 fn translate_response_item(payload: &Value) -> Vec<AgentUpdate> {
     let mut out = Vec::new();
     match payload.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -110,6 +122,7 @@ fn translate_response_item(payload: &Value) -> Vec<AgentUpdate> {
                 return out;
             }
             match role {
+                "user" if injected_context(&text) => {}
                 "user" => out.push(AgentUpdate::UserText(text)),
                 "assistant" => out.push(AgentUpdate::AssistantText(text)),
                 _ => {} // system / developer instructions — not conversation
@@ -1032,6 +1045,16 @@ mod tests {
         let lines = [
             item(json!({ "type": "message", "role": "user",
                 "content": [{ "type": "input_text", "text": "hi" }] }))
+            .to_string(),
+            // What Codex tells the model about its surroundings is not a
+            // message anyone wrote.
+            item(json!({ "type": "message", "role": "user",
+                "content": [{ "type": "input_text",
+                    "text": "<environment_context>\n  <cwd>/p</cwd>\n</environment_context>" }] }))
+            .to_string(),
+            item(json!({ "type": "message", "role": "user",
+                "content": [{ "type": "input_text",
+                    "text": "# AGENTS.md instructions for /p\n\nBe brief." }] }))
             .to_string(),
             // Non-conversational noise must be skipped, not break the replay.
             json!({ "type": "turn_context", "payload": { "model": "gpt-5-codex" } }).to_string(),

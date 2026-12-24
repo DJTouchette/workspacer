@@ -81,6 +81,8 @@
     "fast_mode_disabled_reason": { "type": "string" },
     "resume_refused": { "type": "boolean", "description": "Present (true) once the CLI refused to resume the session as having no conversation; what it was sent was never read. Kept after it stops, until its next life." },
     "start_failed": { "type": "string", "description": "Present once a new session's CLI exited by itself before anything of its conversation was written, its first message included: the CLI's last words, or how it exited. A resume of the session starts it anew under the same id. Kept after it stops, until its next life." },
+    "api_retry": { "$ref": "#/$defs/apiRetry" },
+    "exit_reason": { "type": "string", "description": "Present once the provider's process ended without Workspacer stopping it: how, as a clause. Kept after it stops, until the session's next life." },
     "resolved_context_window": { "type": "integer", "minimum": 0 },
     "prompt_cache": { "$ref": "#/$defs/promptCache" },
     "usage": { "$ref": "#/$defs/usage" },
@@ -375,6 +377,18 @@
         "name": { "type": "string" },
         "event": { "type": "string" },
         "started_at": { "type": "integer" }
+      }
+    },
+    "apiRetry": {
+      "type": "object",
+      "description": "The provider's API failed a request and the CLI waits to try again; absent otherwise.",
+      "required": ["attempt", "max_retries", "retry_at"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 1 },
+        "max_retries": { "type": "integer", "minimum": 0 },
+        "retry_at": { "type": "integer", "description": "Unix ms." },
+        "status": { "type": "integer" },
+        "error": { "type": "string" }
       }
     },
     "promptCache": {
