@@ -270,6 +270,11 @@ impl TurnClock {
             .map(|active| duration_label(now - active.started_ms))
     }
 
+    /// When the turn under way began, as far as this client knows.
+    pub fn active_since(&self) -> Option<i64> {
+        self.active.as_ref().map(|active| active.started_ms)
+    }
+
     pub fn latest_completion(&self) -> Option<String> {
         (!self.uncertain_completion)
             .then(|| self.completed.back().map(CompletedTurn::label))

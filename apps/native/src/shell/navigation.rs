@@ -1,6 +1,5 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
 use crate::{
-    conversation::tool_preview::Grouping,
     kernel::{ProjectPath, Provider},
     launch::LaunchProvider,
     sessions::session::Session,
@@ -92,11 +91,13 @@ pub struct Settings {
     pub code_font: String,
     pub text_size: u8,
     pub twelve_hour_clock: bool,
-    /// One work card per turn: assistant notes between tool calls join it.
+    /// Legacy "One card per turn", which Simplified chat replaced: read once
+    /// into `simple_chat` by [`Self::load`], never written back.
+    #[serde(skip_serializing)]
     pub merge_turn_tools: bool,
-    /// Simple mode: a turn's work is one closed line in the chat. The hub's
-    /// `ui.simpleChat` as last read, or this device's own where the hub has
-    /// none or may not be written.
+    /// Simplified chat: a turn's work is one closed line in the chat. The
+    /// hub's `ui.simpleChat` as last read, or this device's own where the hub
+    /// has none or may not be written.
     pub simple_chat: bool,
     /// Interface size in percent, on top of the OS display scale.
     pub interface_scale: u16,
@@ -217,16 +218,6 @@ impl Default for Settings {
     }
 }
 impl Settings {
-    /// How the chat folds a turn's work. Simple mode includes what "One card
-    /// per turn" does.
-    pub fn grouping(&self) -> Grouping {
-        match (self.simple_chat, self.merge_turn_tools) {
-            (true, _) => Grouping::Simple,
-            (false, true) => Grouping::Turn,
-            (false, false) => Grouping::Calls,
-        }
-    }
-
     pub fn is_favorite(&self, harness: &str, model: &str) -> bool {
         self.favorite_models
             .iter()
@@ -312,6 +303,7 @@ impl Settings {
                 settings.text_size = settings.text_size.clamp(12, 20);
                 settings.sidebar_width = sidebar_width(settings.sidebar_width, 2000.);
                 settings.portrait_dock_share = portrait_dock_share(settings.portrait_dock_share);
+                settings.simple_chat |= std::mem::take(&mut settings.merge_turn_tools);
                 // A provider this build cannot launch starts as Claude.
                 if !settings.default_provider.launchable() {
                     settings.default_provider = Provider::Claude;
@@ -492,21 +484,47 @@ mod tests {
     fn clock_preference_is_backwards_compatible_and_round_trips() {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.twelve_hour_clock);
-        assert!(!old.merge_turn_tools);
         assert!(!old.simple_chat);
-        assert_eq!(old.grouping(), Grouping::Calls);
         assert_eq!(old.interface_scale, 100);
         let selected = Settings {
             twelve_hour_clock: true,
-            merge_turn_tools: true,
             simple_chat: true,
             ..old
         };
         let restored: Settings =
             serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
         assert!(restored.twelve_hour_clock);
-        assert!(restored.merge_turn_tools);
-        assert_eq!(restored.grouping(), Grouping::Simple);
+        assert!(restored.simple_chat);
+    }
+
+    #[test]
+    fn one_card_per_turn_carries_over_to_simplified_chat_once() {
+        let path = std::env::temp_dir().join(format!(
+            "native-settings-simplified-{}.json",
+            std::process::id()
+        ));
+        for (saved, on) in [
+            (
+                r#"{"merge_turn_tools": true, "twelve_hour_clock": true}"#,
+                true,
+            ),
+            (r#"{"merge_turn_tools": true, "simple_chat": true}"#, true),
+            (r#"{"merge_turn_tools": false, "simple_chat": true}"#, true),
+            (
+                r#"{"merge_turn_tools": false, "simple_chat": false}"#,
+                false,
+            ),
+        ] {
+            std::fs::write(&path, saved).unwrap();
+            let mut settings = Settings::load(&path).unwrap();
+            assert_eq!(settings.simple_chat, on, "{saved}");
+            assert_eq!(settings.twelve_hour_clock, saved.contains("clock"));
+            // Turned off after that, it stays off.
+            settings.simple_chat = false;
+            settings.save(&path).unwrap();
+            assert!(!Settings::load(&path).unwrap().simple_chat, "{saved}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

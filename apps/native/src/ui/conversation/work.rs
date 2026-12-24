@@ -7,12 +7,26 @@ use crate::ui::workspace::file_viewer;
 use gpui::AnyElement;
 use gpui_component::{Icon, IconName};
 use std::ops::Range;
+use std::rc::Rc;
 use wks_native::{
-    conversation::presentation::Tool, conversation::tool_preview, conversation::transcript::Row,
+    conversation::presentation::Tool,
+    conversation::tool_preview,
+    conversation::transcript::Row,
+    conversation::turn_work::{self, Folds, TurnWork},
+    sessions::child_agents::ChildAgent,
 };
 
 /// Older steps beyond this stay behind an "earlier steps" toggle.
 const VISIBLE_STEPS: usize = 6;
+
+/// The turns Simplified chat folds, which of them are open, and the view they
+/// were read from.
+#[derive(Default)]
+pub(in crate::ui) struct FoldsHeld {
+    view: std::sync::Weak<View>,
+    folds: Rc<Folds>,
+    open: Vec<bool>,
+}
 
 fn category_icon(tool: &Tool) -> IconName {
     match tool.category() {
@@ -264,34 +278,6 @@ impl Workspace {
         step
     }
 
-    /// An assistant note between calls in a merged turn card, aligned with
-    /// the step titles so the card reads as one narrated piece of work.
-    fn render_note(
-        &mut self,
-        row: &Row,
-        session: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette();
-        let key = row.key;
-        div()
-            .debug_selector(move || format!("work-note-{key}"))
-            .pl(px(33.))
-            .pr_3()
-            .py(px(6.))
-            // A note introduces the calls after it, so it opens a new section.
-            .border_t_1()
-            .border_color(gpui::Hsla::from(rgb(p.border)).opacity(0.5))
-            .text_size(px((self.settings.text_size as f32 - 1.).max(11.)))
-            .child(self.render_markdown(
-                &format!("work-note:{session}:{key}"),
-                &row.text,
-                window,
-                cx,
-            ))
-    }
-
     pub(in crate::ui) fn render_work_card(
         &mut self,
         span: Range<usize>,
@@ -308,14 +294,7 @@ impl Workspace {
             .get(&card_key, rows.range(span.clone()), || {
                 tool_preview::summarize_work(rows.range(span.clone()).map(AsRef::as_ref))
             });
-        // Merged turns interleave assistant notes; only calls count as steps.
-        let steps = rows
-            .range(span.clone())
-            .filter(|r| r.tool.is_some())
-            .count();
-        if self.settings.simple_chat {
-            return self.render_work_line(span, &card_key, steps, &summary, window, cx);
-        }
+        let steps = span.len();
         let open = summary.failed > 0
             || summary.denied > 0
             || steps == 1
@@ -327,10 +306,6 @@ impl Workspace {
         } else {
             span.len().saturating_sub(VISIBLE_STEPS)
         };
-        let hidden_steps = rows
-            .range(span.start..span.start + hidden)
-            .filter(|r| r.tool.is_some())
-            .count();
         let radius = px((p.panel_radius - 1.).max(0.));
         let mut card = div()
             .debug_selector(|| "tool-activity-group".into())
@@ -464,8 +439,7 @@ impl Workspace {
                         .hover(|s| s.bg(rgb(p.selected)))
                         .text_size(px(scale::CAPTION))
                         .text_color(rgb(p.muted))
-                        .child(match hidden_steps {
-                            0 => "Earlier notes".to_owned(),
+                        .child(match hidden {
                             1 => "1 earlier step".to_owned(),
                             n => format!("{n} earlier steps"),
                         })
@@ -477,100 +451,172 @@ impl Workspace {
             let shown = rows.range(span.start + hidden..span.end);
             let last = shown.len().saturating_sub(1);
             for (n, row) in shown.enumerate() {
-                list = list.child(if row.tool.is_some() {
-                    self.render_step(row, (steps == 1, n == last), window, cx)
-                } else {
-                    self.render_note(row, &session, window, cx)
-                });
+                list = list.child(self.render_step(row, (steps == 1, n == last), window, cx));
             }
             card = card.child(list);
         }
         card
     }
 
-    /// Simple mode: a run of work as one quiet line, closed until asked for,
-    /// failed or not. While it runs the line says what is happening now, so a
-    /// long turn changes in place instead of growing.
-    fn render_work_line(
-        &mut self,
-        span: Range<usize>,
-        card_key: &str,
-        steps: usize,
-        summary: &tool_preview::WorkSummary,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette();
+    /// Whether the conversation in the chat has a turn under way (or one that
+    /// waits on an answer), and whether it is at work right now.
+    fn turn_under_way(&self) -> (bool, bool) {
+        match &self.view.sessions.child {
+            Some(target) => {
+                let agents = &self.child_ui.agents;
+                agents
+                    .by_tool
+                    .values()
+                    .flatten()
+                    .chain(&agents.unanchored)
+                    .find(|child| child.id == target.agent.as_str())
+                    .map_or((false, false), |child| {
+                        (child.running() || child.needs_you(), child.running())
+                    })
+            }
+            None => self.selected_session().map_or((false, false), |s| {
+                (s.working() || s.blocked(), s.working())
+            }),
+        }
+    }
+
+    /// The turn row `ix` folds into in Simplified chat, and whether it is open.
+    pub(in crate::ui) fn fold_of(&self, ix: usize) -> Option<(Rc<Folds>, usize, bool)> {
+        if !self.settings.simple_chat {
+            return None;
+        }
+        let mut held = self.folds.borrow_mut();
+        if !std::ptr::eq(held.view.as_ptr(), Arc::as_ptr(&self.view)) {
+            let transcript = &self.view.conversation.transcript;
+            let folds = turn_work::fold_turns(transcript, self.turn_under_way().0);
+            let prefix = format!("turn:{}:", self.chat_owner());
+            let opened: std::collections::BTreeSet<&str> = self
+                .chat
+                .open
+                .range(prefix.clone()..)
+                .map_while(|(key, open)| Some((key.strip_prefix(&prefix)?, *open)))
+                .filter_map(|(mark, open)| open.then_some(mark))
+                .collect();
+            let open = folds
+                .turns
+                .iter()
+                .map(|turn| {
+                    !opened.is_empty()
+                        && transcript
+                            .rows
+                            .range(turn.rows.clone())
+                            .any(|row| opened.contains(tools::identity(row).as_str()))
+                })
+                .collect();
+            *held = FoldsHeld {
+                view: Arc::downgrade(&self.view),
+                folds: Rc::new(folds),
+                open,
+            };
+        }
+        let turn = held.folds.of(ix)?;
+        Some((held.folds.clone(), turn, held.open[turn]))
+    }
+
+    fn toggle_turn(&mut self, row: u64, cx: &mut Context<Self>) {
         let view = self.view.clone();
         let rows = &view.conversation.transcript.rows;
-        let session = self.chat_owner();
-        let open_key = format!("{card_key}:simple");
-        let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
-        let last = &rows[span.end - 1];
-        let live = span.end == rows.len()
-            && view.shell.connected
-            && self.selected_session().is_some_and(|s| s.working());
-        let (label, detail) = if live {
-            match &last.tool {
-                Some(tool) if !tool.complete => {
-                    let now = self.step_previews.get(
-                        &format!("{session}-{}", tools::identity(last)),
-                        [last],
-                        || tool_preview::parse(&tool.name, &tool.input, None),
-                    );
-                    let target = if now.target == now.title {
-                        String::new()
-                    } else {
-                        now.target.clone()
-                    };
-                    (now.title.clone(), target)
-                }
-                None if last.role == "Thinking" => ("Thinking".into(), String::new()),
-                _ => ("Working".into(), summary.text.clone()),
-            }
-        } else if steps > 0 {
-            let steps = match steps {
-                1 => "1 step".into(),
-                n => format!("{n} steps"),
-            };
-            (steps, summary.text.clone())
-        } else if rows.range(span.clone()).any(|r| r.role == "Thinking") {
-            let thought = rows
-                .get(span.end)
-                .and_then(|next| Some(next.timestamp_ms? - rows[span.start].timestamp_ms?))
-                .filter(|ms| (1_000..3_600_000).contains(ms))
-                .map(|ms| format!("Thought for {}", timing::duration_label(ms)))
-                .unwrap_or_else(|| "Thought".into());
-            (thought, String::new())
-        } else {
-            ("Plan updated".into(), String::new())
+        let Some((folds, turn, open)) = rows
+            .iter()
+            .position(|r| r.key == row)
+            .and_then(|ix| self.fold_of(ix))
+        else {
+            return;
         };
-        let toggle_key = open_key.clone();
-        let count = |text: String, color| div().flex_shrink_0().text_color(rgb(color)).child(text);
+        let turn = &folds.turns[turn];
+        let owner = self.chat_owner();
+        let mark = |row: &Row| format!("turn:{owner}:{}", tools::identity(row));
+        if open {
+            for row in rows.range(turn.rows.clone()) {
+                self.chat.open.remove(&mark(row));
+            }
+        } else {
+            // A call's id outlives a reload, and an earlier page that puts
+            // other rows first.
+            let row = rows
+                .range(turn.rows.clone())
+                .find(|row| row.tool.is_some())
+                .unwrap_or(&rows[turn.first]);
+            self.chat.open.insert(mark(row), true);
+        }
+        self.folds.take();
+        self.pause_follow();
+        let anchor = self.scroll_anchor();
+        self.list.splice(0..rows.len(), rows.len());
+        self.list.scroll_to(anchor);
+        cx.notify();
+    }
+
+    /// Whether the line over the turn already says how long the reply of row
+    /// `key` took.
+    pub(in crate::ui) fn worked_says_took(&self, key: u64) -> bool {
+        self.fold_of(0);
+        self.settings.simple_chat
+            && self
+                .folds
+                .borrow()
+                .folds
+                .turns
+                .iter()
+                .any(|turn| turn.reply == Some(key))
+    }
+
+    /// Simplified chat: "Worked for 4 min" in place of a turn's work, which
+    /// opens to it as it reads without Simplified chat.
+    pub(in crate::ui) fn render_worked_line(
+        &self,
+        turn: &TurnWork,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let working = turn.live && self.view.shell.connected && self.turn_under_way().1;
+        let clock = (self.view.sessions.child.is_none())
+            .then_some(self.view.sessions.selected.as_ref())
+            .flatten()
+            .and_then(|id| self.turn_clocks.get(id.as_str()));
+        let label = turn_work::worked_label(turn.worked_ms(
+            working.then(timing::now_ms),
+            clock.and_then(|clock| clock.active_since()),
+            clock.into_iter().flat_map(|clock| {
+                clock
+                    .completed
+                    .iter()
+                    .map(|turn| (turn.started_ms, turn.ended_ms))
+            }),
+        ));
+        let key = self.view.conversation.transcript.rows[turn.first].key;
         let selector = format!("work-line:{label}");
-        let line = div()
-            .id(SharedString::from(format!("{open_key}-toggle")))
+        div()
+            .id(SharedString::from(format!(
+                "work-line-{}-{key}",
+                self.chat_owner()
+            )))
             .debug_selector(|| "work-line".into())
             .px_3()
             .py_1()
             .flex()
             .items_center()
             .gap(px(6.))
-            .min_w_0()
             .text_size(px(scale::META))
             .text_color(rgb(p.muted))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
             .child(
                 // As wide as the spinner, so the label stays put when the
-                // work ends (and lines up with a thinking line's).
+                // work ends.
                 div()
                     .w(px(22.))
                     .flex()
                     .justify_center()
                     .flex_shrink_0()
-                    .child(if live && !open {
-                        brand_spinner(10., p)
+                    .child(if working {
+                        brand_spinner(10., p).debug_selector(|| "work-line-working".into())
                     } else {
                         div().child(
                             Icon::new(if open {
@@ -582,107 +628,30 @@ impl Workspace {
                         )
                     }),
             )
-            .child(
-                div()
-                    .debug_selector(move || selector)
-                    .flex_shrink_0()
-                    .max_w(px(320.))
-                    .truncate()
-                    .child(label),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(p.disabled))
-                    .child(detail),
-            )
-            .when(summary.added > 0, |d| {
-                d.child(count(format!("+{}", summary.added), p.success))
-            })
-            .when(summary.removed > 0, |d| {
-                d.child(count(format!("−{}", summary.removed), p.error))
-            })
-            .when(summary.failed > 0, |d| {
-                d.child(
-                    count(format!("{} failed", summary.failed), p.error)
-                        .debug_selector(|| "work-line-failed".into()),
-                )
-            })
-            .when_some(summary.duration_ms.filter(|_| !live), |d, ms| {
-                d.child(count(timing::duration_label(ms), p.disabled))
-            })
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.toggle_open(toggle_key.clone(), false, cx)),
-            );
-        let mut body = div().w_full().flex().flex_col().child(line);
-        if !open {
-            // A closed line folds work away, never a denial and its note.
-            let denials: Vec<_> = rows
-                .range(span.clone())
-                .filter_map(|row| {
-                    let (tool, decision) = (row.tool.as_ref()?, row.decision.as_deref()?);
-                    decision.denied().then(|| {
-                        let call = tool_preview::parse(&tool.name, &tool.input, None);
-                        decisions::decision_line(
-                            decision,
-                            Some((call.title, call.target)),
-                            None,
-                            p,
-                            cx,
-                        )
-                        .pl(px(40.))
-                    })
-                })
-                .collect();
-            return body.children(denials);
+            .child(div().debug_selector(move || selector).child(label))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_turn(key, cx)))
+    }
+
+    /// What a folded row still shows: a denial with its note, and a subagent
+    /// that waits on you.
+    pub(in crate::ui) fn render_folded_row(
+        &mut self,
+        row: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let tool = row.tool.as_ref()?;
+        if let Some(decision) = row.decision.as_deref().filter(|d| d.denied()) {
+            let call = tool_preview::parse(&tool.name, &tool.input, None);
+            let what = Some((call.title, call.target));
+            let line = decisions::decision_line(decision, what, None, self.palette(), cx);
+            return Some(line.pl(px(40.)));
         }
-        let earlier_key = format!("{card_key}:earlier");
-        let hidden = if self.chat.open.get(&earlier_key).copied().unwrap_or(false) {
-            0
-        } else {
-            span.len().saturating_sub(VISIBLE_STEPS)
-        };
-        let mut card = div()
-            .debug_selector(|| "tool-activity-group".into())
-            .mt_1()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-            .overflow_hidden()
-            .flex()
-            .flex_col();
-        if hidden > 0 {
-            card = card.child(
-                div()
-                    .id(SharedString::from(format!("{card_key}-earlier")))
-                    .debug_selector(|| "work-line-earlier".into())
-                    .px_3()
-                    .py(px(5.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.selected)))
-                    .text_size(px(scale::CAPTION))
-                    .text_color(rgb(p.muted))
-                    .child(format!("{hidden} earlier"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_open(earlier_key.clone(), false, cx)
-                    })),
-            );
-        }
-        let shown = rows.range(span.start + hidden..span.end);
-        let end = shown.len() - 1;
-        for (n, row) in shown.enumerate() {
-            card = card.child(if row.tool.is_some() {
-                self.render_step(row, (n == 0 && hidden == 0, n == end), window, cx)
-            } else if tool_preview::is_note(row) {
-                self.render_note(row, &session, window, cx)
-            } else {
-                // Thinking and plan changes, as they look on their own.
-                self.render_message(row, "live", false, window, cx)
-            });
-        }
-        body = body.child(card);
-        body
+        self.child_ui
+            .agents
+            .by_tool
+            .get(&tool.id)
+            .is_some_and(|children| children.iter().any(ChildAgent::needs_you))
+            .then(|| self.render_message(row, "live", false, window, cx))
     }
 }

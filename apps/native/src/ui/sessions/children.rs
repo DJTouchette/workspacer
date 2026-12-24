@@ -75,29 +75,11 @@ impl Workspace {
                 rows.iter().position(|r| r.key == key)
             })
             .unwrap_or(rows.len() - 1);
-            let ix = wks_native::conversation::tool_preview::group_span(
-                rows,
-                ix,
-                self.settings.grouping(),
-            )
-            .map_or(ix, |span| span.end - 1);
+            let ix = wks_native::conversation::tool_preview::group_span(rows, ix)
+                .map_or(ix, |span| span.end - 1);
             groups.entry(ix).or_default().push(child.clone());
         }
         groups
-    }
-
-    /// The chat folds its rows another way: cards pinned to a row move to the
-    /// end of the group it is in now, and every row is measured again.
-    pub(in crate::ui) fn regroup_chat(&mut self) {
-        let view = self.view.clone();
-        self.regroup_chat_of(&view);
-    }
-
-    /// [`Self::regroup_chat`] for a view about to be shown.
-    pub(in crate::ui) fn regroup_chat_of(&mut self, view: &View) {
-        let agents = self.child_ui.agents.clone();
-        self.child_ui.overview = self.overview_groups(&agents, view);
-        self.remeasure_chat();
     }
 
     pub(in crate::ui) fn sync_children(&mut self, view: &View, cx: &mut Context<Self>) -> bool {
@@ -223,10 +205,7 @@ impl Workspace {
                 p.muted
             } else if child.failed() {
                 p.error
-            } else if matches!(
-                child.status.as_str(),
-                "waiting_approval" | "approval" | "waiting_input" | "question"
-            ) {
+            } else if child.needs_you() {
                 p.warning
             } else if child.running() {
                 p.busy

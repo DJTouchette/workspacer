@@ -63,8 +63,9 @@ for the revert: renderer `tsc`, `npx vitest run` (1936 pass), and
 - Tables and blockquotes use desktop styling (vendored `node.rs`, prose mode).
 - Skill/subagent/workflow calls use the work-card shell; their detail sits
   inside the card and long dispatch briefs fold.
-- **Settings → Chat → One card per turn** merges a turn's calls and the notes
-  between them into one card (`Settings.merge_turn_tools`, default off).
+- **Settings → Chat → Simplified chat** folds a turn's work behind one line
+  (`Settings.simple_chat`, `conversation/turn_work.rs`, default off). It replaced
+  "One card per turn" (`merge_turn_tools`, read once on load).
 - Nord timestamps brightened (`disabled` 0x616e88); a test pins quiet-text
   contrast for every theme.
 

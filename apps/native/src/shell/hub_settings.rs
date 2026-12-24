@@ -183,7 +183,7 @@ pub struct HubSettings {
     /// `agents.lookout.summaries`: the hub keeps running lineage summaries
     /// with the summary model.
     pub lookout_summaries: bool,
-    /// `ui.simpleChat`: Simple mode on every client of the hub; `None` until
+    /// `ui.simpleChat`: Simplified chat on every client of the hub; `None` until
     /// it has been switched on one of them.
     pub simple_chat: Option<bool>,
     /// `agents.lookout.cwd`: the assistant's own folder ("": the default,

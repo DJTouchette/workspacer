@@ -204,6 +204,13 @@ impl ChildAgent {
             "running" | "responding" | "streaming" | "working" | "thinking" | "background"
         )
     }
+    /// Waiting on an approval or an answer.
+    pub fn needs_you(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "waiting_approval" | "approval" | "waiting_input" | "question"
+        )
+    }
     pub fn failed(&self) -> bool {
         matches!(self.status.as_str(), "failed" | "error" | "lost")
     }

@@ -4,7 +4,7 @@
 // says subagents take instructions from the parent.
 import { sessions, childrenOf, childStatus, childActive, childConvOf, fetchChild, titleOf, providerOf } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, modelName } from '../util.js';
-import { transcriptBlocks } from './transcript.js';
+import { transcriptBlocks, tickWorked } from './transcript.js';
 import { simpleChat } from '../simple.js';
 import { stickToBottom, patchBlocks } from '../ui.js';
 
@@ -47,9 +47,10 @@ export function mount(root, ctx, parentId, agentId) {
     const crumb = `<button class="crumb" data-goparent><span class="peer">${ic('bot', 's12')}Subagent</span>of <b>${esc(parent ? titleOf(parent) : 'its parent')}</b>${ic('chevron-right', 's12')}</button>`;
     const task = child && (child.prompt || child.description)
       ? `<div class="toolcard"><div class="overline">Task from parent</div><div class="quote big">${esc(child.prompt || child.description)}</div></div>` : '';
-    const body = transcriptBlocks(conv.turns, { s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd }, open, editedByKey: new Map(), working: child && childActive(child), simple: simpleChat() });
+    const body = transcriptBlocks(conv.turns, { s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd }, open, editedByKey: new Map(), working: child && childActive(child) && st.tone !== 'warning', waiting: st.tone === 'warning', simple: simpleChat() });
     if (!body.length) body.push(conv.loaded ? `<div class="empty"><p>${esc(conv.error || 'Nothing to show yet.')}</p></div>` : `<div class="empty">${spinner()}<p>Loading…</p></div>`);
     patchBlocks($('[data-tx]'), [crumb, task, ...body].filter(Boolean));
+    tickWorked($('[data-tx]'));
     pin.after();
     const elapsed = child && child.startedAt ? fmtElapsed((child.completedAt || Date.now()) - child.startedAt) : '';
     $('[data-line]').innerHTML = child && childActive(child) && st.label === 'Working'
@@ -65,11 +66,12 @@ export function mount(root, ctx, parentId, agentId) {
     const child = parent && childrenOf(parent).find((c) => c.id === agentId);
     timer = setTimeout(poll, child && childActive(child) ? 1500 : 10000);
   };
+  const tick = setInterval(() => tickWorked($('[data-tx]')), 1000);
   poll();
   render();
   pin.pin();
   return {
     update(ids) { if (ids.has('*') || ids.has(parentId)) render(); },
-    destroy() { dead = true; clearTimeout(timer); ro.disconnect(); },
+    destroy() { dead = true; clearTimeout(timer); clearInterval(tick); ro.disconnect(); },
   };
 }

@@ -106,7 +106,7 @@ def main():
     parser.add_argument("--session", help="Open this session ID at startup; requires a fixture --bus")
     parser.add_argument("--custom-themes", type=Path, help="Seed native-custom-themes.json from this file (custom themes and the active one)")
     parser.add_argument("--setting", action="append", default=[], metavar="KEY=JSON",
-                        help="Seed native-settings.json, for example merge_turn_tools=true; repeatable")
+                        help="Seed native-settings.json, for example simple_chat=true; repeatable")
     args = parser.parse_args()
     if args.width < 720 or args.height < 480:
         parser.error("The native minimum window size is 720 × 480")
@@ -120,7 +120,7 @@ def main():
         try:
             seeded[key] = json.loads(value)
         except ValueError:
-            parser.error("--setting requires KEY=JSON, for example merge_turn_tools=true")
+            parser.error("--setting requires KEY=JSON, for example simple_chat=true")
     animation_region = None
     clicks = []
     for click in args.click or []:

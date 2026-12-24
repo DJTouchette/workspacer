@@ -486,36 +486,24 @@ pub fn summarize_work<'a>(
     summary
 }
 
-/// How the transcript folds a turn's work together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Grouping {
-    /// A card per run of adjacent tool calls.
-    #[default]
-    Calls,
-    /// One card per turn: the agent's notes between calls join it.
-    Turn,
-    /// Simple mode: one closed line per run of work. Thinking, plan changes,
-    /// skills and short notes between calls fold into it as well.
-    Simple,
-}
+/// Rows one work card may hold: a long burst must not build thousands of tool
+/// cards inside one virtual-list item.
+const CARD_ROWS: usize = 12;
 
-impl Grouping {
-    /// Rows one work card may hold.
-    fn cap(self) -> usize {
-        match self {
-            Self::Calls => 12,
-            Self::Turn => 48,
-            Self::Simple => 96,
-        }
-    }
-}
+type Rows = std::collections::VecDeque<std::sync::Arc<crate::conversation::transcript::Row>>;
 
 /// Only regular adjacent tool calls group; orchestration remains independently
-/// visible. `Turn` and `Simple` also take in the assistant text *between*
-/// regular calls as narration, so a turn's work reads as one card; text before
-/// the first call or after the last stays a normal message.
-pub fn group_span(rows: &Rows, ix: usize, grouping: Grouping) -> Option<Range<usize>> {
-    let member = |i: usize| rows.get(i).is_some_and(|r| part(r, grouping).is_some());
+/// visible, and so does a question's or a plan's receipt.
+fn groups(row: &crate::conversation::transcript::Row) -> bool {
+    row.tool
+        .as_ref()
+        .is_some_and(|tool| !matches!(tool.category(), "Skill" | "Subagent" | "Workflow"))
+        && !row.decision.as_ref().is_some_and(|d| d.is_receipt())
+}
+
+/// The rows of the work card that holds row `ix`.
+pub fn group_span(rows: &Rows, ix: usize) -> Option<Range<usize>> {
+    let member = |i: usize| rows.get(i).is_some_and(|r| groups(r));
     if !member(ix) {
         return None;
     }
@@ -527,19 +515,19 @@ pub fn group_span(rows: &Rows, ix: usize, grouping: Grouping) -> Option<Range<us
     while member(end) {
         end += 1;
     }
-    cards(rows, start..end, grouping).find(|card| card.contains(&ix))
+    cards(start..end).find(|card| card.contains(&ix))
 }
 
 /// [`group_span`] of every row, in one pass: a view that draws a long run
 /// asks for each of its rows.
-pub fn group_spans(rows: &Rows, grouping: Grouping) -> Vec<Option<Range<usize>>> {
+pub fn group_spans(rows: &Rows) -> Vec<Option<Range<usize>>> {
     let mut spans = vec![None; rows.len()];
     let mut start = 0;
     for ix in 0..=rows.len() {
-        if rows.get(ix).is_some_and(|r| part(r, grouping).is_some()) {
+        if rows.get(ix).is_some_and(|r| groups(r)) {
             continue;
         }
-        for card in cards(rows, start..ix, grouping) {
+        for card in cards(start..ix) {
             spans[card.clone()].fill(Some(card));
         }
         start = ix + 1;
@@ -547,73 +535,11 @@ pub fn group_spans(rows: &Rows, grouping: Grouping) -> Vec<Option<Range<usize>>>
     spans
 }
 
-type Rows = std::collections::VecDeque<std::sync::Arc<crate::conversation::transcript::Row>>;
-
-/// What a row is to a work card.
-#[derive(PartialEq)]
-enum Part {
-    Work,
-    Note,
-}
-
-fn part(
-    row: &std::sync::Arc<crate::conversation::transcript::Row>,
-    grouping: Grouping,
-) -> Option<Part> {
-    let simple = grouping == Grouping::Simple;
-    // A question's or a plan's receipt is a card of its own.
-    if row.decision.as_ref().is_some_and(|d| d.is_receipt()) {
-        return None;
-    }
-    match &row.tool {
-        Some(tool) => match tool.category() {
-            "Subagent" | "Workflow" => None,
-            "Skill" => simple.then_some(Part::Work),
-            _ => Some(Part::Work),
-        },
-        None if simple && matches!(row.role.as_str(), "Thinking" | "Plan") => Some(Part::Work),
-        None => match grouping {
-            Grouping::Calls => false,
-            Grouping::Turn => is_note(row),
-            Grouping::Simple => is_note(row) && is_aside(&row.text),
-        }
-        .then_some(Part::Note),
-    }
-}
-
-/// The cards of a run of adjacent members: without the notes at its ends, and
-/// bounded, since a long burst must not build thousands of tool cards inside
-/// one virtual-list item.
-fn cards(rows: &Rows, run: Range<usize>, grouping: Grouping) -> impl Iterator<Item = Range<usize>> {
-    let note = |i: usize| part(&rows[i], grouping) == Some(Part::Note);
-    let Range { mut start, mut end } = run;
-    while start < end && note(start) {
-        start += 1;
-    }
-    while end > start && note(end - 1) {
-        end -= 1;
-    }
-    let cap = grouping.cap();
-    (start..end)
-        .step_by(cap)
-        .map(move |first| first..end.min(first + cap))
-}
-
-/// Assistant prose that a merged work card shows as narration between calls.
-pub fn is_note(row: &std::sync::Arc<crate::conversation::transcript::Row>) -> bool {
-    row.tool.is_none() && row.role == "Assistant"
-}
-
-/// A passing remark ("Now the tests."), which simple mode may fold away. An
-/// answer, an error or a usage limit stays in view wherever it comes.
-fn is_aside(text: &str) -> bool {
-    let text = text.trim();
-    text.len() <= 280
-        && text.lines().count() <= 3
-        && !text.starts_with("⚠️")
-        && !text.contains("```")
-        && !text.ends_with('?')
-        && crate::conversation::presentation::usage_limit(text).is_none()
+/// The cards of a run of adjacent members.
+fn cards(run: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let end = run.end;
+    run.step_by(CARD_ROWS)
+        .map(move |first| first..end.min(first + CARD_ROWS))
 }
 
 #[cfg(test)]
@@ -674,144 +600,19 @@ mod tests {
             tool("Read"),
             tool("Task"),
         ]);
-        assert_eq!(group_span(&rows, 0, Grouping::Calls), Some(0..3));
-        assert_eq!(group_span(&rows, 2, Grouping::Calls), Some(0..3));
-        assert_eq!(group_span(&rows, 4, Grouping::Calls), Some(4..6));
-        assert_eq!(group_span(&rows, 3, Grouping::Calls), None);
-        assert_eq!(group_span(&rows, 6, Grouping::Calls), None);
+        assert_eq!(group_span(&rows, 0), Some(0..3));
+        assert_eq!(group_span(&rows, 2), Some(0..3));
+        assert_eq!(group_span(&rows, 4), Some(4..6));
+        assert_eq!(group_span(&rows, 3), None);
+        assert_eq!(group_span(&rows, 6), None);
         let long = (0..40).map(|_| tool("Read")).collect();
-        assert_eq!(group_span(&long, 11, Grouping::Calls), Some(0..12));
-        assert_eq!(group_span(&long, 12, Grouping::Calls), Some(12..24));
-        assert_eq!(group_span(&long, 39, Grouping::Calls), Some(36..40));
-    }
-
-    #[test]
-    fn merged_turns_carry_notes_between_calls_only() {
-        use crate::{conversation::presentation::Tool, conversation::transcript::Row};
-        use std::{collections::VecDeque, sync::Arc};
-        let tool = |name: &str| {
-            Arc::new(Row {
-                role: "Assistant".into(),
-                tool: Some(Tool {
-                    name: name.into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-        };
-        let text = |role: &str| {
-            Arc::new(Row {
-                role: role.into(),
-                text: "Checking the tests next.".into(),
-                ..Default::default()
-            })
-        };
-        let rows = VecDeque::from(vec![
-            text("You"),
-            text("Assistant"),
-            tool("Read"),
-            text("Assistant"),
-            tool("Bash"),
-            text("Assistant"),
-            text("Assistant"),
-            tool("Grep"),
-            text("Assistant"),
-            tool("Task"),
-            tool("Read"),
-            text("You"),
-        ]);
-        // Leading and trailing prose stay messages; interior prose joins.
-        assert_eq!(group_span(&rows, 1, Grouping::Turn), None);
-        assert_eq!(group_span(&rows, 2, Grouping::Turn), Some(2..8));
-        assert_eq!(group_span(&rows, 5, Grouping::Turn), Some(2..8));
-        assert_eq!(group_span(&rows, 8, Grouping::Turn), None);
-        // Orchestration and user turns still break the card.
-        assert_eq!(group_span(&rows, 9, Grouping::Turn), None);
-        assert_eq!(group_span(&rows, 10, Grouping::Turn), Some(10..11));
-        // Off, prose splits cards exactly as before.
-        assert_eq!(group_span(&rows, 3, Grouping::Calls), None);
-        assert_eq!(group_span(&rows, 4, Grouping::Calls), Some(4..5));
-        let long: VecDeque<_> = (0..100)
-            .map(|n| {
-                if n % 2 == 0 {
-                    tool("Read")
-                } else {
-                    text("Assistant")
-                }
-            })
-            .collect();
-        assert_eq!(group_span(&long, 0, Grouping::Turn), Some(0..48));
-        assert_eq!(group_span(&long, 98, Grouping::Turn), Some(96..99));
-    }
-
-    #[test]
-    fn simple_mode_folds_work_and_asides_but_never_an_answer() {
-        use crate::{conversation::presentation::Tool, conversation::transcript::Row};
-        use std::{collections::VecDeque, sync::Arc};
-        let tool = |name: &str| {
-            Arc::new(Row {
-                role: "Assistant".into(),
-                tool: Some(Tool {
-                    name: name.into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-        };
-        let text = |role: &str, text: &str| {
-            Arc::new(Row {
-                role: role.into(),
-                text: text.into(),
-                ..Default::default()
-            })
-        };
-        let span = |rows: &VecDeque<_>, ix| group_span(rows, ix, Grouping::Simple);
-        let rows = VecDeque::from(vec![
-            text("You", "Fix it"),
-            text("Thinking", "Where is it?"),
-            text("Assistant", "Looking."),
-            tool("Read"),
-            text("Plan", "1. Fix"),
-            tool("Skill"),
-            text("Thinking", "Done."),
-            text("Assistant", "Fixed."),
-            tool("Task"),
-            text("Thinking", "Next."),
-            text("You", "Thanks"),
-        ]);
-        for ix in 1..7 {
-            assert_eq!(span(&rows, ix), Some(1..7), "row {ix}");
+        assert_eq!(group_span(&long, 11), Some(0..12));
+        assert_eq!(group_span(&long, 12), Some(12..24));
+        assert_eq!(group_span(&long, 39), Some(36..40));
+        for rows in [&rows, &long] {
+            let one_by_one: Vec<_> = (0..rows.len()).map(|ix| group_span(rows, ix)).collect();
+            assert_eq!(group_spans(rows), one_by_one);
         }
-        for ix in [0, 7, 8, 10] {
-            assert_eq!(span(&rows, ix), None, "row {ix}");
-        }
-        assert_eq!(span(&rows, 9), Some(9..10));
-        for grouping in [Grouping::Calls, Grouping::Turn, Grouping::Simple] {
-            let one_by_one: Vec<_> = (0..rows.len())
-                .map(|ix| group_span(&rows, ix, grouping))
-                .collect();
-            assert_eq!(group_spans(&rows, grouping), one_by_one, "{grouping:?}");
-        }
-        // Text worth reading splits the work instead of folding into it.
-        for kept in [
-            "x".repeat(281),
-            "a\nb\nc\nd".into(),
-            "Use this:\n```sh\nls\n```".into(),
-            "⚠️ Error: overloaded".into(),
-            "Should I drop the table?".into(),
-        ] {
-            let rows = VecDeque::from(vec![tool("Read"), text("Assistant", &kept), tool("Bash")]);
-            assert_eq!(span(&rows, 0), Some(0..1), "{kept}");
-            assert_eq!(span(&rows, 1), None, "{kept}");
-            assert_eq!(span(&rows, 2), Some(2..3), "{kept}");
-        }
-        let long = (0..200).map(|_| tool("Read")).collect();
-        assert_eq!(span(&long, 199), Some(192..200));
-        assert_eq!(
-            group_spans(&long, Grouping::Simple)[199],
-            Some(192..200),
-            "split at the same places"
-        );
     }
 
     #[test]
