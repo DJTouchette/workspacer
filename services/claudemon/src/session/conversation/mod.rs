@@ -737,7 +737,9 @@ impl ConversationStore {
     /// reclaimed instead of living for the daemon's lifetime. Late `/conversation`
     /// snapshot requests after this simply return None (the session is gone).
     pub fn forget(&self, session_id: &str) {
-        self.logs.remove(session_id);
+        if self.logs.remove(session_id).is_some() {
+            crate::memory::release_soon();
+        }
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
     }

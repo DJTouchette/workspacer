@@ -97,6 +97,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   on this device or in the hub. The category list and search stay in view while
   you scroll, a category opens at its top, and a search result names where the
   setting lives.
+- On Linux, the native app and the hub give memory back to the system after
+  chats end and after reading a long transcript, instead of keeping it until
+  they are restarted.
+- Restarting Workspacer with Claude agents running is ready several times sooner
+  when they have worked for long, and uses about half the memory while starting.
+- The copies kept of Claude and Codex transcripts write only what is new, not the
+  whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
 - Native app: a rail at the left edge of a chat has a mark for every message you
@@ -205,6 +212,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- On Windows, saving a project brief, settings or a saved list no longer fails with
+  "Access is denied" when something else is reading the file at that moment.
 - Many agents streaming at once no longer stop the native app's backend, and
   every agent with it, while the window stays open. A busy hub now makes the
   window (and phones and other clients) wait instead of cutting it off, and a

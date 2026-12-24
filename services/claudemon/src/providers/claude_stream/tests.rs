@@ -2525,6 +2525,242 @@ mod replay {
         }
     }
 
+    fn event(event: Value) -> Value {
+        json!({ "type": "stream_event", "event": event, "parent_tool_use_id": null })
+    }
+
+    /// Frames as the CLI writes them: `type` first, `event` next. (`json!`
+    /// sorts keys, which here gives another order.)
+    fn cli_line(value: &Value) -> String {
+        if value["type"] != "stream_event" {
+            return format!("{value}\n");
+        }
+        let kind = &value["event"]["type"];
+        let mut event = value["event"].as_object().unwrap().clone();
+        event.remove("type");
+        let event = Value::from(event).to_string();
+        let mut rest = value.as_object().unwrap().clone();
+        rest.remove("type");
+        rest.remove("event");
+        let rest = Value::from(rest).to_string();
+        let comma = |s: &str| {
+            if s == "{}" {
+                "}".into()
+            } else {
+                format!(",{}", &s[1..])
+            }
+        };
+        format!(
+            "{{\"type\":\"stream_event\",\"event\":{{\"type\":{kind}{}{}\n",
+            comma(&event),
+            comma(&rest)
+        )
+    }
+
+    /// One reply: thinking and text streamed, then both blocks whole.
+    fn reply(id: &str) -> Vec<(Stream, String)> {
+        let delta = |delta: Value| {
+            event(json!({ "type": "content_block_delta", "index": 0, "delta": delta }))
+        };
+        let block = |block: Value| {
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": {
+                "id": id, "content": [block], "usage": { "input_tokens": 7, "output_tokens": 3 } } })
+        };
+        [
+            event(json!({ "type": "message_start", "message": { "id": id, "model": "claude-opus-5-6" } })),
+            delta(json!({ "type": "thinking_delta", "thinking": format!("think {id} ") })),
+            delta(json!({ "type": "thinking_delta", "thinking": "more" })),
+            block(json!({ "type": "thinking", "thinking": format!("think {id} more") })),
+            delta(json!({ "type": "text_delta", "text": format!("text {id} ") })),
+            delta(json!({ "type": "text_delta", "text": "and \\ \"on\"" })),
+            block(json!({ "type": "text", "text": "whole" })),
+            block(json!({ "type": "tool_use", "id": format!("t-{id}"), "name": "Bash", "input": {} })),
+        ]
+        .iter()
+        .map(|value| (Stream::Stdout, cli_line(value)))
+        .collect()
+    }
+
+    /// A life with everything a replay rebuilds: turns, a subagent's stream
+    /// inside the main one, an approval answered and one still open, control
+    /// requests and stderr.
+    fn eventful_life() -> Vec<(Stream, String)> {
+        let out = |value: Value| (Stream::Stdout, cli_line(&value));
+        let sent = |value: Value| (Stream::Stdin, cli_line(&value));
+        let result = || {
+            out(
+                json!({ "type": "result", "subtype": "success", "is_error": false,
+                "result": "done", "duration_ms": 1, "total_cost_usd": 0.01,
+                "usage": { "input_tokens": 1, "output_tokens": 1 } }),
+            )
+        };
+        let mut child = event(json!({ "type": "message_start", "message": { "id": "m-child" } }));
+        child["parent_tool_use_id"] = json!("t-m2");
+        let mut child_delta = event(json!({ "type": "content_block_delta", "index": 0,
+            "delta": { "type": "text_delta", "text": "child" } }));
+        child_delta["parent_tool_use_id"] = json!("t-m2");
+        let mut life = vec![
+            sent(json!({ "type": "control_request", "request_id": "wks-1",
+                "request": { "subtype": "initialize", "hooks": null } })),
+            out(json!({ "type": "control_response",
+                "response": { "subtype": "success", "request_id": "wks-1", "response": {} } })),
+            sent(user("first")),
+            out(
+                json!({ "type": "system", "subtype": "init", "model": "claude-opus-5-6",
+                "permissionMode": "plan", "claude_code_version": "2.1.300" }),
+            ),
+        ];
+        life.extend(reply("m1"));
+        life.push((Stream::Stderr, "a warning, no newline".into()));
+        life.push(out(approval_request("cli-1")));
+        life.push(sent(answer("cli-1")));
+        life.extend(reply("m2"));
+        life.push(out(child));
+        life.push(out(child_delta));
+        life.push(result());
+        life.push(sent(user("second")));
+        life.extend(reply("m3"));
+        life.push(out(approval_request("cli-2")));
+        life.push(sent(user("steered")));
+        life.push(sent(answer("cli-2")));
+        life.extend(reply("m4"));
+        life.push(result());
+        life
+    }
+
+    /// What a client or the live loop can tell of a driver, without times.
+    fn outcome(r: &Replayed) -> Value {
+        fn timeless(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    map.retain(|key, _| !key.ends_with("_at") && key != "timestamp");
+                    map.values_mut().for_each(timeless);
+                }
+                Value::Array(items) => items.iter_mut().for_each(timeless),
+                _ => {}
+            }
+        }
+        let line = &r.line;
+        let mut controls: Vec<_> = line.controls.keys().cloned().collect();
+        controls.sort();
+        let used = line.store.session_use("sid-e");
+        let mut out = json!({
+            "state": serde_json::to_value(crate::session::snapshot::SessionSnapshot::from_state(&line.store.get("sid-e").unwrap(), None)).unwrap(),
+            "conversation": line.conv.snapshot("sid-e").map(|(_, items)| items),
+            "mode": format!("{:?}", line.cur_mode),
+            "parked": line.parked.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>(),
+            "controls": controls,
+            "next": r.next_ctl,
+            "sent": r.sent_now,
+            "initialized": r.initialized,
+            "began": line.totals.message_began,
+            "message": line.totals.message_id,
+            "model": line.totals.model,
+            "context": line.totals.context_tokens,
+            "used": [used.prompts, used.tool_calls],
+        });
+        timeless(&mut out);
+        out
+    }
+
+    /// Dropping the spent deltas changes nothing a replay leads to, wherever
+    /// the engine stopped (between any two records, inside any line) and in
+    /// how the rest of the life then reads live.
+    #[test]
+    fn a_replay_without_spent_deltas_ends_where_the_whole_one_does() {
+        use crate::agent_shim::{shim::split_partial_stdout, Condense};
+        let life = eventful_life();
+        // The shim's records: lines in pieces, and several in one.
+        let mut records: Vec<Record> = Vec::new();
+        for (n, (stream, line)) in life.iter().enumerate() {
+            let cut = if *stream == Stream::Stdout {
+                (n * 37) % line.len()
+            } else {
+                0
+            };
+            for part in [&line.as_bytes()[..cut], &line.as_bytes()[cut..]] {
+                match records.last_mut() {
+                    Some(last) if n % 3 == 0 && last.stream == *stream => {
+                        last.data.extend_from_slice(part)
+                    }
+                    _ if part.is_empty() => {}
+                    _ => records.push(Record {
+                        stream: *stream,
+                        data: part.to_vec(),
+                    }),
+                }
+            }
+        }
+        let mut dropped = 0;
+        for stop in 0..=records.len() {
+            let (journal, live) = records.split_at(stop);
+            let mut condensed = WithoutSpentDeltas::default();
+            for record in journal {
+                condensed.push(record.clone());
+            }
+            let ways = [journal.to_vec(), condensed.finish()].map(|mut replayed| {
+                let size: usize = replayed.iter().map(|r| r.data.len()).sum();
+                let carry = split_partial_stdout(&mut replayed);
+                let mut r = replay(false, replayed);
+                let at_replay = outcome(&r);
+                let rest: Vec<u8> = carry
+                    .iter()
+                    .copied()
+                    .chain(
+                        live.iter()
+                            .filter(|r| r.stream == Stream::Stdout)
+                            .flat_map(|r| r.data.clone()),
+                    )
+                    .collect();
+                for line in rest.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                    r.line.feed(serde_json::from_slice(line).unwrap());
+                }
+                (size, carry, at_replay, outcome(&r))
+            });
+            let [(whole, carry, at, end), (less, carry2, at2, end2)] = ways;
+            assert_eq!(carry, carry2, "stopped after {stop}");
+            assert_eq!(at, at2, "stopped after {stop}");
+            assert_eq!(end, end2, "live, stopped after {stop}");
+            dropped = whole - less;
+        }
+        assert!(dropped > 0, "the spent deltas are gone");
+    }
+
+    /// Only deltas a later message made moot go, and lines not written the
+    /// way the CLI writes them are left alone.
+    #[test]
+    fn only_deltas_of_earlier_messages_are_dropped() {
+        use crate::agent_shim::Condense;
+        let lines = |records: Vec<Record>| -> Vec<String> {
+            let text = |r: Record| String::from_utf8(r.data).unwrap();
+            records.into_iter().map(text).collect()
+        };
+        let mut filter = WithoutSpentDeltas::default();
+        let all: Vec<_> = [reply("m1"), reply("m2")].concat();
+        for (stream, line) in &all {
+            filter.push(Record {
+                stream: *stream,
+                data: line.clone().into_bytes(),
+            });
+        }
+        let kept = lines(filter.finish());
+        let is_delta = |line: &&String| line.contains("content_block_delta");
+        let deltas: Vec<_> = kept.iter().filter(is_delta).collect();
+        assert_eq!(deltas.len(), 4, "the last message's");
+        assert_eq!(kept.len(), all.len() - 4);
+
+        let mut filter = WithoutSpentDeltas::default();
+        let odd = r#"{"event":{"type":"content_block_delta"},"type":"stream_event"}"#;
+        for line in [odd, &all[0].1, "not json", &all[8].1] {
+            let data = format!("{}\n", line.trim_end()).into_bytes();
+            filter.push(Record {
+                stream: Stream::Stdout,
+                data,
+            });
+        }
+        assert_eq!(lines(filter.finish()).len(), 4);
+    }
+
     /// A resume starts its CLI while the history is still being read. An
     /// engine that stops in between leaves a CLI under its shim that was
     /// never sent the handshake: the journal is what tells the next engine

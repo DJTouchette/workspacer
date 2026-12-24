@@ -837,6 +837,7 @@ pub(super) async fn drive(
             &mut idle_suppressed,
         );
         totals.used.catch_up(store.session_use(&session_id));
+        crate::memory::release_soon();
         tracing::info!(
             session = %session_id,
             records = count,
@@ -1139,7 +1140,8 @@ pub fn reattach_session(
         // Seeded before reconnecting: a line the CLI writes after the replay
         // ends would otherwise show twice (in the transcript and live).
         let _ = seed_resumed_history(&store, &conv, &session_id).await;
-        let result = match crate::agent_shim::attach(&found).await {
+        let attached = crate::agent_shim::attach_condensed::<WithoutSpentDeltas>(&found).await;
+        let result = match attached {
             Ok((group, records)) => {
                 let reattach = Reattach {
                     records,
@@ -1172,6 +1174,87 @@ pub fn reattach_session(
         }
     });
     done
+}
+
+const DELTA: &[u8] = br#"{"type":"stream_event","event":{"type":"content_block_delta""#;
+const MESSAGE_START: &[u8] = br#"{"type":"stream_event","event":{"type":"message_start""#;
+
+/// A journal without the streamed deltas [`replay_journal`] has no use for:
+/// they are most of its bytes, and the text in them goes to a conversation
+/// nobody reads. One record per stdout line, each where its line ended.
+///
+/// The deltas of the message still streaming are kept. That a message's text
+/// or thinking has begun to stream is state the live driver goes on from
+/// ([`StreamTotals::message_began`], [`StreamTotals::thinking_streamed`]);
+/// the next message's start replaces it. Lines are told apart by how the CLI
+/// begins them, unparsed: one written any other way is simply kept.
+#[derive(Default)]
+pub(super) struct WithoutSpentDeltas {
+    kept: Vec<Record>,
+    /// The stdout line not ended yet.
+    line: Vec<u8>,
+    /// Where in `kept` the current message's deltas are.
+    deltas: Vec<usize>,
+    message: Option<String>,
+}
+
+impl WithoutSpentDeltas {
+    fn stdout_line(&mut self, line: Vec<u8>) {
+        if line.starts_with(DELTA) {
+            self.deltas.push(self.kept.len());
+        } else if line.starts_with(MESSAGE_START) {
+            self.message_start(&line);
+        }
+        self.kept.push(Record {
+            stream: Stream::Stdout,
+            data: line,
+        });
+    }
+
+    /// Only a start that replaces all the state a delta sets spends the ones
+    /// before it: the main thread's, naming another message.
+    fn message_start(&mut self, line: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let Some(id) = value["event"]["message"]["id"].as_str() else {
+            return;
+        };
+        if !value["parent_tool_use_id"].is_null() || self.message.as_deref() == Some(id) {
+            return;
+        }
+        self.message = Some(id.to_owned());
+        for spent in self.deltas.drain(..) {
+            self.kept[spent].data = Vec::new();
+        }
+    }
+}
+
+impl crate::agent_shim::Condense for WithoutSpentDeltas {
+    fn push(&mut self, record: Record) {
+        if record.stream != Stream::Stdout {
+            self.kept.push(record);
+            return;
+        }
+        for part in record.data.split_inclusive(|b| *b == b'\n') {
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                let line = std::mem::take(&mut self.line);
+                self.stdout_line(line);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<Record> {
+        self.kept.retain(|record| !record.data.is_empty());
+        if !self.line.is_empty() {
+            self.kept.push(Record {
+                stream: Stream::Stdout,
+                data: self.line,
+            });
+        }
+        self.kept
+    }
 }
 
 /// Rebuild the driver's in-memory state from a reattached shim's journal:

@@ -76,6 +76,7 @@ impl Owner {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    claudemon::memory::keep_trimmed();
     let args = Args::parse();
     if let Some(notice) = workspacer_hub::cli::webapp_dir_notice(
         args.webapp_dir.as_deref(),

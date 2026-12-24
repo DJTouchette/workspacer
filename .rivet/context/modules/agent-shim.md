@@ -145,8 +145,12 @@ On Windows:
 ## Journal and replay
 
 For the stream transports (Claude, Antigravity, Pi RPC, Copilot turns), every byte on the agent's pipes is appended in order: stdout `o`, stderr `e`,
-and stdin `i` (what the engine sent). A connection replays from an offset (the
-engine always uses 0), then sends `Live`. The engine sends stdin as whole lines
+and stdin `i` (what the engine sent). A connection replays from an offset, then
+sends `Live`. The engine asks from 0, except when it takes back a Claude
+stream agent (`attach_condensed`): then it reads the journal file itself and
+asks only for what follows the last whole record it read. Any mismatch (an
+offset refused or not continued exactly, a journal the shim reports incomplete,
+no file) means a second connection from 0. The engine sends stdin as whole lines
 (`write_loop`), so a crash never leaves half a line in the journal.
 
 A terminal's journal (`--pty`) is trimmed as it grows; no other journal ever
@@ -160,8 +164,8 @@ shim's `main.rs`, `journal::plan_trim` in its library):
 - Offsets go on as if nothing was cut: the shim knows in memory which offset
   the file starts at (`State::base`). From an offset that is gone, the replay
   starts at the oldest record left.
-- Engines need to know nothing of it (they ask from 0 and ignore `at`), so any
-  engine works with any shim. A shim started before this keeps growing its
+- Engines need to know nothing of it (they ask a terminal's shim from 0 and
+  ignore `at`), so any engine works with any shim. A shim started before this keeps growing its
   journal until its shell ends.
 - No trim ends while a client is being replayed to; it is tried again after.
   A trim that fails leaves the old journal in use, and is tried again 8 MiB
@@ -176,7 +180,13 @@ shim's `main.rs`, `journal::plan_trim` in its library):
 2. seeds the pane from the CLI's transcript (`seed_resumed_history`) before
    connecting. Seeding after the replay could duplicate lines the CLI writes in
    between; seeding first risks missing one, which the transcript still holds;
-3. `drive(...)` with `Reattach`. `replay_journal` runs stdout lines through the
+3. reads the journal through `WithoutSpentDeltas`, which drops the streamed
+   deltas (most of the bytes) of every message but the last to start, without
+   parsing them. The last one's are state the live driver goes on from
+   (`message_began`, `thinking_streamed`). A new use of deltas in `handle_line`
+   or `translate` that outlives the next `message_start` must be kept there too;
+   `a_replay_without_spent_deltas_ends_where_the_whole_one_does` compares both.
+4. `drive(...)` with `Reattach`. `replay_journal` runs stdout lines through the
    live `handle_line` against the real store but a scratch conversation and a
    scratch outbox. Stdin lines (`replay_sent`) do the following:
    - a user message marks the session busy;
@@ -186,7 +196,7 @@ shim's `main.rs`, `journal::plan_trim` in its library):
    - finally, any `control_response` the replay produced whose request id never
      appears on stdin is sent for real. That is an answer the old engine decided
      but never wrote, for example a yolo auto-allow.
-4. The task fold starts empty: the replay rebuilds this life's tasks. A resumed
+5. The task fold starts empty: the replay rebuilds this life's tasks. A resumed
    session's earlier-life tasks are not rebuilt.
 
 `daemon::reattach_shims` runs at boot after `hydrate` and before history,

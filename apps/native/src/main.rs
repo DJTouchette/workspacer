@@ -553,6 +553,8 @@ fn main() -> Result<()> {
     if let Some(kept) = wks_native::shell::updates::launch(database) {
         restart_as(&kept)?;
     }
+    #[cfg(feature = "rust-hub")]
+    claudemon::memory::keep_trimmed();
     let host = EmbeddedBackend::start(mode)?;
     let controller = host.controller();
     let backend = Rc::new(RefCell::new(BackendLifetime {

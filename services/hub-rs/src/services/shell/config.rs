@@ -943,20 +943,10 @@ fn write_config(path: &Path, value: &Value) -> Result<()> {
     }
     atomic_bytes(path, serde_yaml::to_string(value)?.as_bytes())
 }
+/// Replace a document atomically. On Windows this waits out a reader that has
+/// it open, which would otherwise fail the save.
 pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
-    }
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    crate::services::platform::atomic_bytes(path, bytes, false)
 }
 
 pub(crate) struct ConfigLock {
@@ -1429,5 +1419,33 @@ mod failure_tests {
         assert_eq!(restored["claude"]["skipPermissionsDefault"], true);
         assert_eq!(restored["projects"]["custom"]["name"], "Keep");
         assert_eq!(restored["onboardingDismissed"], true);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_replace_tests {
+    use super::*;
+
+    /// The parallel writers of one brief hold it open for a moment each, and
+    /// a save that met one failed with "Access is denied".
+    #[test]
+    fn a_save_waits_out_a_reader_that_has_the_document_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brief.md");
+        fs::write(&path, b"old").unwrap();
+        // Readable and writable by others, but not replaceable.
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(&path)
+            .unwrap();
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(reader);
+        });
+        atomic_bytes(&path, b"new").unwrap();
+        reading.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 }

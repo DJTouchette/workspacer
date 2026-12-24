@@ -77,6 +77,9 @@ pub async fn replay_transcript_shared(path: &str) -> std::io::Result<Arc<Vec<Con
         elapsed_ms = started.elapsed().as_millis() as u64,
         "transcript replay"
     );
+    if bytes >= crate::memory::LARGE_READ {
+        crate::memory::release_soon();
+    }
     let items = Arc::new(items);
     if let Some(key) = key {
         remember_replay(key, bytes, items.clone());

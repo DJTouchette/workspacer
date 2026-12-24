@@ -215,8 +215,9 @@ seen, including hidden (archived) ones, which are labelled as such.
   `sessions.snapshot`.
 - **Transcript copies.** claudemon copies each session's provider transcript
   into `<data>/transcripts/<provider>/<sessionId>.<ext>` when the session stops
-  and at least every few minutes while it is live (only if the file changed),
-  and records the original path. Before a resume, if the provider's original
+  and at least every few minutes while it is live (only if the file changed;
+  a transcript that only grew has the new part appended to its copy), and
+  records the original path. Before a resume, if the provider's original
   file is missing, claudemon restores the copy to the original path. History
   conversation reads fall back to the copy. Copies are deleted only by an
   explicit delete from History.
