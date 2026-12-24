@@ -5,7 +5,7 @@ import { bus, can, call, offlineLabel } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
-  resolved, questionSig, runningTasks, isArchived, drafts, loadOlder, restingLeft,
+  resolved, questionSig, cardId, runningTasks, isArchived, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks, askText } from './transcript.js';
@@ -19,6 +19,7 @@ import * as tickets from '../tickets.js';
 import { cardHtml, lineHtml, whereHtml, cardClick, settler, markCut } from './tickets.js';
 
 const pendingSends = new Map();   // sessionId -> [{text, at, queued}]
+const CARD_SETTLE_MS = 700;       // as the ticket cards' (tickets.js)
 const dismissedCold = new Set();  // sessionId@expiresAt
 const qstate = new Map();         // sessionId -> {sig, page, picks: Map<qi, Set<oi>>, text: Map<qi, string>}
 const workingSince = new Map();   // sessionId -> first seen working (for "Working · 18s")
@@ -128,12 +129,17 @@ export function mount(root, ctx, sessionId) {
     if (t.hasAttribute('data-send')) { submit(); return; }
     if (t.hasAttribute('data-stop') && s) { act.interrupt(sessionId); return; }
     if (t.dataset.rmAtt) { attach = attach.filter((a) => a.id !== t.dataset.rmAtt); renderAtts(); renderDock(); return; }
-    if (t.dataset.approve && s) { t.disabled = true; await act.approve(sessionId, t.dataset.approve); return; }
+    if (t.dataset.approve && s) {
+      if (Date.now() - cardSince < CARD_SETTLE_MS) { notice('A new request just appeared. Check it, then tap again.', 'warning'); return; }
+      t.disabled = true;
+      if (!await act.approve(sessionId, t.dataset.approve, shownCard(t))) t.disabled = false;
+      return;
+    }
     if (t.hasAttribute('data-details')) { open.has('approval') ? open.delete('approval') : open.add('approval'); renderDock(); return; }
     if (t.dataset.opt !== undefined && s) { pickOption(s, Number(t.dataset.q), Number(t.dataset.opt)); return; }
     if (t.hasAttribute('data-qnext')) { const q = qs(sessions.get(sessionId)); q.page++; renderDock(); return; }
     if (t.hasAttribute('data-qprev')) { const q = qs(sessions.get(sessionId)); q.page = Math.max(0, q.page - 1); renderDock(); return; }
-    if (t.hasAttribute('data-qsend') && s) { sendAnswers(s); return; }
+    if (t.hasAttribute('data-qsend') && s) { sendAnswers(s, shownCard(t)); return; }
     if (t.hasAttribute('data-decline') && s) { act.declineQuestion(sessionId); return; }
     if (t.hasAttribute('data-fresh') && s) { openHandoff(s, { fresh: true, go: ctx.go }); return; }
     if (t.hasAttribute('data-cold-x') && s) { dismissedCold.add(sessionId + '@' + s.promptCache.expiresAt); renderDock(); return; }
@@ -174,7 +180,7 @@ export function mount(root, ctx, sessionId) {
     q.text.delete(qi);
     renderDock();
   }
-  async function sendAnswers(s) {
+  async function sendAnswers(s, card) {
     const q = qs(s);
     const questions = s.pendingQuestions || [];
     if (!questions.every((_, qi) => answeredQ(q, qi))) { notice('Answer every question first', 'warning'); return; }
@@ -184,7 +190,7 @@ export function mount(root, ctx, sessionId) {
       if (typed) return typed;
       return [...q.picks.get(qi)].sort((a, b) => a - b).map((oi) => (question.options[oi] || {}).label).filter(Boolean).join(', ');
     });
-    const ok = await act.answer(sessionId, labels, labels);
+    const ok = await act.answer(sessionId, labels, labels, card);
     if (ok) qstate.delete(sessionId);
   }
 
@@ -405,6 +411,19 @@ export function mount(root, ctx, sessionId) {
     return cardHtml(p, { chat: true, more });
   }
 
+  // A decision names the card as DRAWN, never the newest state: a request that
+  // has already been replaced must not lend its tap to the next one.
+  const shownCard = (el) => (el.closest('[data-card]') || { dataset: {} }).dataset.card || '';
+  // And a card that has just taken another's place may be under a thumb that
+  // was aiming at that one: Allow and Deny wait until it has been up a moment.
+  let cardSince = 0, drawnCard = null;
+  function cardDrawn(s) {
+    const ask = $('[data-cards] [data-card]');
+    const now = ask ? cardId(s) || JSON.stringify(s.pendingApproval || s.pendingQuestions) : '';
+    if (now && drawnCard !== null && now !== drawnCard) cardSince = Date.now();
+    drawnCard = now;
+  }
+
   function approvalHtml(s) {
     const a = s.pendingApproval;
     const input = a.toolInput || {};
@@ -412,7 +431,7 @@ export function mount(root, ctx, sessionId) {
     const body = summarizeInput(input);
     const details = open.has('approval');
     const allowed = can('sessions.approve');
-    return `<div class="ask" role="region" aria-label="Needs approval">
+    return `<div class="ask" data-card="${esc(cardId(s))}" role="region" aria-label="Needs approval">
       <div class="ah"><span class="dot"></span>Needs approval</div>
       <div class="ap">${ic(/bash|shell|command/i.test(a.toolName || '') ? 'square-terminal' : 'shield-check', 's18 t-accent')}<div><div class="tn">${esc(a.toolName || 'Tool')}</div>${desc ? `<div class="td muted">${esc(desc)}</div>` : ''}</div></div>
       ${body ? `<div class="codeblock"><pre>${esc(body)}</pre></div>` : ''}
@@ -435,7 +454,7 @@ export function mount(root, ctx, sessionId) {
     const opts = (question.options || []).map((o, oi) => `<button class="opt${picks.has(oi) ? ' on' : ''}" data-q="${qi}" data-opt="${oi}" aria-pressed="${picks.has(oi)}">
         <span class="num">${oi + 1}</span><span><span class="ot">${esc(o.label)}</span>${o.description ? `<span class="od">${esc(o.description)}</span>` : ''}</span></button>`).join('');
     const can_ = can('sessions.answer');
-    return `<div class="ask" role="region" aria-label="Needs your input">
+    return `<div class="ask" data-card="${esc(cardId(s))}" role="region" aria-label="Needs your input">
       <div class="ah"><span class="dot"></span>Needs your input${n > 1 ? ` · ${n} questions` : ''}${n > 1 ? `<span class="r">${done} of ${n} answered</span>` : ''}</div>
       <div class="qh">${n > 1 ? `<span class="overline">${qi + 1} of ${n}${question.header ? ' · ' + esc(question.header) : ''}</span>` : question.header ? `<span class="overline">${esc(question.header)}</span>` : ''}
         <span class="muted small">${question.multiSelect ? 'Choose any' : 'Choose one'}</span></div>
@@ -471,6 +490,7 @@ export function mount(root, ctx, sessionId) {
     // Rebuilding a card under a focused field would drop the typing.
     const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
     if (cards !== lastCards && !typing) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
+    if (!typing) cardDrawn(s);
     const ticket = ticketHtml(s);
     if (ticket !== lastTicket) {
       const box = $('[data-ticket]'), read = box.querySelector('.tk-body');

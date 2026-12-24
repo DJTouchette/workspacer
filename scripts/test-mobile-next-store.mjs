@@ -12,6 +12,7 @@
 //     polls fast only while its agent works, and not at all while hidden
 //   - a chat opened before the first list is read with it, a reconnect reads
 //     what the open chat missed, and a slow linked machine holds nothing back
+//   - an approval or answer names the card it was made on
 import path from 'node:path';
 import { mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -64,7 +65,7 @@ globalThis.localStorage = {
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
 };
-globalThis.document = Object.assign(target(), { visibilityState: 'visible' });
+globalThis.document = Object.assign(target(), { visibilityState: 'visible', getElementById: () => null, createElement: () => ({}) });
 globalThis.window = target();
 globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 16);
 const fire = (type) => { for (const fn of handlers.get(type) || []) fn({}); };
@@ -300,6 +301,29 @@ check('refreshing a chat rereads its newest page', again.some((c) => c.params.li
   await settle(100);
   check('the linked machine\'s follow when it does', deep.seeded && deep.sessions.has('p'));
   deep.watchConversation('');
+}
+
+// A decision names the card it was made on, and a card's id leaves with it.
+const A = await import(pathToFileURL(path.join(JS, 'actions.js')).href);
+const card = (over) => S.upsert({ sessionId: 'k', mode: 'approval', sparse: true, ...over });
+card({ pendingRequestId: 'r1', pendingApproval: { toolName: 'Bash' } });
+check('a card has its id', S.cardId(S.sessions.get('k')) === 'r1');
+card({ label: 'renamed' });
+check('a row that says nothing of the card keeps it', S.cardId(S.sessions.get('k')) === 'r1');
+card({ pendingApproval: { toolName: 'Write' } });
+check('a card without an id does not inherit the last one', S.cardId(S.sessions.get('k')) === '');
+card({ pendingApproval: { toolName: 'Write', requestId: 'r2' } });
+check("the approval's own id is read too", S.cardId(S.sessions.get('k')) === 'r2');
+for (const [run, method, want] of [
+  [() => A.approve('k', 'yes', 'r2'), 'sessions.approve', { sessionId: 'k', decision: 'yes', requestId: 'r2' }],
+  [() => A.approve('k', 'no', ''), 'sessions.approve', { sessionId: 'k', decision: 'no' }],
+  [() => A.answer('k', ['Yes'], ['Yes'], 'q1'), 'sessions.answer', { sessionId: 'k', answers: ['Yes'], requestId: 'q1' }],
+  [() => A.answer('k', ['Yes'], ['Yes'], ''), 'sessions.answer', { sessionId: 'k', answers: ['Yes'] }],
+]) {
+  run().catch(() => {});
+  await settle();
+  const got = JSON.stringify((callsOf(method).at(-1) || {}).params);
+  check(`${method} names its card, or none`, got === JSON.stringify(want), got);
 }
 
 mock.timers.reset();

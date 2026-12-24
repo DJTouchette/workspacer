@@ -558,6 +558,15 @@ async fn run(root: PathBuf) {
 /// writes a file is listed with its count, `sessions.turnDiff` shows it, and
 /// `sessions.restoreCheckpoint` previews by default, applies, and undoes.
 async fn turn_checkpoints(client: &Client, project: &Path, id: &str) {
+    // An earlier turn's capture still running past `start_late` would have the
+    // engine skip this turn's start snapshot, and the turn with it.
+    until("earlier checkpoints settled", async || {
+        client
+            .call("sessions.checkpoints", json!({"sessionId":id}))
+            .await
+            .is_ok_and(|list| list["working"] == false)
+    })
+    .await;
     client
         .call(
             "sessions.sendMessage",

@@ -417,6 +417,15 @@ needs Playwright, not in make), `scripts/check-mobile-next-assets.mjs`, `scripts
 `make check-hub-rust-assets`). The
 Playwright suite that drove it in a browser was deleted with the Electron app.
 
+Decisions are bound to their card: `/m-next` sends the `requestId` drawn on
+the card that was tapped (`data-card`, from `store.cardId`), and claudemon
+answers 409 when another card is up. Every hub row is `sparse` and leaves
+`pendingRequestId` out when a card has none (hook approvals, older daemons), so
+`fold` drops the held id whenever a row says what is pending; keeping it would
+get valid decisions refused. Allow and Deny also take no tap for 700 ms after a
+card appears or replaces another. `scripts/test-mobile-next-approvals.mjs`
+(Chromium, not in make) covers the taps.
+
 Nesting matches native's sidebar (`shell/navigation.rs`): the parent is
 `parentSessionId` or the engine's `parent_session_id` (`store.parentOf`, as
 native's wire DTO reads both); the filter chips and search apply by lineage

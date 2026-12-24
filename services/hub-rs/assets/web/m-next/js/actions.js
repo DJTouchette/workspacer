@@ -18,23 +18,29 @@ const offline = (id) => {
   return false;
 };
 
-export async function approve(id, decision) {
+/** Binds a decision to the card the person saw: the daemon refuses one that
+ *  names a card no longer waiting, so it cannot land on a newer request. */
+const bound = (params, card) => (card ? { ...params, requestId: card } : params);
+
+/** `card`: the id drawn on the card that was tapped (store.js `cardId`). */
+export async function approve(id, decision, card) {
   if (offline(id)) return false;
   try {
-    await call(qualify(id, 'sessions.approve'), { sessionId: id, decision });
+    await call(qualify(id, 'sessions.approve'), bound({ sessionId: id, decision }, card));
     notice(decision === 'no' ? 'Denied' : 'Allowed once', 'success');
     return true;
   } catch (e) { notice('Could not answer: ' + errText(e), 'error'); return false; }
 }
 
-/** answers: 1-based option picks as strings, or free text per question. */
-export async function answer(id, answers, labels) {
+/** answers: 1-based option picks as strings, or free text per question.
+ *  `card` as for `approve`. */
+export async function answer(id, answers, labels, card) {
   if (offline(id)) return false;
   const s = sessions.get(id);
   const questions = (s && s.pendingQuestions) || [];
   const anchorLen = s ? turnsOf(s).length : 0;
   try {
-    await call(qualify(id, 'sessions.answer'), { sessionId: id, answers });
+    await call(qualify(id, 'sessions.answer'), bound({ sessionId: id, answers }, card));
     recordResolved(id, false, labels, questions, anchorLen);
     notice('Answer sent', 'success');
     changed(id);
