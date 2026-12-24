@@ -550,6 +550,10 @@
       "path": {
         "kind": "path",
         "reason": "an optional pathspec contained to the work-tree root git will actually resolve it in (workRoot via anchorGitPathspec), not the raw cwd spelling"
+      },
+      "oldPath": {
+        "kind": "path",
+        "reason": "a staged rename's former name: contained by operand within the selected work-tree root exactly as path is, and passed beside it after --; never opened by name, because the untracked --no-index form does not use it"
       }
     },
     "git.numstat": {
