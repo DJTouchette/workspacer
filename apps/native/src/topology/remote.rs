@@ -96,7 +96,7 @@ impl PairingCode {
     pub fn minutes_left(&self, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
         let at = chrono::DateTime::parse_from_rfc3339(&self.expires).ok()?;
         let left = at.with_timezone(&chrono::Utc) - now;
-        (left > chrono::Duration::zero()).then(|| (left.num_seconds() + 59) / 60)
+        (left > chrono::Duration::zero()).then_some((left.num_seconds() + 59) / 60)
     }
 }
 

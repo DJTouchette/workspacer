@@ -87,32 +87,6 @@ fn notch_paths(
     (fill.build(), stroke.build())
 }
 
-#[cfg(test)]
-mod notch_tests {
-    use super::*;
-
-    /// At any interface zoom the outline spans the tab's laid-out bounds
-    /// exactly, so the label laid out inside them stays inside the shape.
-    #[test]
-    fn the_outline_spans_its_bounds_at_every_zoom() {
-        for z in [0.9, 1., 1.25] {
-            let bounds = gpui::Bounds::new(
-                gpui::point(gpui::px(300.), gpui::px(40.)),
-                gpui::size(gpui::px(170. * z), gpui::px((22. + 1.) * z)),
-            );
-            let outline = notch_outline(bounds, 22., z);
-            let xs = outline.iter().map(|(p, _)| f32::from(p.x));
-            let (min, max) = xs.fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
-            assert_eq!((min, max), (300., 300. + 170. * z), "zoom {z}");
-            // The flat top covers all but the two slopes.
-            let top = &outline[3..5];
-            assert!(
-                f32::from(top[1].0.x - top[0].0.x) >= 170. * z - 2. * (NOTCH_SLANT + 3.) * z - 0.01
-            );
-        }
-    }
-}
-
 struct ComposerActivity {
     label: String,
     /// Something is running or pending: shown in the composer's notch.
@@ -1715,5 +1689,31 @@ impl Workspace {
                     "Enter for a new line"
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod notch_tests {
+    use super::*;
+
+    /// At any interface zoom the outline spans the tab's laid-out bounds
+    /// exactly, so the label laid out inside them stays inside the shape.
+    #[test]
+    fn the_outline_spans_its_bounds_at_every_zoom() {
+        for z in [0.9, 1., 1.25] {
+            let bounds = gpui::Bounds::new(
+                gpui::point(gpui::px(300.), gpui::px(40.)),
+                gpui::size(gpui::px(170. * z), gpui::px((22. + 1.) * z)),
+            );
+            let outline = notch_outline(bounds, 22., z);
+            let xs = outline.iter().map(|(p, _)| f32::from(p.x));
+            let (min, max) = xs.fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            assert_eq!((min, max), (300., 300. + 170. * z), "zoom {z}");
+            // The flat top covers all but the two slopes.
+            let top = &outline[3..5];
+            assert!(
+                f32::from(top[1].0.x - top[0].0.x) >= 170. * z - 2. * (NOTCH_SLANT + 3.) * z - 0.01
+            );
+        }
     }
 }
