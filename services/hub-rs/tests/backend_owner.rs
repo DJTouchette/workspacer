@@ -167,3 +167,104 @@ async fn persistent_database_has_one_cross_process_owner_and_uncertain_drop_keep
         String::from_utf8_lossy(&acquired.stderr)
     );
 }
+
+/// A whole server-mode host, with every service of its own running, left
+/// alone: it goes to sleep, and a job with a next run keeps it up.
+#[tokio::test]
+async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up() {
+    use serde_json::{Value, json};
+    use std::time::Duration;
+    use workspacer_hub::services::topology::idle_host::Config;
+    let _guard = ENGINE_LOCK.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let (config, data, home) = (
+        root.path().join("config"),
+        root.path().join("data"),
+        root.path().join("home"),
+    );
+    for directory in [&config, &data, &home] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    // The shortest grace there is.
+    std::fs::write(
+        config.join("config.yaml"),
+        "server:\n  idleGraceSeconds: 10\n",
+    )
+    .unwrap();
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "idle-host".into();
+    options.config_dir = Some(config);
+    options.data_dir = Some(data.clone());
+    options.jobs_file = Some(data.join("jobs.json"));
+    options.home_dir = Some(home);
+    options.server_mode = Some(Config {
+        sample: Duration::from_millis(200),
+        ..Config::default()
+    });
+    let owner = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: root.path().join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    let address = owner.handle().ready().await.unwrap().unwrap();
+    let http = reqwest::Client::new();
+    // Asking does not wake it.
+    let status = async || {
+        http.get(format!("http://{address}/debug/quiesce-status"))
+            .bearer_auth("idle-host")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let asleep = tokio::time::timeout(Duration::from_secs(60), async {
+        while status().await["phase"] != "QUIESCED" {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    if asleep.await.is_err() {
+        panic!("still awake: {}", status().await);
+    }
+
+    let client = workspacer_hub::client::Client::connect(&owner.handle())
+        .await
+        .unwrap();
+    client
+        .call(
+            "jobs.upsert",
+            json!({"name":"yearly","enabled":true,
+                "trigger":{"kind":"cron","cron":"0 0 1 1 *"},
+                "action":{"kind":"shell","command":"true"}}),
+        )
+        .await
+        .unwrap();
+    client.close();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = status().await;
+            let blockers = status["blockers"].as_array().unwrap();
+            if status["phase"] == "ACTIVE"
+                && blockers.iter().any(|b| b["kind"] == "job-scheduled")
+                && blockers.len() == 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the job keeps it awake");
+    owner.shutdown().await.unwrap();
+}

@@ -6,8 +6,8 @@
 //!
 //! The host controls sleep by controlling its own traffic. Four phases:
 //!
-//! - `ACTIVE`: an agent is mid-turn, a client is attached, a job is due or
-//!   running. Agents make their own traffic; nothing extra is sent.
+//! - `ACTIVE`: an agent is mid-turn, a client is attached, a job is running
+//!   or has a next run (nothing would wake the host for it). Agents make their own traffic; nothing extra is sent.
 //! - `WAITING_ON_USER`: the only thing outstanding is a permission prompt or
 //!   a question. With `keepAwakeWhileWaiting` a tiny HTTPS heartbeat goes
 //!   out every few minutes; without it this counts as idle.
@@ -290,9 +290,14 @@ const IGNORED: [&str; 1] = ["peer-unreachable"];
 /// Every connected interactive client blocks sleep, however long it has
 /// been quiet: its open socket means our replies are outbound traffic, and
 /// clients detach themselves when backgrounded.
+///
+/// A job with a next run blocks it too, however far off: jobs run only while
+/// this process does, and nothing here can ask the platform to wake it at a
+/// time, so a job due while the host sleeps would not run.
 fn tunables() -> Tunables {
     Tunables {
         client_idle_ms: i64::MAX / 4,
+        keep_jobs_awake: true,
         ..Tunables::default()
     }
 }

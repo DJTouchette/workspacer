@@ -53,6 +53,23 @@ fn classification_follows_the_four_states() {
         classify(&evidence(json!([]), vec![internal])).0,
         Phase::Idle
     );
+    // Nothing would wake the host for a job, so one with a next run keeps it
+    // up, a shell job and a distant one too. One that runs only when asked
+    // does not.
+    for (next_run_ms, phase) in [
+        (Some(1_000_000 + 7 * 24 * 3_600_000), Phase::Active),
+        (None, Phase::Idle),
+    ] {
+        let mut scheduled = evidence(json!([]), vec![]);
+        scheduled.jobs = Ok(vec![crate::services::topology::quiescence::JobInfo {
+            id: "weekly".into(),
+            name: "weekly".into(),
+            action_kind: "shell".into(),
+            next_run_ms,
+            running: false,
+        }]);
+        assert_eq!(classify(&scheduled).0, phase);
+    }
     let ended = evidence(json!([{"sessionId":"a","mode":"stopped"}]), vec![]);
     assert_eq!(classify(&ended).0, Phase::Idle, "paused sessions are quiet");
     let unreadable = Evidence::unknown(0);

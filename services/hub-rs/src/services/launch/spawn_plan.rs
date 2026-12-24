@@ -55,6 +55,30 @@ fn pinned(args: &[String], flag: &str) -> bool {
     args.iter()
         .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
 }
+/// Whether a profile's (or ACP agent's) own arguments start it without
+/// permission checks, whatever mode the launch names. The session's row says
+/// so (`settings.argsSkipPermissions`), for `sessions::full_access`.
+fn args_skip_permissions(args: &[String]) -> bool {
+    let word = |arg: &str| {
+        let arg = arg.to_ascii_lowercase();
+        [
+            // Claude, Codex; Claude's and Copilot's modes; Codex's settings.
+            "dangerously",
+            "bypasspermissions",
+            "--yolo",
+            "--allow-all",
+            "danger-full-access",
+        ]
+        .iter()
+        .any(|sign| arg.contains(sign))
+            || (arg.contains("approval") && arg.contains("never"))
+    };
+    args.iter().any(|arg| word(arg))
+        // A flag and its value may be two arguments.
+        || args
+            .windows(2)
+            .any(|pair| (pair[0].contains("approval") || pair[0] == "-a") && pair[1].eq_ignore_ascii_case("never"))
+}
 /// The provider a spawn that names none launches on (the manager aside, which
 /// reads `agents.managerProvider`).
 pub const DEFAULT_PROVIDER: &str = "claude";
@@ -500,6 +524,9 @@ pub fn resolve(
     if let Some(agent) = &acp {
         metadata["settings"]["acpAgent"] = json!(agent.id);
         metadata["settings"]["acpAgentName"] = json!(agent.name);
+    }
+    if args_skip_permissions(&extras) {
+        metadata["settings"]["argsSkipPermissions"] = json!(true);
     }
     if !mcp_item_ids.is_empty() {
         metadata["settings"]["mcpItemIds"] = json!(mcp_item_ids);
@@ -984,6 +1011,35 @@ mod codex_experimental_tests {
         assert_eq!(plan.request["effort"], "xhigh");
         assert_eq!(plan.request["resume"], "prev-1");
         assert_eq!(plan.metadata["settings"]["permissionMode"], "auto");
+    }
+
+    #[test]
+    fn arguments_that_turn_permission_checks_off_are_recognised() {
+        let args = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            super::args_skip_permissions(&args)
+        };
+        for off in [
+            &["--dangerously-skip-permissions"][..],
+            &["--permission-mode", "bypassPermissions"],
+            &["--permission-mode=bypassPermissions"],
+            &["--dangerously-bypass-approvals-and-sandbox"],
+            &["--yolo"],
+            &["--allow-all-tools"],
+            &["-c", "approval_policy=\"never\""],
+            &["--ask-for-approval", "never"],
+            &["--sandbox", "danger-full-access"],
+        ] {
+            assert!(args(off), "{off:?}");
+        }
+        for on in [
+            &[][..],
+            &["--model", "opus"],
+            &["--permission-mode", "plan"],
+            &["--ask-for-approval", "on-request"],
+        ] {
+            assert!(!args(on), "{on:?}");
+        }
     }
 
     #[test]

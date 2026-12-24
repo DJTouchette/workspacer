@@ -9,6 +9,7 @@ mod launcher_paths;
 mod parent;
 mod presentation;
 mod serve;
+mod token_store;
 pub use serve::plain_listen_allowed;
 mod usage;
 use anyhow::Result;
@@ -23,6 +24,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Parser, Debug)]
 #[command(
     name = "workspacer",
+    version = crate::version::current(),
     about = "Workspacer Rust launcher and host administration"
 )]
 pub struct CommandLine {
@@ -228,6 +230,10 @@ pub enum TokenCommand {
         label: String,
         #[arg(long,hide=true,num_args=0..=1,default_missing_value="true",require_equals=true,value_parser=compat::boolean)]
         full_access: Option<bool>,
+        /// With `--scope triage`: let it message agents that run without
+        /// asking for permission, which is refused otherwise.
+        #[arg(long)]
+        drives_full_access: bool,
         /// The hub this credential is for, by the name of this hub's own link
         /// to it (`peers.json`): see `token bind-peer`.
         #[arg(long)]
@@ -256,6 +262,10 @@ pub enum TokenCommand {
     Pair {
         #[arg(long, default_value = "triage")]
         scope: String,
+        /// With `--scope triage`: let the device message agents that run
+        /// without asking for permission, which is refused otherwise.
+        #[arg(long)]
+        drives_full_access: bool,
         /// The hub's HTTPS address (for example the `tailscale serve` URL);
         /// with it, prints a ready-to-open `/m-next/#pair=` link.
         #[arg(long)]
@@ -347,10 +357,12 @@ impl CommandLine {
             .unwrap_or_else(config_directory)
     }
     pub fn tokens_path(&self) -> Result<PathBuf> {
-        match &self.tokens_file {
-            Some(path) => Ok(path.clone()),
-            None => Ok(self.directory()?.join("tokens.json")),
-        }
+        Ok(self.tokens_path_in(&self.directory()?))
+    }
+    fn tokens_path_in(&self, directory: &std::path::Path) -> PathBuf {
+        self.tokens_file
+            .clone()
+            .unwrap_or_else(|| directory.join("tokens.json"))
     }
     pub fn credential(&self) -> Result<String> {
         if let Some(token) = self.token.as_ref().filter(|s| !s.is_empty()) {
@@ -432,7 +444,14 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
                 Ok(1)
             }
         },
-        Command::Token { command } => identity::token(args, command, out),
+        Command::Token { command } => {
+            // The first identity is made where it is asked for.
+            let directory = match command {
+                TokenCommand::InitHost { .. } => args.directory()?,
+                _ => token_store::locate(args, err).await?,
+            };
+            identity::token(args, &directory, command, out)
+        }
         Command::Status { claudemon_api_port } => {
             admin::status(args, *claudemon_api_port, out).await
         }

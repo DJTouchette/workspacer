@@ -22,6 +22,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             name: "worker".into(),
             credential: "b".repeat(64),
         }),
+        false,
     )
     .unwrap();
     let mut remote_options = Options::default()
@@ -506,4 +507,63 @@ async fn peers_of_another_hub_protocol_are_refused_with_a_reason() {
     }
     owner.close();
     hub.shutdown().unwrap();
+}
+
+/// A link that cannot connect says why, in words that say what to do, and
+/// never names its credential.
+#[tokio::test]
+async fn a_link_that_cannot_connect_says_why() {
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "right".into();
+    let far = Hub::start(options).unwrap();
+    let address = far.ready().await.unwrap().unwrap();
+    // A port that was just free: nothing listens there.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_address = closed.local_addr().unwrap();
+    drop(closed);
+    let peer = |name: &str, url: String| Peer {
+        name: name.into(),
+        url,
+        token: "wrong-secret".into(),
+        dispatch: false,
+    };
+    let mut options = Options::default();
+    options.federation_peers = vec![
+        peer("token", format!("ws://{address}/bus")),
+        peer("closed", format!("ws://{closed_address}/bus")),
+        peer("path", format!("ws://{address}/nothing-here")),
+    ];
+    let near = Hub::start(options).unwrap();
+    near.ready().await.unwrap();
+    let owner = Client::connect(&near.handle()).await.unwrap();
+    let peers = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let peers = owner.call("federation.peers", json!({})).await.unwrap();
+            let peers = peers.as_array().unwrap().clone();
+            if peers.iter().all(|peer| peer["error"].is_string()) {
+                return peers;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for (name, reason) in [
+        ("token", "refused this token"),
+        ("closed", "nothing is listening"),
+        ("path", "no Workspacer hub answers"),
+    ] {
+        let peer = peers.iter().find(|peer| peer["name"] == name).unwrap();
+        let error = peer["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{name}: {error}");
+        assert!(!error.contains("wrong-secret"), "{name}: {error}");
+        assert_eq!(peer["connected"], false);
+        let call = owner.call(&format!("hub:{name}/sessions.snapshots"), json!({}));
+        let error = call.await.unwrap_err().to_string();
+        assert!(error.contains(reason), "{name}: {error}");
+    }
+    owner.close();
+    near.shutdown().unwrap();
+    far.shutdown().unwrap();
 }

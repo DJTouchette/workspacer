@@ -12,6 +12,7 @@ COPY services/claudemon/ services/claudemon/
 COPY crates/workspacer-kernel/ crates/workspacer-kernel/
 COPY crates/workspacer-shim/ crates/workspacer-shim/
 COPY contracts/ contracts/
+COPY VERSION VERSION
 COPY vendor/portable-pty/ vendor/portable-pty/
 # No cache mounts: Railway's builder only accepts ids prefixed with the
 # service id (s/<service-id>-...), which can't be committed here.
@@ -22,7 +23,6 @@ RUN CARGO_TARGET_DIR=/build/target cargo build --locked --release \
     mkdir -p /out && cp /build/target/release/workspacer-rust /build/target/release/claudemon /out/
 ARG RAILWAY_GIT_COMMIT_SHA
 ARG TARGETARCH
-COPY VERSION /src/VERSION
 COPY scripts/write-build-stamp.sh /usr/local/bin/write-build-stamp.sh
 RUN case "${TARGETARCH:-amd64}" in amd64) p=linux-x64 ;; arm64) p=linux-arm64 ;; *) p="linux-${TARGETARCH}" ;; esac && \
     WKS_STAMP_COMPONENT=railway-host WKS_STAMP_INSTALL=source \

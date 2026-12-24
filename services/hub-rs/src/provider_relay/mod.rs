@@ -11,7 +11,7 @@ use crate::{
     socket::{self, Check, Life, Patience, Socket, Watch},
 };
 use anyhow::{Result, anyhow, bail};
-pub use caller::UpstreamCaller;
+pub use caller::{Problem, UpstreamCaller};
 use futures_util::{SinkExt, StreamExt};
 pub(crate) use last_exit::path as last_exit_path;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,8 @@ pub struct Config {
     pub node_id: String,
     pub last_exit_file: Option<PathBuf>,
     pub caller_token: Option<String>,
+    /// Why the caller credential does not work, for the launcher to report.
+    pub problem: Problem,
 }
 impl Config {
     pub fn validate(&self) -> Result<()> {
@@ -182,6 +184,7 @@ impl Relay {
                     config.url.clone(),
                     token.clone(),
                     layout.unwrap_or_else(|| Arc::new(std::sync::RwLock::new(Value::Null))),
+                    config.problem.clone(),
                 )
             });
         let status = Status {
