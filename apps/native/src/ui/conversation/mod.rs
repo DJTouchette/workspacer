@@ -742,7 +742,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .text_size(px(12.))
+            .text_size(px(scale::META))
             .child(
                 div()
                     .flex()
@@ -922,7 +922,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .text_size(px(12.))
+            .text_size(px(scale::META))
             .child(
                 div()
                     .flex()
@@ -1010,7 +1010,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_size(px(12.))
+                .text_size(px(scale::META))
         };
         let Some((window, resets_at)) = limits.exhausted() else {
             let warning = limits.warning.clone()?;
@@ -1207,11 +1207,12 @@ impl Workspace {
                     .hover(|s| s.bg(rgb(p.border)))
                     .active(|s| s.bg(rgb(p.border)))
             })
-            .child(div().size(px(10.)).rounded(px(2.5)).bg(rgb(if enabled {
-                p.text
-            } else {
-                p.disabled
-            })));
+            .child(
+                div()
+                    .size(px(10.))
+                    .rounded(px(radius::MARK))
+                    .bg(rgb(if enabled { p.text } else { p.disabled })),
+            );
         // Mid-turn the send steers the running turn; Queue holds the draft
         // for the turn's end and Send now has the agent read it at once.
         let steering = self.composer_busy();
@@ -1576,7 +1577,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(11.))
+                    .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.text))
                     .child(
                         canvas(
@@ -1647,7 +1648,7 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap_2()
-            .text_size(px(10.))
+            .text_size(px(scale::OVERLINE))
             .text_color(rgb(p.muted))
             .child(
                 div()
