@@ -37,10 +37,10 @@ export function mount(root, ctx, params) {
   }
 
   async function loadModels(force) {
-    st.models = null; st.modelsError = ''; render();
+    st.models = null; st.modelsError = ''; st.modelsLost = false; render();
     if (!can('launch.spawn')) { st.models = []; render(); return; }
     try { st.models = await act.listModels(st.provider, st.cwd); }
-    catch (e) { st.models = []; st.modelsError = 'Could not load models: ' + errText(e); }
+    catch (e) { st.models = []; st.modelsError = 'Could not load models: ' + errText(e); st.modelsLost = ['offline', 'timeout'].includes(errText(e)); }
     if (st.model && !st.models.some((m) => m.id === st.model.id && m.contextWindow === st.model.contextWindow)) st.model = null;
     render();
     void force;
@@ -62,6 +62,7 @@ export function mount(root, ctx, params) {
     }
     const i = st.inspection;
     const git = !i ? '<span class="muted">Checking the folder…</span>'
+      : i.unreached ? '<span class="muted">Checked once the hub is reached</span>'
       : !i.exists ? `<span class="t-error">${ic('triangle-alert', 's12')}Folder not found</span>`
       : i.branch ? `<span class="t-success">${ic('git-branch', 's12')}${esc(i.branch)}${i.changes ? ` · ${i.changes} uncommitted change${i.changes === 1 ? '' : 's'}` : ' · clean'}</span>`
       : `<span class="muted">${i.error ? esc(i.error) : 'Not a git repository'}</span>`;
@@ -74,6 +75,8 @@ export function mount(root, ctx, params) {
   }
 
   function render() {
+    // Drawing again must not take the keyboard away from the task.
+    const was = document.activeElement, typing = was && was.matches('[data-task]') && page.contains(was) ? [was.selectionStart, was.selectionEnd] : null;
     const efforts = act.effortsFor(st.provider);
     const modes = act.modesFor(st.provider);
     const installed = (p) => !probe || !probe.find((x) => x.provider === p) || probe.find((x) => x.provider === p).found;
@@ -108,6 +111,7 @@ export function mount(root, ctx, params) {
     const ta = $('[data-task]');
     ta.value = st.task;
     ta.oninput = () => { st.task = ta.value; keepNewTask(st.task); };
+    if (typing) { ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing); }
     $('[data-model]').onchange = (e) => { st.model = e.target.value === '' ? null : st.models[Number(e.target.value)]; renderFooter(); };
     $('[data-effort]').onchange = (e) => { st.effort = e.target.value; renderFooter(); };
     renderFooter();
@@ -219,7 +223,8 @@ export function mount(root, ctx, params) {
       notice('Agent started', 'success');
       if (id) ctx.go('#/s/' + encodeURIComponent(id), true); else ctx.go('#/', true);
     } catch (e) {
-      notice('Could not start the agent: ' + errText(e), 'error');
+      if (act.sendUnknown(e)) { notice('No answer from the hub: the agent may have started. Check Sessions before starting it again.', 'warning'); seed(); }
+      else notice('Could not start the agent: ' + errText(e), 'error');
     } finally { st.busy = false; if (root.isConnected) renderFooter(); }
   }
 
@@ -229,5 +234,14 @@ export function mount(root, ctx, params) {
   render();
   loadModels();
   loadInspection();
-  return { update() { /* the form owns its state; project counts refresh on next open */ }, destroy() { closeSheet(); } };
+  // The form owns its state. What the hub could not answer while it was out
+  // of reach is asked again once it is back.
+  let connected = bus.connected;
+  return { update() {
+    const back = bus.connected && !connected;
+    connected = bus.connected;
+    if (!back) return;
+    if (st.inspection && st.inspection.unreached) loadInspection();
+    if (st.modelsLost) loadModels();
+  }, destroy() { closeSheet(); } };
 }

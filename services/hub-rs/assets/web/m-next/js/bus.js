@@ -104,6 +104,20 @@ function signedOut() {
   bus.scope = { name: '', methods: [], fullAccess: false };
   emit('unauthorized');
 }
+/** Sign this browser out: the hub revokes its session and clears the cookie
+ *  this page cannot read, then the pairing screen shows. Resolves to '' or
+ *  why it did not happen; then the phone is still signed in. */
+export async function signOut() {
+  let response;
+  try { response = await fetch('/auth/pair', { method: 'DELETE', credentials: 'same-origin', cache: 'no-store' }); }
+  catch { return 'Workspacer is not reachable; try again'; }
+  if (response.status === 405) return 'This hub is too old to do that from here. Revoke this phone in Settings → Remote on your computer.';
+  if (!response.ok) return (await response.text().catch(() => '')) || 'The hub refused; try again';
+  if ((await response.json().catch(() => ({}))).open) return 'This hub asks nobody to pair, so there is nothing to forget.';
+  localStorage.removeItem('hubToken');
+  signedOut();
+  return '';
+}
 /** At start: redeem what the page arrived with, else ask whether this browser
  *  is paired. Unreachable counts as paired, so an offline start keeps trying. */
 export async function authenticate() {
@@ -249,10 +263,11 @@ export function call(method, params, timeoutMs) {
     }, timeoutMs || 15000);
   });
 }
-/** Replies to these can no longer arrive: say so now. */
+/** Replies to these can no longer arrive: say so now. `sent`: the request had
+ *  left, so the hub may still have carried it out. */
 function failPending(sock) {
   for (const [id, c] of pending) {
-    if (c.sock === sock) { pending.delete(id); c.reject(new Error('offline')); }
+    if (c.sock === sock) { pending.delete(id); c.reject(Object.assign(new Error('offline'), { sent: true })); }
   }
 }
 

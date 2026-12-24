@@ -69,6 +69,9 @@ Browsers never hold a long-lived token any more (`server/session.rs`,
   under a global ceiling. `request_https` reads the last
   `X-Forwarded-Proto` value. `GET /auth/pair` answers
   503 without clearing the cookie when the store cannot be read.
+  `DELETE /auth/pair` (`session::sign_out`) is the only way a page can end its
+  own session: the cookie is HttpOnly, so clearing `localStorage` signs nobody
+  out. It revokes the record, which closes the socket and stops its push.
 - `serve` prints single-use operator `#pair=` links, never the host token in
   a URL. iOS Home Screen apps have their own cookie jar, so the gates accept
   a pasted link or bare code. A cookie holding the host token or a
@@ -434,7 +437,27 @@ answers 409 when another card is up. Every hub row is `sparse` and leaves
 `fold` drops the held id whenever a row says what is pending; keeping it would
 get valid decisions refused. Allow and Deny also take no tap for 700 ms after a
 card appears or replaces another. `scripts/test-mobile-next-approvals.mjs`
-(Chromium, not in make) covers the taps.
+(Chromium, not in make) covers the taps. A decline is a SIGINT, so
+`sessions.signal` takes the `requestId` too: without it a late decline would
+interrupt whatever the agent went on to. Answers go as label text and say so
+(`answerKinds: "text"`), else the engine reads a typed "3" as the third option.
+What a card shows (a plan as markdown, an edit as diff lines) is
+`js/views/approval.js`.
+
+What a phone interrupts is kept (`scripts/test-mobile-next-keeps.mjs`,
+Chromium, not in make):
+- A call whose socket died after it left rejects with `sent: true` (`bus.js`
+  `failPending`). `actions.sendUnknown` reads it: never say "not sent" then.
+- Sheets and the session menu register with `ui.overlayOpened`, which puts one
+  history entry of the same address under them, so Back closes what is on top.
+  The entry is reused, not popped, on any other close: `history.back()` there
+  would race the navigation the sheet ends in.
+- `drafts` (`store.js`) is saved in `localStorage` and cleared by signing out.
+- `applyItems` merges two items only when they are the same message (its
+  `message_id`, or an echo without a time met by the transcript's), as native
+  `transcript.rs` does. Matching on text alone lost a second "yes".
+- When the block being read is itself redrawn (one long turn, an earlier page),
+  the chat keeps its distance from the bottom instead of an element's place.
 
 Nesting matches native's sidebar (`shell/navigation.rs`): the parent is
 `parentSessionId` or the engine's `parent_session_id` (`store.parentOf`, as

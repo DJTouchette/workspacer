@@ -76,7 +76,7 @@ const target = () => ({
 const store = new Map();
 globalThis.WebSocket = FakeSocket;
 globalThis.location = { search: '', hash: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example', pathname: '/m-next/' };
-globalThis.history = { replaceState() {} };
+globalThis.history = { replaceState() {}, pushState() {} };
 globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
