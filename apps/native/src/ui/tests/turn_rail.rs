@@ -201,15 +201,20 @@ fn a_chat_with_nowhere_to_go_has_no_marks(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_tall_dock_over_a_fresh_chat_keeps_the_marks(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
-    // A long draft: a pending card is in the chat, not the dock.
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.composer.update(cx, |input, cx| {
-                input.set_value("line\n".repeat(40), window, cx)
-            });
-        })
-    });
-    show(&workspace, &mut visual, conversation(20, 0));
+    // Queued messages dock; a pending card is in the chat instead.
+    let mut view = conversation(20, 0);
+    Arc::make_mut(&mut view.sessions.roster)[0].queue =
+        wks_native::sessions::message_queue::Queue {
+            entries: (0..12)
+                .map(|n| wks_native::sessions::message_queue::Entry {
+                    id: format!("q{n}"),
+                    text: format!("Queued {n}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+    show(&workspace, &mut visual, view);
     // Measured afresh with the dock at its full height.
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -219,7 +224,7 @@ fn a_tall_dock_over_a_fresh_chat_keeps_the_marks(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
-        assert!(this.dock_height() > px(150.), "{:?}", this.dock_height());
+        assert!(this.dock_height() > px(250.), "{:?}", this.dock_height());
         assert_eq!(
             this.list.max_offset_for_scrollbar().height,
             px(0.),
