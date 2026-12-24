@@ -9,7 +9,7 @@ use crate::providers::adapter::{
     BoxFuture, ForkRefusal, ManagedLaunch, ProviderAdapter, SubagentReplay,
 };
 use crate::providers::claude_pty;
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, Replay};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -133,10 +133,7 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         Box::pin(claude_pty::replay_transcript(path))
     }
 
-    fn replay_transcript_shared<'a>(
-        &self,
-        path: &'a Path,
-    ) -> BoxFuture<'a, std::sync::Arc<Vec<ConversationItem>>> {
+    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
         Box::pin(claude_pty::replay_transcript_shared(path))
     }
 

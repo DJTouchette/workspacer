@@ -200,7 +200,11 @@ impl Decision {
         })
     }
 
-    fn same_as(&self, other: &Self) -> bool {
+    pub(super) fn at(&self) -> Option<time::OffsetDateTime> {
+        at(self.timestamp.as_ref())
+    }
+
+    pub(super) fn same_as(&self, other: &Self) -> bool {
         self.request_id == other.request_id
             && self.tool_use_id == other.tool_use_id
             && self.subject == other.subject
@@ -269,7 +273,7 @@ fn answers_of(questions: &[PendingQuestion], answer: &ManagedAnswer) -> Vec<Opti
         .collect()
 }
 
-fn time_of(item: &ConversationItem) -> Option<time::OffsetDateTime> {
+pub(super) fn time_of(item: &ConversationItem) -> Option<time::OffsetDateTime> {
     use ConversationItem as I;
     match item {
         I::UserMessage { timestamp, .. }

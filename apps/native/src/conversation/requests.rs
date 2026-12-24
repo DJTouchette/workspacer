@@ -101,9 +101,12 @@ impl Request {
 
 /// Chunk long messages before display, so pagination never loses their beginning.
 fn history_document(value: Value) -> Result<Value> {
+    // The read is bounded: of a very long chat it starts later than the first
+    // item the engine can still page to, and History says so.
+    let window_first_seq = PageHeader::parse(&value).window_first_seq.unwrap_or(0);
     let snapshot: crate::conversation::transcript::ConversationSnapshot =
         serde_json::from_value(value)?;
-    let first_seq = snapshot.first_seq;
+    let first_seq = snapshot.first_seq.max(window_first_seq);
     let mut transcript = crate::conversation::transcript::Transcript::default();
     for item in snapshot.items {
         transcript.append_history(item);
@@ -151,6 +154,16 @@ mod tests {
             rows.iter()
                 .all(|row| row["text"].as_str().unwrap().len() <= 32 * 1024)
         );
+    }
+    #[test]
+    fn history_that_starts_past_the_first_item_says_so() {
+        let first = |window: u64| {
+            history_document(json!({"seq":9000,"first_seq":1,"window_first_seq":window,
+                "items":[{"kind":"assistant_text","text":"hi"}]}))
+            .unwrap()["first_seq"]
+                .clone()
+        };
+        assert_eq!((first(1), first(4001)), (json!(1), json!(4001)));
     }
     #[test]
     fn history_keeps_large_tool_payloads_paired_and_lossless() {
