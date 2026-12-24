@@ -5,22 +5,22 @@ import { bus, can, call, offlineLabel } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
-  resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, drafts, loadOlder, restingLeft,
+  resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, needsYou, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks, askText, sentHtml, tickWorked } from './transcript.js';
-import { renderMarkdown } from '../markdown.js';
 import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
-import { notice, stickToBottom, sheet, pick, patchBlocks } from '../ui.js';
+import { notice, stickToBottom, sheet, pick, patchBlocks, setHtml } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openDiff } from './island.js';
 import { openTasks } from './tasks.js';
 import * as tickets from '../tickets.js';
+import { approvalBody, planOf } from './approval.js';
 import { cardHtml, lineHtml, whereHtml, cardClick, settler, markCut } from './tickets.js';
 
-const pendingSends = new Map();   // sessionId -> [{text, at, steered}]
+const pendingSends = new Map();   // sessionId -> [{text, at, steers, had}]
 const CARD_SETTLE_MS = 700;       // as the ticket cards' (tickets.js)
 const dismissedCold = new Set();  // sessionId@expiresAt
 const qstate = new Map();         // sessionId -> {sig, page, picks: Map<qi, Set<oi>>, text: Map<qi, string>}
@@ -30,17 +30,6 @@ const workingSince = new Map();   // sessionId -> first seen working (for "Worki
 // store holds them, then a page at a time from the hub.
 const WINDOW = 60;
 const STEP = 40;
-
-function summarizeInput(input) {
-  if (input == null) return '';
-  if (typeof input === 'string') return input;
-  if (input.command) return Array.isArray(input.command) ? input.command.join(' ') : String(input.command);
-  if (input.file_path) return input.file_path + (typeof input.content === 'string' ? '\n' + input.content.slice(0, 400) : '');
-  if (input.path) return String(input.path);
-  if (input.url) return String(input.url);
-  if (input.pattern) return String(input.pattern);
-  try { return JSON.stringify(input, null, 2).slice(0, 600); } catch { return String(input); }
-}
 
 export function mount(root, ctx, sessionId) {
   root.innerHTML = `<div class="screen chat">
@@ -52,6 +41,7 @@ export function mount(root, ctx, sessionId) {
     <div class="transcript scrolly" data-scroll><div class="thread" data-tx></div><div class="asking" data-ask></div></div>
     <div class="dock" data-dock>
       <button class="waiting" data-waiting hidden></button>
+      <button class="waiting next" data-next hidden></button>
       <div data-ticket></div>
       <div data-cards></div>
       <div class="composer" data-composer>
@@ -107,6 +97,9 @@ export function mount(root, ctx, sessionId) {
     const t = e.target.closest('button, [data-toggle]');
     if (!t || !root.contains(t)) return;
     const s = sessions.get(sessionId);
+    // A button on the card is meant now: a field left focused (iOS keeps it so)
+    // would hold the card as it was drawn.
+    if (askBox.contains(t) && askBox.contains(document.activeElement)) document.activeElement.blur();
     if (cardClick(t, (id) => { ticketShown = id; })) return;
     if (t.dataset.tkOpen) { ctx.go('#/tickets/' + encodeURIComponent(t.dataset.tkOpen)); return; }
     if (t.hasAttribute('data-tk-next')) { const p = tickets.next(sessionId, ticketShown); ticketShown = p ? p.id : ''; renderDock(); return; }
@@ -138,27 +131,37 @@ export function mount(root, ctx, sessionId) {
     if (t.hasAttribute('data-menu') && s) { openMenu(s, { go: ctx.go, onDraft: setDraft }); return; }
     if (t.hasAttribute('data-plus')) { plusSheet(); return; }
     if (t.hasAttribute('data-waiting')) { toAsk(); return; }
+    if (t.hasAttribute('data-next')) { const next = othersWaiting()[0]; if (next) ctx.go('#/s/' + encodeURIComponent(next.sessionId), true); return; }
     if (t.hasAttribute('data-send')) { submit(); return; }
     if (t.hasAttribute('data-stop') && s) { act.interrupt(sessionId); return; }
     if (t.dataset.rmAtt) { attach = attach.filter((a) => a.id !== t.dataset.rmAtt); renderAtts(); renderDock(); return; }
     if (t.dataset.approve && s) {
-      if (Date.now() - cardSince < CARD_SETTLE_MS) { notice('A new request just appeared. Check it, then tap again.', 'warning'); return; }
+      if (justSwapped()) return;
+      const yes = t.dataset.approve === 'yes', plan = planOf(s.pendingApproval);
+      const reason = !yes && note ? note.text.trim() : '';
       t.disabled = true;
-      if (!await act.approve(sessionId, t.dataset.approve, shownCard(t))) t.disabled = false;
+      if (await act.approve(sessionId, t.dataset.approve, shownCard(t), { always: t.dataset.always, reason, said: plan && (yes ? 'Plan approved' : 'Kept planning') })) { note = null; decided = true; renderDock(); }
+      else t.disabled = false;
       return;
     }
+    if (t.hasAttribute('data-note-open')) { note = { key: drawnCard, text: '' }; renderDock(); $('[data-note]')?.focus(); return; }
+    if (t.hasAttribute('data-note-x')) { note = null; renderDock(); return; }
     if (t.hasAttribute('data-details')) { open.has('approval') ? open.delete('approval') : open.add('approval'); renderDock(); return; }
     if (t.dataset.opt !== undefined && s) { pickOption(s, Number(t.dataset.q), Number(t.dataset.opt)); return; }
     if (t.hasAttribute('data-qnext')) { const q = qs(sessions.get(sessionId)); q.page++; renderDock(); return; }
     if (t.hasAttribute('data-qprev')) { const q = qs(sessions.get(sessionId)); q.page = Math.max(0, q.page - 1); renderDock(); return; }
     if (t.hasAttribute('data-qsend') && s) { sendAnswers(s, shownCard(t)); return; }
-    if (t.hasAttribute('data-decline') && s) { act.declineQuestion(sessionId); return; }
+    if (t.hasAttribute('data-decline') && s) {
+      if (!justSwapped() && await act.declineQuestion(sessionId, shownCard(t))) { decided = true; renderDock(); }
+      return;
+    }
     if (t.hasAttribute('data-fresh') && s) { openHandoff(s, { fresh: true, go: ctx.go }); return; }
     if (t.hasAttribute('data-cold-x') && s) { dismissedCold.add(sessionId + '@' + s.promptCache.expiresAt); renderDock(); return; }
     if (t.hasAttribute('data-open-parent')) { ctx.back(); return; }
   });
   root.addEventListener('input', (e) => {
     const el = e.target.closest('[data-qtext]');
+    if (note && e.target.matches('[data-note]')) note.text = e.target.value;
     if (!el) return;
     const q = qs(sessions.get(sessionId));
     const qi = Number(el.dataset.qtext);
@@ -203,7 +206,7 @@ export function mount(root, ctx, sessionId) {
       return [...q.picks.get(qi)].sort((a, b) => a - b).map((oi) => (question.options[oi] || {}).label).filter(Boolean).join(', ');
     });
     const ok = await act.answer(sessionId, labels, labels, card);
-    if (ok) qstate.delete(sessionId);
+    if (ok) { qstate.delete(sessionId); decided = true; renderDock(); }
   }
 
   // ── attachments ────────────────────────────────────────────────────────
@@ -244,7 +247,8 @@ export function mount(root, ctx, sessionId) {
           try {
             const prompts = ((await call('library.list', { cwd: s && s.cwd })) || []).filter((i) => !i.kind || i.kind === 'prompt').slice(0, 30);
             const chosen = await pick('Saved prompts', prompts.map((p) => ({ value: p.body || p.title || '', label: p.title || p.id })));
-            if (chosen) setDraft(chosen);
+            // Under what is already written, never over it.
+            if (chosen) setDraft((input.value.trim() ? input.value.trimEnd() + '\n\n' : '') + chosen);
           } catch (err) { notice(errText(err), 'error'); }
         };
       },
@@ -256,37 +260,52 @@ export function mount(root, ctx, sessionId) {
     const s = sessions.get(sessionId);
     if (!s || sending) return;
     if (attach.some((a) => a.uploading)) { notice('Still uploading…'); return; }
-    const typed = input.value.trim();
-    const prefix = attach.filter((a) => a.path).map((a) => `[Image: ${a.path}]`).join(' ');
+    const raw = input.value, typed = raw.trim(), went = attach.filter((a) => a.path);
+    const prefix = went.map((a) => `[Image: ${a.path}]`).join(' ');
     const text = prefix ? prefix + (typed ? ' ' + typed : '') : typed;
     if (!text) return;
     sending = true; renderDock();
+    // How often the transcript already says this: only one more is this one.
+    const had = saidTimes(turnsOf(s), text) + (pendingSends.get(sessionId) || []).filter((p) => p.text === text).length;
+    const steers = isWorking(s);
     let ok;
     if (!isLive(s) && canResume(s)) {
       ok = await act.resumeWith(sessionId, text);
-      if (ok && ok !== sessionId) { clearComposer(); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
+      if (ok && ok !== sessionId) { clearSent(raw, went, ok); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
     } else {
       ok = await act.send(sessionId, text);
       // The hub started the assistant afresh: follow the message there.
       if (typeof ok === 'string' && ok !== sessionId) {
         const list = pendingSends.get(ok) || [];
-        list.push({ text, at: Date.now(), steered: false });
+        list.push({ text, at: Date.now(), steers: false, had: 0 });
         pendingSends.set(ok, list);
-        clearComposer(); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return;
+        clearSent(raw, went, ok); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return;
       }
     }
     sending = false;
     if (ok) {
       const list = pendingSends.get(sessionId) || [];
-      list.push({ text, at: Date.now(), steered: isWorking(s) });
+      list.push({ text, at: Date.now(), steers, had });
       pendingSends.set(sessionId, list);
-      clearComposer();
+      clearSent(raw, went);
       nav.letGo();
       pin.pin();
     }
     render();
   }
-  function clearComposer() { input.value = ''; drafts.delete(sessionId); attach = []; renderAtts(); autosize(); }
+  const saidTimes = (turns, text) => turns.filter((t) => t.role === 'user' && String(t.content || '').trim() === text).length;
+  /** Take what was sent out of the composer and leave what was written or
+   *  attached since. `to`: the session the chat moves on to, if another. */
+  function clearSent(raw, went, to = sessionId) {
+    const now = input.value;
+    const rest = now === raw ? '' : now.startsWith(raw) ? now.slice(raw.length).trimStart() : now;
+    drafts.delete(sessionId);
+    if (rest) drafts.set(to, rest);
+    if (to !== sessionId) return;
+    input.value = rest;
+    attach = attach.filter((a) => !went.includes(a));
+    renderAtts(); autosize();
+  }
 
   // ── render ─────────────────────────────────────────────────────────────
   function renderIsland(s) {
@@ -308,6 +327,7 @@ export function mount(root, ctx, sessionId) {
   let since = 0, rested = false;
   // The message whose reactions are being picked from.
   let picking = '';
+  let drawnShown = shown, drawnFirst = 0;
   function renderTranscript() {
     const s = sessions.get(sessionId);
     if (!s) return;
@@ -322,13 +342,12 @@ export function mount(root, ctx, sessionId) {
       canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react') });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
-      const seen = turns.slice(-8).some((t) => t.role === 'user' && String(t.content || '').trim() === p.text);
-      return !seen && Date.now() - p.at < 120000;
+      return saidTimes(turns, p.text) <= p.had && Date.now() - p.at < 120000;
     });
     pendingSends.set(sessionId, pend);
     for (const p of pend) {
       asks.push({ block: blocks.length, text: askText({ content: p.text }), answer: '' });
-      blocks.push(sentHtml(p.text, p.steered ? 'Sent · the agent reads it at its next step' : 'Sent', true));
+      blocks.push(sentHtml(p.text, p.steers ? 'Sent · the agent reads it at its next step' : 'Sent', true));
     }
     if (!blocks.length) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
@@ -346,6 +365,9 @@ export function mount(root, ctx, sessionId) {
     }
     // Keep what you are reading where it is when blocks land above it.
     const anchor = pin.pinned ? null : firstVisible();
+    const below = scroll.scrollHeight - scroll.scrollTop;
+    const older = shown > drawnShown || (st.windowFirst > 0 && st.windowFirst < drawnFirst);
+    drawnShown = shown; drawnFirst = st.windowFirst || 0;
     patchBlocks(tx, visible);
     tickWorked(tx);
     drawn = true;
@@ -353,6 +375,10 @@ export function mount(root, ctx, sessionId) {
     else if (anchor && anchor.el.isConnected) {
       const moved = anchor.el.offsetTop - anchor.top;
       if (moved) scroll.scrollTop += moved;
+    } else if (anchor && older) {
+      // The block being read was itself drawn again, as when the earlier part
+      // of one long turn joins it: what is below you did not change.
+      scroll.scrollTop = scroll.scrollHeight - below;
     }
     nav.update(asks);
     // A short transcript cannot be scrolled toward its top: fill the screen.
@@ -457,7 +483,7 @@ export function mount(root, ctx, sessionId) {
     }
     if (away) {
       const n = (s.pendingQuestions || []).length;
-      const html = `<span class="dot"></span><span class="tx">Waiting on you · ${esc(n > 1 ? n + ' questions' : n ? 'Question' : 'Permission · ' + (s.pendingApproval.toolName || 'Tool'))}</span>${ic('arrow-right', 's14')}`;
+      const html = `<span class="dot"></span><span class="tx">Waiting on you · ${esc(n > 1 ? n + ' questions' : n ? 'Question' : planOf(s.pendingApproval) ? 'Plan ready' : 'Permission · ' + (s.pendingApproval.toolName || 'Tool'))}</span>${ic('arrow-right', 's14')}`;
       if (waiting.innerHTML !== html) waiting.innerHTML = html;
     }
     waiting.hidden = !away;
@@ -466,7 +492,8 @@ export function mount(root, ctx, sessionId) {
   function drawAsk(s) {
     const html = askHtml(s);
     // Rebuilding a card under a focused field would drop the typing.
-    const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
+    // Unless it is another card now: that typing answers nothing.
+    const typing = document.activeElement && document.activeElement.matches('[data-qtext], [data-note]') && askKey(s) === drawnCard;
     if (!typing) {
       const was = drawnCard;
       if (html !== lastAsk) { askBox.innerHTML = html; lastAsk = html; }
@@ -499,38 +526,55 @@ export function mount(root, ctx, sessionId) {
   // And a card that has just taken another's place may be under a thumb that
   // was aiming at that one: Allow and Deny wait until it has been up a moment.
   let cardSince = 0, drawnCard = null;
+  const askKey = (s) => (isBlocked(s) ? cardId(s) || JSON.stringify(s.pendingApproval || s.pendingQuestions) : '');
+  function justSwapped() {
+    if (Date.now() - cardSince >= CARD_SETTLE_MS) return false;
+    notice('A new request just appeared. Check it, then tap again.', 'warning');
+    return true;
+  }
   function cardDrawn(s) {
     const ask = $('[data-ask] [data-card]');
-    const now = ask ? cardId(s) || JSON.stringify(s.pendingApproval || s.pendingQuestions) : '';
+    const now = ask ? askKey(s) : '';
     if (now && drawnCard !== null && now !== drawnCard) cardSince = Date.now();
     drawnCard = now;
   }
 
+  // The note being written for a "no", and the card it is for.
+  let note = null;
+  // Decided here: the way on to the next session that waits, so clearing a few
+  // does not go through the list each time.
+  let decided = false;
+  const othersWaiting = () => [...sessions.values()]
+    .filter((o) => o.sessionId !== sessionId && needsYou(o) && !isArchived(o.sessionId) && !readOnlyLookout(o))
+    .sort((a, b) => (a.lastActivity || 0) - (b.lastActivity || 0));
+  function drawNext(s) {
+    const n = decided && !isBlocked(s) ? othersWaiting().length : 0, el = $('[data-next]');
+    if (n) setHtml(el, `<span class="dot"></span><span class="tx">${n} more waiting</span>${ic('arrow-right', 's14')}`);
+    el.hidden = !n;
+  }
+
   function approvalHtml(s) {
-    const a = s.pendingApproval;
-    const input = a.toolInput || {};
-    const desc = typeof input.description === 'string' ? input.description : '';
-    const body = summarizeInput(input);
+    const a = s.pendingApproval, input = a.toolInput || {};
+    const plan = planOf(a), card = cardId(s);
+    const desc = !plan && typeof input.description === 'string' ? input.description : '';
     const details = open.has('approval');
-    const allowed = can('sessions.approve');
-    // Claude finished planning: the plan itself, readable (native
-    // `render_plan_card`).
-    const plan = a.toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan.trim() : '';
-    if (plan) {
-      return `<div class="ask plan" data-card="${esc(cardId(s))}" role="region" aria-label="Plan ready">
-      <div class="ah"><span class="dot"></span>Plan ready · review it before Claude starts</div>
-      <div class="planbody prose">${renderMarkdown(plan)}</div>
-      <div class="row2 ratio"><button class="btn block" data-approve="no"${allowed ? '' : ' disabled'}>Keep planning</button><button class="btn block primary" data-approve="yes"${allowed ? '' : ' disabled'}>Approve plan</button></div>
-      ${allowed ? '' : '<div class="faint small">This device’s token cannot approve tools.</div>'}
-    </div>`;
-    }
-    return `<div class="ask" data-card="${esc(cardId(s))}" role="region" aria-label="Needs approval">
-      <div class="ah"><span class="dot"></span>Needs approval</div>
-      <div class="ap">${ic(/bash|shell|command/i.test(a.toolName || '') ? 'square-terminal' : 'shield-check', 's18 t-accent')}<div><div class="tn">${esc(a.toolName || 'Tool')}</div>${desc ? `<div class="td muted">${esc(desc)}</div>` : ''}</div></div>
-      ${body ? `<div class="codeblock"><pre>${esc(body)}</pre></div>` : ''}
-      <button class="disc" data-details>${ic(details ? 'chevron-down' : 'chevron-right', 's14')}Details</button>
-      ${details ? `<pre class="tout">${esc(JSON.stringify(input, null, 2))}</pre>` : ''}
-      <div class="row2 ratio"><button class="btn block" data-approve="no"${allowed ? '' : ' disabled'}>Deny</button><button class="btn block primary" data-approve="yes"${allowed ? '' : ' disabled'}>Allow once</button></div>
+    const allowed = can('sessions.approve'), off = allowed ? '' : ' disabled';
+    // The providers that hand the agent a note (native features.rs).
+    const notes = allowed && ['claude', 'codex'].includes(providerOf(s));
+    if (note && note.key !== askKey(s)) note = null;
+    const always = plan || !card || !allowed ? [] : (a.alwaysOptions || []).filter((o) => o && typeof o.id === 'string' && o.id && o.label);
+    const no = plan ? 'Keep planning' : 'Deny';
+    return `<div class="ask${plan ? ' plan' : ''}" data-card="${esc(card)}" role="region" aria-label="${plan ? 'Plan to approve' : 'Needs approval'}">
+      <div class="ah"><span class="dot"></span>${plan ? 'Plan ready · review it before Claude starts' : 'Needs approval'}</div>
+      ${plan ? '' : `<div class="ap">${ic(/bash|shell|command/i.test(a.toolName || '') ? 'square-terminal' : 'shield-check', 's18 t-accent')}<div><div class="tn">${esc(a.toolName || 'Tool')}</div>${desc ? `<div class="td muted">${esc(desc)}</div>` : ''}</div></div>`}
+      ${approvalBody(a)}
+      ${plan ? '' : `<button class="disc" data-details>${ic(details ? 'chevron-down' : 'chevron-right', 's14')}Details</button>
+      ${details ? `<pre class="tout">${esc(JSON.stringify(input, null, 2))}</pre>` : ''}`}
+      ${note ? `<input class="qother" data-note maxlength="4000" placeholder="${plan ? 'What should change?' : 'What should it do instead?'}" value="${esc(note.text)}" aria-label="Note for the agent">
+      <div class="row2 ratio"><button class="btn block" data-note-x>Cancel</button><button class="btn block primary" data-approve="no">${no} with note</button></div>`
+      : `<div class="row2 ratio"><button class="btn block" data-approve="no"${off}>${no}</button><button class="btn block primary" data-approve="yes"${off}>${plan ? 'Approve plan' : 'Allow once'}</button></div>
+      ${always.map((o) => `<button class="btn block" data-approve="yes" data-always="${esc(o.id)}">${esc(o.label)}</button>`).join('')}
+      ${notes ? `<button class="disc" data-note-open>${no} with a note…</button>` : ''}`}
       ${allowed ? '' : '<div class="faint small">This device’s token cannot approve tools.</div>'}
     </div>`;
   }
@@ -544,16 +588,16 @@ export function mount(root, ctx, sessionId) {
     const picks = q.picks.get(qi) || new Set();
     const n = questions.length;
     const done = questions.filter((_, i) => answeredQ(q, i)).length;
-    const opts = (question.options || []).map((o, oi) => `<button class="opt${picks.has(oi) ? ' on' : ''}" data-q="${qi}" data-opt="${oi}" aria-pressed="${picks.has(oi)}">
-        <span class="num">${oi + 1}</span><span><span class="ot">${esc(o.label)}</span>${o.description ? `<span class="od">${esc(o.description)}</span>` : ''}</span></button>`).join('');
     const can_ = can('sessions.answer');
+    const opts = (question.options || []).map((o, oi) => `<button class="opt${picks.has(oi) ? ' on' : ''}"${can_ ? '' : ' disabled'} data-q="${qi}" data-opt="${oi}" aria-pressed="${picks.has(oi)}">
+        <span class="num">${oi + 1}</span><span><span class="ot">${esc(o.label)}</span>${o.description ? `<span class="od">${esc(o.description)}</span>` : ''}</span></button>`).join('');
     return `<div class="ask" data-card="${esc(cardId(s))}" role="region" aria-label="Needs your input">
       <div class="ah"><span class="dot"></span>Needs your input${n > 1 ? ` · ${n} questions` : ''}${n > 1 ? `<span class="r">${done} of ${n} answered</span>` : ''}</div>
       <div class="qh">${n > 1 ? `<span class="overline">${qi + 1} of ${n}${question.header ? ' · ' + esc(question.header) : ''}</span>` : question.header ? `<span class="overline">${esc(question.header)}</span>` : ''}
         <span class="muted small">${question.multiSelect ? 'Choose any' : 'Choose one'}</span></div>
       <div class="q">${esc(question.question)}</div>
       <div class="opts">${opts}</div>
-      <input class="qother" data-qtext="${qi}" placeholder="Or type a different answer" value="${esc(q.text.get(qi) || '')}" aria-label="Or type a different answer">
+      ${can_ ? `<input class="qother" data-qtext="${qi}" placeholder="Or type a different answer" value="${esc(q.text.get(qi) || '')}" aria-label="Or type a different answer">` : ''}
       <div class="af" data-qfooter>${footerHtml(s, q, can_)}</div>
     </div>`;
   }
@@ -563,11 +607,16 @@ export function mount(root, ctx, sessionId) {
     const pager = n > 1 ? `<span class="pager">${s.pendingQuestions.map((_, i) => `<i class="${i === qi ? 'on' : answeredQ(q, i) ? 'done' : ''}"></i>`).join('')}</span>` : '';
     const hint = left ? `Answer ${left} more question${left === 1 ? '' : 's'} to send` : 'Ready to send';
     const last = qi === n - 1 || (left === 0);
-    const btn = !allowed ? '<button class="btn sm" disabled>Read only</button>'
-      : !last ? `<button class="btn sm primary" data-qnext${answeredQ(q, qi) ? '' : ' disabled'}>Next ${ic('arrow-right', 's14')}</button>`
+    if (!allowed) {
+      // Read, not answered: the pages can still be turned.
+      return (qi > 0 ? `<button class="ibtn sm" data-qprev aria-label="Previous question">${ic('chevron-left', 's16')}</button>` : '') + pager +
+        '<span class="grow">This phone can’t answer questions. Pair it again with Full control, or answer on your computer.</span>' +
+        (qi < n - 1 ? `<button class="btn sm" data-qnext>Next ${ic('arrow-right', 's14')}</button>` : '');
+    }
+    const btn = !last ? `<button class="btn sm primary" data-qnext${answeredQ(q, qi) ? '' : ' disabled'}>Next ${ic('arrow-right', 's14')}</button>`
       : `<button class="btn sm primary" data-qsend${left ? ' disabled' : ''}>${n > 1 ? 'Send answers' : 'Send answer'}</button>`;
     return `${qi > 0 ? `<button class="ibtn sm" data-qprev aria-label="Previous question">${ic('chevron-left', 's16')}</button>` : ''}${pager}<span class="grow">${esc(hint)}</span>` +
-      `${allowed && can('sessions.signal') ? '<button class="btn sm quiet" data-decline>Decline</button>' : ''}${btn}`;
+      `${can('sessions.signal') ? '<button class="btn sm quiet" data-decline>Decline</button>' : ''}${btn}`;
   }
   function renderDockFooter() {
     const s = sessions.get(sessionId);
@@ -582,6 +631,7 @@ export function mount(root, ctx, sessionId) {
     const cards = cardsHtml(s);
     if (cards !== lastCards) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
     drawAsk(s);
+    drawNext(s);
     const ticket = ticketHtml(s);
     if (ticket !== lastTicket) {
       const box = $('[data-ticket]'), read = box.querySelector('.tk-body');
@@ -595,12 +645,12 @@ export function mount(root, ctx, sessionId) {
     $('[data-composer]').hidden = lookoutHere;
     const readOnly = lookoutHere || hubDown(s) || (!live && !resumable) || !can(resumable ? 'launch.spawn' : 'sessions.sendMessage');
     input.disabled = readOnly;
-    input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : resumable ? 'Send a message to resume…' : working ? 'Add to the queue…' : 'Ask anything, or describe a task…';
+    input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : resumable ? 'Send a message to resume…' : working ? 'Add to this turn…' : 'Ask anything, or describe a task…';
     const hasText = !!input.value.trim() || attach.some((a) => a.path);
-    $('[data-send]').innerHTML = lookoutHere ? ''
+    setHtml($('[data-send]'), lookoutHere ? ''
       : working && !hasText
       ? `<button class="send stop" data-stop aria-label="Stop">${ic('square', 's14')}</button>`
-      : `<button class="send${hasText && !sending && !readOnly ? '' : ' off'}" data-send aria-label="${resumable ? 'Resume and send' : 'Send'}"${hasText && !sending && !readOnly ? '' : ' disabled'}>${sending ? spinner() : ic('arrow-up', 's18')}</button>`;
+      : `<button class="send${hasText && !sending && !readOnly ? '' : ' off'}" data-send aria-label="${resumable ? 'Resume and send' : 'Send'}"${hasText && !sending && !readOnly ? '' : ' disabled'}>${sending ? spinner() : ic('arrow-up', 's18')}</button>`);
     // status line
     let line = '';
     if (!bus.connected) line = `<span class="t-warning">${offlineLabel()}</span>`;
@@ -613,13 +663,13 @@ export function mount(root, ctx, sessionId) {
       const rest = restingLeft(s);
       line = rest
         ? `${spinner()}<span>Resting · next check in ${esc(fmtElapsed(rest))}</span>${hasText ? '<span class="r">Sending wakes it</span>' : ''}`
-        : `${spinner()}<span>Working · ${esc(fmtElapsed(Date.now() - since))}</span>${hasText ? '<span class="r">Queues until this turn ends</span>' : ''}`;
+        : `${spinner()}<span>Working · ${esc(fmtElapsed(Date.now() - since))}</span>${hasText ? '<span class="r">The agent reads it at its next step</span>' : ''}`;
     } else if (s.pendingApproval) line = '<span>Waiting for approval…</span>';
     else if (s.pendingQuestions && s.pendingQuestions.length) line = '<span>Waiting for your answer…</span>';
     else if (resumable) line = isPaused(s) ? '<span class="t-accent">Paused</span><span>· sending resumes this session</span>' : '<span>Ended · sending resumes this session</span>';
     else if (!live) line = '<span>Ended</span>';
     if (!working) workingSince.delete(sessionId);
-    $('[data-line]').innerHTML = line;
+    setHtml($('[data-line]'), line);
     markCut($('[data-ticket]'));
     settle_.after();
   }

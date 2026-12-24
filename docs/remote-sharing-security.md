@@ -180,7 +180,7 @@ setting. Header authentication is never affected by it.
 |---|---|---|
 | `/bus` (WebSocket) | **Yes** | The real security boundary. Bearer header, or a device session cookie from this exact origin. |
 | `/remote` | **Yes** | Served to an operator only (bearer header, or an operator device session cookie on a same-origin navigation). Anyone else gets a small "Pair this browser" page with a `401`. |
-| `/auth/pair` | Rate limited | POST redeems a pairing code (or a bearer a page still holds) for a cookie; same origin only for browsers. GET reports this browser's own session. |
+| `/auth/pair` | Rate limited | POST redeems a pairing code (or a bearer a page still holds) for a cookie; same origin only for browsers. GET reports this browser's own session. DELETE signs this browser out: same origin only, it revokes the session its cookie names and clears the cookie. |
 | `/plugins/remove`, `/inspect`, `/updates`, `/setEnabled`, `/settings`, `/plugins/tokens`, `/plugins/pane-token[/revoke]` | **Yes** | Mutating / sensitive plugin routes (bearer header). |
 | `/plugins/install`, `/plugins/examples/install`, `/plugins/reload` | **Yes — the HOST token specifically** | These run code on the hub's machine, so an operator-tier scoped token is not enough. |
 | `/m`, `/m-next/` | No | An installed PWA launches with no credential; the HTML carries no secrets and pairs by cookie. |

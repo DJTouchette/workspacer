@@ -377,6 +377,51 @@ async fn a_pairing_code_buys_one_strict_cookie_session_once_and_failures_are_rat
 }
 
 #[tokio::test]
+async fn signing_out_revokes_the_session_and_clears_its_cookie_for_this_origin_only() {
+    let running = Running::start(LegacyLinks::Accept, None).await;
+    let client = client();
+    let origin = running.origin();
+    let same = [("origin", origin.as_str())];
+    let pair = async || {
+        let (code, _) = crate::pairing::mint(&running.tokens, Scope::Triage).unwrap();
+        let paired = redeem(&client, &running, &code, &same).await;
+        cookie_secret(paired.headers()["set-cookie"].to_str().unwrap())
+    };
+    let (secret, other) = (pair().await, pair().await);
+    let live = |secret: &str| {
+        crate::auth::find(&crate::auth::load(&running.tokens).unwrap(), secret).is_some()
+    };
+    let sign_out = async |origin: Option<&str>| {
+        let mut request = client
+            .delete(format!("{}/auth/pair", running.base()))
+            .header("cookie", format!("wks-session={secret}"));
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        request.send().await.unwrap()
+    };
+    for foreign in [None, Some("http://evil.example")] {
+        let refused = sign_out(foreign).await;
+        assert_eq!(refused.status(), 403);
+        assert!(!refused.headers().contains_key("set-cookie"));
+    }
+    assert!(live(&secret));
+
+    let done = sign_out(Some(&origin)).await;
+    assert_eq!(done.status(), 200);
+    let cleared = done.headers()["set-cookie"].to_str().unwrap();
+    assert!(
+        cleared.starts_with("wks-session=;") && cleared.contains("Max-Age=0"),
+        "{cleared}"
+    );
+    assert!(!live(&secret), "the session is gone from the store");
+    assert!(live(&other), "another device's is not");
+    // Again, with a cookie that is already nobody's.
+    assert_eq!(sign_out(Some(&origin)).await.status(), 200);
+    running.stop().await;
+}
+
+#[tokio::test]
 async fn the_bus_takes_a_session_cookie_only_from_its_own_origin_and_headers_still_work() {
     let running = Running::start(LegacyLinks::Accept, None).await;
     let client = client();

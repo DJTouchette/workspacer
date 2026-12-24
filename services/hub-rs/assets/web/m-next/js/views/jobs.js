@@ -3,7 +3,7 @@
 // Every write is a whole-spec jobs.upsert built from the listed row (live
 // fields stripped), so fields this client does not know survive it.
 import { call, can } from '../bus.js';
-import { jobs, loadJobs } from '../store.js';
+import { jobs, jobsError, loadJobs } from '../store.js';
 import { esc, ic, when, errText } from '../util.js';
 import { notice, ask } from '../ui.js';
 
@@ -88,6 +88,10 @@ export function mount(root, ctx) {
   };
   function update() {
     if (!can('jobs.list')) { $('[data-list]').innerHTML = `<div class="empty"><b>Jobs need an operator token</b></div>`; return; }
+    if (jobs === null && jobsError) {
+      $('[data-list]').innerHTML = `<div class="empty">${ic('triangle-alert', 's20 muted')}<b>Could not load jobs</b><p>${esc(jobsError === 'offline' ? 'The connection to the hub dropped. They load when it is back.' : jobsError === 'timeout' ? 'The hub did not answer in time. Refresh to try again.' : jobsError)}</p></div>`;
+      return;
+    }
     if (jobs === null) { $('[data-list]').innerHTML = `<div class="empty"><p>Loading jobs…</p></div>`; return; }
     const list = [...jobs].sort((a, b) => Number(proposed(b)) - Number(proposed(a)));
     if (!list.length) { $('[data-list]').innerHTML = `<div class="empty">${ic('calendar', 's20 muted')}<b>No jobs</b><p>Ask an agent to schedule recurring work.</p></div>`; return; }
