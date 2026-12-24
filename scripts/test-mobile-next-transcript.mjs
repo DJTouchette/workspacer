@@ -48,6 +48,19 @@ assert.ok(plain.at(-1).includes('Took') && !out.at(-1).includes('Took'), 'the li
 // It stays open when an earlier page puts another call first.
 assert.match(lines(render([user, says('', call('z', 'Read', {})), ...turn.slice(1)], { open: new Set(['s:t:r']) }))[0], /data-toggle="s:t:r" aria-expanded="true"/);
 
+// A plain reply has the time too, on a line that is no button and has no arrow.
+{
+  const ask = { ...user, timestamp: 1000 }, answer = { ...says('Yes.'), timestamp: 121000 };
+  const blocks = render([ask, answer, { ...user, timestamp: 200000 }, says('No time on it.')]);
+  assert.equal(label(blocks), 'Worked for 2 min');
+  assert.equal(blocks.findIndex((b) => b.startsWith('<div class="workline')), 1, 'between the message and the reply');
+  assert.ok(!/button|data-toggle|<svg/.test(lines(blocks)[0]) && !blocks.join('').includes('Took'));
+  assert.match(lines(render([ask, answer], { working: true }))[0], /data-worked-from="1000"/, 'it counts while the reply comes');
+  assert.equal(lines(render([ask, answer], { simple: false })).length, 0);
+  assert.equal(lines(render([answer])).length, 0, 'no line without the message it answers');
+  assert.equal(lines(render([ask, says('Yes.')])).length, 0, 'nor without a time on either');
+}
+
 // Text worth reading stays in view, and the turn still has one line.
 for (const text of ['Which one?', 'x'.repeat(281), 'a\nb\nc\nd', '```\ncode\n```', '⚠️ API error', "You've hit your weekly limit · resets 3pm"]) {
   assert.equal(isAside(text), false, text.slice(0, 20));

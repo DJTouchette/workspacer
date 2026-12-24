@@ -46,6 +46,13 @@ function fakeBus() {
   tool(700, 2, 'Bash', { command: 'git push --force' }, { decision: { outcome: 'denied', summary: 'git push --force', note: 'Open a pull request instead.' } });
   tool(690, 20, 'Bash', { command: 'gh pr create --fill' });
   say(660, 'Failed uploads now retry up to four times, waiting longer each time. The upload tests pass, and the change is in a pull request.');
+  window.__chat = () => {
+    const at = Date.now();
+    log.push({ seq: log.length + 1, timestamp: new Date(at - 70000).toISOString(), kind: 'user_message', text: 'Does it also cover downloads?' });
+    log.push({ seq: log.length + 1, timestamp: new Date(at - 62000).toISOString(), kind: 'assistant_text', text: 'No, only uploads. Downloads already resume by themselves.' });
+    Object.assign(row, { lastActivity: at });
+    window.__event('sessions.snapshot', { ...row });
+  };
   window.__work = () => {
     const at = Date.now();
     const push = (ago, item) => log.push({ seq: log.length + 1, timestamp: new Date(at - ago).toISOString(), ...item });
@@ -64,7 +71,7 @@ function fakeBus() {
   const answer = (method, { sinceSeq, limit } = {}) => {
     if (method === 'sessions.snapshots') return { rows: [row], same: [], hashes: {} };
     if (method === 'sessions.conversation') { const items = (sinceSeq ? log.filter((x) => x.seq > sinceSeq) : log).slice(-(limit || 1e9)); return { seq: log.length, items, first_seq: 1, window_first_seq: items.length ? items[0].seq : 0 }; }
-    if (method === 'config.get') return { ui: { simpleChat: true } };
+    if (method === 'config.get') return {};
     if (method === 'sessionOpen.get') return { version: 1, open: { a: now }, ended: {} };
     if (method === 'sessionTriage.get') return { version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} };
     if (method === 'sessionArchive.get') return { version: 1, archived: {} };
@@ -128,13 +135,19 @@ check(all.includes('Now the retry.') && await page.locator('.workrow').count() >
 await shot('m-next-open');
 await page.tap('.workline button');
 
-await page.evaluate(() => window.__work());
+await page.evaluate(() => window.__chat());
 await page.waitForFunction(() => document.querySelectorAll('.workline').length === 2);
+check(await page.evaluate(() => { const el = document.querySelectorAll('.workline')[1]; return el.textContent === 'Worked for 8 sec' && !el.querySelector('button, svg'); }), 'a plain reply has its time, with nothing to open');
+await sleep(200);
+await shot('m-next-plain');
+
+await page.evaluate(() => window.__work());
+await page.waitForFunction(() => document.querySelectorAll('.workline').length === 3);
 l = await line(1);
 check(/^Worked for 5\d sec$/.test(l.text), 'a turn at work counts in seconds first', JSON.stringify(l));
-await page.evaluate(() => { document.querySelectorAll('.workline')[1].__kept = true; });
-await page.waitForFunction(() => document.querySelectorAll('.workline .h')[1].textContent === 'Worked for 1 min');
-check(await page.evaluate(() => !!document.querySelectorAll('.workline')[1].__kept && !!document.querySelector('.workline .spin')), 'and goes on counting in place');
+await page.evaluate(() => { document.querySelectorAll('.workline')[2].__kept = true; });
+await page.waitForFunction(() => document.querySelectorAll('.workline .h')[2].textContent === 'Worked for 1 min');
+check(await page.evaluate(() => !!document.querySelectorAll('.workline')[2].__kept && !!document.querySelector('.workline .spin')), 'and goes on counting in place');
 check(!(await text()).includes('I will add it to the row.'), 'with its notes folded');
 await shot('m-next-working');
 
@@ -147,4 +160,4 @@ check(!errors.length, 'no page errors', errors.join('; '));
 await browser.close();
 server.close();
 if (failures.length) { console.error(`test-mobile-next-simplified: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-simplified: ${checks} checks: a turn folds to one line, opens in place, counts up, and shows what waits on you`);
+console.log(`test-mobile-next-simplified: ${checks} checks: on by default, a turn folds to one line, opens in place, a plain reply says its time, counts up, and shows what waits on you`);

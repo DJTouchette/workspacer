@@ -1,5 +1,6 @@
 //! Simplified chat: what a turn did on the way to its reply, folded behind one
-//! line that says how long it worked. The phone page folds by the same rules
+//! line that says how long it worked. A plain reply has the line too, with
+//! nothing behind it. The phone page folds by the same rules
 //! (`services/hub-rs/assets/web/m-next/js/views/transcript.js`); change both
 //! together.
 use crate::conversation::{
@@ -15,13 +16,16 @@ type Rows = VecDeque<Arc<Row>>;
 /// no message in the transcript).
 const REST_MS: i64 = 10 * 60_000;
 
-/// One turn's folded work.
+/// One turn's line: how long it worked, and the work folded behind it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TurnWork {
     /// The turn's rows, without the message that began it.
     pub rows: Range<usize>,
-    /// The first folded row: its place holds the line.
+    /// The row the line stands on: the first folded one, or a plain reply's
+    /// first.
     pub first: usize,
+    /// There is work behind the line. A plain reply has none.
+    pub opens: bool,
     /// The turn is still going, so its last remark may not be its reply.
     pub live: bool,
     /// The turn's last words, by row key.
@@ -37,7 +41,7 @@ pub struct TurnWork {
     next: Option<i64>,
 }
 
-/// Every turn that has work to fold, and which one each folded row belongs to.
+/// Every turn that has a line, in order, and which one each folded row belongs to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Folds {
     pub turns: Vec<TurnWork>,
@@ -48,6 +52,11 @@ impl Folds {
     /// The turn row `ix` folds into; `None` for a row that always shows.
     pub fn of(&self, ix: usize) -> Option<usize> {
         self.of.get(ix).copied().flatten()
+    }
+
+    /// The turn whose line stands on row `ix`.
+    pub fn line(&self, ix: usize) -> Option<usize> {
+        self.turns.binary_search_by_key(&ix, |turn| turn.first).ok()
     }
 }
 
@@ -99,7 +108,7 @@ fn fold_turn(
     whole: bool,
     live: bool,
 ) -> Option<(TurnWork, Vec<usize>)> {
-    let last_work = span.clone().rev().find(|ix| is_work(&rows[*ix]))?;
+    let last_work = span.clone().rev().find(|ix| is_work(&rows[*ix]));
     let reply = span.clone().rev().find(|ix| is_prose(&rows[*ix]));
     let folded: Vec<usize> = span
         .clone()
@@ -107,7 +116,7 @@ fn fold_turn(
             let row = &rows[*ix];
             is_work(row)
                 || (is_prose(row)
-                    && *ix < last_work
+                    && last_work.is_some_and(|last| *ix < last)
                     && is_aside(&row.text)
                     // Work after it does not make an ended turn's last words
                     // a remark on the way.
@@ -115,8 +124,20 @@ fn fold_turn(
         })
         .collect();
     let sent = span.start.checked_sub(1).and_then(|ix| rows.get(ix));
+    let opens = last_work.is_some();
+    // A plain reply has only its time to tell, so none without one: not
+    // before a greeting nobody asked for, nor where the question is not in view.
+    let timed = |row: &Arc<Row>| row.timestamp_ms.is_some();
+    if !opens
+        && (reply.is_none()
+            || !sent.is_some_and(timed)
+            || !(live || rows.range(span.clone()).any(timed)))
+    {
+        return None;
+    }
     let mut turn = TurnWork {
-        first: *folded.first()?,
+        first: folded.first().copied().unwrap_or(span.start),
+        opens,
         live,
         reply: reply.map(|ix| rows[ix].key),
         began: match sent {
@@ -279,13 +300,13 @@ mod tests {
             text("Plan", "1. Fix"),
             tool("Skill"),
             text("Assistant", "Fixed."),
-            text("You", "Thanks"),
-            text("Assistant", "Any time."),
         ]);
         let folds = fold_turns(&rows, false);
-        assert_eq!(shown(&folds, 13), [0, 4, 6, 7, 10, 11, 12]);
+        assert_eq!(shown(&folds, 11), [0, 4, 6, 7, 10]);
         assert_eq!(folds.turns.len(), 1, "one line, whatever splits the work");
         assert_eq!((folds.turns[0].first, folds.turns[0].reply), (1, Some(10)));
+        assert_eq!((folds.line(1), folds.line(2)), (Some(0), None));
+        assert!(folds.turns[0].opens);
         for kept in [
             "a\nb\nc\nd",
             "Use this:\n```sh\nls\n```",
@@ -295,6 +316,45 @@ mod tests {
             let rows = chat(vec![tool("Read"), text("Assistant", kept), tool("Bash")]);
             assert_eq!(shown(&fold_turns(&rows, true), 3), [1], "{kept}");
         }
+    }
+
+    #[test]
+    fn a_plain_reply_has_a_line_with_nothing_behind_it() {
+        let rows = vec![
+            at(text("Assistant", "Hello."), 0),
+            at(text("You", "Is it on?"), 1),
+            at(text("Assistant", "Let me think."), 2),
+            at(text("Assistant", "Yes."), 4),
+            at(text("You", "Then fix it"), 5),
+            at(tool("Edit"), 6),
+            at(text("Assistant", "Fixed."), 7),
+            at(text("Command", "/model"), 8),
+            at(text("Notice", "Model changed."), 8),
+            text("You", "No time on this one"),
+            at(text("Assistant", "Right."), 9),
+            at(text("You", "Nor on its reply"), 10),
+            text("Assistant", "Right."),
+        ];
+        let folds = fold_turns(&chat(rows.clone()), false);
+        let lines: Vec<_> = folds.turns.iter().map(|t| (t.first, t.opens)).collect();
+        assert_eq!(lines, [(2, false), (5, true)]);
+        assert_eq!((folds.line(2), folds.line(5)), (Some(0), Some(1)));
+        assert_eq!(
+            shown(&folds, rows.len()),
+            [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12]
+        );
+        let plain = &folds.turns[0];
+        assert_eq!(plain.reply, Some(3));
+        assert_eq!(plain.worked_ms(None, None, []), Some(3 * 60_000));
+        // Still answering: it counts, and has the line from its first words.
+        let live = fold_turns(&chat(rows[1..3].to_vec()), true).turns.remove(0);
+        assert!(live.live && !live.opens);
+        let now = Some(9 * 60_000);
+        assert_eq!(live.worked_ms(now, None, []), Some(8 * 60_000));
+        // The question is further up than what is loaded.
+        let mut cut = chat(rows[2..4].to_vec());
+        cut.has_older = true;
+        assert!(fold_turns(&cut, false).turns.is_empty());
     }
 
     #[test]

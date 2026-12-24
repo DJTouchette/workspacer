@@ -264,8 +264,9 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .toolrow .a { flex: 1; min-width: 0; color: var(--wks-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toolrow .r { flex-shrink: 0; display: inline-flex; }
 .work .tout { margin: 0 12px 8px; }
-/* Simplified chat: a turn's work as one line. */
-.workline > button { display: flex; align-items: center; gap: 8px; padding: 0 4px; min-height: 44px; width: 100%; font-size: 13px; color: var(--wks-muted); }
+/* Simplified chat: a turn's work as one line; a plain reply's has no arrow. */
+.workline > :is(button, .plain) { display: flex; align-items: center; gap: 8px; padding: 0 4px; min-height: 44px; width: 100%; font-size: 13px; color: var(--wks-muted); }
+.workline > .plain { min-height: 28px; padding: 0; }
 .toolcard { border: 1px solid var(--wks-border); border-radius: var(--wks-panel-radius); background: var(--wks-base); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .toolcard .h { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
 button.h { width: 100%; min-height: 32px; text-align: left; }

@@ -1906,16 +1906,18 @@ status line's percentage and window are one claim, rejected for the daemon's
 resolved window when the session demonstrably holds more; a provider that knows
 its window but not current usage shows `—` rather than a guess.
 
-**Settings → Chat → Simplified chat** (off by default, shared with every device
+**Settings → Chat → Simplified chat** (on by default, shared with every device
 on the hub) puts a turn's work behind one line, "Worked for 4 min": tool calls,
 subagents, thinking, plan changes and progress notes. The time grows while the
 agent works and stands still while it waits on you. Click the line for the work,
 drawn as it is without Simplified chat. These stay in view: the reply, denials
 with their notes, approvals and questions (waiting or settled), a subagent that
 waits on you, any note longer than 280 characters or three lines, one with a code
-block or ending in a question, errors and usage limits, and the changed files. It
-replaced Simple mode and One card per turn; a device that had either on starts
-with it on, unless its hub has it switched off.
+block or ending in a question, errors and usage limits, and the changed files. A
+plain reply has the line too, with no arrow and nothing to open; it has none
+where the time is not known. It replaced Simple mode and One card per turn. Saved
+settings from before it was the default do not say whether anyone chose "off", so
+such a device starts with it on, unless its hub has it switched off.
 
 Markdown tables follow the desktop chat: a rounded frame, a bright bold header
 on the code-header tint, hairline row rules, faint zebra stripes, smaller text

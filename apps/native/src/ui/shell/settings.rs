@@ -996,7 +996,7 @@ impl Workspace {
             S::Chat,
             "simple-chat",
             "Simplified chat",
-            "Show a turn's work as one line, \"Worked for 4 min\", in place of its tool calls, thinking and progress notes. Click the line to see them. Replies, questions and anything you denied stay in view. Shared with every device on this hub.",
+            "Show how long each reply took, as \"Worked for 4 min\", in place of the turn's tool calls, thinking and progress notes. Click the line to see them. Replies, questions and anything you denied stay in view. Shared with every device on this hub.",
             "simplified simple mode minimal compact quiet clean chat transcript hide tools thinking steps focus one card per turn group merge collapse work",
             Layout::Row,
             self.render_simple_chat(cx),

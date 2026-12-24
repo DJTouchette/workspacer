@@ -91,14 +91,12 @@ pub struct Settings {
     pub code_font: String,
     pub text_size: u8,
     pub twelve_hour_clock: bool,
-    /// Legacy "One card per turn", which Simplified chat replaced: read once
-    /// into `simple_chat` by [`Self::load`], never written back.
-    #[serde(skip_serializing)]
-    pub merge_turn_tools: bool,
     /// Simplified chat: a turn's work is one closed line in the chat. The
     /// hub's `ui.simpleChat` as last read, or this device's own where the hub
-    /// has none or may not be written.
-    pub simple_chat: bool,
+    /// has none or may not be written. On unless switched off. Its older keys
+    /// (`simple_chat`, `merge_turn_tools`) are not read: every save wrote
+    /// them, so an "off" there does not say that anyone chose it.
+    pub simplified_chat: bool,
     /// Interface size in percent, on top of the OS display scale.
     pub interface_scale: u16,
     pub sidebar_width: f32,
@@ -182,8 +180,7 @@ impl Default for Settings {
             code_font: "JetBrains Mono".into(),
             text_size: 15,
             twelve_hour_clock: false,
-            merge_turn_tools: false,
-            simple_chat: false,
+            simplified_chat: true,
             interface_scale: 100,
             sidebar_width: 304.,
             window_layout: WindowLayout::Auto,
@@ -303,7 +300,6 @@ impl Settings {
                 settings.text_size = settings.text_size.clamp(12, 20);
                 settings.sidebar_width = sidebar_width(settings.sidebar_width, 2000.);
                 settings.portrait_dock_share = portrait_dock_share(settings.portrait_dock_share);
-                settings.simple_chat |= std::mem::take(&mut settings.merge_turn_tools);
                 // A provider this build cannot launch starts as Claude.
                 if !settings.default_provider.launchable() {
                     settings.default_provider = Provider::Claude;
@@ -484,47 +480,29 @@ mod tests {
     fn clock_preference_is_backwards_compatible_and_round_trips() {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.twelve_hour_clock);
-        assert!(!old.simple_chat);
+        assert!(old.simplified_chat);
         assert_eq!(old.interface_scale, 100);
         let selected = Settings {
             twelve_hour_clock: true,
-            simple_chat: true,
+            simplified_chat: false,
             ..old
         };
         let restored: Settings =
             serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
         assert!(restored.twelve_hour_clock);
-        assert!(restored.simple_chat);
+        assert!(!restored.simplified_chat);
     }
 
     #[test]
-    fn one_card_per_turn_carries_over_to_simplified_chat_once() {
-        let path = std::env::temp_dir().join(format!(
-            "native-settings-simplified-{}.json",
-            std::process::id()
-        ));
-        for (saved, on) in [
-            (
-                r#"{"merge_turn_tools": true, "twelve_hour_clock": true}"#,
-                true,
-            ),
-            (r#"{"merge_turn_tools": true, "simple_chat": true}"#, true),
-            (r#"{"merge_turn_tools": false, "simple_chat": true}"#, true),
-            (
-                r#"{"merge_turn_tools": false, "simple_chat": false}"#,
-                false,
-            ),
-        ] {
-            std::fs::write(&path, saved).unwrap();
-            let mut settings = Settings::load(&path).unwrap();
-            assert_eq!(settings.simple_chat, on, "{saved}");
-            assert_eq!(settings.twelve_hour_clock, saved.contains("clock"));
-            // Turned off after that, it stays off.
-            settings.simple_chat = false;
-            settings.save(&path).unwrap();
-            assert!(!Settings::load(&path).unwrap().simple_chat, "{saved}");
-        }
-        std::fs::remove_file(&path).unwrap();
+    fn simplified_chat_is_on_until_switched_off_here() {
+        let on = |saved: &str| {
+            let settings: Settings = serde_json::from_str(saved).unwrap();
+            settings.simplified_chat
+        };
+        // Saves from before it was the default wrote "off" for everyone.
+        assert!(on(r#"{"merge_turn_tools": false, "simple_chat": false}"#));
+        assert!(on(r#"{"simple_chat": true}"#));
+        assert!(!on(r#"{"simple_chat": true, "simplified_chat": false}"#));
     }
 
     #[test]
