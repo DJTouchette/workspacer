@@ -261,6 +261,12 @@ pub enum Request {
     PrDraft {
         cwd: String,
     },
+    /// The same, written by the hub's model (`pr.draft` with `generate`),
+    /// against `base` when the form names one.
+    PrWrite {
+        cwd: String,
+        base: Option<String>,
+    },
     /// The open pull request for `cwd`'s branch as Review asks it
     /// (`pr.forBranch`), in its own slot apart from the Pull request page's.
     ReviewPrBranch {
@@ -337,6 +343,8 @@ pub enum Request {
     Diff {
         cwd: String,
         path: String,
+        /// A rename's other name.
+        old_path: Option<String>,
         staged: bool,
         untracked: bool,
     },
@@ -439,6 +447,7 @@ impl Policy for Request {
             | Self::PrForBranch { .. }
             | Self::PrAction(_)
             | Self::PrDraft { .. }
+            | Self::PrWrite { .. }
             | Self::ReviewPrBranch { .. }
             | Self::PrDetect { .. }
             | Self::PrProviders
@@ -493,6 +502,7 @@ impl Policy for Request {
             Self::SetReferenceNotify { .. } => "reference-notify",
             Self::PrAction(_) => "pr-action",
             Self::PrDraft { .. } => "pr-draft",
+            Self::PrWrite { .. } => "pr-write",
             Self::ReviewPrBranch { .. } => "review-pr-branch",
             Self::PrCreate(_) => "pr-create",
             Self::PrDetect { .. } => "pr-detect",
@@ -556,7 +566,7 @@ impl Policy for Request {
             Self::PrInbox { .. } => Some(methods::PR_INBOX),
             Self::PrSubmitReview(_) => Some(methods::PR_SUBMIT_REVIEW),
             Self::PrForBranch { .. } | Self::ReviewPrBranch { .. } => Some(methods::PR_FOR_BRANCH),
-            Self::PrDraft { .. } => Some(methods::PR_DRAFT),
+            Self::PrDraft { .. } | Self::PrWrite { .. } => Some(methods::PR_DRAFT),
             Self::PrCreate(_) => Some(methods::PR_CREATE),
             Self::PrLink { pr: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
             Self::PrLink { pr: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
@@ -769,6 +779,13 @@ impl Request {
             }
             Self::PrSubmitReview(review) => backend.submit_review(review.params()).await,
             Self::PrDraft { cwd } => backend.call(methods::PR_DRAFT, json!({"cwd":cwd})).await,
+            Self::PrWrite { cwd, base } => {
+                let mut params = json!({"cwd":cwd,"generate":true});
+                if let Some(base) = base {
+                    params["base"] = json!(base);
+                }
+                backend.call(methods::PR_DRAFT, params).await
+            }
             Self::PrCreate(create) => backend.create_pull_request(create.params()).await,
             Self::PrLink { session, pr } => match pr {
                 Some(pr) => {
@@ -914,15 +931,16 @@ impl Request {
             Self::Diff {
                 cwd,
                 path,
+                old_path,
                 staged,
                 untracked,
             } => {
-                backend
-                    .call(
-                        methods::GIT_DIFF,
-                        json!({"cwd":cwd,"path":path,"staged":staged,"untracked":untracked}),
-                    )
-                    .await
+                let mut params =
+                    json!({"cwd":cwd,"path":path,"staged":staged,"untracked":untracked});
+                if let Some(old) = old_path {
+                    params["oldPath"] = json!(old);
+                }
+                backend.call(methods::GIT_DIFF, params).await
             }
             Self::Log { cwd } => {
                 let value = backend

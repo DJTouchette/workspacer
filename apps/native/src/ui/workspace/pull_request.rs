@@ -22,6 +22,12 @@ pub(in crate::ui) struct PrUi {
     pub comment: Entity<InputState>,
     /// The thread whose reply box is open.
     pub replying: Option<String>,
+    /// Each pull request's comment and each thread's reply, by address and
+    /// thread.
+    comments: super::drafts::Drafts,
+    replies: super::drafts::Drafts,
+    /// The last `pr-action` answer acted on.
+    action_seen: u64,
     pub show_resolved: bool,
     /// Change the link even though one is set.
     pub relinking: bool,
@@ -61,6 +67,9 @@ impl PrUi {
                     .placeholder("Add a comment to the pull request")
             }),
             replying: None,
+            comments: Default::default(),
+            replies: Default::default(),
+            action_seen: 0,
             show_resolved: false,
             relinking: false,
             _watch,
@@ -70,6 +79,12 @@ impl PrUi {
 
 pub(in crate::ui) fn icon() -> Icon {
     Icon::empty().path("lucide/git-pull-request.svg")
+}
+
+/// A thread's reply among the drafts: thread ids are only unique within a
+/// pull request.
+fn reply_subject(url: &str, thread: &str) -> String {
+    format!("{url} {thread}")
 }
 
 /// The colour a pull request's state reads in.
@@ -266,6 +281,58 @@ impl Workspace {
         let threads = newest.and_then(|s| s.value.as_deref().cloned());
         let error = read.and_then(|r| r.error.clone());
         (threads, loading, error)
+    }
+
+    /// A post was answered: what was posted leaves its box. A failed one
+    /// stays there, to be sent again.
+    pub(in crate::ui) fn finish_pr_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = &self.view.workspace.pr_action;
+        if slot.loading || slot.number <= self.pr.action_seen {
+            return;
+        }
+        self.pr.action_seen = slot.number;
+        let (None, Some(WorkspaceRequest::PrAction(action))) = (&slot.error, slot.request.clone())
+        else {
+            return;
+        };
+        match action {
+            PrAction::Comment { pr, body } => {
+                self.pr
+                    .comments
+                    .sent(&pr.url, &body, &self.pr.comment, window, cx);
+            }
+            PrAction::Reply { pr, thread, body } => {
+                let subject = reply_subject(&pr.url, &thread);
+                let sent = self
+                    .pr
+                    .replies
+                    .sent(&subject, &body, &self.pr.reply, window, cx);
+                if sent && self.pr.replying.as_deref() == Some(thread.as_str()) {
+                    self.pr.replying = None;
+                }
+            }
+            PrAction::Resolve { .. } => {}
+        }
+        cx.notify();
+    }
+
+    /// Why the last post to `url` failed, for the box it came from: a
+    /// thread's own, or (`None`) the pull request's.
+    fn pr_action_error(&self, url: &str, thread: Option<&str>, p: Palette) -> Option<Div> {
+        let slot = &self.view.workspace.pr_action;
+        let Some(WorkspaceRequest::PrAction(action)) = &slot.request else {
+            return None;
+        };
+        let on = match action {
+            PrAction::Reply { thread, .. } | PrAction::Resolve { thread, .. } => {
+                Some(thread.as_str())
+            }
+            PrAction::Comment { .. } => None,
+        };
+        if action.target().url != url || on != thread {
+            return None;
+        }
+        self.request_error("pr-action", p)
     }
 
     /// A finished request's error line under the control that made it.
@@ -1081,6 +1148,7 @@ impl Workspace {
             column = column.child(self.render_pr_thread(link, &thread, handoff, window, cx));
         }
         let comment = self.pr.comment.clone();
+        self.pr.comments.bind(&link.url, &comment, window, cx);
         let pr = Target::from(link);
         column.child(
             chrome::card(p)
@@ -1098,12 +1166,11 @@ impl Workspace {
                             false,
                         )
                         .when(connected, |d| {
-                            d.on_click(cx.listener(move |this, _, window, cx| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
                                 let body = comment.read(cx).value().trim().to_owned();
                                 if body.is_empty() {
                                     return;
                                 }
-                                comment.update(cx, |input, cx| input.set_value("", window, cx));
                                 this.pr_action(
                                     PrAction::Comment {
                                         pr: pr.clone(),
@@ -1115,7 +1182,7 @@ impl Workspace {
                         }),
                     ),
                 )
-                .children(self.request_error("pr-action", p)),
+                .children(self.pr_action_error(&link.url, None, p)),
         )
     }
 
@@ -1224,14 +1291,15 @@ impl Workspace {
                 })
                 .when(connected, |d| {
                     let id = id.clone();
+                    let subject = reply_subject(&link.url, &id);
                     d.on_click(cx.listener(move |this, _, window, cx| {
+                        let input = this.pr.reply.clone();
+                        this.pr.replies.bind(&subject, &input, window, cx);
                         this.pr.replying = if this.pr.replying.as_deref() == Some(id.as_str()) {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
                             None
                         } else {
-                            this.pr.reply.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
+                            input.update(cx, |input, cx| input.focus(window, cx));
                             Some(id.clone())
                         };
                         cx.notify();
@@ -1296,6 +1364,8 @@ impl Workspace {
         card = card.child(actions);
         if replying {
             let reply = self.pr.reply.clone();
+            let subject = reply_subject(&link.url, &id);
+            self.pr.replies.bind(&subject, &reply, window, cx);
             let pr = Target::from(link);
             let thread_id = id.clone();
             card = card.child(
@@ -1316,13 +1386,11 @@ impl Workspace {
                                 move || format!("{key}-reply-send")
                             })
                             .when(connected && !busy, |d| {
-                                d.on_click(cx.listener(move |this, _, window, cx| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
                                     let body = reply.read(cx).value().trim().to_owned();
                                     if body.is_empty() {
                                         return;
                                     }
-                                    reply.update(cx, |input, cx| input.set_value("", window, cx));
-                                    this.pr.replying = None;
                                     this.pr_action(
                                         PrAction::Reply {
                                             pr: pr.clone(),
@@ -1337,6 +1405,6 @@ impl Workspace {
                     ),
             );
         }
-        card
+        card.children(self.pr_action_error(&link.url, Some(&id), p))
     }
 }

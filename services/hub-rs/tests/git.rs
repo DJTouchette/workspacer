@@ -748,6 +748,136 @@ async fn pull_fast_forwards_and_discard_reverts_one_file_only() {
     assert!(outside.path().join("x.txt").exists());
 }
 
+/// A tracked link is itself what changed: nothing done to it may reach the
+/// file or folder it points to.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_is_read_staged_and_discarded_as_itself() {
+    use std::os::unix::fs::symlink;
+    if isolated("a_link_is_read_staged_and_discarded_as_itself") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let relink = |to: &str, name: &str| {
+        let _ = std::fs::remove_file(root.join(name));
+        symlink(to, root.join(name)).unwrap();
+    };
+    write("target.txt", "committed\n");
+    write("other.txt", "other\n");
+    std::fs::create_dir(root.join("folder")).unwrap();
+    write("folder/inner.txt", "inner\n");
+    relink("other.txt", "link");
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "base"]);
+    write("target.txt", "work in progress\n");
+    relink("target.txt", "link");
+
+    let cwd = root.to_str().unwrap();
+    let diff = call("git.diff", json!({"cwd":cwd,"path":"link"}))
+        .await
+        .unwrap();
+    let diff = diff["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("+target.txt") && !diff.contains("work"),
+        "{diff}"
+    );
+    call("git.stage", json!({"cwd":cwd,"path":"link"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture_git(root, &["diff", "--cached", "--name-only"]),
+        "link"
+    );
+    call("git.unstage", json!({"cwd":cwd,"path":"link"}))
+        .await
+        .unwrap();
+    // However it is spelled.
+    call("git.discard", json!({"cwd":cwd,"path":"link/"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_link(root.join("link")).unwrap(),
+        std::path::Path::new("other.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("target.txt")).unwrap(),
+        "work in progress\n"
+    );
+
+    // An untracked link to a folder goes, the folder stays. A file reached
+    // through one is still the real file.
+    relink("folder", "shortcut");
+    write("folder/inner.txt", "changed\n");
+    let diff = call("git.diff", json!({"cwd":cwd,"path":"shortcut/inner.txt"}))
+        .await
+        .unwrap();
+    assert!(diff["diff"].as_str().unwrap().contains("+changed"));
+    call("git.discard", json!({"cwd":cwd,"path":"shortcut"}))
+        .await
+        .unwrap();
+    assert!(!root.join("shortcut").is_symlink());
+    assert!(root.join("folder/inner.txt").exists());
+}
+
+#[tokio::test]
+async fn a_staged_rename_is_compared_with_its_old_name() {
+    if isolated("a_staged_rename_is_compared_with_its_old_name") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let lines: String = (0..40).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(root.join("old.txt"), &lines).unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "base"]);
+    fixture_git(root, &["mv", "old.txt", "new.txt"]);
+    std::fs::write(root.join("new.txt"), lines.replace("line 7\n", "seven\n")).unwrap();
+    fixture_git(root, &["add", "-A"]);
+    let diff = call(
+        "git.diff",
+        json!({"cwd":root,"path":"new.txt","oldPath":"old.txt","staged":true}),
+    )
+    .await
+    .unwrap();
+    let diff = diff["diff"].as_str().unwrap();
+    assert!(diff.contains("rename from old.txt"), "{diff}");
+    assert_eq!(diff.lines().filter(|l| l.starts_with('+')).count(), 2);
+}
+
+/// A client drops its whole connection over an answer past its frame limit.
+#[tokio::test]
+async fn a_huge_patch_is_cut_and_says_so() {
+    if isolated("a_huge_patch_is_cut_and_says_so") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let row = "{\"name\": \"some value\"},\n";
+    std::fs::write(root.join("data.json"), row.repeat(400_000)).unwrap();
+    std::fs::write(root.join("small.txt"), "small\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "fixtures"]);
+    let hash = fixture_git(root, &["rev-parse", "HEAD"]);
+    let all = call("git.commitDiff", json!({"cwd":root,"hash":hash}))
+        .await
+        .unwrap();
+    assert_eq!(all["truncated"], true);
+    assert!(all.to_string().len() < 5 * 1024 * 1024);
+    assert!(
+        all["diff"].as_str().unwrap().ends_with("},\n"),
+        "whole lines"
+    );
+    let small = call(
+        "git.commitDiff",
+        json!({"cwd":root,"hash":hash,"path":"small.txt"}),
+    )
+    .await
+    .unwrap();
+    assert!(small.get("truncated").is_none());
+}
+
 /// A bare repository at a new temporary path.
 fn bare_remote(root: &std::path::Path) -> tempfile::TempDir {
     let remote = tempfile::tempdir().unwrap();

@@ -2,6 +2,7 @@
 //! tickets, the file explorer, editor and change review.
 use super::*;
 
+pub(super) mod drafts;
 pub(super) mod explorer;
 pub(super) mod file_viewer;
 pub(super) mod pr_inbox;

@@ -186,6 +186,23 @@ function openChildren(s, go) {
   });
 }
 
+// ── git's own words for a file's state ──────────────────────────────────
+// Both columns of a `git.status` row are " " when unchanged; "??" is new.
+const isNew = (f) => String(f.unstaged || '').startsWith('?') || String(f.staged || '').startsWith('?');
+const column = (c) => { const v = String(c || '').trim(); return v === '?' || v === '??' ? '' : v; };
+const WORDS = { M: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed', U: 'conflicted' };
+const statusText = (f) => isNew(f) ? 'new' : [column(f.staged) && `staged: ${WORDS[column(f.staged)] || 'changed'}`,
+  column(f.unstaged) && (WORDS[column(f.unstaged)] || 'changed')].filter(Boolean).join(' · ') || 'changed';
+const readStatus = (s) => call(qualify(s.sessionId, 'git.status'), { cwd: s.cwd });
+
+/** The status row of `path`, which a card or a tool call may give in full or
+ *  relative to the session's folder; git's are relative to the root. */
+function statusRow(s, st, path) {
+  const root = String((st && st.root) || s.cwd || '').replace(/\/+$/, '');
+  const full = path.startsWith('/') ? path : `${String(s.cwd || '').replace(/\/+$/, '')}/${path.replace(/^\.\//, '')}`;
+  return ((st && st.files) || []).find((f) => `${root}/${f.path}` === full);
+}
+
 /** Changes: git.status when this token may read it, else the transcript's estimate. */
 export async function openChanges(s, estimate) {
   const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
@@ -193,9 +210,9 @@ export async function openChanges(s, estimate) {
   let source = estimate ? 'Estimated from the tools this turn used' : '';
   if (!estimate && can('git.status') && s.cwd) {
     try {
-      const st = await call(qualify(s.sessionId, 'git.status'), { cwd: s.cwd });
+      const st = await readStatus(s);
       const files = (st && (st.files || st.entries)) || [];
-      rows = files.map((f) => ({ path: f.path || String(f), status: [f.staged && `staged ${f.staged}`, f.unstaged && `${f.unstaged}`].filter(Boolean).join(' · ') || 'changed' }));
+      rows = files.map((f) => ({ path: f.path || String(f), status: statusText(f), file: f }));
       source = st && st.branch ? `On ${st.branch}` : 'Uncommitted changes in this folder';
     } catch (e) { source = 'Could not read the folder: ' + errText(e); }
   } else if (!estimate) source = 'Reading changes needs an operator token';
@@ -206,23 +223,36 @@ export async function openChanges(s, estimate) {
     label: 'Changes',
     bind(el, close) {
       if (!can('git.diff')) return;
-      for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { close(); openDiff(s, rows[Number(b.dataset.i)].path); };
+      for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { close(); const row = rows[Number(b.dataset.i)]; openDiff(s, row.path, row.file); };
     },
   });
 }
 
-export async function openDiff(s, path) {
+/** A file's uncommitted changes. `file` is its git.status row when known. */
+export async function openDiff(s, path, file) {
   if (!can('git.diff')) { notice('Viewing a diff needs an operator token', 'warning'); return; }
   sheet(`<div class="sh"><h3 class="mono small">${esc(path)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div><div class="empty"><p>Loading the diff…</p></div>`, { label: 'Diff', cls: 'tall' });
   try {
-    const r = await call(qualify(s.sessionId, 'git.diff'), { cwd: s.cwd, path, staged: false, untracked: true });
-    const text = typeof r === 'string' ? r : (r && (r.diff || r.patch || r.text)) || '';
-    const lines = text.split('\n').slice(0, 4000).map((l) => {
+    // Without git.status, only what is not staged can be asked for.
+    const row = file || (can('git.status') ? statusRow(s, await readStatus(s), path) : { unstaged: 'M' });
+    const parts = !row ? [] : isNew(row) ? [{ untracked: true }]
+      : [column(row.staged) && { staged: true, ...(row.orig_path ? { oldPath: row.orig_path } : {}) }, column(row.unstaged) && {}].filter(Boolean);
+    let cut = false;
+    const texts = [];
+    for (const part of parts) {
+      const r = await call(qualify(s.sessionId, 'git.diff'), { cwd: s.cwd, path: row.path || path, staged: false, untracked: false, ...part });
+      cut = cut || !!(r && r.truncated);
+      const text = typeof r === 'string' ? r : (r && (r.diff || r.patch || r.text)) || '';
+      if (text) texts.push((parts.length > 1 ? (part.staged ? 'Staged\n' : 'Not staged\n') : '') + text);
+    }
+    const all = texts.join('\n').split('\n');
+    cut = cut || all.length > 4000;
+    const lines = !texts.length ? '' : all.slice(0, 4000).map((l) => {
       const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : '';
-      return `<div class="${cls}">${esc(l) || ' '}</div>`;
-    }).join('');
+      return `<div class="${cls}">${esc(l.length > 2000 ? l.slice(0, 2000) + '… line shortened' : l) || ' '}</div>`;
+    }).join('') + (cut ? '<div class="muted">Only the start of this diff is shown.</div>' : '');
     sheet(`<div class="sh"><h3 class="mono small">${esc(path)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
-      <div class="diff scrolly">${lines || '<div class="muted">No differences.</div>'}</div>`, { label: 'Diff', cls: 'tall' });
+      <div class="diff scrolly">${lines || '<div class="muted">No uncommitted changes in this file.</div>'}</div>`, { label: 'Diff', cls: 'tall' });
   } catch (e) { closeSheet(); notice('Could not read the diff: ' + errText(e), 'error'); }
 }
 

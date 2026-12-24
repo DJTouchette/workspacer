@@ -279,7 +279,10 @@ fn highlight_hunk(
             let row = &rows[ix];
             if row.kind == side || row.kind == Kind::Context {
                 lines.push((ix, text.len()));
-                text.push_str(&row.text);
+                // Half a line would throw off the colors of what follows.
+                if !row.cut {
+                    text.push_str(&row.text);
+                }
                 text.push('\n');
             }
         }
@@ -290,7 +293,10 @@ fn highlight_hunk(
         highlighter.update(None, &Rope::from(text.as_str()));
         for (ix, offset) in lines {
             let row = &rows[ix];
-            if row.text.is_empty() || (side == Kind::Removed && row.kind == Kind::Context) {
+            if row.text.is_empty()
+                || row.cut
+                || (side == Kind::Removed && row.kind == Kind::Context)
+            {
                 continue;
             }
             out[ix] = highlighter

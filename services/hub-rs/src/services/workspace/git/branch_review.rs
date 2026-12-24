@@ -542,7 +542,7 @@ pub(super) async fn diff(params: BranchDiff) -> Result<Value> {
     if !result.ok && !(whole && !result.stdout.is_empty()) {
         return Err(read_error(&result, "git diff failed"));
     }
-    Ok(json!({"diff":result.stdout}))
+    Ok(patch(result.stdout))
 }
 
 #[cfg(test)]

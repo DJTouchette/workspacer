@@ -114,6 +114,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
+- "Write with AI" in the Create pull request form has the model behind
+  automatic titles write the title and description from the branch's changes.
+  Undo brings back what was there.
+- An agent hears when the pull request linked to its session starts to conflict
+  with its target branch, as it already does of comments and failing checks.
 - Juno can ask a busy Claude session a question without interrupting it. It asks
   a read-only copy of the session, which knows what the session knew at that
   moment and why, and is then thrown away.
@@ -222,6 +227,23 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
+  it may take ten minutes, and a push, a pull and opening a pull request several
+  minutes.
+- Pull signs in with your saved Git credentials, as Push already did.
+- A diff on the phone shows changes to files git already knows, and staged ones,
+  instead of treating every file as new. The Changes list says what happened to
+  each file in words.
+- A change to a file with very long lines, such as minified code, no longer
+  freezes the window. Long lines are cut in the diff and say so.
+- A very large commit's diff no longer drops the connection: its first part is
+  shown, with a note, and a count of its lines is not given for the whole.
+- A commit message stays with its folder, and a pull request comment or reply
+  with its pull request and thread. They leave the box only once they were sent.
+  An edited title and description survive closing the Create pull request form.
+- "Open pull request #N" in Changes opens it in the app instead of the browser.
+- A staged rename shows what changed in the file instead of all of it as new,
+  and a changed link can be staged, compared and discarded.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as
