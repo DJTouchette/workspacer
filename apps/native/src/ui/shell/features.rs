@@ -328,6 +328,9 @@ pub(in crate::ui) struct Extras {
     /// The resume this window has out (one launch at a time): its session,
     /// and the draft it took until its receipt.
     pub resume_out: Option<(String, crate::ui::sessions::sent::SentDraft)>,
+    /// This window's launches that went on in the background while their
+    /// worktree is set up, by number ([`Workspace::settle_late_launches`]).
+    pub background: std::collections::BTreeSet<u64>,
     /// The drafts of the resumes the hub took, by the number they went out
     /// as, until the controller says what became of each
     /// ([`Workspace::settle_resumes`]).
@@ -559,6 +562,7 @@ impl Extras {
             no_resume: Default::default(),
             refused_live: Default::default(),
             resume_out: None,
+            background: Default::default(),
             resumed: Default::default(),
             rename_sent: None,
             prewarm_asked: None,
@@ -1520,11 +1524,7 @@ impl Workspace {
                     .gap_1()
                     .min_w_0()
                     .child(Icon::new(IconName::Folder).size(px(icon_size::SM)))
-                    .child(
-                        div()
-                            .truncate()
-                            .child(chrome::project_label(s.cwd.as_str()).to_owned()),
-                    ),
+                    .child(div().truncate().child(self.session_project_name(s))),
             )
     }
 

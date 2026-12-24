@@ -281,6 +281,7 @@ pub(in crate::ui) fn notice_tone(text: &str) -> Tone {
         Tone::Info
     } else if lower.contains("saved")
         || lower == "session created"
+        || lower.starts_with("session created in an isolated worktree")
         || lower.starts_with("handoff ready:")
         || lower.starts_with("switched to ")
         || lower.starts_with("pinned")
@@ -1048,7 +1049,7 @@ impl Workspace {
                             .truncate()
                             .text_size(px(scale::META))
                             .text_color(rgb(p.muted))
-                            .child(self.project_name(session.cwd.as_str())),
+                            .child(self.session_project_name(session)),
                     )
                     .child(
                         div()
@@ -1817,6 +1818,16 @@ mod tests {
     #[test]
     fn notices_read_by_what_they_say() {
         assert_eq!(notice_tone("Name saved"), Tone::Success);
+        assert_eq!(
+            notice_tone("Session created in an isolated worktree on wks/fix-login"),
+            Tone::Success
+        );
+        assert_eq!(
+            notice_tone(
+                "Session created in the project folder: no isolated worktree (not a git repository)"
+            ),
+            Tone::Warning
+        );
         assert_eq!(
             notice_tone("Switched to Codex: it picks up from a summary of the conversation"),
             Tone::Success

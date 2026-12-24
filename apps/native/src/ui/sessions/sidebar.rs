@@ -1765,7 +1765,7 @@ impl Workspace {
                                                         .flex_shrink_0(),
                                                 )
                                                 .child(div().flex_1().min_w_0().truncate().child(
-                                                    this.project_name(session.cwd.as_str()),
+                                                    this.session_project_name(session),
                                                 ))
                                                 .when(cold.is_some(), |d| {
                                                     d.child(

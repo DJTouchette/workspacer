@@ -335,10 +335,11 @@ export const restingLeft = (s) => {
 };
 /** Stopped by the host closing rather than ended: resumable from the composer. */
 export const isPaused = (s) =>
-  !!s && !isLive(s) && kept.has(s.sessionId) && !ended.has(s.sessionId) &&
-  ['claude', 'codex', ''].includes(s.provider || '');
-/** A Claude or Codex session that has stopped can be resumed by sending. */
-export const canResume = (s) => !!s && !isLive(s) && ['claude', 'codex', ''].includes(s.provider || '') && !!s.cwd;
+  !!s && !isLive(s) && kept.has(s.sessionId) && !ended.has(s.sessionId) && RESUMABLE.has(s.provider || 'claude');
+/** The providers whose conversation the hub can resume (native's `resumable`). */
+const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
+/** A stopped session of one of them can be resumed by sending. */
+export const canResume = (s) => !!s && !isLive(s) && RESUMABLE.has(s.provider || 'claude') && !!s.cwd;
 export const providerOf = (s) => (s && s.provider) || 'claude';
 
 /** Native's status vocabulary (ui.rs session_status, kept.rs status_of). */
@@ -362,7 +363,9 @@ export const needsYou = (s) => isLive(s) && !hubDown(s) && isBlocked(s);
 /** The row title: the launch label (or hub auto-title), else the folder. */
 export const titleOf = (s) => (s && (s.label || s.customName || s.name || s.title)) || basename(s && s.cwd) ||
   String((s && s.sessionId) || '').slice(0, 8) || 'Session';
-export const projectOf = (s) => basename((s && s.cwd) || '');
+/** The project a session is about: where it runs in a worktree, the project
+ *  that was made from (`projectCwd`), never the worktree's own folder. */
+export const projectOf = (s) => basename((s && (s.projectCwd || s.cwd)) || '');
 
 // ── lineage (native shell/navigation.rs) ──────────────────────────────────
 /** The session that started this one. Like native's wire DTO, the engine's
@@ -509,7 +512,9 @@ function loadArchive() {
     .catch(() => {})
     .finally(() => { if (seq === archiveReadSeq) { archiveReady = true; changed(); } });
 }
-/** Archive or restore — visibility only, never a stop. Resolves to an error text or ''. */
+/** Hide or restore a session's row: only that. The user's Archive is
+ *  actions.js `archiveSession`, which ends a live agent first. Resolves to
+ *  an error text or ''. */
 export function setArchived(id, on) {
   const op = ++archiveOpSeq;
   archivePending.set(id, { on, op });
@@ -1648,6 +1653,16 @@ try {
   for (const [id, text] of JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]')) if (typeof id === 'string' && typeof text === 'string') drafts.set(id, text);
 } catch { /* none, or not ours */ }
 drafts.ready = true;
+
+/** The New agent task not yet started: kept on this device, so leaving the
+ *  page (or the phone reloading it) does not lose what was typed. */
+const NEW_TASK_KEY = 'wks.mnext.newTask';
+export const newTask = () => { try { return localStorage.getItem(NEW_TASK_KEY) || ''; } catch { return ''; } };
+export function keepNewTask(text) {
+  try {
+    if (text && text.trim()) localStorage.setItem(NEW_TASK_KEY, text); else localStorage.removeItem(NEW_TASK_KEY);
+  } catch { /* storage full or refused: the open page still holds it */ }
+}
 
 // ── answered questions (client-side trace, anchored by turn count) ────────
 export const resolved = new Map();

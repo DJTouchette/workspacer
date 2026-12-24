@@ -308,6 +308,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "workflow.completed",
     "workflow.failed",
     "workflow.started",
+    "launch.progress",
 ];
 
 /// Bus method names (`namespace.verb`).
@@ -905,4 +906,6 @@ pub mod events {
     pub const WORKFLOW_FAILED: &str = "workflow.failed";
     /// `workflow.started`
     pub const WORKFLOW_STARTED: &str = "workflow.started";
+    /// `launch.progress`
+    pub const LAUNCH_PROGRESS: &str = "launch.progress";
 }

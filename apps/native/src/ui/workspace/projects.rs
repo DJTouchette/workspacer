@@ -726,6 +726,16 @@ impl Workspace {
             .unwrap_or_else(|| chrome::project_label(cwd).to_owned())
     }
 
+    /// What a session's row and title call its project: for one in a
+    /// worktree the hub made, the project that came from, not its folder.
+    pub(in crate::ui) fn session_project_name(&self, session: &Session) -> String {
+        self.project_name(if session.project_cwd.is_empty() {
+            session.cwd.as_str()
+        } else {
+            &session.project_cwd
+        })
+    }
+
     pub(in crate::ui) fn open_identity_editor(
         &mut self,
         path: String,

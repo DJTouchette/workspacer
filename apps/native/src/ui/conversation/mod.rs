@@ -1497,7 +1497,8 @@ impl Workspace {
         } else if self.composer_held() {
             Some("Sending…".to_owned())
         } else if starting {
-            Some("Starting…".to_owned())
+            let step = self.view.setup_step();
+            Some(step.map_or_else(|| "Starting…".to_owned(), |step| step.label()))
         } else if let Some(resting) = layout
             .working
             .then(|| self.selected_session().and_then(|s| s.resting_label(now)))

@@ -5,8 +5,8 @@
 import { loadTickets } from '../tickets.js';
 import { call, can, isOperator, bus } from '../bus.js';
 import {
-  sessions, status, isLive, isWorking, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
-  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
+  sessions, status, isLive, isWorking, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
+  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
   triageView, triageOf, isPinned, canTriage, rootOf, listedPins, pinRoot, unpinRoot, doneRoot, restoreRoot, movePin, untilLabel,
 } from '../store.js';
@@ -79,8 +79,8 @@ export function openMenu(s, { go }) {
         ${working && !ro && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
       <div class="group menu">
-        ${live && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${live && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(permissionOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
@@ -118,7 +118,7 @@ export function openMenu(s, { go }) {
     }
     if (b.hasAttribute('data-access')) {
       close();
-      const modes = act.modesFor(providerOf(cur) === 'claude' ? 'claude' : 'other');
+      const modes = act.modesFor(providerOf(cur));
       const v = await pick('Access', modes.map((m) => ({
         value: m.id, label: m.label, detail: m.detail, on: permissionOf(cur) === m.id,
         disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
@@ -131,7 +131,7 @@ export function openMenu(s, { go }) {
     if (b.hasAttribute('data-archive')) {
       close();
       const on = !isArchived(id);
-      const err = await setArchived(id, on);
+      const err = await act.archiveSession(id, on);
       notice(err ? 'Failed: ' + err : on ? 'Archived — it stays in History' : 'Restored', err ? 'error' : '');
       return;
     }
@@ -159,8 +159,9 @@ export function openMenu(s, { go }) {
 export async function openModelPicker(s) {
   // A linked machine's Lookout: its hub refuses a model switch from here.
   if (readOnlyLookout(s)) { notice(readOnlyLine(s), 'warning'); return; }
-  if (!isLive(s) || !isOperator() || !act.canSwitch()) {
-    notice(isLive(s) ? 'This token cannot switch models' : 'Resume the session to change its model', 'warning');
+  // A stopped session keeps the choice for when it is resumed.
+  if (!(isLive(s) || canResume(s)) || !isOperator() || !act.canSwitch()) {
+    notice(isLive(s) || canResume(s) ? 'This token cannot switch models' : 'This session cannot be resumed', 'warning');
     return;
   }
   const provider = providerOf(s);

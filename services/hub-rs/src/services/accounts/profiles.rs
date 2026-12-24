@@ -75,6 +75,15 @@ impl Profile {
             ..Self::default()
         }
     }
+    /// Whether a launch on `provider` can use this profile (a Claude
+    /// profile names no provider).
+    pub fn serves(&self, provider: &str) -> bool {
+        if provider == "claude" {
+            self.provider.is_empty()
+        } else {
+            !self.provider.is_empty() && self.provider == provider
+        }
+    }
     pub fn normalize(&mut self) {
         if !self.weight.is_finite() || self.weight < 0.0 {
             self.weight = 0.0;
@@ -313,6 +322,13 @@ impl Profiles {
             self.save(profiles)?;
             Ok(json!({"ok":true}))
         })
+    }
+    /// The user's default profile, where it is one for `provider`.
+    pub fn default_for(&self, provider: &str) -> Option<Profile> {
+        self.list()
+            .into_iter()
+            .find(|p| p.is_default)
+            .filter(|p| p.serves(provider))
     }
     pub fn get(&self, id: &str) -> Option<Profile> {
         if id.is_empty() {

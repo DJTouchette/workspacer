@@ -6,7 +6,8 @@
 > sidebar, the palette and settings describe that removed client. The standard client
 > is the native app (`apps/native`); what it does is documented in
 > [`apps/native/README.md`](../apps/native/README.md). Known differences: native
-> New Agent starts Claude and Codex sessions only, native lists linked
+> New Agent starts Claude, Codex, Antigravity and configured ACP agents (Pi and
+> Copilot are not offered), native lists linked
 > machines' sessions but keeps their files, terminal and Review on their own
 > machine, and it has no plugin, browser, library or board panes. Rows updated on 2026-11-14 say "native"
 > where they describe it.

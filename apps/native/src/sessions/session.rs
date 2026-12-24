@@ -57,6 +57,12 @@ pub struct Session {
     /// a provider switch): the two read as one conversation, this one last.
     /// Empty when it continues none.
     pub continues_from: SessionId,
+    /// The project the session is about, where it runs in a worktree made
+    /// from it (`projectCwd`); empty otherwise.
+    pub project_cwd: String,
+    /// The hub launch profile (account) it runs on; empty when the hub
+    /// recorded none.
+    pub profile_id: String,
     /// The hub job that launched this session (`jobId`).
     pub job_id: Option<JobId>,
     /// Shared, not copied: the session list is rebuilt whenever any session
