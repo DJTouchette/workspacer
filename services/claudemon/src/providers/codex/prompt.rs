@@ -436,7 +436,10 @@ pub(super) async fn run_session(
     let mut persistent = super::persistent::Toggle::new(effort.as_deref());
     // The running turn (which `turn/interrupt` and `turn/steer` must name),
     // our requests in flight, and messages waiting for a turn to take them.
-    let mut input = TurnInput::default();
+    let mut input = TurnInput {
+        settings_update: aux.initialize_capabilities().is_some(),
+        ..Default::default()
+    };
     // Which turn each of our messages landed in, for compact / revert / fork.
     let mut history = HistoryControls::default();
     // The skills its composer offers on `/` (asked again, reloading, once
@@ -615,12 +618,12 @@ pub(super) async fn run_session(
                 Some(sw) => {
                     persistent.observe(sw.effort.as_deref());
                     // Settings live on the thread; partial params leave the
-                    // rest untouched. Confirmation arrives as the
+                    // rest untouched. The row's model follows codex: its
                     // `thread/settings/updated` notification (handled in
-                    // `translate`), which refreshes the status-line model.
+                    // `translate`), or the turn that took the switch.
                     match &thread_id {
                         Some(tid) if subscribed => {
-                            send_model_switch(&out_tx, &mut req_id, tid, &sw, &mut input);
+                            switch_model(&out_tx, &mut req_id, tid, sw, &mut input);
                         }
                         // Not joined yet — stash it; `handle_message` applies it
                         // the moment the resume subscribes us to the thread.
@@ -658,7 +661,13 @@ pub(super) async fn run_session(
         let incoming = match incoming {
             Some(prompt) => match super::persistent::parse(&prompt.text) {
                 Some(command) => {
-                    let current = acc.effort.clone().or_else(|| effort.clone());
+                    // A switch the next turn will carry is what the user sees
+                    // as in force already.
+                    let current = [&pending_switch, &input.next_switch]
+                        .into_iter()
+                        .find_map(|sw| sw.as_ref()?.effort.clone())
+                        .or_else(|| acc.effort.clone())
+                        .or_else(|| effort.clone());
                     let outcome = persistent.resolve(&command, current.as_deref());
                     if let Some(level) = outcome.effort {
                         let sw = crate::session::ModelSwitch {
@@ -667,7 +676,7 @@ pub(super) async fn run_session(
                         };
                         match &thread_id {
                             Some(tid) if subscribed => {
-                                send_model_switch(&out_tx, &mut req_id, tid, &sw, &mut input);
+                                switch_model(&out_tx, &mut req_id, tid, sw, &mut input);
                             }
                             _ => merge_pending_switch(&mut pending_switch, sw),
                         }

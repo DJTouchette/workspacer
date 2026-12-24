@@ -3,6 +3,10 @@
 Status: **in progress** — phased. This doc is the architecture of record for making
 workspacer drive coding agents other than Claude Code.
 
+> OpenCode is not launchable at the moment: its adapter does not work with
+> current OpenCode versions, so `launch.spawn` refuses it, as it does Pi. What
+> follows describes the adapters as built.
+
 ## Why this is two problems, not one
 
 Workspacer does two things with an agent, and they couple very differently:

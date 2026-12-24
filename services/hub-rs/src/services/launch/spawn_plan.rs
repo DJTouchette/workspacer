@@ -238,16 +238,12 @@ pub fn resolve(
             "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
         );
     }
-    if ![
-        "claude",
-        "codex",
-        "antigravity",
-        "copilot",
-        "opencode",
-        "acp",
-    ]
-    .contains(&provider.as_str())
-    {
+    if provider == "opencode" {
+        bail!(
+            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider"
+        );
+    }
+    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider.as_str()) {
         bail!("unknown provider");
     }
     // An ACP launch names a configured agent; its command, argv and env come
@@ -825,7 +821,7 @@ mod isolation_tests {
             codex.request["env"]["GIT_CONFIG_PARAMETERS"],
             r"'core.hooksPath=/dev/null' 'filter.o'\''x.clean='"
         );
-        for provider in ["opencode", "copilot", "antigravity"] {
+        for provider in ["copilot", "antigravity"] {
             assert!(plan(provider, "stream").is_err(), "{provider}");
         }
     }
@@ -887,7 +883,7 @@ mod contract_delivery_tests {
         for (provider, transport) in [
             ("claude", "stream"),
             ("codex", "stream"),
-            ("opencode", "stream"),
+            ("copilot", "stream"),
         ] {
             let mut managed = plan(provider, transport, false);
             assert_eq!(managed.endpoint, "/sessions/spawn-managed");

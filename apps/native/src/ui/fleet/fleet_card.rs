@@ -612,6 +612,66 @@ fn interactive_reply(
 }
 
 impl Workspace {
+    /// Claude saying it has no login, with a button that opens the session's
+    /// own profile's sign-in window (the one Settings uses).
+    pub(in crate::ui) fn render_signed_out_card(
+        &self,
+        key: &str,
+        copy: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let session = self.selected_session();
+        let id = session
+            .and_then(|s| s.status.profile_id.clone())
+            .unwrap_or_else(|| "default".into());
+        let name = self
+            .extras
+            .profiles
+            .profiles
+            .as_ref()
+            .and_then(|list| list.get(&id))
+            .map_or_else(|| "Claude".to_owned(), |profile| profile.name.clone());
+        // The sign-in terminal runs on the connected server only.
+        let here = session
+            .is_some_and(|s| wks_native::topology::federation::host_of(s.id.as_str()).is_none());
+        let action = (here && self.sign_in_available()).then(|| {
+            self.button(
+                SharedString::from(format!("sign-in-{key}")),
+                "Sign in",
+                true,
+            )
+            .debug_selector(|| "signed-out-sign-in".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_sign_in_terminal(&id, &name, window, cx)
+            }))
+        });
+        event_shell("signed-out-card", p.warning, p)
+            .child(self.event_header(
+                EventHeader {
+                    key,
+                    selector: "signed-out-card",
+                    icon: Icon::empty().path("lucide/user-round.svg"),
+                    tone: p.warning,
+                    overline: "Claude",
+                    title: "Signed out".into(),
+                    badge: None,
+                    copy_label: "Copy message",
+                    copy,
+                },
+                action,
+            ))
+            .child(
+                div()
+                    .pl(px(LIMIT_TEXT_INSET))
+                    .pr_3()
+                    .pb_2()
+                    .text_size(px(scale::META))
+                    .text_color(rgb(p.muted))
+                    .child("Sign in, then send your message again."),
+            )
+    }
+
     /// A provider's "you've hit your limit" reply as a card in the fleet
     /// cards' shape: warning rail, what ran out, and when it comes back.
     pub(in crate::ui) fn render_usage_limit_card(

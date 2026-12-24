@@ -590,7 +590,14 @@ fn live_provider_status_projects_to_camel_case_and_stays_absent_when_unreported(
         "mcp_servers":[{"name":"w","status":"failed","error":"boom"}],
         "active_hooks":[{"id":"h","name":"Stop","event":"Stop","started_at":7}],
         "fast_mode":"cooldown","fast_mode_disabled_reason":"free",
-        "resume_refused":true,"start_failed":"it exited","never_written":true}));
+        "resume_refused":true,"start_failed":"it exited","never_written":true,
+        "exit_reason":"it was stopped by signal 9",
+        "api_retry":{"attempt":3,"max_retries":10,"retry_at":5,"status":529,"error":"overloaded"}}));
+    assert_eq!(row["exitReason"], "it was stopped by signal 9");
+    assert_eq!(
+        row["apiRetry"],
+        json!({"attempt":3,"maxRetries":10,"retryAt":5,"status":529,"error":"overloaded"})
+    );
     assert_eq!(
         row["messageReceipts"],
         json!([{"uuid":"u1","state":"started","at":5}])
@@ -617,6 +624,8 @@ fn live_provider_status_projects_to_camel_case_and_stays_absent_when_unreported(
         "resume_refused",
         "start_failed",
         "never_written",
+        "exit_reason",
+        "api_retry",
     ] {
         assert!(row.get(moved).is_none(), "{moved} is not duplicated");
     }

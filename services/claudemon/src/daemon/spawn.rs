@@ -1010,7 +1010,16 @@ pub async fn handle_managed(
     let prepared =
         match registry.prepare_resume(pinned.as_ref(), source_pin.as_ref(), &payload, &bin) {
             Ok(prepared) => prepared,
-            Err(err) => return (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response(),
+            Err(err) => {
+                // Nothing ran, and callers must not read it as a start whose
+                // outcome is unknown.
+                let status = if err.is::<crate::execution::MissingCli>() {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                };
+                return (status, err.to_string()).into_response();
+            }
         };
     // Named in the reply only where a receipt or a transcript will name it.
     let message_uuid = payload.first_message_uuid.clone().filter(|_| {

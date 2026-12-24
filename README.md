@@ -1,7 +1,7 @@
 # Workspacer
 
 **A control plane and IDE for coding agents.** Run a whole fleet of
-long-lived coding agents — Claude Code, Codex, GitHub Copilot, and OpenCode — side by side
+long-lived coding agents — Claude Code, Codex, Antigravity, and GitHub Copilot — side by side
 in one local-first desktop app. Watch every agent's state at a glance, step in
 only when one actually needs you, and review and ship the code they write
 without leaving the window.
@@ -49,7 +49,7 @@ session, what needs you; clear approvals and questions from your phone.
 
 - **Multi-agent workspaces** — one agent = one long-lived session = one
   workspace, keyed by working directory, with its own tabs and panes.
-- **Four agent backends** — Claude Code, Codex, GitHub Copilot, and OpenCode, all
+- **Four agent backends** — Claude Code, Codex, Antigravity, and GitHub Copilot, all
   landing in the same fleet with the same state, telemetry, and approval
   prompts.
 - **A real GUI for each agent** — approve/deny in one key, answer questions

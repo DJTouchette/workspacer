@@ -1729,7 +1729,7 @@ impl Workspace {
             "manager-provider",
             "Assistant provider",
             "Which provider Juno starts on. Automatic titles and Diagnose use it too, unless they have their own.",
-            "assistant juno lookout provider claude codex antigravity copilot opencode harness",
+            "assistant juno lookout provider claude codex antigravity copilot harness",
             Layout::Block,
             self.render_manager_provider(cx),
         ));
@@ -2026,7 +2026,7 @@ impl Workspace {
                                 "manager-provider",
                                 "Assistant provider",
                                 "Which provider Juno starts on. Automatic titles and Diagnose use it too, unless they have their own.",
-                                "assistant juno lookout provider claude codex antigravity copilot opencode harness",
+                                "assistant juno lookout provider claude codex antigravity copilot harness",
                                 Layout::Block,
                                 self.render_manager_provider(cx),
                             )),

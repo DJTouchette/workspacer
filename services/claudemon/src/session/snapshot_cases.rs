@@ -362,6 +362,32 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(case("claude_start_failed", s));
     }
 
+    // A turn waiting to send a failed API request again.
+    {
+        let mut s = base("claude_api_retry", Provider::Claude);
+        s.transport = Transport::Stream;
+        s.mode = SessionMode::Responding;
+        s.user_prompts = 1;
+        s.provider_status.api_retry = Some(crate::session::provider_status::ApiRetry {
+            attempt: 3,
+            max_retries: 10,
+            retry_at: 1_790_000_000_000,
+            status: Some(529),
+            error: Some("overloaded".into()),
+        });
+        cases.push(case("claude_api_retry", s));
+    }
+
+    // A session whose process ended although nobody here ended it.
+    {
+        let mut s = base("claude_stopped_by_signal", Provider::Claude);
+        s.transport = Transport::Stream;
+        s.mode = SessionMode::Stopped;
+        s.user_prompts = 1;
+        s.provider_status.exit_reason = Some("it was stopped by signal 9".into());
+        cases.push(case("claude_stopped_by_signal", s));
+    }
+
     // A prompt-cache picture folded from the transcript only (no live frame),
     // with no reported TTL: estimated.
     {

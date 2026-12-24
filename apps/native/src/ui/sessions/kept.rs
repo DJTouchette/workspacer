@@ -415,11 +415,19 @@ impl Workspace {
         if let Some(why) = self.start_failed(session) {
             return format!("{} · sending tries again", couldnt_start(session, why));
         }
+        let resumes = self.resumable(session) || self.resumes_after_refusal(session);
+        if let Some(why) = session.status.exit_reason.as_deref()
+            && resumes
+            && !self.nothing_to_resume(session)
+        {
+            let provider = session.provider.label();
+            return format!("{provider} stopped: {why} · sending resumes this session");
+        }
         if self.refused(session) && self.nothing_to_resume(session) {
             NO_CONVERSATION_FOUND
         } else if self.nothing_to_resume(session) {
             NOTHING_TO_RESUME
-        } else if self.resumable(session) || self.resumes_after_refusal(session) {
+        } else if resumes {
             "Ready · sending resumes this session"
         } else if self.hub_resumes(session) && !session.lookout {
             "Ready · sending resumes this manager, or reaches the one that replaced it"

@@ -782,6 +782,8 @@ pub struct TurnReport {
     /// The turn was interrupted on purpose (the user hit stop) — an incomplete
     /// turn is the expected outcome, not a failure.
     pub interrupted: bool,
+    /// Our MCP servers already reported as not attached this turn.
+    pub missing_servers: Vec<String>,
 }
 
 /// The updates that close out one turn.
@@ -1020,8 +1022,12 @@ fn expected_mcp_servers(doc: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Which of the servers we registered are missing (or not `connected`) in a
+/// Which of the servers we registered are missing (or failed) in a
 /// `session.mcp_servers_loaded` event.
+///
+/// A `pending` one is still connecting, not missing: current CLIs send this
+/// event first and settle each server with a `session.mcp_server_status_changed`
+/// (see [`failed_mcp_server`]).
 ///
 /// Copilot's capability surface is the only one in the fleet that is **not
 /// determinable at build or spawn time**: an org policy can disable third-party
@@ -1048,10 +1054,22 @@ pub fn missing_mcp_servers(expected: &[String], event_data: &Value) -> Vec<Strin
         .filter(|want| {
             !loaded
                 .iter()
-                .any(|(name, status)| *name == want.as_str() && *status == "connected")
+                .any(|(name, status)| *name == want.as_str() && attaching(status))
         })
         .cloned()
         .collect()
+}
+
+fn attaching(status: &str) -> bool {
+    matches!(status, "connected" | "pending")
+}
+
+/// The registered server a `session.mcp_server_status_changed` event says did
+/// not connect after all.
+fn failed_mcp_server(expected: &[String], event_data: &Value) -> Option<String> {
+    let name = event_data.get("serverName").and_then(Value::as_str)?;
+    let status = event_data.get("status").and_then(Value::as_str)?;
+    (!attaching(status) && expected.iter().any(|want| want == name)).then(|| name.to_owned())
 }
 
 // ── Provider port ───────────────────────────────────────────────────────────
@@ -1991,8 +2009,16 @@ fn handle_event(
         // MCP servers, in which case Copilot reports `servers: []` and carries
         // on. Say so loudly — a facade-less supervisor must not pass for a
         // working one.
-        "session.mcp_servers_loaded" => {
-            let missing = missing_mcp_servers(expected_servers, &data);
+        "session.mcp_servers_loaded" | "session.mcp_server_status_changed" => {
+            let mut missing = if ty == "session.mcp_servers_loaded" {
+                missing_mcp_servers(expected_servers, &data)
+            } else {
+                failed_mcp_server(expected_servers, &data)
+                    .into_iter()
+                    .collect()
+            };
+            missing.retain(|name| !report.missing_servers.contains(name));
+            report.missing_servers.extend(missing.iter().cloned());
             if !missing.is_empty() {
                 updates.push(AgentUpdate::Error(format!(
                     "workspacer MCP server(s) did not attach to this Copilot session: {}. \
@@ -2964,6 +2990,7 @@ mod tests {
             produced_output: true,
             saw_stream_error: false,
             interrupted: false,
+            missing_servers: Vec::new(),
         }
     }
 
@@ -3081,6 +3108,7 @@ mod tests {
             produced_output: false,
             stderr: "some teardown noise".into(),
             saw_stream_error: false,
+            missing_servers: Vec::new(),
         };
         assert_eq!(turn_outcome(&report), vec![AgentUpdate::Idle]);
     }
@@ -3322,6 +3350,23 @@ mod tests {
             missing_mcp_servers(&expected, &half),
             vec!["workspacer".to_string()]
         );
+
+        // Still connecting is not missing: the settled status arrives in an
+        // event of its own, and only a failed one is worth an error.
+        let connecting = json!({ "servers": [
+            { "name": "workspacer", "status": "pending" },
+            { "name": "workspacer_ask", "status": "pending" }
+        ] });
+        assert!(missing_mcp_servers(&expected, &connecting).is_empty());
+        let settled = |name: &str, status: &str| {
+            failed_mcp_server(&expected, &json!({"serverName": name, "status": status}))
+        };
+        assert_eq!(settled("workspacer", "connected"), None);
+        assert_eq!(
+            settled("workspacer", "failed").as_deref(),
+            Some("workspacer")
+        );
+        assert_eq!(settled("someone-elses", "failed"), None);
 
         // Nothing registered → nothing can be missing.
         assert!(missing_mcp_servers(&[], &json!({ "servers": [] })).is_empty());

@@ -188,17 +188,16 @@ fn explicit_permission_false_wins_and_unsupported_provider_or_conflicting_exact_
     )
     .unwrap();
     assert!(!plan.full_access);
-    assert!(
-        resolve(
-            &json!({"provider":"pi"}),
-            &config,
-            None,
-            dir.path(),
-            "session",
-            false
-        )
-        .is_err()
-    );
+    // Refused with the reason, asked for or left as the configured Manager.
+    config["agents"]["managerProvider"] = json!("opencode");
+    for (params, name) in [
+        (json!({"provider":"pi"}), "Pi is not supported"),
+        (json!({"provider":"opencode"}), "OpenCode is not supported"),
+        (json!({"manager":true}), "OpenCode is not supported"),
+    ] {
+        let error = resolve(&params, &config, None, dir.path(), "session", false).unwrap_err();
+        assert!(error.to_string().starts_with(name), "{error}");
+    }
 }
 
 #[test]

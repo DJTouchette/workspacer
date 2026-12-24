@@ -102,6 +102,35 @@ pub struct Status {
     /// The engine proved the stopped session was never used: there is no
     /// conversation to resume. False from an engine that does not say.
     pub never_written: bool,
+    /// The request the provider is waiting to send again, after a failure.
+    pub api_retry: Option<ApiRetry>,
+    /// Why the stopped session's process ended, when nobody here ended it.
+    pub exit_reason: Option<String>,
+    /// The launch profile the session runs under, where the row names it.
+    pub profile_id: Option<String>,
+}
+
+/// The provider's API failed and it is about to try the request again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApiRetry {
+    pub attempt: u64,
+    pub max_retries: u64,
+    /// The HTTP status of the failure, when there was a response.
+    pub status: Option<u64>,
+}
+
+impl ApiRetry {
+    /// "Overloaded · retry 3 of 10".
+    pub fn label(&self) -> String {
+        let why = match self.status {
+            Some(429) => "Rate limited".into(),
+            Some(529) => "Overloaded".into(),
+            Some(401 | 403) => "Sign-in refused".into(),
+            Some(status) => format!("API error {status}"),
+            None => "Connection failed".into(),
+        };
+        format!("{why} · retry {} of {}", self.attempt, self.max_retries)
+    }
 }
 
 fn text(value: &Value, names: &[&str]) -> Option<String> {
@@ -194,6 +223,29 @@ impl Status {
         match field(row, &["startFailed", "start_failed"]) {
             Some(_) => self.start_failed = text(row, &["startFailed", "start_failed"]),
             None if full => self.start_failed = None,
+            None => {}
+        }
+        match field(row, &["exitReason", "exit_reason"]) {
+            Some(_) => self.exit_reason = text(row, &["exitReason", "exit_reason"]),
+            None if full => self.exit_reason = None,
+            None => {}
+        }
+        match field(row, &["apiRetry", "api_retry"]) {
+            Some(retry) => {
+                self.api_retry = retry["attempt"].as_u64().map(|attempt| ApiRetry {
+                    attempt,
+                    max_retries: field(retry, &["maxRetries", "max_retries"])
+                        .and_then(Value::as_u64)
+                        .unwrap_or(attempt),
+                    status: retry["status"].as_u64(),
+                })
+            }
+            None if full => self.api_retry = None,
+            None => {}
+        }
+        match row.get("settings") {
+            Some(settings) => self.profile_id = text(settings, &["profileId"]),
+            None if full => self.profile_id = None,
             None => {}
         }
         match field(row, &["neverWritten", "never_written"]) {
@@ -325,6 +377,34 @@ impl Interrupt {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rows_report_retries_exit_reasons_and_the_profile() {
+        let mut status = Status::default();
+        status.merge(
+            &json!({"apiRetry":{"attempt":3,"maxRetries":10,"retryAt":1,"status":529},
+                "exitReason":"it was stopped by signal 9","settings":{"profileId":"work"}}),
+            true,
+        );
+        let label = |status: &Status| status.api_retry.as_ref().map(ApiRetry::label);
+        assert_eq!(
+            label(&status).as_deref(),
+            Some("Overloaded · retry 3 of 10")
+        );
+        assert_eq!(
+            status.exit_reason.as_deref(),
+            Some("it was stopped by signal 9")
+        );
+        assert_eq!(status.profile_id.as_deref(), Some("work"));
+        // The engine's own spelling, and a failure with no response.
+        status.merge(&json!({"api_retry":{"attempt":1,"max_retries":10}}), false);
+        assert_eq!(
+            label(&status).as_deref(),
+            Some("Connection failed · retry 1 of 10")
+        );
+        status.merge(&json!({"mode":"input"}), true);
+        assert_eq!(status, Status::default());
+    }
 
     #[test]
     fn rows_report_servers_hooks_fast_mode_and_receipts() {

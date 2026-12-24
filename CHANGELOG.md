@@ -151,6 +151,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   when they have worked for long, and uses about half the memory while starting.
 - The copies kept of Claude and Codex transcripts write only what is new, not the
   whole file every five minutes, so a day of long chats writes far less to disk.
+- OpenCode can no longer be launched, or chosen as the Manager: its adapter does
+  not work with current OpenCode versions and could hang a session. The launch
+  is refused with that reason, as Pi's is.
+- Costs use Anthropic's current prices, and Claude's own total where it is
+  higher. GPT-5.x and GPT-6 models show no cost, because their prices could not
+  be confirmed; add them in `~/.workspacer/model-rates.json` to have one.
 
 ### Added
 - Juno can tell you when a session is done: `notify_when` takes
@@ -286,6 +292,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   recorded by claudemon as a `model_switch` conversation item.
 - The title's model menu shows the session's thinking level (Default while
   it runs at the provider's) and its context window, which it can change.
+- While Claude waits to retry a failed request, the chat says so and why, such as
+  "Overloaded · retry 3 of 10".
+- When an agent's process ends without anyone stopping it, the chat says how.
+- When Claude is signed out, its reply comes with a Sign in button.
+- Settings can tell whether any current Codex version is signed in.
 
 ### Fixed
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
@@ -457,6 +468,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   history. An image preview arriving, or toggling the 12-hour clock,
   re-measured every message and dropped the scroll position;
   so could new messages landing while the window was in the background.
+- Quiet Claude and Codex sessions pause after the idle limit again. Sessions
+  started from the app never did, so their processes stayed in memory. One that
+  is working, waiting on you, running something in the background or due to wake
+  itself is never paused.
+- Changing the model or thinking level in a Codex chat takes effect: it applies
+  from the next message instead of failing with an error.
+- A resumed Codex chat no longer shows the context Codex sends its model as if
+  you had written it.
+- Copilot sessions no longer report that Workspacer's tools are missing while
+  they are still connecting.
+- Starting an agent whose program is not installed says that, instead of that
+  the launch may have run.
 
 ## [0.171.0] - 2026-12-08
 

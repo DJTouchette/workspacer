@@ -41,7 +41,6 @@ fn provider_label(provider: &Provider) -> &'static str {
         Provider::Codex => "Codex",
         Provider::Antigravity => "Antigravity",
         Provider::Copilot => "Copilot",
-        Provider::OpenCode => "OpenCode",
         _ => "Other",
     }
 }

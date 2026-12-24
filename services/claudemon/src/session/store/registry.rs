@@ -838,6 +838,16 @@ impl SessionStore {
         });
     }
 
+    /// How the provider of this life ended, when Workspacer did not stop it.
+    /// Said with the row's stop, which the caller publishes next.
+    pub(crate) fn note_exit(&self, session_id: &str, generation: u64, how: String) {
+        self.with_generation(session_id, generation, || {
+            if let Some(mut entry) = self.states.get_mut(session_id) {
+                entry.provider_status.exit_reason = Some(how);
+            }
+        });
+    }
+
     /// Whether `session_id` stopped as its start failed: it has no
     /// conversation, so the next launch of it begins one.
     pub fn start_failed(&self, session_id: &str) -> bool {

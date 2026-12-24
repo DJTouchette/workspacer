@@ -22,11 +22,12 @@ a launch gate. CLI discovery and runtime/facade health retain their contracts.
 | Native Claude with safe-mode capabilities, stream launch, desktop-owned default CLI account | Supported |
 | Codex 0.153.4, native executable or exact verified npm wrapper with one matching installed native package, desktop-owned default OpenAI account route | Supported |
 | Claude PTY | Unavailable: its legacy launcher resolver differs from stream |
-| OpenCode | Unsupported: `--pure` is not a no-tools boundary |
+| Any other Codex version or launcher | Sign-in only: `codex login status` says whether an account is signed in; no request is made, so a signed-in one reads "Signed in", never "Ready" |
+| OpenCode | Unsupported: OpenCode is not an admitted Workspacer spawn, because its adapter does not work with current versions |
 | Copilot | Unsupported: tool filters do not establish isolation from all plugins/hooks, and CLI session state persists |
 | Pi | Unsupported: Pi is not an admitted Workspacer spawn because its CLI has no MCP bridge |
 | Configured ACP agents (`acp.agents`) | Not pinged: `launch.providers` reports one row per agent (`provider: "acp"`, `acpAgent`, `name`), found when its command is an existing absolute or `~/` path or is on `PATH`. See [acp-agents.md](acp-agents.md) |
-| Windows/script launchers except the exact verified Codex wrapper | Unsupported |
+| Windows/script launchers except the exact verified Codex wrapper | Unsupported (Codex: sign-in only, see above) |
 | Adopted daemons, remote/web, missing owner/capabilities, selected profiles/integrations | Unsupported/unchecked; never borrow another account's result |
 
 The daemon must be a child started by this desktop with an unchanged inherited
@@ -54,6 +55,9 @@ documents retry/output controls. No daemon upgrade or restart is required.
 `codexReadinessPing.ts` is separate from the generic completion adapter. The
 existing `complete(requireNoTools)` Codex refusal remains intact. Support is pinned
 to the inspected **0.153.4** contract; other versions fail closed before inference.
+The hub then runs `codex login status`, which makes no request, and reports
+`signed-in` or `unauthenticated`. A Codex set to another model provider needs no
+OpenAI login, so it stays unsupported.
 
 1. Resolve the configured native executable. The exact checked-in wrapper fixture
    can be resolved to a unique already-installed `@openai/codex@0.153.4` native

@@ -2,7 +2,8 @@
 //! machine: per-message delivery receipts, MCP server health, running hooks
 //! and fast mode. Flattened into [`super::SessionState`], so every field is a
 //! top-level snapshot key (`message_receipts`, `mcp_servers`, `active_hooks`,
-//! `fast_mode`, `fast_mode_disabled_reason`, `resume_refused`, `start_failed`). Runtime facts only: nothing here
+//! `fast_mode`, `fast_mode_disabled_reason`, `resume_refused`, `start_failed`,
+//! `api_retry`, `exit_reason`). Runtime facts only: nothing here
 //! is consulted by the mode state machine, and each field is omitted while it
 //! carries nothing.
 //!
@@ -76,6 +77,23 @@ pub struct ActiveHook {
     pub started_at: i64,
 }
 
+/// The provider's API failed a request and the CLI is waiting to try again
+/// (Claude's `system/api_retry`): the turn is alive but says nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiRetry {
+    /// The retry about to run, from 1.
+    pub attempt: u32,
+    pub max_retries: u32,
+    /// When it runs, epoch milliseconds, our clock.
+    pub retry_at: i64,
+    /// The HTTP status of the failure, when there was a response at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// The CLI's own word for it (`overloaded`, `rate_limit`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,6 +124,14 @@ pub struct ProviderStatus {
     /// session's next life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_failed: Option<String>,
+    /// Present while the CLI waits to retry a failed API request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_retry: Option<ApiRetry>,
+    /// The provider's process ended without Workspacer stopping it (killed,
+    /// crashed): how, as a clause ("it was stopped by signal 9"). Kept after
+    /// it stops, until the session's next life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_reason: Option<String>,
 }
 
 pub(crate) fn clip(s: &str) -> String {
@@ -196,6 +222,13 @@ impl ProviderStatus {
         }
     }
 
+    /// Set or clear the API retry the CLI waits on.
+    pub fn set_api_retry(&mut self, retry: Option<ApiRetry>) -> bool {
+        let changed = self.api_retry != retry;
+        self.api_retry = retry;
+        changed
+    }
+
     pub fn hook_started(&mut self, hook: ActiveHook) -> bool {
         if self.active_hooks.iter().any(|h| h.id == hook.id) {
             return false;
@@ -259,8 +292,11 @@ impl ProviderStatus {
     /// whether it did.
     pub fn end(&mut self) -> bool {
         let held = |r: &MessageReceipt| r.state == "queued";
-        let had = !self.active_hooks.is_empty() || self.message_receipts.iter().any(held);
+        let had = !self.active_hooks.is_empty()
+            || self.api_retry.is_some()
+            || self.message_receipts.iter().any(held);
         self.active_hooks.clear();
+        self.api_retry = None;
         self.message_receipts.retain(|r| !held(r));
         had
     }

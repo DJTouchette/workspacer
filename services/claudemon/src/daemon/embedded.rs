@@ -810,10 +810,13 @@ async fn dispatch_request(
     let status = response.status();
     let body = to_bytes(response.into_body(), 32 * 1024 * 1024).await?;
     if !status.is_success() {
-        let message = format!(
-            "daemon returned {status}: {}",
-            String::from_utf8_lossy(&body)
-        );
+        let said = String::from_utf8_lossy(&body);
+        // A 422 is worded for the person who asked; the rest are for a log.
+        let message = if status.as_u16() == 422 {
+            said.into_owned()
+        } else {
+            format!("daemon returned {status}: {said}")
+        };
         // A completed HTTP exchange is not necessarily a rejected operation:
         // a server error can follow an accepted write or provider dispatch.
         // Keep the same definitive-refusal boundary as the existing delivery

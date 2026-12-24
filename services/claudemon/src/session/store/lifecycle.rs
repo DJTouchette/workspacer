@@ -11,6 +11,29 @@ pub type IdleShutdownSource = Arc<dyn Fn() -> Option<std::time::Duration> + Send
 /// How long provider-status changes are gathered into one row publish.
 pub const STATUS_PUBLISH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
 
+/// Added to a one-shot wake: the turn it starts is not instant.
+const WAKE_SLACK_MS: i64 = 2 * 60 * 1000;
+/// The CLI drops a scheduled job after seven days.
+const JOB_LIFE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// A Claude agent arranging its own next turn (`ScheduleWakeup`,
+/// `CronCreate`, `CronDelete`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduledWake {
+    /// One wake, this many seconds from now; `0` calls it off.
+    Once(u64),
+    JobAdded,
+    JobRemoved,
+}
+
+/// The wakes one session still has to come, in epoch milliseconds.
+#[derive(Debug, Default)]
+pub(super) struct ScheduledWakes {
+    once_until: i64,
+    jobs: u32,
+    jobs_until: i64,
+}
+
 impl SessionStore {
     /// Stop daemon-owned children and reap PTYs before an embedded host drops
     /// its runtime. Work happens on the blocking pool, never on the UI thread.
@@ -107,6 +130,7 @@ impl SessionStore {
             // must not read the last life's refusal as this one's.
             entry.provider_status.resume_refused = false;
             entry.provider_status.start_failed = None;
+            entry.provider_status.exit_reason = None;
             entry.provider = provider;
             if let Some(transport) = transport {
                 entry.transport = transport;
@@ -354,6 +378,10 @@ impl SessionStore {
     }
 
     pub(super) fn deregister_managed_current(&self, session_id: &str) -> bool {
+        // Every stop from this side closes the input first and lets the
+        // driver wind down. Still open, the provider ended by itself.
+        let by_itself = self.channels.inputs.contains_key(session_id);
+        self.scheduled_wakes.remove(session_id);
         self.channels.release(session_id);
         // Release the hybrid Term view's resources (attached by `attach_pty`).
         // The 256 KiB byte ring per session is the bulk of a managed session's
@@ -385,6 +413,14 @@ impl SessionStore {
             // Nor resting between checks: nothing will wake it.
             entry.resting_until = None;
             entry.provider_status.end();
+            if !by_itself || entry.provider_status.start_failed.is_some() {
+                entry.provider_status.exit_reason = None;
+            } else {
+                entry
+                    .provider_status
+                    .exit_reason
+                    .get_or_insert_with(|| "it exited by itself".into());
+            }
             let completed_at = now_millis();
             crate::session::background_tasks::end_all(
                 &mut entry.background_task_list,
@@ -742,6 +778,35 @@ impl SessionStore {
         }
     }
 
+    /// The agent arranged to be woken later, or called it off (see
+    /// [`ScheduledWake`]).
+    pub(crate) fn note_scheduled_wake(&self, session_id: &str, wake: ScheduledWake, now_ms: i64) {
+        let mut held = self
+            .scheduled_wakes
+            .entry(session_id.to_string())
+            .or_default();
+        match wake {
+            ScheduledWake::Once(0) => held.once_until = 0,
+            ScheduledWake::Once(secs) => {
+                held.once_until = now_ms + (secs as i64 * 1000) + WAKE_SLACK_MS
+            }
+            ScheduledWake::JobAdded => {
+                held.jobs += 1;
+                held.jobs_until = now_ms + JOB_LIFE_MS;
+            }
+            ScheduledWake::JobRemoved => held.jobs = held.jobs.saturating_sub(1),
+        }
+    }
+
+    /// Whether the agent still has a wake to come. Its timer lives in the
+    /// provider's process, so an idle stop would silently cancel it.
+    fn awaits_wake(&self, session_id: &str) -> bool {
+        let now = now_millis();
+        self.scheduled_wakes
+            .get(session_id)
+            .is_some_and(|held| held.once_until > now || (held.jobs > 0 && held.jobs_until > now))
+    }
+
     pub(super) fn next_activity_seq(&self) -> u64 {
         self.activity_seq.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -812,7 +877,8 @@ impl SessionStore {
     /// racing the sweep either cancels the shutdown or finds no channel — it
     /// is never accepted into a driver that is then torn down.
     ///
-    /// Sessions bound to an execution engine, or with a terminal attached (a
+    /// Sessions bound to an engine other than the built-in one (every spawned
+    /// session is bound to some engine), or with a terminal attached (a
     /// hybrid or fallback TUI the user may be typing into, which bypasses the
     /// activity clock), are never stopped here.
     pub fn stop_idle_sessions(&self, max_idle: std::time::Duration) -> Vec<String> {
@@ -870,7 +936,7 @@ impl SessionStore {
 
     /// Sessions that still have a live provider or terminal after a
     /// [`Self::quiesce_sessions`]: the ones it could not pause (mid-turn,
-    /// engine-bound, or with a terminal attached). A host must not reap
+    /// bound to an outside engine, or with a terminal attached). A host must not reap
     /// agent processes while any remain, or it ends them instead of pausing.
     pub fn held_sessions(&self) -> Vec<String> {
         let mut held: std::collections::BTreeSet<String> = self
@@ -900,7 +966,10 @@ impl SessionStore {
             .collect();
         let mut stopped = Vec::new();
         for (id, seq) in due {
-            if self.engines.bound(&id).is_some() || self.pty.wrappers.contains_key(&id) {
+            if !self.engines.pausable(&id)
+                || self.pty.wrappers.contains_key(&id)
+                || self.awaits_wake(&id)
+            {
                 continue;
             }
             // Lock order: managed_inputs, then managed_activity / states. No
@@ -935,6 +1004,7 @@ impl SessionStore {
             }
             // Drop the remaining channels; the driver sees its input closed,
             // winds the provider down and deregisters under its generation.
+            self.engines.mark_draining(&id);
             self.native_terminate_managed(&id);
             tracing::info!(session = %id, idle_secs = max_idle.as_secs(), "idle shutdown: stopping quiet session (resumable)");
             stopped.push(id);

@@ -1505,6 +1505,12 @@ impl Workspace {
             .flatten()
         {
             Some(resting)
+        } else if let Some(retry) = layout
+            .working
+            .then(|| self.selected_session()?.status.api_retry.as_ref())
+            .flatten()
+        {
+            Some(retry.label())
         } else if layout.working {
             Some(
                 clock

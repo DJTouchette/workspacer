@@ -23,7 +23,7 @@
 ## What Workspacer is
 
 A local-first cockpit for running **many long-lived coding agents side by
-side** — Claude Code, Codex, GitHub Copilot, and OpenCode. A native Rust/GPUI
+side** — Claude Code, Codex, Antigravity, and GitHub Copilot. A native Rust/GPUI
 app (`wks-native`) is the standard client and embeds the backend in its own
 process; a Rust session engine (`claudemon`) owns the sessions/PTYs and runs
 the per-provider managed adapters; a Rust control plane (`services/hub-rs`) is
@@ -39,7 +39,7 @@ deleted.
 | Feature | What it does | Maturity |
 |---|---|---|
 | Agent workspaces | Each agent = one long-lived claudemon session (by cwd) with its own tabs/panes; lives in the daemon independent of the UI | 🟢 Solid |
-| Spawn agent | Pick cwd / supported backend (Claude, Codex, Copilot, OpenCode) / model / profile / permission mode / transport, plus resume-in-cwd and git-worktree isolation. Pi is refused because it has no MCP bridge for the required tools. | 🔵 Working |
+| Spawn agent | Pick cwd / supported backend (Claude, Codex, Antigravity, Copilot) / model / profile / permission mode / transport, plus resume-in-cwd and git-worktree isolation. Pi is refused because it has no MCP bridge for the required tools, and OpenCode because its adapter does not work with current OpenCode versions. | 🔵 Working |
 | Worktree setup hooks | Fresh agent worktrees auto-symlink the source checkout's `node_modules`, then run the project's `projects[<dir>].worktreeSetup` commands in order (cwd = worktree; `$SOURCE`/`$WORKTREE` substituted + exported; `script:<name>` runs a project script; 5 min/command; first failure logged + skips the rest, spawn proceeds). Edited per project in Settings → Projects | 🔵 Working |
 | Projects (folder groups) | A project is a named group of folders (e.g. api + web + infra), hub-owned in `project-groups.json` beside the per-folder registry. Native: project cards with sessions, an editor, a sidebar filter for the whole project (worktrees included). Desktop/TUI/mobile still show folders only. See `docs/features/projects.md` | 🔵 Working |
 | Auto-adopt | Sessions spawned externally (MCP, another agent) appear as cards automatically | 🔵 Working |
@@ -56,7 +56,7 @@ deleted.
 | Agent pane — terminal mode | Live PTY view of a terminal-transport Claude session | 🔵 Working |
 | Agent pane — GUI mode | Rich conversation view: approve/deny, answer questions, inline diffs, work log, per-turn changed-files cards | 🔵 Working |
 | Claude stream transport | Headless `--print` stream-json adapter (`claude_stream.rs`) behind `claude.transport` (shipped default `stream`); control-protocol approvals/questions/model/mode | 🔵 Working |
-| Managed providers | Codex (`codex app-server`), Copilot, and OpenCode (`opencode serve` + SSE) are supported. A Pi adapter exists experimentally but is not admitted through Workspacer spawn without an MCP bridge. | 🔵 Working |
+| Managed providers | Codex (`codex app-server`) and Copilot are supported. OpenCode (`opencode serve` + SSE) and Pi adapters exist in the engine but are not admitted through Workspacer spawn: the first does not work with current OpenCode versions, the second has no MCP bridge. | 🔵 Working |
 | ACP agents | Any agent that speaks the Agent Client Protocol over stdio, listed under `acp.agents` in `config.yaml` (`id`, `name`, `command`, `args`, `env`; argv only, never a shell). Launched as `provider: "acp"` with `acpAgent`; one shared ACP client (`providers/acp/`) also drives Antigravity. Workspacer tools reach agents that advertise HTTP MCP servers. See [acp-agents.md](acp-agents.md) | 🟡 Partial |
 | Codex Persistent mode | On models that offer the `persistent` effort, native and `/m` effort pickers show "∞ Persistent", and `/persistent` (any composer, the TUI included) toggles it, restoring the previous effort. Codex then keeps working toward the goal within the turn; native, TUI and `/m` show "Resting · next check in …" while it waits between checks. Gap: not yet exercised against a live Persistent-capable model; plan-mode turns use the plan preset's effort | 🟡 Partial |
 | Codex stream transport | Spawn dialog offers `hybrid` (native Codex TUI + GUI, one thread) or `headless` (`transport:"stream"` — daemon-owned `thread/start`, GUI-only); restart preserves the transport | 🔵 Working |
@@ -210,8 +210,8 @@ deleted.
 | Feature | What it does | Maturity |
 |---|---|---|
 | Hook intake | Terminal-mode Claude only: receives its hook events; deferred-hook approval gate. Normal sessions use no hooks | 🟢 Solid |
-| Managed provider adapters | Supported `claude_stream` / `codex` / `copilot` / `opencode` adapters use shared state updates; Pi remains experimental daemon substrate, not a supported Workspacer spawn | 🟢 Solid |
-| AskUserQuestion shim | `POST /mcp/ask/:session_id` parks a supported managed session in Question until `/answer`; Codex/OpenCode/Copilot mount it through their MCP integrations | 🔵 Working |
+| Managed provider adapters | Supported `claude_stream` / `codex` / `copilot` adapters use shared state updates; OpenCode and Pi remain daemon substrate, not supported Workspacer spawns | 🟢 Solid |
+| AskUserQuestion shim | `POST /mcp/ask/:session_id` parks a supported managed session in Question until `/answer`; Codex/Copilot mount it through their MCP integrations | 🔵 Working |
 | Codex restart durability + resume | Session→thread sidecar under `~/.workspacer/codex-threads`; a restarted daemon lazily replays the thread's rollout into the conversation, and spawn-managed resume rejoins via `thread/resume` | 🔵 Working |
 | Session state machine | In-memory per-session mode/state, broadcast over SSE | 🟢 Solid |
 | Session/PTY APIs | input/output/stream/message/approve/answer/decide/gate/resize/spawn | 🟢 Solid |

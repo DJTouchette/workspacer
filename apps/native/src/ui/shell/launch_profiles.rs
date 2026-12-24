@@ -370,7 +370,7 @@ impl Workspace {
     }
 
     /// Whether this connection may open a sign-in terminal on the hub.
-    fn sign_in_available(&self) -> bool {
+    pub(in crate::ui) fn sign_in_available(&self) -> bool {
         self.view.shell.connected
             && !self.demo
             && self
