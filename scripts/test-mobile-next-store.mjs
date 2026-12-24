@@ -317,14 +317,35 @@ check("the approval's own id is read too", S.cardId(S.sessions.get('k')) === 'r2
 for (const [run, method, want] of [
   [() => A.approve('k', 'yes', 'r2'), 'sessions.approve', { sessionId: 'k', decision: 'yes', requestId: 'r2' }],
   [() => A.approve('k', 'no', ''), 'sessions.approve', { sessionId: 'k', decision: 'no' }],
-  [() => A.answer('k', ['Yes'], ['Yes'], 'q1'), 'sessions.answer', { sessionId: 'k', answers: ['Yes'], requestId: 'q1' }],
-  [() => A.answer('k', ['Yes'], ['Yes'], ''), 'sessions.answer', { sessionId: 'k', answers: ['Yes'] }],
+  [() => A.answer('k', ['Yes'], ['Yes'], 'q1'), 'sessions.answer', { sessionId: 'k', answers: ['Yes'], answerKinds: ['text'], requestId: 'q1' }],
+  [() => A.answer('k', ['Yes'], ['Yes'], ''), 'sessions.answer', { sessionId: 'k', answers: ['Yes'], answerKinds: ['text'] }],
 ]) {
   run().catch(() => {});
   await settle();
   const got = JSON.stringify((callsOf(method).at(-1) || {}).params);
   check(`${method} names its card, or none`, got === JSON.stringify(want), got);
 }
+
+// The same words again are another message; the same message told twice is one.
+{
+  const fold = (items, over = {}) => {
+    const st = { turns: [], tools: new Map() };
+    S.applyItems(st, items, { provider: 'claude', transport: 'stream', ...over });
+    return st.turns.map((t) => (t.role === 'user' ? '>' : '') + t.content).join(' ');
+  };
+  const you = (text, second, message_id) => ({ kind: 'user_message', text, message_id, ...(second ? { timestamp: `2026-01-01T00:00:${second}Z` } : {}) });
+  const it = (text, second, message_id) => ({ ...you(text, second, message_id), kind: 'assistant_text' });
+  let got = fold([you('yes', '01', 'u1'), it('Done.', '02', 'a1'), you('yes', '', 'u2'), it('Done.', '', 'a2'), you('yes', '09', 'u2'), it('Done.', '10', 'a2')]);
+  check('a repeated message and reply both show, once each', got === '>yes Done. >yes Done.', got);
+  got = fold([you('go', ''), you('go', ''), you('go', '03'), you('go', '04')]);
+  check('two sends of the same words stay two when the transcript names them', got === '>go >go', got);
+  got = fold([it('Done.', '01'), it('Done.', '01'), you('more', '02'), it('Done.', '03')], { transport: 'pty' });
+  check('a terminal block told twice shows once, its repeat later shows', got === 'Done. >more Done.', got);
+}
+
+// What had left the phone when the connection dropped is not "not sent".
+check('a request that never left was not sent', !A.sendUnknown(new Error('offline')));
+check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'), { sent: true })));
 
 // Reactions: the version held goes with each read, and a list that comes
 // replaces the one held, with or without new items.

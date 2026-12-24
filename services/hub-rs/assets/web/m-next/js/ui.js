@@ -5,6 +5,31 @@ import { esc, ic } from './util.js';
 
 const layer = () => document.getElementById('overlay');
 
+// ── Back closes what is on top ────────────────────────────────────────────
+// Opening a sheet or the session menu puts one entry of the same address in
+// the history, so the phone's Back takes that off and not the screen. Closed
+// any other way the entry stays, for the next sheet to use; Back passes over
+// it (`history.back()` on close would race the navigation a sheet can end in).
+let closeTop = null;
+let onSpare = !!(globalThis.history && history.state && history.state.overlay);
+let address = globalThis.location ? location.href : '';
+/** What is on top now, by the function that closes it. */
+export function overlayOpened(close) {
+  closeTop = close;
+  if (!onSpare) { history.pushState({ overlay: true }, ''); onSpare = true; address = location.href; }
+}
+export function overlayClosed(close) { if (closeTop === close) closeTop = null; }
+export function closeOverlay() { if (closeTop) closeTop(); }
+/** How many entries Back has to pass to leave this screen. */
+export const backSteps = () => (onSpare ? 2 : 1);
+export function popped() {
+  const left = onSpare, here = location.href === address;
+  onSpare = !!(history.state && history.state.overlay);
+  address = location.href;
+  if (!left || onSpare || !here) return;
+  if (closeTop) closeTop(); else history.back();
+}
+
 let sheetSeq = 0;
 let openSheet = null;
 /** Present a bottom sheet. `html` is its content (after the grab handle);
@@ -21,12 +46,14 @@ export function sheet(html, { bind, onClose, cls = '', label = 'Sheet' } = {}) {
   const close = () => {
     if (!openSheet || openSheet.id !== id) return;
     openSheet = null;
+    overlayClosed(close);
     root.classList.remove('show');
     root.hidden = true;
     root.innerHTML = '';
     if (onClose) onClose();
   };
   openSheet = { id, close, el };
+  overlayOpened(close);
   root.querySelector('[data-scrim]').onclick = close;
   for (const b of el.querySelectorAll('[data-close]')) b.onclick = close;
   if (bind) bind(el, close);
@@ -87,6 +114,10 @@ export function notice(text, tone = '') {
   noticeTimer = setTimeout(() => el.classList.remove('show'), tone === 'error' ? 5000 : 3000);
   el.onclick = () => el.classList.remove('show');
 }
+
+/** Set markup only when it changed: a tap under way, focus and a running
+ *  animation outlive an update that says the same. */
+export function setHtml(el, html) { if (el.__html !== html) { el.__html = html; el.innerHTML = html; } }
 
 /** Keep a scroll container pinned to the bottom while the user is there. */
 export function stickToBottom(scroller) {

@@ -806,7 +806,9 @@ struct Answer {
     request_id: Option<String>,
 }
 
-/// `sessions.signal { sessionId, signal }`.
+/// `sessions.signal { sessionId, signal, requestId? }`. `requestId`: the card
+/// (`pendingRequestId`) the signal declines; the engine refuses it once that
+/// card is no longer the one shown.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Signal {
@@ -814,6 +816,8 @@ struct Signal {
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
     signal: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    request_id: Option<String>,
 }
 
 /// `sessions.gate { sessionId, on? }`.
@@ -1303,12 +1307,12 @@ impl Sessions {
         let root = root(session(&params.session_id)?);
         let signal = non_empty(&params.signal)
             .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
+        let mut payload = json!({"signal":signal});
+        if let Some(request) = non_empty(&params.request_id) {
+            payload["requestId"] = request.into();
+        }
         let reply = self
-            .request(
-                "POST",
-                format!("{root}/signal"),
-                Some(json!({"signal":signal})),
-            )
+            .request("POST", format!("{root}/signal"), Some(payload))
             .await?;
         Ok(signal_result(&reply))
     }
