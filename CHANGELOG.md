@@ -247,6 +247,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - An always-on host goes to sleep when idle: Workspacer's own library
   watcher counted as a client, so it never did. A host with a scheduled job stays
   awake for it, since nothing could wake it in time.
+- A server-mode host going to sleep stops only the agents it started. It used to
+  look for every `claude` process of that user, a session in your own terminal
+  included. The Railway image, which runs nothing else, sets
+  `WKS_DEDICATED_HOST=1` to keep the wider sweep.
 - A linked machine that cannot connect says why (a refused token, an untrusted
   certificate, nothing listening, a name that does not resolve) instead of only
   "Unreachable".

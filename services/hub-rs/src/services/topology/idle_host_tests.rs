@@ -274,6 +274,26 @@ fn agent_processes_are_recognised_by_name_or_package_path() {
 }
 
 #[test]
+fn a_quiesce_removes_only_agents_the_hub_started_unless_the_machine_is_its_own() {
+    let row = |pid, parent, agent| Running { pid, agent, parent };
+    let running = [
+        row(10, 1, false),  // this hub
+        row(11, 10, true),  // its agent
+        row(12, 11, false), // a shell that agent runs
+        row(13, 12, true),  // and an agent under it
+        row(20, 1, false),  // the user's terminal
+        row(21, 20, true),  // and what they run in it
+        row(22, 1, true),   // one they left running
+        row(30, 31, true),  // a table caught mid-change
+        row(31, 30, false),
+    ];
+    assert_eq!(reapable(&running, 10, false), [11, 13]);
+    assert_eq!(reapable(&running, 10, true), [11, 13, 21, 22, 30]);
+    // A hub started from inside an agent's session never removes that agent.
+    assert_eq!(reapable(&running, 12, false), [13]);
+}
+
+#[test]
 fn proc_net_tables_parse_and_classify_direction() {
     let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
    0: 00000000:1ED7 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0 100 0 0 10 0\n\

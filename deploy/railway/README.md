@@ -8,7 +8,10 @@ nothing is happening and wakes on the next request.
 Almost all of this is generic **server mode** in the hub
 (`services/hub-rs/src/services/topology/idle_host.rs`). The Railway-specific
 part is this folder plus `railway.toml` at the repo root, and all it does is
-build the image, prepare the volume and set `WKS_SERVER_MODE=1`.
+build the image, prepare the volume and set `WKS_SERVER_MODE=1`
+and `WKS_DEDICATED_HOST=1`. With the second, going to sleep stops every `claude`
+process in the container; without it, only those the hub started. Don't set it
+on a machine you use yourself.
 
 ## How the sleep works
 

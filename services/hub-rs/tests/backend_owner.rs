@@ -191,6 +191,19 @@ async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up(
         "server:\n  idleGraceSeconds: 10\n",
     )
     .unwrap();
+    // Someone else's agent on this machine, not started by the hub.
+    #[cfg(target_os = "linux")]
+    let bystander = {
+        let program = root.path().join("claude");
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        let started = std::process::Command::new("sh")
+            .args(["-c", "\"$0\" 120 >/dev/null 2>&1 & echo $!"])
+            .arg(&program)
+            .output()
+            .unwrap();
+        let pid = String::from_utf8(started.stdout).unwrap();
+        pid.trim().parse::<i32>().unwrap()
+    };
     let mut options = Options::default();
     options.listen = Some("127.0.0.1:0".parse().unwrap());
     options.token = "idle-host".into();
@@ -237,6 +250,12 @@ async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up(
     if asleep.await.is_err() {
         panic!("still awake: {}", status().await);
     }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{bystander}/stat")).unwrap();
+        assert!(stat.contains("(claude) S"), "{stat}");
+        unsafe { libc::kill(bystander, libc::SIGKILL) };
+    }
 
     let client = workspacer_hub::client::Client::connect(&owner.handle())
         .await
@@ -246,7 +265,7 @@ async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up(
             "jobs.upsert",
             json!({"name":"weekly","enabled":true,
                 "trigger":{"kind":"interval","everyMinutes":7 * 24 * 60},
-                "action":{"kind":"shell","command":"true"}}),
+                "action":{"kind":"shell","shell":{"command":"true"}}}),
         )
         .await
         .unwrap();

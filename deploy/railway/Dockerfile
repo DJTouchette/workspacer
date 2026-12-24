@@ -92,7 +92,8 @@ ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIE
 # The one Railway-specific switch: server mode (quiesce when idle so
 # Serverless can sleep; pause quiet sessions). Tunables live in config.yaml
 # `server:` or as WKS_* variables; see deploy/railway/README.md.
-ENV WKS_SERVER_MODE=1 PORT=7895
+# The container runs nothing else, so a sleep may stop any agent left in it.
+ENV WKS_SERVER_MODE=1 WKS_DEDICATED_HOST=1 PORT=7895
 
 EXPOSE 7895
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/lib/wks/entrypoint.sh"]
