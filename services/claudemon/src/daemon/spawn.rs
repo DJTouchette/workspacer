@@ -1494,6 +1494,7 @@ pub(crate) fn start_native_managed(
         // After the row is (re)registered, so a previous life's teardown
         // cannot drop them, and before any seed or prompt reaches the log.
         conv.set_launch_preambles(&session_id, preambles.clone());
+        conv.set_decisions(&session_id, db.decisions(&session_id));
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
         // than leaving it to the caller is the whole point: `register_managed`

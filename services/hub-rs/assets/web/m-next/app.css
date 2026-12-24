@@ -291,6 +291,36 @@ button.h { width: 100%; min-height: 32px; text-align: left; }
 .trace { display: flex; gap: 8px; font-size: 13px; color: var(--wks-muted); border-left: 2px solid var(--wks-success); padding: 2px 0 2px 10px; }
 .trace.no { border-color: var(--wks-error); }
 .trace .q { color: var(--wks-text); } .trace .a { margin-bottom: 4px; }
+/* Settled cards (native conversation/decisions.rs): a permission's chip on its
+   call, a denial's note, a decision's own line, and the receipts. */
+.dchip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 10px; font-size: var(--wks-caption); font-weight: 400; white-space: nowrap; flex-shrink: 0; color: var(--wks-muted); background: var(--wks-selected); }
+.dchip.no { color: var(--wks-error); background: color-mix(in srgb, var(--wks-error) 16%, transparent); }
+.toolrow .r { align-items: center; gap: 6px; }
+.dnote { display: flex; gap: 8px; font-size: 13px; line-height: 1.45; color: var(--wks-text); overflow-wrap: anywhere; }
+.dnote > :first-child { flex-shrink: 0; } .dnote > :last-child { min-width: 0; white-space: pre-wrap; }
+.tools > .dnote { padding: 0 12px 8px 34px; }
+.dline { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--wks-success); padding: 2px 0; }
+.dline.no { color: var(--wks-error); }
+.dline .dl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dline b { font-weight: 500; color: var(--wks-text); white-space: nowrap; } .dline.no b { color: inherit; }
+.dline .muted { white-space: nowrap; }
+.dline .a { flex: 1; min-width: 0; font-size: 12px; color: var(--wks-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dline .dnote { padding-left: 22px; }
+.work > .dline { border-top: 1px solid var(--wks-border); padding: 8px 12px; }
+.workline > .dline { padding: 2px 4px 6px 26px; }
+.receipt { border: 1px solid var(--wks-border); border-radius: 14px; overflow: hidden; }
+.receipt .h { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; font-size: 13px; width: 100%; }
+.receipt .h b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.receipt .h .faint, .receipt .h .sh { font-size: 12px; white-space: nowrap; }
+.receipt .rb { border-top: 1px solid var(--wks-border); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.receipt .ra { font-size: 14px; color: var(--wks-text); white-space: pre-wrap; }
+.receipt .rr { display: flex; flex-direction: column; gap: 1px; }
+.receipt .rr.named { flex-direction: row; gap: 12px; align-items: baseline; }
+.receipt .rr.named > :first-child { width: 84px; flex-shrink: 0; } .receipt .rr.named > :last-child { min-width: 0; }
+.receipt .rq { display: flex; flex-direction: column; gap: 4px; } .receipt .rq + .rq { margin-top: 6px; }
+.receipt .rq b { font-size: 14px; font-weight: 500; }
+.receipt .ro { display: flex; gap: 8px; align-items: flex-start; color: var(--wks-disabled); line-height: 1.4; }
+.receipt .ro.on { color: var(--wks-text); } .receipt .ro > :first-child { width: 14px; flex-shrink: 0; margin-top: 3px; }
 .crumb { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--wks-muted); min-height: 32px; }
 .crumb b { color: var(--wks-text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -338,6 +368,14 @@ button.h { width: 100%; min-height: 32px; text-align: left; }
 /* the dock: cards that need you + the floating composer */
 .dock { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 12px calc(var(--safe-b) + 4px); z-index: 25; max-height: calc(var(--vh, 100dvh) - var(--safe-t) - 64px); display: flex; flex-direction: column; justify-content: flex-end; }
 .dock::before { content: ""; position: absolute; inset: -28px 0 0; background: linear-gradient(to bottom, transparent, var(--wks-chat) 28px); z-index: -1; pointer-events: none; }
+/* The pending card ends the chat; the way back to it floats over the dock. */
+.asking { max-width: 900px; margin: 0 auto; }
+.asking > .ask { margin: 12px 0 0; box-shadow: none; border-color: color-mix(in srgb, var(--wks-warning) 45%, var(--wks-border)); }
+.waiting { position: absolute; left: max(12px, calc(50% - 450px)); top: -52px; height: 44px; max-width: calc(100% - 24px); padding: 0 14px; display: flex; align-items: center; gap: 8px; border-radius: 22px; background: var(--wks-surface); border: 1px solid color-mix(in srgb, var(--wks-warning) 45%, var(--wks-border)); box-shadow: 0 6px 20px var(--shadow); font-size: 13px; font-weight: 500; color: var(--wks-text); }
+.waiting[hidden] { display: none; }
+.waiting:has(~ .turnnav:not([hidden])) { max-width: calc(100% - 200px); }
+.waiting .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waiting .dot { background: var(--wks-warning); } .waiting .ic { transform: rotate(90deg); color: var(--wks-muted); }
 .dock > [data-cards] { overflow-y: auto; flex-shrink: 1; min-height: 0; max-width: 900px; width: 100%; margin: 0 auto; }
 body.kb .dock { padding-bottom: 6px; }
 /* the pill that steps through your messages (js/views/turnnav.js) */

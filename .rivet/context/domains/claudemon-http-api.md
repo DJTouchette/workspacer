@@ -100,6 +100,11 @@ the provider's own transcript holds that message, whatever the live log echoed.
 said: no ids stamped, no readable transcript, the uuid named some other way, or
 a session that still runs and has not written it.
 
+A `decision` item says how a pending request was settled (`subject`, `outcome`,
+`note`, `questions` with their answers) and names its call with `tool_use_id`.
+It can come before that `tool_use`: a terminal agent writes a call down only
+after it was allowed. Clients fold it into the call, whichever came first.
+
 A conversation's `usage` items are the parent's own API requests. A child
 agent's are never items, in a page or a delta: they outnumbered messages and
 evicted them from the log. `session::usage` counts child spend from the files.

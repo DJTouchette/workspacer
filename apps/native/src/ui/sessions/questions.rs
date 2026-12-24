@@ -1,6 +1,7 @@
-//! A session's pending question set: the picker in the dock, its answers
-//! and their submission.
+//! A session's pending question set: the picker in the chat (in the dock
+//! while there is no transcript), its answers and their submission.
 use super::*;
+use crate::ui::conversation::pending_frame;
 use gpui::AnyElement;
 use gpui_component::scroll::ScrollableElement;
 use wks_native::sessions::elicitation::{Elicitation, Kind};
@@ -420,9 +421,10 @@ impl Workspace {
         }
     }
 
-    /// Docked AskUserQuestion picker: one themed card above the composer.
-    /// Questions scroll inside the card; the header and the Send row stay
-    /// visible so a long set can never push the submit control out of view.
+    /// AskUserQuestion picker: one themed card. In the chat it stands at its
+    /// full height and scrolls with it. In the dock its questions scroll
+    /// inside; the header and the Send row stay visible, so a long set can
+    /// never push the submit control out of view.
     pub(in crate::ui) fn render_questions(
         &self,
         session: &Session,
@@ -432,6 +434,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette();
+        let docked = self.decision_docked();
         let list = session
             .questions
             .as_ref()
@@ -495,16 +498,18 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &AnswerEnter, window, cx| this.answer_enter(window, cx)),
             )
-            .occlude()
+            .map(|d| match docked {
+                true => d.occlude().min_h_0().flex_shrink(),
+                // The wheel scrolls the chat it is part of.
+                false => d.block_mouse_except_scroll().flex_shrink_0(),
+            })
             .w_full()
-            .min_h_0()
-            .flex_shrink()
             .p(pad)
             .rounded(px(p.panel_radius))
-            .shadow(chrome::floating_shadow(p))
             .bg(rgb(p.surface))
             .border_1()
             .border_color(rgb(p.border))
+            .map(|d| pending_frame(d, docked, p.warning, p))
             .flex()
             .flex_col()
             .gap(px(if compact { 6. } else { 10. }));
@@ -685,27 +690,43 @@ impl Workspace {
         }
         if focused != self.extras.question_focused.get() {
             self.extras.question_focused.set(focused);
-            if let Some(child) = focused {
-                self.extras.question_scroll.scroll_to_item(child);
+            match focused {
+                Some(child) if docked => self.extras.question_scroll.scroll_to_item(child),
+                Some(child) if child < children.len() => {
+                    let row = std::mem::replace(&mut children[child], div().into_any_element());
+                    children[child] = div()
+                        .relative()
+                        .child(row)
+                        .child(chrome::measure(
+                            cx.entity().downgrade(),
+                            |this: &mut Self, bounds, _| this.reveal_in_chat(bounds),
+                        ))
+                        .into_any_element();
+                }
+                _ => {}
             }
         }
         let body = div()
             .id("question-list")
             .debug_selector(|| "question-list".into())
             .relative()
-            .min_h_0()
-            .flex_shrink()
-            .max_h(body_max)
-            .pr_2()
-            .overflow_y_scroll()
-            .track_scroll(&self.extras.question_scroll)
+            .when(docked, |d| {
+                d.min_h_0()
+                    .flex_shrink()
+                    .max_h(body_max)
+                    .pr_2()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.extras.question_scroll)
+            })
             .flex()
             .flex_col()
             .gap(px(if compact { 3. } else { 5. }))
             .children(children)
             // After the rows: the scrollbar layer is a child too, and
             // scroll_to_item indexes children.
-            .vertical_scrollbar(&self.extras.question_scroll);
+            .when(docked, |d| {
+                d.vertical_scrollbar(&self.extras.question_scroll)
+            });
         if compact {
             // One header row holds progress and Send; any status sits under it.
             return card

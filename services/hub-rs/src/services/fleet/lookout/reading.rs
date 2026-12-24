@@ -265,7 +265,7 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 in_run = true;
             }
             // These sit between the fragments of one reply without ending it.
-            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" => {}
+            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => {}
             "tool_use" => {
                 for path in files_of(item) {
                     if out.files.contains(&path) {

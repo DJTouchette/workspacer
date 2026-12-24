@@ -18,7 +18,7 @@ pub(crate) fn reduce(value: Value, last_message: bool, text_only: bool) -> Value
             match item["kind"].as_str().unwrap_or("") {
                 // Reasoning, compaction boundaries and model switches sit between the
                 // fragments of one reply without ending it.
-                "usage" | "plan" | "reasoning" | "compaction" | "model_switch" => (),
+                "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => (),
                 "assistant_text" => {
                     if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
                         blocks.push(text);

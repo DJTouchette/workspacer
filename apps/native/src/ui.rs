@@ -144,6 +144,7 @@ bundled_icons!(
     "lucide/bell-off.svg",
     "lucide/paperclip.svg",
     "lucide/hourglass.svg",
+    "lucide/shield-check.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -722,6 +723,7 @@ pub struct Workspace {
     /// Linked machines: the sidebar's machine filter and the peer editor.
     linked: topology::federation::LinkedUi,
     chat: transcript::ChatUi,
+    decision: conversation::decisions::DecisionUi,
     links: link_menu::LinkUi,
     child_ui: children::ChildUi,
     tasks: background_tasks::TasksUi,
@@ -1251,6 +1253,7 @@ impl Workspace {
             remote: Default::default(),
             linked,
             chat: transcript::ChatUi::default(),
+            decision: Default::default(),
             links: Default::default(),
             child_ui: children::ChildUi::default(),
             tasks: background_tasks::TasksUi::default(),
@@ -1857,7 +1860,10 @@ impl Workspace {
                     .collect::<Vec<_>>()
             };
             let (before, after) = (unechoed(&self.view), unechoed(&view));
-            if before != after && !new.is_empty() && view.sessions.child.is_none() {
+            // The card the agent waits on is drawn there too.
+            let asked = conversation::decisions::pending_key(&self.view)
+                != conversation::decisions::pending_key(&view);
+            if (before != after || asked) && !new.is_empty() && view.sessions.child.is_none() {
                 let sent = after
                     .iter()
                     .any(|(n, _)| !before.iter().any(|(m, _)| m == n));
@@ -1924,6 +1930,7 @@ impl Workspace {
         }
         for receipt in &fresh {
             self.note_model_receipt(receipt);
+            self.note_decision_receipt(receipt);
             if receipt.error.is_none()
                 && matches!(receipt.action, Action::Stop)
                 && let Some(clock) = self.turn_clocks.get_mut(receipt.session.as_str())

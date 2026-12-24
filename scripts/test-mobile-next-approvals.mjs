@@ -26,10 +26,11 @@ function fakeBus() {
   let row = { sessionId: 'a', cwd: '/w/a', label: 'Agent a', provider: 'claude', transport: 'stream', status: 'active', mode: 'approval',
     ambientState: 'waiting_approval', sparse: true, lastActivity: Date.now(), subagents: [],
     pendingRequestId: 'r1', pendingApproval: { toolName: 'Bash', toolInput: { command: 'ls' } } };
+  const long = Array.from({ length: 30 }, (_, i) => ({ seq: i + 2, kind: 'assistant_text', text: 'Message ' + i + '\n\nMore of it.' }));
   window.__decisions = []; window.__refuse = false;
   const answer = (method) => {
     if (method === 'sessions.snapshots') return { rows: [row], same: [], hashes: {} };
-    if (method === 'sessions.conversation') return { seq: 1, first_seq: 1, window_first_seq: 1, items: [{ seq: 1, kind: 'user_message', text: 'Hello', timestamp: new Date().toISOString() }] };
+    if (method === 'sessions.conversation') return { seq: 31, first_seq: 1, window_first_seq: 1, items: [{ seq: 1, kind: 'user_message', text: 'Hello', timestamp: new Date().toISOString() }, ...long] };
     if (method === 'sessionTriage.get') return { version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} };
     if (method === 'sessionArchive.get') return { version: 1, archived: {} };
     if (method === 'sessionOpen.get') return { version: 1, open: { a: Date.now() }, ended: {} };
@@ -85,7 +86,7 @@ const decisions = () => page.evaluate(() => window.__decisions.splice(0));
 const set = (row) => page.evaluate((r) => window.__set(r), row);
 const click = (sel) => page.evaluate((q) => document.querySelector(q).click(), sel);
 const bash = (id, command) => ({ ...(id ? { pendingRequestId: id } : {}), pendingApproval: { toolName: 'Bash', toolInput: { command } } });
-const shows = (text) => page.waitForFunction((t) => document.querySelector('[data-cards]').textContent.includes(t), text);
+const shows = (text) => page.waitForFunction((t) => document.querySelector('[data-ask]').textContent.includes(t), text);
 const same = async (want, what) => { await sleep(80); const got = await decisions(); check(JSON.stringify(got) === JSON.stringify(want), what, JSON.stringify(got)); };
 
 await click('[data-approve="yes"]');
@@ -123,6 +124,28 @@ await shows('Which one?');
 await click('[data-opt="1"]'); await sleep(80);
 await click('[data-qsend]');
 await same([{ sessionId: 'a', answers: ['Right'], requestId: 'q1' }], 'an answer names its question card');
+
+// The card ends the chat, and scrolled away it leaves a way back to it.
+const place = () => page.evaluate(() => {
+  const card = document.querySelector('[data-ask] .ask').getBoundingClientRect(), pill = document.querySelector('[data-waiting]');
+  return { inChat: !!document.querySelector('[data-scroll] [data-ask] .ask'), clear: card.bottom <= document.querySelector('[data-dock]').getBoundingClientRect().top, top: card.top, pill: pill.hidden ? '' : pill.textContent.trim() };
+});
+const tall = { question: 'Which of these many ways?', options: Array.from({ length: 14 }, (_, i) => ({ label: 'Way ' + i, description: 'What it would mean to go this way.' })) };
+await set({ pendingRequestId: 'q2', mode: 'question', pendingQuestions: [tall] }); await shows('many ways'); await sleep(150);
+let at = await place();
+check(at.top > 40 && at.top < 120 && !at.pill, 'a card taller than the screen opens at its first line', JSON.stringify(at));
+await set(bash('r6', 'make')); await shows('make'); await sleep(150);
+await page.evaluate(() => { const s = document.querySelector('[data-scroll]'); s.scrollTop = s.scrollHeight; }); await sleep(150);
+at = await place();
+check(at.inChat && at.clear && !at.pill, 'the card ends the chat, clear of the composer', JSON.stringify(at));
+await page.evaluate(() => { document.querySelector('[data-scroll]').scrollTop = 0; }); await sleep(200);
+at = await place();
+check(at.pill === 'Waiting on you · Permission · Bash', 'scrolled away, a pill says what waits', JSON.stringify(at));
+await set(bash('r7', 'make install')); await shows('make install'); await sleep(150);
+check(await page.evaluate(() => document.querySelector('[data-scroll]').scrollTop < 5), 'a new request does not move a reader of history');
+await click('[data-waiting]'); await sleep(200);
+at = await place();
+check(at.clear && !at.pill, 'the pill leads back to the card', JSON.stringify(at));
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));

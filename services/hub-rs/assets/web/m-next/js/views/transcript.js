@@ -132,14 +132,61 @@ function assistantHtml(text, ctx) {
   });
 }
 
+// ── decisions (native conversation/decision.rs) ───────────────────────────
+const denied = (d) => !!d && (d.outcome === 'denied' || d.outcome === 'declined');
+/** A question set or a plan reads as a card of its own; a permission belongs
+ *  to the call it let through. */
+const isReceipt = (d) => !!d && (d.subject === 'plan' || (d.subject === 'question' && d.questions.length > 0));
+function verdict(d) {
+  if (d.subject === 'plan') return denied(d) ? 'Kept planning' : 'Plan approved';
+  if (d.subject === 'question') return d.questions.length > 1 ? `${d.questions.length} questions answered` : 'Question answered';
+  return { allowed_always: 'Allowed this session', allowed: 'Allowed once', answered: 'Answered', declined: 'Declined' }[d.outcome] || 'Denied';
+}
+const decisionChip = (d) => (d ? `<span class="dchip${denied(d) ? ' no' : ''}"${d.rule ? ` title="${esc(d.rule)}"` : ''}>${ic(denied(d) ? 'x' : 'shield-check', 's12')}${esc(verdict(d))}</span>` : '');
+const noteHtml = (d) => (d && d.note ? `<div class="dnote"><span class="muted">Note</span><span>${esc(d.note)}</span></div>` : '');
+/** One line: a decision no call in view names, or a denial inside closed work. */
+function decisionLine(d, tc) {
+  const info = tc && toolInfo(tc);
+  const about = info ? info.verb : d.subject === 'elicitation' && d.summary ? `MCP server “${d.summary}”` : d.tool;
+  const target = info ? info.arg : d.subject === 'approval' ? oneLine(d.summary, 160) : '';
+  return `<div class="dline${denied(d) ? ' no' : ''}"><div class="dl">${ic(denied(d) ? 'x' : 'check', 's14')}<b>${esc(verdict(d))}</b>` +
+    `${about ? `<span class="muted">${esc(about)}</span>` : ''}<span class="a mono">${esc(target)}</span>${tc ? '' : `<span class="faint">${esc(when(d.at))}</span>`}</div>${noteHtml(d)}</div>`;
+}
+/** Every denial in a run of calls: closed work never hides one. */
+const denials = (calls) => calls.filter((c) => denied(c.decision)).map((c) => decisionLine(c.decision, c)).join('');
+const answerText = (q) => q.answer || (q.secret ? 'Answered, not shown' : 'No answer');
+/** Whether the answer picked `option`: all of it, or one of the labels a
+ *  multiple choice joins with ", ". */
+const chose = (q, option) => !!q.answer && (q.answer === option || (q.multi && `, ${q.answer}, `.includes(`, ${option}, `)));
+function receiptHtml(d, tc, key, open) {
+  const plan = d.subject === 'plan' && tc && tc.input && typeof tc.input.plan === 'string' ? tc.input.plan.trim() : '';
+  const folds = d.subject === 'question' || !!plan;
+  const isOpen = folds && open.has(key);
+  const lines = plan.split('\n').map((l) => l.trim());
+  const title = (lines.find((l) => l.startsWith('#')) || lines.find(Boolean) || '').replace(/^#+\s*/, '');
+  const named = d.questions.every((q) => q.header && q.header.length <= 24);
+  const option = (label, on) => `<div class="ro${on ? ' on' : ''}">${on ? ic('check', 's12 t-success') : '<i></i>'}<span>${esc(label)}</span></div>`;
+  const body = d.subject === 'plan'
+    ? (isOpen ? `<div class="prose">${md(plan)}</div>` : title ? `<div class="ra">${esc(title)}</div>` : '')
+    : isOpen ? d.questions.map((q) => `<div class="rq"><b>${esc(q.question)}</b>${q.options.map((o) => option(o, chose(q, o))).join('')}` +
+        `${q.options.some((o) => chose(q, o)) ? '' : option(answerText(q), !!q.answer)}</div>`).join('')
+    : d.questions.map((q) => `<div class="rr${named ? ' named' : ''}"><span class="muted">${esc(q.header || q.question)}</span><span class="${q.answer ? 'ra' : 'muted'}">${esc(answerText(q))}</span></div>`).join('');
+  const head = `${ic(denied(d) ? 'x' : 'check', denied(d) ? 's14 muted' : 's14 t-success')}<b>${esc(verdict(d))}</b><span class="faint">${esc(when(d.at))}</span>`;
+  const note = noteHtml(d);
+  return `<div class="receipt">` + (folds
+    ? `<button class="h" data-toggle="${esc(key)}" aria-expanded="${isOpen}">${head}<span class="muted sh">${isOpen ? 'Hide' : 'Show'} ${d.subject === 'plan' ? 'plan' : 'questions'}</span></button>`
+    : `<div class="h">${head}</div>`) + (body || note ? `<div class="rb">${body}${note}</div>` : '') + '</div>';
+}
+
 function toolRow(tc, key, open) {
   const t = toolInfo(tc);
-  const state = tc.status === 'running' ? spinner() : tc.status === 'failed' ? ic('circle-x', 's14 t-error') : ic('check', 's12 t-success');
+  const no = denied(tc.decision);
+  const state = no ? '' : tc.status === 'running' ? spinner() : tc.status === 'failed' ? ic('circle-x', 's14 t-error') : ic('check', 's12 t-success');
   const k = `${key}:${tc.id || t.verb + t.arg}`;
   const isOpen = open.has(k);
   const detail = isOpen ? `<pre class="tout">${esc(tc.output ? String(tc.output) : JSON.stringify(tc.input ?? {}, null, 2).slice(0, 4000))}</pre>` : '';
   return `<button class="toolrow" data-toggle="${esc(k)}">${ic(t.icon, 's14 t-accent')}<span class="v">${esc(t.verb)}</span>` +
-    `<span class="a mono">${esc(t.arg)}</span><span class="r">${state}</span></button>${detail}`;
+    `<span class="a mono">${esc(t.arg)}</span><span class="r">${decisionChip(tc.decision)}${state}</span></button>${no ? noteHtml(tc.decision) : ''}${detail}`;
 }
 
 /** A run of tool calls: one row, "Edited 3 files · 7 tools · 1m 12s ›". */
@@ -147,8 +194,9 @@ function workHtml(calls, key, open) {
   const edited = editedFiles(calls);
   const shells = calls.filter((c) => SHELL.has(lower(c.name))).length;
   const reads = calls.filter((c) => READ.has(lower(c.name))).length;
-  const running = calls.some((c) => c.status === 'running');
-  const failed = calls.some((c) => c.status === 'failed');
+  const refused = calls.filter((c) => denied(c.decision)).length;
+  const running = calls.some((c) => c.status === 'running' && !denied(c.decision));
+  const failed = calls.some((c) => c.status === 'failed' && !denied(c.decision));
   const head = running ? 'Working' : edited.size ? `Edited ${edited.size} file${edited.size === 1 ? '' : 's'}`
     : shells ? `Ran ${shells} command${shells === 1 ? '' : 's'}` : reads ? `Read ${reads} file${reads === 1 ? '' : 's'}`
     : `Used ${calls.length} tool${calls.length === 1 ? '' : 's'}`;
@@ -156,10 +204,11 @@ function workHtml(calls, key, open) {
   const end = Math.max(...calls.map((c) => c.completedAt || c.startedAt || 0));
   const dur = Number.isFinite(start) && end > start ? ' · ' + fmtElapsed(end - start) : '';
   const isOpen = open.has(key);
-  const icon = running ? spinner() : failed ? ic('circle-x', 's14 t-error') : ic('circle-check', 's14 t-success');
+  const icon = running ? spinner() : failed ? ic('circle-x', 's14 t-error') : refused === calls.length ? ic('x', 's14 t-error') : ic('circle-check', 's14 t-success');
+  const chip = calls.length === 1 && !isOpen && !refused ? decisionChip(calls[0].decision) : '';
   return `<div class="work${isOpen ? ' open' : ''}"><button class="workrow" data-toggle="${esc(key)}" aria-expanded="${isOpen}">${icon}<span class="h">${esc(head)}</span>` +
-    `<span class="r">${calls.length} tool${calls.length === 1 ? '' : 's'}${dur} ${ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}</span></button>` +
-    (isOpen ? `<div class="tools">${calls.map((c) => toolRow(c, key, open)).join('')}</div>` : '') + '</div>';
+    `<span class="r">${chip}${calls.length} tool${calls.length === 1 ? '' : 's'}${dur} ${ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}</span></button>` +
+    (isOpen ? `<div class="tools">${calls.map((c) => toolRow(c, key, open)).join('')}</div>` : denials(calls)) + '</div>';
 }
 
 /** A passing remark ("Now the tests."), which Simple mode may fold away. An
@@ -185,8 +234,8 @@ function workLineHtml(items, key, open, live) {
   const count = (set) => calls.filter((c) => set.has(lower(c.name))).length;
   const reads = count(READ), shells = count(SHELL), searches = count(SEARCH);
   const other = calls.filter((c) => ![EDIT, READ, SHELL, SEARCH].some((set) => set.has(lower(c.name)))).length;
-  const failed = calls.filter((c) => c.status === 'failed').length;
-  const current = calls.findLast((c) => c.status === 'running');
+  const failed = calls.filter((c) => c.status === 'failed' && !denied(c.decision)).length;
+  const current = calls.findLast((c) => c.status === 'running' && !denied(c.decision));
   const running = live || !!current;
   const now = current && toolInfo(current);
   const head = now ? now.verb : running ? 'Working' : n(calls.length, 'step');
@@ -202,7 +251,7 @@ function workLineHtml(items, key, open, live) {
   return `<div class="workline${isOpen ? ' open' : ''}"><button data-toggle="${esc(key)}" aria-expanded="${isOpen}">` +
     `${running ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}<span class="h">${esc(head)}</span>` +
     `<span class="d${now ? ' mono' : ''}">${esc(detail)}</span><span class="r">${right}</span></button>` +
-    (isOpen ? `<div class="work"><div class="tools">${rows}</div></div>` : '') + '</div>';
+    (isOpen ? `<div class="work"><div class="tools">${rows}</div></div>` : denials(calls)) + '</div>';
 }
 
 /** Spawn agent: the native tool card with its live child row. In Simple mode
@@ -217,7 +266,8 @@ function spawnHtml(tc, s, { simple, open, key }) {
   const spawned = !child && /spawn_agent$/.test(String(tc.name || ''))
     ? [...sessions.values()].find((x) => parentOf(x) === s.sessionId && (x.label === (i.label || i.title) || x.label === target))
     : null;
-  const badge = tc.status === 'failed' ? '<span class="badge error">Failed</span>'
+  const no = denied(tc.decision);
+  const badge = no ? decisionChip(tc.decision) : tc.status === 'failed' ? '<span class="badge error">Failed</span>'
     : tc.status === 'running' && !child && !spawned ? `<span class="badge busy">${ic('loader-circle', 's12 spinning')}Starting</span>`
     : `<span class="badge success">${ic('check', 's12')}Dispatched</span>`;
   let row = '';
@@ -230,12 +280,12 @@ function spawnHtml(tc, s, { simple, open, key }) {
     const st = status(spawned);
     row = `<button class="childrow" data-open="${esc(spawned.sessionId)}"><span class="a">${mark(providerOf(spawned))}<span>${esc(titleOf(spawned))}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span></button>`;
   }
-  const title = `${ic('bot', 's14 t-accent')}<b>Spawn agent</b><span class="tg">${esc(target)}</span>${badge}`;
+  const title = `${ic('bot', 's14 t-accent')}<b>Spawn agent</b><span class="tg">${esc(target)}</span>${no ? '' : decisionChip(tc.decision)}${badge}`;
   const folds = simple && prompt;
   return `<div class="toolcard">` + (folds
     ? `<button class="h" data-toggle="${esc(key)}" aria-expanded="${open.has(key)}">${title}${ic(open.has(key) ? 'chevron-down' : 'chevron-right', 's14')}</button>`
     : `<div class="h">${title}</div>`) +
-    (prompt && (!folds || open.has(key)) ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + row + '</div>';
+    (prompt && (!folds || open.has(key)) ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + (no ? noteHtml(tc.decision) : '') + row + '</div>';
 }
 
 function filesHtml(edited, cwd, key) {
@@ -272,7 +322,17 @@ export function transcriptBlocks(turns, ctx) {
   // them, and `notes` those not yet known to have a call after them.
   let work = [], notes = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
   const anchors = new Map();
+  // This page's own trace of an answer stands in only until the conversation
+  // carries it: same questions, answered at that place or after.
+  const asked = [];
+  turns.forEach((t, i) => {
+    for (const d of [t.decision, ...(t.toolCalls || []).map((c) => c.decision)]) {
+      if (d && d.questions.length) asked.push({ i, sig: d.questions.map((q) => q.question).join('\u0000') });
+    }
+  });
   for (const r of ctx.resolved || []) {
+    const kept = r.declined ? -1 : asked.findIndex((a) => a.sig === r.sig && a.i >= r.anchorLen - 3);
+    if (kept >= 0) { asked.splice(kept, 1); continue; }
     const a = Math.max(0, Math.min(r.anchorLen, turns.length));
     if (!anchors.has(a)) anchors.set(a, []);
     anchors.get(a).push(r);
@@ -322,6 +382,11 @@ export function transcriptBlocks(turns, ctx) {
     }
     sawAssistant = true;
     if (t.timestamp) groupEnd = Math.max(groupEnd, t.timestamp);
+    if (t.decision) {
+      flushWork();
+      out.push(isReceipt(t.decision) ? receiptHtml(t.decision, null, `${s.sessionId}:d:${t.decision.requestId || i}`, open) : decisionLine(t.decision));
+      continue;
+    }
     const text = String(t.content || '').trim();
     if (text && ctx.asks && ctx.asks.length) ctx.asks.at(-1).answer = text;
     if (text && simple && work.length && isAside(text)) notes.push({ text: t.content, i });
@@ -329,6 +394,7 @@ export function transcriptBlocks(turns, ctx) {
     for (const tc of t.toolCalls || []) {
       groupCalls.push(tc);
       if (tc.completedAt) groupEnd = Math.max(groupEnd, tc.completedAt);
+      if (isReceipt(tc.decision)) { flushWork(); out.push(receiptHtml(tc.decision, tc, `${s.sessionId}:d:${tc.id || i}`, open)); continue; }
       if (isSpawn(tc)) { flushWork(); out.push(spawnHtml(tc, s, { simple, open, key: `${s.sessionId}:a:${tc.id || i}` })); continue; }
       if (simple && isWorkflow(tc)) { flushWork(); out.push(workHtml([tc], `${s.sessionId}:w:${tc.id || i}`, open)); continue; }
       addWork(tc);

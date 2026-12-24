@@ -179,6 +179,15 @@ impl ReplayedLog {
         }
     }
 
+    /// The same log with what was decided in it put back. The shared items
+    /// are copied only when there is something to add.
+    pub fn with_decisions(mut self, known: &[super::Decision]) -> Self {
+        if !known.is_empty() {
+            super::decisions::place(Arc::make_mut(&mut self.items), known);
+        }
+        self
+    }
+
     /// The same log, replayed from the file `source` names.
     pub fn from_source(mut self, source: Option<ReplayKey>) -> Self {
         self.source = source;

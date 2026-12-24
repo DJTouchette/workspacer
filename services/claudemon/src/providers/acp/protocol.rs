@@ -671,6 +671,7 @@ pub fn parse_permission_request(rpc_id: Value, params: &Value) -> ParkedPermissi
 
     let raw = json!({
         "pending_id": pending_id,
+        "tool_use_id": tool_call.get("toolCallId"),
         "tool_name": tool,
         "tool_input": tool_input,
         "title": summary,

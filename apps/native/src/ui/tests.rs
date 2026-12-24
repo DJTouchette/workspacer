@@ -27,6 +27,7 @@ mod composer;
 mod connection;
 mod controls;
 mod create_pr;
+mod decisions;
 mod finished_turns;
 mod first_tidy;
 mod history_screen;

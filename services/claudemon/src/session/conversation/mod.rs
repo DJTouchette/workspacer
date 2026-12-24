@@ -9,6 +9,7 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod decisions;
 mod idle;
 mod replay;
 mod rows;
@@ -27,6 +28,7 @@ use tokio::sync::broadcast;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
+pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
 pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
 pub use replay::{
@@ -213,6 +215,10 @@ pub enum ConversationItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
+    /// A pending request was settled here: the engine's own record, not the
+    /// agent's (see [`decisions`]). Clients that do not know the kind ignore
+    /// it.
+    Decision(Decision),
     /// The provider compacted the conversation here: everything before this
     /// item was summarized out of the model's context. `trigger` is
     /// `"manual"` or `"auto"` when the provider says (Claude does; Codex does
@@ -437,6 +443,9 @@ pub struct ConversationStore {
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
+    /// Per session, what was decided on its pending requests, so a log that
+    /// starts over from the provider's transcript gets them back.
+    decisions: Arc<DashMap<String, Vec<Decision>>>,
     /// The file each session's last read with no live log replayed, for the
     /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
     idle: idle::IdleMemo,
@@ -450,6 +459,7 @@ impl ConversationStore {
             tx,
             searches: Arc::new(DashMap::new()),
             preambles: Arc::new(DashMap::new()),
+            decisions: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
         }
     }
@@ -658,6 +668,7 @@ impl ConversationStore {
             return;
         }
         self.strip_launch_preambles(session_id, &mut items);
+        self.restore_decisions(session_id, &mut items, self.seq(session_id) == 0);
         let delta = {
             let mut log = self.logs.entry(session_id.to_string()).or_default();
             let reset = log.seq == 0;
@@ -742,6 +753,7 @@ impl ConversationStore {
         }
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
+        self.decisions.remove(session_id);
     }
 }
 

@@ -31,3 +31,6 @@ directory.
 
 `bell-off.svg` (Mute, on a ticket attached to a session) comes from
 `lucide-react` 0.460's icon nodes.
+
+`shield-check.svg` (a tool call's "Allowed once" chip) comes from the official
+Lucide repository's `icons/` directory.

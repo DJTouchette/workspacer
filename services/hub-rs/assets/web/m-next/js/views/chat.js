@@ -1,11 +1,11 @@
 // Chat: native's conversation in a phone. A title island at the top (tap it
-// for the session menu), the transcript, and a dock holding whatever needs
-// you (question / approval), the paused + cache-cold note, and the composer.
+// for the session menu), the transcript ending in whatever needs you (question
+// / approval), and a dock with the paused + cache-cold note and the composer.
 import { bus, can, call, offlineLabel } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
-  resolved, questionSig, cardId, runningTasks, isArchived, drafts, loadOlder, restingLeft,
+  resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks, askText } from './transcript.js';
@@ -47,8 +47,9 @@ export function mount(root, ctx, sessionId) {
       <div class="island" data-island role="button" tabindex="0" aria-label="Session menu"></div>
       <span data-right></span>
     </div>
-    <div class="transcript scrolly" data-scroll><div class="thread" data-tx></div></div>
+    <div class="transcript scrolly" data-scroll><div class="thread" data-tx></div><div class="asking" data-ask></div></div>
     <div class="dock" data-dock>
+      <button class="waiting" data-waiting hidden></button>
       <div data-ticket></div>
       <div data-cards></div>
       <div class="composer" data-composer>
@@ -126,6 +127,7 @@ export function mount(root, ctx, sessionId) {
     if (t.hasAttribute('data-tasks') && s) { openTasks(s, { go: ctx.go }); return; }
     if (t.hasAttribute('data-menu') && s) { openMenu(s, { go: ctx.go, onDraft: setDraft }); return; }
     if (t.hasAttribute('data-plus')) { plusSheet(); return; }
+    if (t.hasAttribute('data-waiting')) { toAsk(); return; }
     if (t.hasAttribute('data-send')) { submit(); return; }
     if (t.hasAttribute('data-stop') && s) { act.interrupt(sessionId); return; }
     if (t.dataset.rmAtt) { attach = attach.filter((a) => a.id !== t.dataset.rmAtt); renderAtts(); renderDock(); return; }
@@ -370,8 +372,7 @@ export function mount(root, ctx, sessionId) {
     if (hubDown(s)) {
       return `<div class="note">${ic('wifi-off', 's16 muted')}<div><div class="nt">${esc(hubOf(s))} is offline</div><div class="nb">Last seen ${esc(ago(Date.now() - (offlineHubs.get(hubOf(s)) || Date.now())))}. This session is read-only until its hub reconnects.</div></div></div>`;
     }
-    if (s.pendingQuestions && s.pendingQuestions.length) return questionHtml(s);
-    if (s.pendingApproval) return approvalHtml(s);
+    if (isBlocked(s)) return '';
     const notes = [];
     if (!isLive(s) && canResume(s)) {
       const access = act.accessLabel(act.accessWire(providerOf(s) === 'codex' ? 'codex' : 'claude', permissionOf(s)));
@@ -393,6 +394,57 @@ export function mount(root, ctx, sessionId) {
     }
     if (notes.length) return `<div class="note stack${isPaused(s) ? ' paused' : ''}">${notes.join('<div class="hair"></div>')}</div>`;
     return '';
+  }
+
+  // What the agent waits on is the last thing in the chat (native
+  // conversation/decisions.rs), and what it becomes once settled is drawn by
+  // the transcript in its place.
+  function askHtml(s) {
+    if (readOnlyLookout(s) || hubDown(s)) return '';
+    if (s.pendingQuestions && s.pendingQuestions.length) return questionHtml(s);
+    return s.pendingApproval ? approvalHtml(s) : '';
+  }
+  const askBox = $('[data-ask]'), waiting = $('[data-waiting]');
+  const reading = () => ({ top: root.querySelector('.chattop').getBoundingClientRect().bottom, bottom: dock.getBoundingClientRect().top });
+  /** Bring the card into view: whole at the end of the chat, or from its first
+   *  line when it is taller than the room there is. */
+  function toAsk() {
+    nav.letGo();
+    pin.pin();
+    const card = askBox.firstElementChild;
+    if (!card) return;
+    const box = card.getBoundingClientRect(), room = reading();
+    if (box.height > room.bottom - room.top) { scroll.scrollTop += box.top - room.top - 8; pin.sync(); }
+    lookAsk();
+  }
+  /** "Waiting on you" while the card is scrolled out of view. */
+  function lookAsk() {
+    const card = askBox.firstElementChild, s = sessions.get(sessionId);
+    let away = false;
+    if (card && s) {
+      const box = card.getBoundingClientRect(), room = reading(), shown = Math.min(box.height / 2, 96);
+      away = box.top + shown > room.bottom || box.bottom - shown < room.top;
+    }
+    if (away) {
+      const n = (s.pendingQuestions || []).length;
+      const html = `<span class="dot"></span><span class="tx">Waiting on you · ${esc(n > 1 ? n + ' questions' : n ? 'Question' : 'Permission · ' + (s.pendingApproval.toolName || 'Tool'))}</span>${ic('arrow-right', 's14')}`;
+      if (waiting.innerHTML !== html) waiting.innerHTML = html;
+    }
+    waiting.hidden = !away;
+  }
+  scroll.addEventListener('scroll', lookAsk, { passive: true });
+  function drawAsk(s) {
+    const html = askHtml(s);
+    // Rebuilding a card under a focused field would drop the typing.
+    const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
+    if (!typing) {
+      const was = drawnCard;
+      if (html !== lastAsk) { askBox.innerHTML = html; lastAsk = html; }
+      cardDrawn(s);
+      if (drawnCard !== was && drawnCard && pin.pinned) toAsk();
+      else if (pin.pinned) pin.after();
+    }
+    lookAsk();
   }
 
   // The ticket change this session proposes. The one shown stays until it is
@@ -418,7 +470,7 @@ export function mount(root, ctx, sessionId) {
   // was aiming at that one: Allow and Deny wait until it has been up a moment.
   let cardSince = 0, drawnCard = null;
   function cardDrawn(s) {
-    const ask = $('[data-cards] [data-card]');
+    const ask = $('[data-ask] [data-card]');
     const now = ask ? cardId(s) || JSON.stringify(s.pendingApproval || s.pendingQuestions) : '';
     if (now && drawnCard !== null && now !== drawnCard) cardSince = Date.now();
     drawnCard = now;
@@ -482,15 +534,13 @@ export function mount(root, ctx, sessionId) {
     if (s && f && s.pendingQuestions) f.innerHTML = footerHtml(s, qs(s), can('sessions.answer'));
   }
 
-  let lastCards = '';
+  let lastCards = '', lastAsk = '';
   function renderDock() {
     const s = sessions.get(sessionId);
     if (!s) return;
     const cards = cardsHtml(s);
-    // Rebuilding a card under a focused field would drop the typing.
-    const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
-    if (cards !== lastCards && !typing) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
-    if (!typing) cardDrawn(s);
+    if (cards !== lastCards) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
+    drawAsk(s);
     const ticket = ticketHtml(s);
     if (ticket !== lastTicket) {
       const box = $('[data-ticket]'), read = box.querySelector('.tk-body');

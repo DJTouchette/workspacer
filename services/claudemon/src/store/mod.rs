@@ -53,6 +53,9 @@ pub struct HeartbeatRow {
 }
 
 /// [`Db::load_recent_sessions`]'s query.
+/// Decisions kept per session; a chat's log holds fewer items of all kinds.
+const MAX_DECISIONS: i64 = 1000;
+
 const RECENT_SESSIONS: &str =
     "SELECT s.id, s.cwd, s.tool_call_count, s.created_at, s.last_event_at,
             MAX(COALESCE(s.user_prompt_count, 0),
@@ -387,6 +390,59 @@ impl Db {
             ],
         ) {
             tracing::warn!(session = %session_id, ?err, "recording a launch preamble failed");
+        }
+    }
+
+    /// Keep what was decided on one of `session_id`'s pending requests. Only
+    /// the newest [`MAX_DECISIONS`] of a session are kept.
+    pub fn record_decision(
+        &self,
+        session_id: &str,
+        decision: &crate::session::conversation::Decision,
+    ) {
+        let (Ok(guard), Ok(body)) = (self.conn.lock(), serde_json::to_string(decision)) else {
+            return;
+        };
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let kept = guard
+            .execute(
+                "INSERT INTO decisions (session_id, recorded_at, decision) VALUES (?1, ?2, ?3)",
+                params![session_id, now, body],
+            )
+            .and_then(|_| {
+                guard.execute(
+                    "DELETE FROM decisions WHERE session_id = ?1 AND id <= (
+                       SELECT id FROM decisions WHERE session_id = ?1
+                       ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+                    params![session_id, MAX_DECISIONS],
+                )
+            });
+        if let Err(err) = kept {
+            tracing::warn!(session = %session_id, ?err, "recording a decision failed");
+        }
+    }
+
+    /// What was decided in `session_id`, oldest first.
+    pub fn decisions(&self, session_id: &str) -> Vec<crate::session::conversation::Decision> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let rows = guard
+            .prepare_cached("SELECT decision FROM decisions WHERE session_id = ?1 ORDER BY id")
+            .and_then(|mut stmt| {
+                stmt.query_map([session_id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        match rows {
+            // A row a later version wrote in a shape this one lacks is skipped.
+            Ok(rows) => rows
+                .iter()
+                .filter_map(|body| serde_json::from_str(body).ok())
+                .collect(),
+            Err(err) => {
+                tracing::warn!(session = %session_id, ?err, "reading decisions failed");
+                Vec::new()
+            }
         }
     }
 
@@ -2268,6 +2324,38 @@ mod tests {
         let row = db.history_row("old").unwrap().unwrap();
         assert_eq!(row.to_json()["first_prompt"], Value::Null);
         std::fs::remove_file(&tmp).ok();
+    }
+
+    #[test]
+    fn decisions_are_kept_in_order_and_forgotten_with_their_session() {
+        use crate::session::conversation::{Decision, Outcome, Subject};
+        let tmp = tempfile_path();
+        let db = Db::open(&tmp).unwrap();
+        let decision = |id: &str, outcome| Decision {
+            subject: Subject::Approval,
+            outcome,
+            request_id: Some(id.into()),
+            tool_use_id: Some(format!("t-{id}")),
+            tool: Some("Bash".into()),
+            summary: None,
+            rule: None,
+            note: None,
+            questions: vec![],
+            timestamp: None,
+        };
+        db.record_decision("s1", &decision("1", Outcome::Allowed));
+        db.record_decision("s1", &decision("2", Outcome::Denied));
+        db.record_decision("s2", &decision("1", Outcome::Allowed));
+        let kept = db.decisions("s1");
+        assert_eq!(
+            kept,
+            [
+                decision("1", Outcome::Allowed),
+                decision("2", Outcome::Denied)
+            ]
+        );
+        assert_eq!(db.decisions("s2").len(), 1);
+        assert!(db.decisions("s3").is_empty());
     }
 
     #[test]

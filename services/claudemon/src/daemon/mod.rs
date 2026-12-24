@@ -494,6 +494,7 @@ async fn reattach_shims(
         let turn = newest.remove(&session_id);
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
+        conv.set_decisions(&session_id, db.decisions(&session_id));
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, "reviving a session from a previous engine");
@@ -509,6 +510,7 @@ async fn reattach_shims(
         let (provider, transport) = (shim.record.provider.clone(), shim.record.transport.clone());
         // Instructions sent at launch, so a replayed transcript drops them.
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
+        conv.set_decisions(&session_id, db.decisions(&session_id));
         let companion = companions.remove(&session_id);
         let reattached = if provider == crate::daemon::spawn::NATIVE_PTY_PROVIDER {
             // A terminal agent's state comes from its hooks, and the last of

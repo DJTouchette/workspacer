@@ -15,6 +15,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- Questions, plans and permission requests are cards at the end of the chat, in
+  the native app and on the new phone page, instead of sitting over the message
+  box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the
+  card becomes what was decided: the answers or the plan as a receipt that
+  opens, a permission as a mark on its tool call, and a denial with its note in
+  view even when the turn's work is folded. Decisions are kept with the
+  conversation, so they are still there after a reload or on another device.
+  Ones made before this version are not shown.
 - Juno, and the agents Juno starts, run with full access: they no longer stop
   for their provider's approval prompts. Set `agents.lookout.fullAccess: false`
   in `config.yaml` to have them ask again. Jobs Juno writes, pull request
