@@ -11,6 +11,7 @@ import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, 
 import { transcriptBlocks, askText, tickWorked } from './transcript.js';
 import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
+import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openDiff } from './island.js';
@@ -111,6 +112,13 @@ export function mount(root, ctx, sessionId) {
     if (t.hasAttribute('data-tk-hide')) { ticketShown = ''; renderDock(); return; }
     if (t.dataset.toggle && t.closest('.workline')) { toggleTurn(t); return; }
     if (t.dataset.toggle) { open.has(t.dataset.toggle) ? open.delete(t.dataset.toggle) : open.add(t.dataset.toggle); renderTranscript(); return; }
+    if (t.dataset.reactPick) { picking = picking === t.dataset.reactPick ? '' : t.dataset.reactPick; renderTranscript(); return; }
+    if (t.dataset.react) {
+      picking = '';
+      renderTranscript();
+      await act.react(sessionId, t.dataset.react, t.dataset.emoji);
+      return;
+    }
     if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
     if (t.dataset.childOpen) { ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`); return; }
     if (t.dataset.mention) { setDraft((input.value ? input.value + ' ' : '') + `session:${t.dataset.mention} `); return; }
@@ -297,6 +305,8 @@ export function mount(root, ctx, sessionId) {
   // When this page saw the session start working, for a turn's running time;
   // 0 when it was already at it.
   let since = 0, rested = false;
+  // The message whose reactions are being picked from.
+  let picking = '';
   function renderTranscript() {
     const s = sessions.get(sessionId);
     if (!s) return;
@@ -306,7 +316,9 @@ export function mount(root, ctx, sessionId) {
     const st = convOf(sessionId);
     editedByKey.clear();
     const asks = [];
-    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), partial: st.hasOlder, since });
+    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), partial: st.hasOlder, since,
+      reactions: byMessage(st.reactions), picking,
+      canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react') });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
       const seen = turns.slice(-8).some((t) => t.role === 'user' && String(t.content || '').trim() === p.text);

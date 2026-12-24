@@ -1298,6 +1298,8 @@ let opens = 0;
 function convParams(id, st) {
   const params = { sessionId: id, resultChars: MAX_RESULT };
   if (st.seq === 0 || st.reload) params.limit = st.limit; else params.sinceSeq = st.seq;
+  // The reactions held: sent whole again only when they are others.
+  if (st.reactions && st.reactions.version) params.reactions = st.reactions.version;
   return params;
 }
 /** The fleet has been read: the open chat's row says how its items fold and
@@ -1354,7 +1356,7 @@ function resetConv(st) {
 /** Fold every held item from scratch (a page landed in front, or the window
  *  was re-read), keeping answered-question anchors on their turns. */
 function refold(id, st, s) {
-  const fresh = { seq: 0, turns: [], tools: new Map(), plan: st.plan };
+  const fresh = { seq: 0, turns: [], tools: new Map(), plan: st.plan, reactions: st.reactions };
   applyItems(fresh, st.items, s);
   shiftResolved(id, prependedTurns(st.turns, fresh.turns));
   st.turns = fresh.turns; st.tools = fresh.tools; st.plan = fresh.plan;
@@ -1434,6 +1436,7 @@ async function fetchConv(id) {
       st.live = items.length > 0;
       st.seq = seq;
     }
+    if (r && r.reactions && !older) { st.reactions = r.reactions; didChange = true; }
     st.loaded = true;
     st.error = '';
   } catch (e) {
@@ -1497,6 +1500,19 @@ function decisionOf(it, at) {
     })),
   };
 }
+/** Your reaction was saved: show it now. The version held stays, so the next
+ *  read brings the list as the hub has it. */
+export function noteReaction(id, messageId, emoji) {
+  const st = conv.get(id);
+  if (!st) return;
+  const held = st.reactions || { version: '', items: [] };
+  const items = held.items.filter((r) => r.message_id !== messageId || r.by !== 'user');
+  if (emoji) items.push({ message_id: messageId, by: 'user', emoji });
+  st.reactions = { version: held.version, items };
+  changed(id);
+  scheduleConv(id, true);
+}
+const reacted = (st, id) => !!id && !!st.reactions && st.reactions.items.some((r) => r.message_id === id);
 export function applyItems(st, items, s) {
   const streaming = !!s && (s.transport === 'stream' || (s.provider && s.provider !== 'claude'));
   const dup = (role, content) => st.turns.slice(-5).some((t) => t.role === role && t.content === content);
@@ -1509,18 +1525,24 @@ export function applyItems(st, items, s) {
       // A stream send is echoed without a timestamp, then the transcript
       // delivers the same turn with one: merge rather than duplicate.
       const echo = st.turns.slice(-5).find((t) => t.role === 'user' && t.content === text && (!t.timestamp || !at));
-      if (echo) { if (at) echo.timestamp = at; continue; }
-      st.turns.push({ role: 'user', content: text, timestamp: at });
+      if (echo) {
+        if (at) echo.timestamp = at;
+        // The provider's own name for it, unless the first is reacted to.
+        if (it.message_id && !reacted(st, echo.messageId)) echo.messageId = it.message_id;
+        continue;
+      }
+      st.turns.push({ role: 'user', content: text, timestamp: at, messageId: it.message_id || '' });
     } else if (kind === 'assistant_text') {
       const text = it.text || '';
       if (!text) continue;
-      const last = st.turns[st.turns.length - 1];
-      if (streaming && last && last.role === 'assistant' && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
+      const last = st.turns[st.turns.length - 1], messageId = it.message_id || '';
+      // Another message is a turn of its own, reacted to on its own.
+      if (streaming && last && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) last.timestamp = at;
       } else if (!dup('assistant', text)) {
-        st.turns.push({ role: 'assistant', content: text, timestamp: at });
+        st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId });
       }
     } else if (kind === 'tool_use') {
       const tid = it.id || '';

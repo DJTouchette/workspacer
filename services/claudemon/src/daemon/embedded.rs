@@ -271,6 +271,20 @@ impl EmbeddedClient {
             .map(|store| store.position(session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// The reactions on `session`'s messages, with or without a live log. A
+    /// subscriber that asks after [`Self::subscribe_conversations`] is sent
+    /// every later change.
+    pub fn conversation_reactions(
+        &self,
+        session: &str,
+    ) -> Result<crate::session::conversation::ReactionList> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.reactions(session))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
     /// The name of what a conversation read of `session` would serve now with
     /// no live log, `None` while it has one or when the engine cannot say
     /// (see `ConversationStore::idle_epoch`).

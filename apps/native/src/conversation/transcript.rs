@@ -5,6 +5,8 @@ use std::{collections::VecDeque, sync::Arc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::reactions::{Reaction, ReactionList, Reactor};
+
 pub const MAX_ROWS: usize = 2_000;
 pub const MAX_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ROW_BYTES: usize = 64 * 1024;
@@ -69,6 +71,10 @@ pub struct Item {
     /// What a steered `user_message`'s delivery receipts name it by.
     #[serde(default)]
     pub receipt_uuid: String,
+    /// The engine's name for a message, which its reactions carry. Absent on
+    /// what is no message, and from an older hub.
+    #[serde(default)]
+    pub message_id: Option<String>,
     /// A `compaction` item's trigger (`manual` / `auto`) and token counts.
     #[serde(default)]
     pub trigger: Option<String>,
@@ -313,6 +319,10 @@ pub struct Delta {
     /// The live log's epoch `seq` counts in, when the hub says.
     #[serde(default)]
     pub epoch: Option<u64>,
+    /// Every reaction in the conversation, when one changed: a delta that
+    /// only tells of them has no items, and moves no sequence.
+    #[serde(default)]
+    pub reactions: Option<ReactionList>,
 }
 
 impl Delta {
@@ -356,9 +366,19 @@ pub struct Row {
     /// What was decided on this call, or, on a `Decision` row, on a request
     /// no call in the transcript names.
     pub decision: Option<Box<crate::conversation::decision::Decision>>,
+    /// The engine's name for the message; empty on what takes no reaction.
+    pub message_id: String,
+    /// The reactions its message carries.
+    pub reactions: Vec<Reaction>,
 }
 
 impl Row {
+    /// The emoji `by` left on this message.
+    pub fn reaction(&self, by: Reactor) -> Option<&str> {
+        let own = self.reactions.iter().find(|r| r.by == by)?;
+        Some(&own.emoji)
+    }
+
     pub fn same_content(&self, other: &Self) -> bool {
         self.role == other.role
             && self.text == other.text
@@ -371,6 +391,8 @@ impl Row {
             && self.item_id == other.item_id
             && self.uuid == other.uuid
             && self.decision == other.decision
+            && self.message_id == other.message_id
+            && self.reactions == other.reactions
     }
 
     /// What a `You` row's delivery receipts name it by: the uuid it was
@@ -421,6 +443,7 @@ impl Row {
                 .map_or(0, crate::conversation::presentation::Tool::bytes)
             + self.item_id.len()
             + self.uuid.len()
+            + self.message_id.len()
             + self.decision.as_ref().map_or(0, |d| d.bytes())
             + self
                 .questions
@@ -453,6 +476,7 @@ pub fn buffer_delta(buffer: &mut Vec<Delta>, delta: Delta) -> usize {
     {
         last.seq = delta.seq;
         last.items.extend(delta.items);
+        last.reactions = delta.reactions.or(last.reactions.take());
     } else {
         buffer.push(delta);
     }
@@ -485,9 +509,26 @@ pub struct Transcript {
     /// its first message, with nothing to `--resume`. An empty read alone
     /// never says so (a transcript only not found reads empty too).
     pub never_written: bool,
+    reactions: ReactionList,
 }
 
 impl Transcript {
+    /// Take the conversation's reactions as they now are, whole.
+    pub fn set_reactions(&mut self, reactions: ReactionList) -> Fold {
+        if reactions == self.reactions {
+            return Fold::Unchanged;
+        }
+        self.reactions = reactions;
+        for row in self.rows.iter_mut().filter(|r| !r.message_id.is_empty()) {
+            let on = self.reactions.on(&row.message_id);
+            if on != row.reactions {
+                Arc::make_mut(row).reactions = on;
+            }
+        }
+        self.revision += 1;
+        Fold::Changed
+    }
+
     pub(crate) fn append_history(&mut self, item: Item) {
         self.history = true;
         self.push(item, false);
@@ -731,7 +772,7 @@ impl Transcript {
         };
         let same = last.role == role
             && match role {
-                "Assistant" => true,
+                "Assistant" => last.message_id == item.message_id.as_deref().unwrap_or_default(),
                 "Thinking" => last.item_id == item_id,
                 _ => false,
             };
@@ -752,6 +793,11 @@ impl Transcript {
         if delta.ready {
             return Fold::Unchanged;
         }
+        // Told apart from the log: they apply wherever its cursor stands.
+        let reacted = delta
+            .reactions
+            .take()
+            .map_or(Fold::Unchanged, |list| self.set_reactions(list));
         delta.stamp_origins();
         if delta.reset {
             self.snapshot_for_transport(
@@ -768,7 +814,7 @@ impl Transcript {
             return Fold::Gap;
         };
         if delta.seq <= seq {
-            return Fold::Unchanged;
+            return reacted;
         }
         // Each item carries one sequence number, so a delta that straddles the
         // cursor (a snapshot read mid-batch) applies only its unseen tail.
@@ -890,6 +936,7 @@ impl Transcript {
             String::new()
         };
         let receipt = item.receipt_uuid.clone();
+        let message_id = item.message_id.clone().unwrap_or_default();
         let switch = (item.kind == "model_switch").then(|| Switch {
             model: item.model.clone().unwrap_or_default(),
             context_window: item.context_window,
@@ -974,6 +1021,12 @@ impl Transcript {
             if row.uuid.is_empty() {
                 row.uuid = uuid;
             }
+            // The provider's own name for it, unless the first one is
+            // already reacted to.
+            if !message_id.is_empty() && row.reactions.is_empty() {
+                row.reactions = self.reactions.on(&message_id);
+                row.message_id = message_id;
+            }
             self.bytes += row.bytes();
             self.enforce_bounds();
             return;
@@ -990,7 +1043,11 @@ impl Transcript {
         // already complete. Accumulated provider chunks replace their prefix.
         if streaming
             && role == "Assistant"
-            && let Some(last) = self.rows.back_mut().filter(|r| r.role == role)
+            // Another message starts its own row, reacted to on its own.
+            && let Some(last) = self
+                .rows
+                .back_mut()
+                .filter(|r| r.role == role && r.message_id == message_id)
         {
             self.bytes -= last.bytes();
             let last = Arc::make_mut(last);
@@ -1024,6 +1081,8 @@ impl Transcript {
                 uuid,
                 origin,
                 decision,
+                reactions: self.reactions.on(&message_id),
+                message_id,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));

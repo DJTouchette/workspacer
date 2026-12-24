@@ -132,6 +132,16 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     );
     CREATE INDEX IF NOT EXISTS decisions_session ON decisions(session_id, id)",
     )?;
+    // The reactions on each session's messages, one per message and reactor
+    // (see `session::conversation::reactions`). Unversioned like the above.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS reactions (
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL, reactor TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL, reaction TEXT NOT NULL,
+        UNIQUE (session_id, message_id, reactor)
+    )",
+    )?;
     // History pages order by (last_event_at, id) with a keyset cursor; the
     // v2 index has no id tiebreak. An index is invisible to an older binary.
     conn.execute_batch(

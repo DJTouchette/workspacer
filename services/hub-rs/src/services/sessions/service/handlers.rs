@@ -103,6 +103,19 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
             async move { call?.await }
         },
     );
+    let reacts = service.clone();
+    registrar.handler(
+        methods::SESSIONS_REACT,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_REACT, &mut raw)
+                .and_then(|()| parse::<React>(raw))
+                .map(|params| {
+                    let user = !caller.federated && !caller.hub_service;
+                    reacts.clone().react(params, user)
+                });
+            async move { call?.await }
+        },
+    );
     route(
         registrar,
         methods::SESSIONS_APPROVE,
@@ -400,7 +413,7 @@ fn chat_view(transcript: Value, known: Option<&str>) -> Value {
     Value::Object(transcript)
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid?, reactions? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -420,6 +433,8 @@ struct Conversation {
     clip: Option<String>,
     #[serde(deserialize_with = "lenient")]
     message_uuid: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    reactions: Option<String>,
 }
 
 impl Conversation {
@@ -434,7 +449,9 @@ impl Conversation {
     /// the reply list what was cut (`clipped`); any other value is ignored.
     /// `messageUuid` (a UUID) asks whether the provider's own transcript
     /// holds that message: the reply's `message_recorded`, absent when that
-    /// cannot be said.
+    /// cannot be said. `reactions` is the version of the reactions the caller
+    /// holds: the reply carries them (`reactions: {version, items}`) only
+    /// when they are others.
     fn query(&self) -> String {
         query([
             self.since_seq.map(|since| format!("since={since}")),
@@ -456,6 +473,11 @@ impl Conversation {
                 .as_deref()
                 .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
                 .map(|uuid| format!("message={}", uuid.hyphenated())),
+            // A version is hex digits; anything else names none.
+            self.reactions
+                .as_deref()
+                .filter(|held| held.bytes().all(|b| b.is_ascii_hexdigit()) && !held.is_empty())
+                .map(|held| format!("reactions={held}")),
         ])
     }
 }
@@ -750,6 +772,21 @@ struct Approve {
     always_option: Option<String>,
     #[serde(deserialize_with = "lenient")]
     request_id: Option<String>,
+}
+
+/// `sessions.react { sessionId, messageId, emoji }`: `emoji: null` takes the
+/// reaction back. `callerSessionId` is stamped on an agent's call.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct React {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    message_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    emoji: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    caller_session_id: Option<String>,
 }
 
 /// `sessions.answer { sessionId, option? | text? | answers? , … }`. The rest of
@@ -1178,6 +1215,58 @@ impl Sessions {
             tokio::task::spawn_blocking(move || lookout.delivered(&id, seq, &written)).await?;
         }
         result
+    }
+
+    /// `sessions.react`: the user's reaction to one of the agent's messages.
+    /// The engine keeps and shows it; no turn starts, and nothing pending is
+    /// answered. The agent is told with the user's next message
+    /// (`LookoutObserver::reacted`). `user`: the user's own client calls.
+    async fn react(self: Arc<Self>, params: React, user: bool) -> Result<Value> {
+        /// One at a time, so what the agent is told last is what was left
+        /// last.
+        static REACTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let id = session(&params.session_id)?;
+        if !user || agent_caller(params.caller_session_id.as_deref()).is_some() {
+            bail!("sessions.react is the user's own: an agent can't react in their name");
+        }
+        let message = non_empty(&params.message_id).ok_or_else(|| {
+            anyhow!("sessions.react requires {{ sessionId, messageId, emoji: string|null }}")
+        })?;
+        let Some(lookout) = self
+            .fleet
+            .lookout()
+            .filter(|lookout| lookout.takes_reactions(id))
+        else {
+            bail!("sessions.react: this session's messages don't take reactions yet");
+        };
+        let _one = REACTING.lock().await;
+        let reply = self
+            .request(
+                "POST",
+                format!("{}/react", root(id)),
+                Some(json!({"by":"user","messageId":message,"emoji":params.emoji})),
+            )
+            .await?;
+        if reply["changed"] == true {
+            let reaction = crate::services::sessions::fleet_hooks::UserReaction {
+                message_id: message.to_owned(),
+                text: reply["message"]["text"].as_str().unwrap_or("").to_owned(),
+                at: reply["message"]["at"]
+                    .as_str()
+                    .and_then(|at| {
+                        time::OffsetDateTime::parse(
+                            at,
+                            &time::format_description::well_known::Rfc3339,
+                        )
+                        .ok()
+                    })
+                    .map(|at| (at.unix_timestamp_nanos() / 1_000_000) as i64),
+                emoji: params.emoji.clone(),
+                previous: reply["previous"].as_str().map(str::to_owned),
+            };
+            tokio::task::spawn_blocking(move || lookout.reacted(reaction)).await?;
+        }
+        Ok(json!({"ok":true,"emoji":reply["emoji"],"previous":reply["previous"]}))
     }
 
     async fn approve(self: Arc<Self>, params: Approve) -> Result<Value> {
@@ -1693,12 +1782,19 @@ mod tests {
     struct FakeLookout {
         hold: Arc<()>,
         delivered: std::sync::Mutex<Vec<(String, i64, String)>>,
+        reacted: std::sync::Mutex<Vec<crate::services::sessions::fleet_hooks::UserReaction>>,
     }
 
     impl crate::services::sessions::fleet_hooks::LookoutObserver for FakeLookout {
         fn observe(&self, _: &Value, _: &str) {}
         fn is_former(&self, id: &str) -> bool {
             id == "former"
+        }
+        fn takes_reactions(&self, id: &str) -> bool {
+            matches!(id, "lookout-1" | "former")
+        }
+        fn reacted(&self, reaction: crate::services::sessions::fleet_hooks::UserReaction) {
+            self.reacted.lock().unwrap().push(reaction);
         }
         fn learn(&self, _: &Value) {}
         fn triaged(&self, _: &str, _: &str, _: &str, _: bool, _: Option<&str>, _: Option<&str>) {}
@@ -1868,6 +1964,141 @@ mod tests {
         })
     }
 
+    /// A reaction is kept by the engine and told to the Lookout once per
+    /// change; it sends nothing, and is refused from anyone but the user.
+    #[tokio::test]
+    async fn a_reaction_is_kept_and_starts_no_turn() -> Result<()> {
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("state.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        let ready = engine.ready().await?;
+        // The engine reads transcripts under an account's own folder only.
+        let projects = dir.path().join("account/projects");
+        std::fs::create_dir_all(projects.join("p"))?;
+        claudemon::session::transcript::allow_root(projects.clone());
+        let transcript = projects.join("p/lookout-1.jsonl");
+        let rows = [
+            json!({"type":"user","uuid":"6f0c1f0e-0000-4000-8000-000000000001","timestamp":"2026-12-24T10:00:00Z",
+                "message":{"role":"user","content":"Is the build green?"}}),
+            json!({"type":"assistant","uuid":"a1","timestamp":"2026-12-24T10:00:04Z",
+                "message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Yes, all green."}]}}),
+        ];
+        std::fs::write(&transcript, "")?;
+        let mut opened = engine.client().subscribe_conversations()?;
+        reqwest::Client::new()
+            .post(format!("http://{}/hook", ready.hook_addr))
+            .json(&json!({"event":"SessionStart","session_id":"lookout-1","cwd":dir.path(),"transcript_path":transcript}))
+            .send()
+            .await?
+            .error_for_status()?;
+        // The tail opens an empty log, then reads what is written.
+        tokio::time::timeout(std::time::Duration::from_secs(5), opened.recv()).await??;
+        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat())?;
+        let hub = crate::Hub::start(crate::Options::default())?;
+        hub.ready().await?;
+        let lookout = Arc::new(FakeLookout {
+            hold: Arc::new(()),
+            delivered: Default::default(),
+            reacted: Default::default(),
+        });
+        let service = sessions(engine.client(), hub.handle(), lookout.clone(), None);
+        let (mut read, uri) = (Value::Null, "/sessions/lookout-1/conversation".to_owned());
+        for _ in 0..200 {
+            read = service.request("GET", uri.clone(), None).await?;
+            if read["items"]
+                .as_array()
+                .is_some_and(|items| items.len() == 2)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(read["items"][1]["message_id"], "msg_1", "{read}");
+        let mode = service
+            .request("GET", "/sessions/lookout-1".into(), None)
+            .await?["mode"]
+            .clone();
+        let react = |over: Value, user: bool| {
+            let mut raw = json!({"sessionId":"lookout-1","messageId":"msg_1","emoji":"👍"});
+            for (key, value) in over.as_object().unwrap() {
+                raw[key] = value.clone();
+            }
+            let service = service.clone();
+            async move { service.react(parse(raw)?, user).await }
+        };
+        for (over, user) in [
+            (json!({}), false),
+            (json!({"callerSessionId":"worker"}), true),
+            (json!({"sessionId":"worker"}), true),
+            (json!({"messageId":"msg_2"}), true),
+            (json!({"messageId":""}), true),
+            (json!({"emoji":"🚀"}), true),
+            // One's own message.
+            (
+                json!({"messageId":"6f0c1f0e-0000-4000-8000-000000000001"}),
+                true,
+            ),
+        ] {
+            react(over.clone(), user)
+                .await
+                .expect_err(&over.to_string());
+        }
+        assert!(lookout.reacted.lock().unwrap().is_empty());
+        for (emoji, previous) in [
+            (json!("👍"), Value::Null),
+            // The same again tells nobody.
+            (json!("👍"), json!("👍")),
+            (json!("🎉"), json!("👍")),
+            (Value::Null, json!("🎉")),
+        ] {
+            let reply = react(json!({"emoji":emoji}), true).await?;
+            assert_eq!(reply, json!({"ok":true,"emoji":emoji,"previous":previous}));
+        }
+        let told = lookout.reacted.lock().unwrap().clone();
+        let changes: Vec<_> = told
+            .iter()
+            .map(|r| (r.previous.as_deref(), r.emoji.as_deref()))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (None, Some("👍")),
+                (Some("👍"), Some("🎉")),
+                (Some("🎉"), None)
+            ]
+        );
+        assert_eq!(
+            (told[0].text.as_str(), told[0].at),
+            ("Yes, all green.", Some(1_798_106_404_000))
+        );
+        // Nothing was sent, and the session stands as it did.
+        assert!(lookout.delivered.lock().unwrap().is_empty());
+        let after = service
+            .request("GET", "/sessions/lookout-1".into(), None)
+            .await?;
+        assert_eq!(after["mode"], mode);
+        let read = service.request("GET", uri, None).await?;
+        assert_eq!(read["items"].as_array().unwrap().len(), 2);
+        drop(service);
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_stalled_send_times_out_its_caller_and_still_finishes_its_bookkeeping() -> Result<()>
     {
@@ -1897,6 +2128,7 @@ mod tests {
         let lookout = Arc::new(FakeLookout {
             hold: hold.clone(),
             delivered: Default::default(),
+            reacted: Default::default(),
         });
         let lineage = Arc::new(StalledSend {
             entered: tokio::sync::Notify::new(),
@@ -2055,6 +2287,7 @@ mod tests {
         let lookout = Arc::new(FakeLookout {
             hold: hold.clone(),
             delivered: Default::default(),
+            reacted: Default::default(),
         });
         let service = sessions(engine.client(), hub.handle(), lookout.clone(), None);
         let open = service.roster.open.clone().unwrap();

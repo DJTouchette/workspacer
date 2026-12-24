@@ -61,6 +61,37 @@ assert.match(lines(render([user, says('', call('z', 'Read', {})), ...turn.slice(
   assert.equal(lines(render([ask, says('Yes.')])).length, 0, 'nor without a time on either');
 }
 
+// A turn that only reacted leaves the reaction on the message and nothing else
+// (native turn_work.rs).
+{
+  const said = (content, messageId, at) => ({ role: 'user', content, messageId, timestamp: at });
+  const react = call('x', 'mcp__workspacer__react', {}), codex = call('y', 'react', {});
+  const reactions = new Map([['u1', { agent: '👍' }]]);
+  const quiet = [said('Thanks!', 'u1', 1000), { ...says('', call('s', 'ToolSearch', {})), timestamp: 1500 }, { ...says('', react), timestamp: 2000 }];
+  for (const more of [{}, { working: true }]) {
+    const blocks = render(quiet, { reactions, ...more });
+    assert.equal(blocks.length, 1, 'only what you said');
+    assert.ok(blocks[0].includes('👍'));
+  }
+  assert.equal(render([quiet[0], says('', codex)], { reactions }).length, 1, 'Codex names no server');
+  assert.ok(render(quiet, { reactions, simple: false }).join('').includes('class="work"'), 'the normal view keeps every call');
+  // Words or work bring the line back; the call itself is neither.
+  const worded = render([quiet[0], says('', react), { ...says('On it.'), timestamp: 3000 }], { reactions });
+  assert.equal(label(worded), 'Worked for 2 sec');
+  assert.ok(!lines(worded)[0].includes('data-toggle'), 'nothing behind it');
+  const worked = render([quiet[0], says('', react), says('', bash)], { reactions });
+  assert.match(lines(worked)[0], /data-toggle="s:t:b"/);
+  // One that failed left no reaction, and another server's is its own.
+  for (const other of [call('x', 'mcp__workspacer__react', {}, 'failed'), call('x', 'mcp__other__react', {})]) {
+    assert.equal(lines(render([quiet[0], says('', other)])).length, 1);
+  }
+  // Yours: on finished messages with a name of their own, where allowed.
+  const reply = { ...says('Yes.'), messageId: 'm1' };
+  const can = (turns, more) => render([user, ...turns], { canReact: true, reactions: new Map(), ...more }).join('').includes('data-react-pick');
+  assert.ok(can([reply]));
+  assert.ok(!can([reply], { canReact: false }) && !can([says('⚠️ API error')]) && !can([reply], { working: true }));
+}
+
 // Text worth reading stays in view, and the turn still has one line.
 for (const text of ['Which one?', 'x'.repeat(281), 'a\nb\nc\nd', '```\ncode\n```', '⚠️ API error', "You've hit your weekly limit · resets 3pm"]) {
   assert.equal(isAside(text), false, text.slice(0, 20));

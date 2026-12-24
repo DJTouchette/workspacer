@@ -1895,6 +1895,15 @@
       "name": "ask_fork"
     },
     {
+      "description": "Put a thumbs up on the user's latest message, in place of a reply. For a message that needs no answer: a thanks, an FYI, a nudge while you work. If the thumbs up says it all, end the turn without writing anything: the user sees the reaction and no reply. Never for a question, a new ask or anything they wait on: answer those in words. It does not approve or answer a pending request. Only the current assistant (the Lookout) may call it",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "react"
+    },
+    {
       "description": "Pick an old (stopped) thread back up for the user: the hub resumes it with its whole history, as the same session (same id, label, working directory, Provider, model, access and parent, so its lineage stays whole), and sends it the user's next instruction as its next turn. It never starts the thread over: when its conversation cannot be rejoined it is refused, or the thread stops with an error. Use it only when the user asks you to pick a thread back up, never on your own initiative. message is the user's instruction, passed on faithfully. It is not for new work (start a session with spawn_agent) and not for a running session (give it the message with send_message). A thread the user marked Done or set aside comes back into view, shown as moved by you. When the result says uncertain, the thread may still be starting: check it with get_conversation and never send the instruction again blindly. Sessions on a Peer hub, archived sessions, terminal shells, your own and earlier assistants' sessions, and threads whose Provider cannot resume a conversation are refused (for those, start a new session with spawn_agent, or continue the work in another Provider with respawn_with). Only the current assistant session (the Lookout) may call this.",
       "inputSchema": {
         "additionalProperties": false,

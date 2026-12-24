@@ -12,6 +12,7 @@ mod input;
 mod maintenance;
 mod output;
 mod pending;
+mod reactions;
 mod search;
 mod sessions;
 mod streams;
@@ -27,6 +28,7 @@ use input::*;
 use maintenance::*;
 use output::*;
 use pending::*;
+use reactions::*;
 use search::*;
 pub use search::{find_match, needle_of};
 use sessions::*;
@@ -336,6 +338,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/rewind-files", post(post_rewind_files))
         .route("/sessions/:id/revert", post(post_revert))
         .route("/sessions/:id/ask-fork", post(post_ask_fork))
+        .route("/sessions/:id/react", post(post_react))
         // Turn checkpoints (see session::checkpoints).
         .route("/sessions/:id/checkpoints", get(get_checkpoints))
         .route("/sessions/:id/checkpoints/:turn/diff", get(get_turn_diff))

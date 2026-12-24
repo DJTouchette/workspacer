@@ -328,13 +328,15 @@ impl ReplayedLog {
         self.head.as_ref().map_or(0, PlacedHead::len)
     }
 
-    /// The items as a log would hold them: launch preambles taken back off.
+    /// The items as a log would hold them: launch preambles taken back off,
+    /// messages named.
     fn stripped(
         &self,
         session_id: &str,
         mut items: Vec<ConversationItem>,
     ) -> Vec<ConversationItem> {
         self.preambles.strip_items(session_id, &mut items);
+        super::reactions::name_replayed(&mut items);
         items
     }
 

@@ -1843,6 +1843,12 @@
         }
       }
     },
+    "react": {
+      "type": "reactIn",
+      "rule": {
+        "kind": "object"
+      }
+    },
     "resume_session": {
       "type": "resumeSessionIn",
       "rule": {

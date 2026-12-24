@@ -234,6 +234,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                         text,
                         uuid: value.get("uuid").and_then(Value::as_str).map(str::to_owned),
                         receipt_uuid: None,
+                        message_id: None,
                         timestamp: ts,
                     });
                 }
@@ -271,6 +272,11 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                         };
                         out.push(ConversationItem::AssistantText {
                             text,
+                            message_id: msg
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty())
+                                .map(str::to_owned),
                             timestamp: ts.clone(),
                         });
                     }

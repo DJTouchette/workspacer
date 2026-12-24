@@ -462,12 +462,14 @@ mod tests {
             text: text.into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }
     }
     fn agent(text: &str) -> ConversationItem {
         ConversationItem::AssistantText {
             text: text.into(),
+            message_id: None,
             timestamp: None,
         }
     }

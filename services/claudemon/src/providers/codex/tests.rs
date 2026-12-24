@@ -844,6 +844,7 @@ async fn superseded_startup_cleans_its_child_before_registering_channels() {
         sid,
         vec![ConversationItem::AssistantText {
             text: "successor".into(),
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -936,6 +937,7 @@ async fn generation_registration_race_preserves_successor() {
                     sid,
                     vec![ConversationItem::AssistantText {
                         text: "successor history".into(),
+                        message_id: None,
                         timestamp: None,
                     }],
                 );

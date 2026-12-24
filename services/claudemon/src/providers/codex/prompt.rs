@@ -711,6 +711,7 @@ pub(super) async fn run_session(
                             text: text.clone(),
                             uuid: Some(uuid.clone()),
                             receipt_uuid: None,
+                            message_id: None,
                             timestamp: None,
                         }],
                     );

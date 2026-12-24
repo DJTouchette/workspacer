@@ -36,6 +36,12 @@ pub enum Action {
         label: String,
         card: PendingRequestId,
     },
+    /// Leave `emoji` on one of the agent's messages, or take the reaction
+    /// there back (`sessions.react`). Starts no turn, answers no card.
+    React {
+        message: String,
+        emoji: Option<String>,
+    },
     Stop,
     Answer(String, Option<PendingRequestId>),
     Answers(Vec<String>, Option<PendingRequestId>),
@@ -202,6 +208,10 @@ impl Action {
                     json!({"sessionId":id, "decision":if *yes {"yes"} else {"no"}}),
                     card,
                 ),
+            ),
+            Self::React { message, emoji } => (
+                methods::SESSIONS_REACT,
+                json!({"sessionId":id, "messageId":message, "emoji":emoji}),
             ),
             Self::Stop => (
                 methods::SESSIONS_SIGNAL,

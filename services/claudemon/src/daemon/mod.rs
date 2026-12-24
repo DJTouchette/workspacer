@@ -222,6 +222,7 @@ async fn run_controlled(
     // none of that is news) and before readiness: the hub's first inventory
     // revokes the credentials of every session it does not see live.
     let conv = ConversationStore::new();
+    conv.restore_reactions(db.reactions());
     if let Some(control) = &control {
         *control.conversations.lock().unwrap() = Some(conv.clone());
     }

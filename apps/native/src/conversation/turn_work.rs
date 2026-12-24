@@ -5,6 +5,7 @@
 //! together.
 use crate::conversation::{
     presentation,
+    reactions::hub_tool,
     transcript::{Row, Transcript},
 };
 use std::{collections::VecDeque, ops::Range, sync::Arc};
@@ -46,9 +47,16 @@ pub struct TurnWork {
 pub struct Folds {
     pub turns: Vec<TurnWork>,
     of: Vec<Option<usize>>,
+    hidden: Vec<bool>,
 }
 
 impl Folds {
+    /// Row `ix` never shows: the call that left a reaction, which shows on
+    /// the message, and what a turn that only reacted did besides.
+    pub fn hides(&self, ix: usize) -> bool {
+        self.hidden.get(ix).copied().unwrap_or(false)
+    }
+
     /// The turn row `ix` folds into; `None` for a row that always shows.
     pub fn of(&self, ix: usize) -> Option<usize> {
         self.of.get(ix).copied().flatten()
@@ -67,6 +75,7 @@ pub fn fold_turns(transcript: &Transcript, live: bool) -> Folds {
     let mut folds = Folds {
         turns: Vec::new(),
         of: vec![None; rows.len()],
+        hidden: rows.iter().map(|row| is_reaction(row)).collect(),
     };
     let mut start = 0;
     for ix in 0..=rows.len() {
@@ -74,7 +83,11 @@ pub fn fold_turns(transcript: &Transcript, live: bool) -> Folds {
             continue;
         }
         let whole = start > 0 || !(transcript.has_older || transcript.omitted);
-        if let Some((turn, folded)) = fold_turn(rows, start..ix, whole, live && ix == rows.len()) {
+        if only_reacted(rows, start..ix) {
+            folds.hidden[start..ix].fill(true);
+        } else if let Some((turn, folded)) =
+            fold_turn(rows, start..ix, whole, live && ix == rows.len())
+        {
             for row in folded {
                 folds.of[row] = Some(folds.turns.len());
             }
@@ -90,8 +103,31 @@ fn begins_turn(row: &Row) -> bool {
     matches!(row.role.as_str(), "You" | "Command")
 }
 
+/// The call that left a reaction. One that failed shows as any call does.
+fn is_reaction(row: &Row) -> bool {
+    row.tool
+        .as_ref()
+        .is_some_and(|tool| !tool.is_error && hub_tool(&tool.name) == Some("react"))
+}
+
+/// The turn's whole answer was a reaction: no words, and no work anyone would
+/// look for. It leaves nothing but the reaction.
+fn only_reacted(rows: &Rows, span: Range<usize>) -> bool {
+    let quiet = |row: &Row| match &row.tool {
+        Some(tool) => {
+            is_reaction(row)
+                || !tool.is_error
+                    && matches!(hub_tool(&tool.name), Some("ToolSearch" | "lookout_note"))
+        }
+        None => row.role == "Thinking",
+    };
+    let mut turn = rows.range(span);
+    turn.clone().any(|row| is_reaction(row)) && turn.all(|row| quiet(row))
+}
+
 fn is_work(row: &Row) -> bool {
     match &row.tool {
+        Some(_) if is_reaction(row) => false,
         // A question's or a plan's receipt says what you decided.
         Some(_) => !row.decision.as_ref().is_some_and(|d| d.is_receipt()),
         None => matches!(row.role.as_str(), "Thinking" | "Plan"),
@@ -136,7 +172,11 @@ fn fold_turn(
         return None;
     }
     let mut turn = TurnWork {
-        first: folded.first().copied().unwrap_or(span.start),
+        first: folded
+            .first()
+            .copied()
+            .or_else(|| span.clone().find(|ix| !is_reaction(&rows[*ix])))
+            .unwrap_or(span.start),
         opens,
         live,
         reply: reply.map(|ix| rows[ix].key),
@@ -315,6 +355,49 @@ mod tests {
         ] {
             let rows = chat(vec![tool("Read"), text("Assistant", kept), tool("Bash")]);
             assert_eq!(shown(&fold_turns(&rows, true), 3), [1], "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_turn_that_only_reacted_leaves_nothing_but_the_reaction() {
+        let react = || tool("mcp__workspacer__react");
+        let hidden = |folds: &Folds, count| {
+            let hides = (0..count).filter(|ix| folds.hides(*ix));
+            hides.collect::<Vec<_>>()
+        };
+        let quiet = chat(vec![
+            at(text("You", "Thanks!"), 1),
+            at(text("Thinking", "Nothing to add."), 2),
+            at(tool("ToolSearch"), 2),
+            at(react(), 3),
+            at(text("You", "And now?"), 4),
+            at(tool("react"), 5),
+        ]);
+        for live in [false, true] {
+            let folds = fold_turns(&quiet, live);
+            assert_eq!(folds.turns, [], "live: {live}");
+            assert_eq!(hidden(&folds, 6), [1, 2, 3, 5]);
+        }
+        // Words, or work, bring the line back; the call itself is neither.
+        let nudged = chat(vec![
+            at(text("You", "Is it on?"), 1),
+            at(react(), 2),
+            at(text("Assistant", "Yes."), 3),
+            at(text("You", "FYI, main moved"), 4),
+            at(react(), 5),
+            at(tool("Bash"), 6),
+        ]);
+        let folds = fold_turns(&nudged, true);
+        assert_eq!(hidden(&folds, 6), [1, 4]);
+        assert_eq!(shown(&folds, 6), [0, 1, 2, 3, 4]);
+        let lines: Vec<_> = folds.turns.iter().map(|t| (t.first, t.opens)).collect();
+        assert_eq!(lines, [(2, false), (5, true)]);
+        // One that failed left no reaction, and another server's is its own.
+        let mut failed = react();
+        failed.tool.as_mut().unwrap().is_error = true;
+        for row in [failed, tool("mcp__other__react")] {
+            let folds = fold_turns(&chat(vec![text("You", "Thanks"), row]), false);
+            assert_eq!((hidden(&folds, 2).len(), folds.turns.len()), (0, 1));
         }
     }
 

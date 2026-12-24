@@ -277,6 +277,12 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   the block's markup, and its spinner, stay put.
   `node scripts/test-mobile-next-simplified.mjs` (needs Playwright, so not in
   `make`) covers it in a browser.
+- `js/reactions.js` draws Reactions: the agent's on your message, yours under
+  its reply, in the Lookout's chat only (`canReact` in `js/views/chat.js`). Its
+  emoji and names are the kernel's (`REACTIONS`; a hub test compares them). A
+  read sends the version of the list it holds and gets the list when it is
+  another. `node scripts/test-mobile-next-reactions.mjs` (needs Playwright)
+  covers it in a browser.
 - `js/views/turnnav.js` is the pill that steps through your messages and lists
   them (native's `turn_rail.rs`). It works from `asks`, which `transcriptBlocks`
   fills by block index, so it knows messages the 60-block window has not drawn;

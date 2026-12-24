@@ -458,6 +458,7 @@ fn a_reply_right_after_another_starts_its_own_paragraph() {
             text: "reply ok".into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }],
     );
@@ -475,7 +476,9 @@ fn a_reply_right_after_another_starts_its_own_paragraph() {
             _ => None,
         })
         .collect();
-    assert_eq!(texts, ["one\n", "two three\n\nok"]);
+    // Another message is another item; the break stays for a client that runs
+    // the two together.
+    assert_eq!(texts, ["one\n", "two three", "\n\nok"]);
     let mut streamed = String::new();
     while let Ok(delta) = deltas.try_recv() {
         for item in delta.items {
@@ -2642,12 +2645,19 @@ mod replay {
         life
     }
 
-    /// What a client or the live loop can tell of a driver, without times.
+    /// What a client or the live loop can tell of a driver, without times
+    /// and made-up message names.
     fn outcome(r: &Replayed) -> Value {
         fn timeless(value: &mut Value) {
             match value {
                 Value::Object(map) => {
                     map.retain(|key, _| !key.ends_with("_at") && key != "timestamp");
+                    // A name the live log made up is its own in every store.
+                    if let Some(Value::String(id)) = map.get_mut("message_id") {
+                        if id.starts_with("l-") {
+                            *id = "made up".into();
+                        }
+                    }
                     map.values_mut().for_each(timeless);
                 }
                 Value::Array(items) => items.iter_mut().for_each(timeless),

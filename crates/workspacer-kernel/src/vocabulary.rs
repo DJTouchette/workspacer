@@ -86,6 +86,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LOOKOUT_JOB_WRITE,
     methods::LOOKOUT_NOTE,
     methods::LOOKOUT_OPEN,
+    methods::LOOKOUT_REACT,
     methods::LOOKOUT_RECALL,
     methods::LOOKOUT_RESUME,
     methods::LOOKOUT_SKILL_REMOVE,
@@ -151,6 +152,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_TRIAGE_UNPIN,
     methods::SESSIONS_ANSWER,
     methods::SESSIONS_APPROVE,
+    methods::SESSIONS_REACT,
     methods::SESSIONS_ATTACH_TERMINAL,
     methods::SESSIONS_CLEAR_GOAL,
     methods::SESSIONS_CLOSE,
@@ -463,6 +465,8 @@ pub mod methods {
     pub const LOOKOUT_NOTE: &str = "lookout.note";
     /// `lookout.open`
     pub const LOOKOUT_OPEN: &str = "lookout.open";
+    /// `lookout.react`
+    pub const LOOKOUT_REACT: &str = "lookout.react";
     /// `lookout.recall`
     pub const LOOKOUT_RECALL: &str = "lookout.recall";
     /// `lookout.resume`
@@ -593,6 +597,8 @@ pub mod methods {
     pub const SESSIONS_ANSWER: &str = "sessions.answer";
     /// `sessions.approve`
     pub const SESSIONS_APPROVE: &str = "sessions.approve";
+    /// `sessions.react`
+    pub const SESSIONS_REACT: &str = "sessions.react";
     /// `sessions.attachTerminal`
     pub const SESSIONS_ATTACH_TERMINAL: &str = "sessions.attachTerminal";
     /// `sessions.clearGoal`

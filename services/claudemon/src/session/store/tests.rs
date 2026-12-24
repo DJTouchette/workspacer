@@ -2473,6 +2473,7 @@ fn generation_teardown_keeps_conversation_removal_inside_transaction() {
             vec![
                 crate::session::conversation::ConversationItem::AssistantText {
                     text: "successor".into(),
+                    message_id: None,
                     timestamp: None,
                 },
             ],

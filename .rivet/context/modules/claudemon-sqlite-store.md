@@ -72,6 +72,16 @@ into the conversation by time (`session/conversation/decisions.rs`). Secret
 answers and MCP form answers are never written, and no row says who decided.
 The table is outside `user_version` so an older engine can still open the file.
 
+## Reactions
+
+`reactions` holds the user's and the agent's Reactions, one per message and
+side, by `message_id`, with the start of the message and its time so a replay
+that names it differently can find it again. Written through
+`POST /sessions/:id/react` for any Session, running or stopped. They are not
+conversation items: reads, live deltas and the hub's `ready` carry the whole
+list with a content version (`session/conversation/reactions.rs`). The hub
+decides which Sessions offer them. Also outside `user_version`.
+
 ## The row-creation ordering rule
 
 A spawn-time in-memory value can precede the first hook that creates its session

@@ -562,7 +562,7 @@ pub fn parse_capture(answer: &str) -> Capture {
 
 /// One fenced hub block: `heading`, then `lines`, none of which can close
 /// the fence or break out of its line.
-fn block(heading: &str, tag: &str, lines: &[String]) -> String {
+pub(super) fn block(heading: &str, tag: &str, lines: &[String]) -> String {
     let mut out = format!("{heading}\n```lookout-{tag}\n");
     for line in lines {
         out.push_str(&line.replace(['\r', '\n'], " ").replace("```", "'''"));

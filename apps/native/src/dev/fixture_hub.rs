@@ -149,6 +149,8 @@ struct Fixture {
     active_id: String,
     seed: Vec<Value>,
     history: BTreeMap<String, (Vec<Value>, u64)>,
+    /// The reactions in every conversation, by message (`sessions.react`).
+    reactions: Vec<Value>,
     /// The first session's pending approval.
     pending: bool,
     answered: BTreeSet<String>,
@@ -227,6 +229,7 @@ impl Fixture {
             items,
             active_id: "demo-0000".to_owned(),
             history: BTreeMap::new(),
+            reactions: vec![json!({"message_id": "fixture-thanks", "by": "agent", "emoji": "👍"})],
             pending: !options.pending_questions,
             answered: BTreeSet::new(),
             opened: BTreeSet::new(),
@@ -732,13 +735,36 @@ impl Fixture {
             methods::SESSIONS_CONVERSATION => {
                 let limit = params["limit"].as_u64().map(|l| l as usize);
                 let before = params["beforeSeq"].as_u64();
-                if id == self.active_id {
+                let mut reply = if id == self.active_id {
                     page(&self.items, self.seq, limit, before)
                 } else if let Some((items, seq)) = self.history.get(id) {
                     page(items, *seq, limit, before)
                 } else {
                     page(&self.seed, self.seed.len() as u64, limit, before)
+                };
+                reply["reactions"] = self.reaction_list();
+                reply
+            }
+            methods::SESSIONS_REACT => {
+                self.reactions.retain(|reaction| {
+                    reaction["message_id"] != params["messageId"] || reaction["by"] != "user"
+                });
+                if params["emoji"].is_string() {
+                    self.reactions.push(json!({
+                        "message_id": params["messageId"], "by": "user", "emoji": params["emoji"],
+                    }));
                 }
+                let topic = format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX);
+                if self.topics.contains(&topic) {
+                    let seq = if id == self.active_id {
+                        self.seq
+                    } else {
+                        self.history.get(id).map_or(0, |(_, seq)| *seq)
+                    };
+                    let delta = json!({"seq": seq, "items": [], "reactions": self.reaction_list()});
+                    send(socket, event(&topic, delta)).await?;
+                }
+                json!({"ok": true, "emoji": params["emoji"]})
             }
             methods::USAGE_REPORT | methods::USAGE_REFRESH => usage_report(),
             methods::SESSIONS_SEND_MESSAGE => {
@@ -797,6 +823,10 @@ impl Fixture {
             }
             _ => json!({"ok": false, "error": "Unknown fixture method"}),
         })
+    }
+
+    fn reaction_list(&self) -> Value {
+        json!({"version": format!("{:?}", self.reactions), "items": self.reactions})
     }
 
     /// Record a settled card in `id`'s conversation, and tell its reader.
@@ -981,9 +1011,9 @@ impl Fixture {
             "transport": "stream",
             "mode": "input",
         });
-        let opening = vec![json!({"kind": "assistant_text", "text":
-            "Since you last looked: two sessions finished and one is waiting for an approval."})];
-        self.history.insert(id.clone(), (opening, 1));
+        let opening = lookout_items();
+        let seq = opening.len() as u64;
+        self.history.insert(id.clone(), (opening, seq));
         self.spawned.push(row.clone());
         self.lookout = Some(id.clone());
         send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
@@ -1494,6 +1524,53 @@ fn page(items: &[Value], seq: u64, limit: Option<usize>, before: Option<u64>) ->
         reply["before"] = json!(before);
     }
     reply
+}
+
+/// The Lookout's chat: an answer, a thanks it only reacted to, and the
+/// question that followed.
+fn lookout_items() -> Vec<Value> {
+    let now = chrono::Utc::now();
+    let item = |ago: i64, mut item: Value| {
+        item["timestamp"] = json!((now - chrono::Duration::seconds(ago)).to_rfc3339());
+        item
+    };
+    vec![
+        item(
+            900,
+            json!({"kind": "user_message", "message_id": "fixture-ask",
+            "text": "How did the upload fix go?"}),
+        ),
+        item(
+            894,
+            json!({"kind": "assistant_text", "message_id": "fixture-answer",
+            "text": "Merged. Failed uploads now retry up to four times, and all checks passed."}),
+        ),
+        item(
+            800,
+            json!({"kind": "user_message", "message_id": "fixture-thanks",
+            "text": "Great, thanks!"}),
+        ),
+        item(
+            798,
+            json!({"kind": "tool_use", "id": "fixture-react",
+            "name": "mcp__workspacer__react", "input": {}}),
+        ),
+        item(
+            797,
+            json!({"kind": "tool_result", "tool_use_id": "fixture-react",
+            "content": "{\"ok\":true}"}),
+        ),
+        item(
+            300,
+            json!({"kind": "user_message", "message_id": "fixture-ask-2",
+            "text": "What else needs me today?"}),
+        ),
+        item(
+            290,
+            json!({"kind": "assistant_text", "message_id": "fixture-answer-2",
+            "text": "Since you last looked: two sessions finished and one is waiting for an approval."}),
+        ),
+    ]
 }
 
 /// One `sessionTriage` change on the fixture's in-memory document: the

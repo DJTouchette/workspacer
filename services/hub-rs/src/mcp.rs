@@ -236,6 +236,7 @@ fn method(name: &str) -> Option<&'static str> {
         "triage_lineage" => "lookout.triage",
         "catch_up_lineage" => "lookout.catchUp",
         "ask_fork" => "lookout.askFork",
+        "react" => "lookout.react",
         "resume_session" => "lookout.resume",
         "list_skills" => "lookout.skills",
         "write_skill" => "lookout.skillWrite",

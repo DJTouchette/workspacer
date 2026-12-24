@@ -536,6 +536,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/react",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_react"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "leaves, changes or takes back a reaction on one message of the session's conversation: `emoji` is one of a fixed set, `messageId` must name a message that conversation has, and `by` says which side reacts. It is kept in the engine's store and shown; nothing is sent to the agent, no turn starts and no pending request is answered. On the bus sessions.react is TRIAGE-tier like sessions.sendMessage and always reacts as the user, and lookout.react is the Lookout's own",
+      "twin": "sessions.react",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/sessions/:id/rewind-files",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
