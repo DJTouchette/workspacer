@@ -309,6 +309,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - In Changes, staging or unstaging everything no longer leaves the open file
   without its diff. "Pushed" and "Opened pull request" read as done, not as
   warnings, and the note for a clean folder fits its panel.
+- An agent watched for its finish reports "Finished" on its card, not "Threshold
+  crossed". Juno's chat no longer warns that its folder is no git repository,
+  and a job's run status sits beside the first line of its output.
 - Phone page: a long "Always allow…" button stays on the screen, the model list
   marks only the model that runs, and Access follows a plan you approved.
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:

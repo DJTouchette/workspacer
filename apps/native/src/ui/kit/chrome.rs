@@ -439,7 +439,8 @@ impl Workspace {
             .filter_map(|s| context_notice(s).map(|n| n.key))
             .collect();
         // Turn checkpoints that keep being skipped for this chat: said
-        // once (dismissible), so the feature does not go quietly off.
+        // once (dismissible), so the feature does not go quietly off. The
+        // assistant works in a folder of its own that is no repository.
         let checkpoints = self
             .view
             .sessions
@@ -447,6 +448,9 @@ impl Workspace {
             .ready()
             .filter(|list| {
                 self.view.sessions.child.is_none()
+                    && self
+                        .lookout_session()
+                        .is_none_or(|s| s.id.as_str() != list.session)
                     && self
                         .view
                         .sessions

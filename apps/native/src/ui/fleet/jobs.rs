@@ -1090,13 +1090,14 @@ impl Workspace {
                 let at = run.finished_at.unwrap_or(run.started_at);
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
                     .min_w_0()
                     .text_size(px(chrome::scale::CAPTION))
                     .child(
                         div()
                             .size(px(6.))
+                            .mt_1p5()
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(rgb(color)),

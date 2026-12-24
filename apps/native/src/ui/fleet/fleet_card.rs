@@ -10,6 +10,39 @@ use wks_native::conversation::presentation::{
 };
 use wks_native::kernel::Provider;
 
+/// The moment a watch was asked for (`notify_when` with `on`), said as the
+/// hub words it. None when a number was crossed.
+fn watched_moment(entry: &FleetEntry, p: Palette) -> Option<(&'static str, u32)> {
+    let crossed = entry.crossed.as_deref()?;
+    if crossed.starts_with("finished its turn") {
+        Some(("Finished", p.success))
+    } else if crossed.starts_with("waiting for ") {
+        Some(("Waiting", p.warning))
+    } else if crossed.starts_with("ended;") || crossed.starts_with("gone from the hub;") {
+        Some(("Ended", p.muted))
+    } else {
+        None
+    }
+}
+
+/// The card's face: a watch that reports a moment is no crossed threshold.
+fn card_face(fleet: &Fleet, p: Palette) -> (&'static str, Icon, u32) {
+    let moments = || fleet.entries.iter().map(|e| watched_moment(e, p));
+    if fleet.kind != FleetKind::Threshold
+        || fleet.entries.is_empty()
+        || moments().any(|moment| moment.is_none())
+    {
+        return kind_face(fleet.kind, p);
+    }
+    let waiting = moments().flatten().any(|(_, tone)| tone == p.warning);
+    let (icon, tone) = if waiting {
+        (IconName::TriangleAlert, p.warning)
+    } else {
+        (IconName::CircleCheck, p.success)
+    };
+    ("Fleet · watched agent", Icon::new(icon), tone)
+}
+
 /// How the card reads at a glance: overline, icon and tone.
 fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {
     let lucide = |path: &'static str| Icon::empty().path(path);
@@ -88,7 +121,9 @@ pub(in crate::ui) fn entry_status(
         FleetKind::Failed => ("Failed", p.error),
         FleetKind::Escalated => ("Escalated", p.warning),
         FleetKind::Blocked => ("Blocked", p.warning),
-        FleetKind::Threshold => ("Threshold crossed", p.warning),
+        FleetKind::Threshold => {
+            watched_moment(entry, p).unwrap_or(("Threshold crossed", p.warning))
+        }
         FleetKind::Progress => ("Still running", p.accent),
     }
 }
@@ -271,7 +306,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let owner = self.view.sessions.selected.clone().unwrap_or_default();
-        let (overline, icon, tone) = kind_face(fleet.kind, p);
+        let (overline, icon, tone) = card_face(&fleet, p);
         let single = fleet.entries.len() == 1;
         let lookup = |id: &str| {
             self.view
@@ -450,10 +485,11 @@ impl Workspace {
                 );
             }
             if let Some(crossed) = &entry.crossed {
+                let tone = watched_moment(entry, p).map_or(p.warning, |_| p.muted);
                 details = details.child(
                     div()
                         .text_size(px(scale::META))
-                        .text_color(rgb(p.warning))
+                        .text_color(rgb(tone))
                         .child(crossed.clone()),
                 );
             }

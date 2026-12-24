@@ -1590,6 +1590,20 @@ fn fleet_wakes_render_as_named_worker_cards_not_user_bubbles(cx: &mut TestAppCon
     workspace.read_with(&visual, |this, _| {
         assert_eq!(status(this), "Needs approval")
     });
+    // A watch for a moment is no crossed threshold; a number is.
+    workspace.read_with(&visual, |this, _| {
+        for (what, want) in [
+            ("finished its turn", "Finished"),
+            ("waiting for approval; arm another watch", "Waiting"),
+            ("ended; this watch is over", "Ended"),
+            ("tokens 1,000 ≥ 900", "Threshold crossed"),
+        ] {
+            let wake = format!("[fleet] A threshold you asked to be told about has been crossed:\n- Worker (session:worker-1, cwd /p) — crossed: {what}");
+            let fleet = wks_native::conversation::presentation::fleet(&wake).unwrap();
+            let got = fleet_card::entry_status(fleet.kind, &fleet.entries[0], None, this.palette());
+            assert_eq!(got.0, want);
+        }
+    });
     // Open selects the direct worker; Reply keeps the draft.
     visual.simulate_click(open.center(), gpui::Modifiers::default());
     visual.run_until_parked();
