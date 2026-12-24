@@ -1,0 +1,237 @@
+# Running agents from the command line
+
+`workspacer` can start an agent, follow it, answer it and stop it with no window
+open. This note says how the commands behave and why. A new agent started here is
+an ordinary [Session](../.rivet/context/paradigms/ubiquitous-language.md): the
+CLI is another client of the hub, beside the desktop app, `wks-tui` and the phone
+page.
+
+## The uses it is designed for
+
+**Fire and walk away.** Start work from a shell, close the terminal, come back.
+
+```sh
+workspacer run "Fix the flaky login test and open a pull request"
+workspacer ps
+workspacer logs 3f2a91c0 --last
+```
+
+**Several at once.** Each in a worktree of its own, then wait for all of them.
+
+```sh
+for t in login billing search; do
+  workspacer run --worktree --name "$t" "Raise test coverage of $t"
+done
+workspacer wait login billing search
+```
+
+**Scripts and CI.** The reply on stdout, everything else on stderr, and an exit
+code to branch on.
+
+```sh
+git diff main | workspacer run --wait --timeout 10m "Review this diff" - > review.md
+```
+
+**An always-on hub on another machine.** Over SSH the command simply runs there;
+from here, name the hub.
+
+```sh
+ssh box workspacer run --cwd /srv/api "Upgrade the dependencies"
+workspacer --hub https://box.tailnet.ts.net ps
+```
+
+**An agent calling the CLI.** Inside a session `workspacer run` starts a child
+session, under the agent's own credential.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
+| `ps` | List running agents; `--all` adds ended ones |
+| `logs AGENT` | Print the transcript; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
+| `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
+| `wait AGENT…` | Block until each has finished or needs you |
+| `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval |
+| `answer AGENT ANSWER…` | Answer a question, one argument per question |
+| `stop AGENT…` | End the agent; `--interrupt` ends only the current turn |
+| `serve --detach` / `shutdown` | Start and stop the background hub |
+| `link-app` | Show the background hub's agents in the desktop app |
+
+`wait` is separate from `run --wait` because parallel work starts first and is
+waited for later. `deny` is a command rather than a flag so that a mistyped
+`approve` cannot turn into a grant. There is no `attach`: `logs --follow` and
+`send` cover it, and `wks-tui` is the interactive terminal client.
+
+## Which hub
+
+One rule decides, and every command uses it:
+
+1. `--hub URL`, or `--host`/`--hub-port`, if given. Nothing else is tried.
+2. Inside an agent's session: the hub that runs that session.
+3. The hub on `127.0.0.1:7895`, with the credential in the Workspacer config folder.
+4. The desktop app's hub, if the app is running.
+5. Otherwise there is none.
+
+With no hub, `run` starts one in the background (`--no-start` turns that off)
+and says so. Every other command fails with exit code 3: listing or messaging
+agents on a hub started a moment ago would answer "none" and hide the mistake.
+Nothing is started for an explicit `--hub`, nor inside a session.
+
+A second hub is never started beside a running one, so there is one list of
+agents and one owner of the ports and the database.
+
+### The background hub
+
+`serve --detach` starts `serve` in a session of its own, with no terminal, waits
+until it is ready and returns. It listens on loopback unless told otherwise, logs
+to `background-hub.log` in the config folder, and runs until `shutdown`, a reboot
+or a crash. `shutdown` refuses while agents are working unless given `--force`;
+agents it stops read Paused and carry on with the next `send`. It only stops a
+hub started with `--detach`: a `serve` in a terminal or under systemd belongs to
+whoever started it.
+
+For a hub that survives reboots, let the service manager own `serve` in the
+foreground:
+
+```ini
+# ~/.config/systemd/user/workspacer.service
+[Unit]
+Description=Workspacer hub
+
+[Service]
+ExecStart=%h/.local/bin/workspacer serve --quiet
+Restart=on-failure
+# Needed only with WORKSPACER_AGENT_SHIM=detach, where agents outlive a restart.
+#KillMode=process
+
+[Install]
+WantedBy=default.target
+```
+
+`systemctl --user enable --now workspacer`, and `loginctl enable-linger` if it
+should run while you are logged out. A user service does not read your shell
+profile, so provider CLIs outside the default `PATH` need an `Environment=PATH=…`
+line.
+
+### With the desktop app
+
+The app runs its own hub, and stops its agents when it quits.
+
+- **App open, no other hub.** `run` uses the app's hub, so the agent appears in the
+  app at once. The CLI warns that quitting the app pauses it.
+- **Background hub running.** `run` uses that one. The agents survive the app, and
+  `link-app` (once) lists them in the app as a linked machine called "background".
+- **Work that must outlive the app.** Run `serve --detach` before opening the app,
+  or attach the app to the running hub with `wks-native` without `--local`.
+
+The CLI does not move agents between hubs, and does not start a background hub
+while the app is open: the two would contend for port 7895.
+
+`wks-tui` and `/m-next` on the same hub need nothing: they list every session.
+
+## Waiting, output and exit codes
+
+`run` returns as soon as the launch is accepted. Stdout then carries only the
+short id, so `id=$(workspacer run …)` works; the hub used, the model, the
+permissions and the worktree go to stderr.
+
+| Code | Meaning |
+|---|---|
+| 0 | Done: the command worked, and with `--wait` the agent finished its turn |
+| 1 | Failed: refused, no such agent, or the agent ended or errored |
+| 2 | Wrong usage |
+| 3 | No hub to talk to, or it refused the credential |
+| 4 | The agent needs you: an approval or an answer |
+| 124 | `--timeout` passed. The agent keeps running |
+
+`wait` on several agents returns the most serious: 1, then 4, then 124.
+Interrupting a waiting command stops the waiting, not the agent.
+
+"Done" means the turn ended, not that the task succeeded. The CLI cannot judge
+that; ask the agent to report it in a form the script can check.
+
+**Prompts** come from the arguments, or stdin when there are none. `-` among the
+arguments appends stdin after them. Stdin is not read otherwise, because in CI it
+is often open and empty and reading it would hang.
+
+**`--json`** prints one JSON value on stdout (`logs` prints one item per line).
+Session rows and transcript items are the hub's own shapes, plus `state` and
+`shortId`. Errors stay on stderr, as text.
+
+**Naming an agent.** Any command takes the full id, a unique prefix of at least
+four characters, or the name from `--name`, letter case ignored. An ambiguous
+reference is refused and lists the candidates; nothing is guessed.
+
+## Approvals and permissions
+
+An unattended agent that needs an approval **waits**. It is never approved or
+denied on a timer. `ps` shows what it wants, phones get the usual notification,
+and `run --wait`, `send --wait` and `wait` return 4 with the command that settles
+it. `logs --follow` keeps following, since someone else may settle it.
+
+`approve`, `deny` and `answer` name the request the CLI just showed. If the agent
+has moved on to another, the hub refuses instead of settling the wrong one.
+
+`--permission-mode` is `ask`, `accept-edits`, `plan`, `auto` or `full-access`.
+Only `ask` and `full-access` exist for Codex and Copilot; others are refused, not
+approximated. Without the flag the hub's configured default applies, exactly as
+in `launch.spawn` from any other client. Being unattended never widens it: a
+script that wants an agent never to stop must say `full-access`. The mode that
+took effect is printed by `run` and shown in `ps`, because hub settings such as
+`agents.childFullAccess` can change it.
+
+## Launch options
+
+| Option | Default |
+|---|---|
+| `--cwd DIR` | The current directory. Required for a hub on another machine |
+| `--provider` | `claude` |
+| `--model`, `--effort` | The hub's configured model, the provider's effort |
+| `--profile` | Name or id of an account profile. Default: the hub's choice |
+| `--worktree` | Off: works in the directory itself |
+| `--name` | Named automatically after its first exchange |
+
+A launch that asks for a worktree and cannot have one **fails**. The hub's other
+clients fall back to the main checkout and show a notice; a detached agent has
+nobody reading notices, and parallel agents would edit the same files. The CLI
+sends `requireWorktree`, a new optional `launch.spawn` key. For a hub too old to
+know it, the CLI reads the receipt and stops the session.
+
+If the answer to a launch is lost, the CLI says that an agent may be running and
+does not try again.
+
+## Inside an agent
+
+Each launch gets three variables that hold no secret: `WORKSPACER_SESSION_ID`,
+`WORKSPACER_HUB_URL` and `WORKSPACER_SESSION_ACCESS_FILE` (the hub's scoped token
+store). The CLI looks up that session's own credential there, the one its MCP
+tools already use. So:
+
+- access rules, revocation and limits are the hub's, unchanged;
+- `run` makes a child session; `send` is marked as from the agent, not the user;
+- the owner's credential is never used as a fallback. If the session has none,
+  the command fails;
+- an agent cannot settle its own request.
+
+MCP tools remain the better route for an agent that has them; the CLI is for
+scripts an agent runs. A sandboxed Codex session cannot reach the hub from its
+shell.
+
+## How it is built
+
+`cli/target.rs` picks the hub, `cli/background.rs` owns the detached one,
+`cli/agents.rs` holds the commands and `cli/watch.rs` follows a session. Launches
+go through the function behind the MCP `spawn_agent` tool and then `launch.spawn`;
+no launch logic lives in the CLI. Calls use the method's own time budget (six
+minutes for a launch), not the 20 seconds of the admin commands.
+
+`jobs` stays the way to run on a schedule. Its spawn action has no worktree
+option; `workspacer run --worktree` from cron or a systemd timer does.
+
+## Left out
+
+- Attaching a terminal to a session (`wks-tui` does this).
+- Agents on linked machines: `ps` lists one hub; use `--hub`.
+- Images, references and reviews of pull requests, which the apps offer.
+- Generating the systemd unit: paths and `PATH` differ too much to guess.
