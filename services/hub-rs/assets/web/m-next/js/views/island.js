@@ -12,7 +12,7 @@ import {
 } from '../store.js';
 import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, providerName } from '../util.js';
 import * as act from '../actions.js';
-import { notice, ask, pick, sheet, closeSheet } from '../ui.js';
+import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } from '../ui.js';
 import { openTasks } from './tasks.js';
 import { chooseLater } from './sessions.js';
 
@@ -94,8 +94,9 @@ export function openMenu(s, { go }) {
   root.innerHTML = render();
   root.hidden = false;
   requestAnimationFrame(() => root.classList.add('show', 'menu'));
-  const close = () => { root.classList.remove('show', 'menu'); root.hidden = true; root.innerHTML = ''; root.onclick = null; clearInterval(timer); };
+  const close = () => { overlayClosed(close); root.classList.remove('show', 'menu'); root.hidden = true; root.innerHTML = ''; root.onclick = null; clearInterval(timer); };
   const timer = setInterval(() => { if (!root.hidden && root.querySelector('.islandx')) root.innerHTML = render(); }, 2000);
+  overlayOpened(close);
   root.onclick = async (e) => {
     const b = e.target.closest('[data-x], button');
     if (!b) return;

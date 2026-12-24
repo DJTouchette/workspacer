@@ -229,6 +229,31 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Phone page: a number typed as an answer is taken as typed. "3" used to be read
+  as the third option.
+- Phone page: a message or reply that repeats an earlier one word for word shows
+  again instead of disappearing.
+- Phone page: when the connection drops while a message or a new agent is on its
+  way, it says that it may have gone through instead of "Not sent", which led to
+  sending it twice.
+- Phone page: a plan to approve reads as a document and in full, an edit shows
+  the lines it changes, and a permission can be allowed for the session or denied
+  with a note, as in the native app. Declining a question no longer interrupts the
+  agent when that question is already gone, and a card answered elsewhere says so
+  in words.
+- Phone page: the Sessions list stays where you left it, Back closes an open sheet
+  or menu before it leaves the screen, and scrolling up through one long turn no
+  longer jumps.
+- Phone page: an unsent message survives a reload, what you type while another
+  message is being sent is kept, and a saved prompt is added below what you wrote
+  instead of replacing it.
+- Phone page: signing out in Settings really ends this phone's access. "Forget
+  this device's token" left it signed in.
+- Phone page: after you decide on one session it links to the next that waits. New
+  agent checks its folder and models again after a reconnect instead of saying
+  "Folder not found", and Jobs says why it could not load.
+- Phone page: an open chat and Settings no longer redraw for every change in other
+  sessions.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as

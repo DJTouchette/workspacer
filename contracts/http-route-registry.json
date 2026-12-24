@@ -888,14 +888,16 @@
       "file": "services/hub-rs/src/server/web.rs",
       "verbs": {
         "GET": "session::status",
-        "POST": "session::pair"
+        "POST": "session::pair",
+        "DELETE": "session::sign_out"
       },
       "proofs": {
         "GET": "session-cookie",
-        "POST": "pairing-exchange"
+        "POST": "pairing-exchange",
+        "DELETE": "session-cookie"
       },
       "disposition": "tiered-payload",
-      "reason": "the browser pairing exchange. POST redeems a single-use, ten-minute pairing code (or trades a long-lived bearer a page still holds) for a hashed, expiring device session in an HttpOnly SameSite=Strict cookie; a browser request must come from this exact origin, failures are rate limited, and the response never echoes a credential. GET answers only whether this browser's own cookie is a live session (scope and expiry), sliding it forward; without one it says {paired:false} and nothing else"
+      "reason": "the browser pairing exchange. POST redeems a single-use, ten-minute pairing code (or trades a long-lived bearer a page still holds) for a hashed, expiring device session in an HttpOnly SameSite=Strict cookie; a browser request must come from this exact origin, failures are rate limited, and the response never echoes a credential. GET answers only whether this browser's own cookie is a live session (scope and expiry), sliding it forward; without one it says {paired:false} and nothing else. DELETE signs this browser out: only from this exact origin, it revokes the device session its own cookie names and clears the cookie"
     },
     {
       "server": "hub",
