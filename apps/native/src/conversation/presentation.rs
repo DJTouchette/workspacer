@@ -1589,7 +1589,8 @@ mod tests {
     fn attachments_leave_the_words_and_name_their_files() {
         let (words, files) =
             attachments("[Image: /a/shot.png]\n[PDF: C:\\docs\\plan.pdf] see [1] and [File: ");
-        assert_eq!(words, "see [1] and [File: ");
+        // An unfinished marker stays words; only the space at the end goes.
+        assert_eq!(words, "see [1] and [File:");
         let named: Vec<_> = files.iter().map(|f| (f.image, f.name())).collect();
         assert_eq!(named, [(true, "shot.png"), (false, "plan.pdf")]);
         assert_eq!(attachments(" as typed ").0, " as typed ");
