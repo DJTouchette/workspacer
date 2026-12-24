@@ -460,7 +460,7 @@ impl Conversation {
     }
 }
 
-/// `sessions.subagentConversation { sessionId, agentId, resultChars?, known? }`.
+/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, resultChars?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SubagentConversation {
@@ -468,6 +468,11 @@ struct SubagentConversation {
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
     agent_id: Option<String>,
+    /// Only the items after this sequence, for a caller that holds the rest.
+    /// The reply echoes it as `since`; one without that (an engine that
+    /// predates it, or a transcript it cannot continue) is whole.
+    #[serde(deserialize_with = "lenient")]
+    since_seq: Option<u64>,
     /// Clip each tool result and command output to this many characters.
     #[serde(deserialize_with = "lenient")]
     result_chars: Option<u64>,
@@ -960,7 +965,8 @@ impl Sessions {
     async fn subagent_conversation(self: Arc<Self>, params: SubagentConversation) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let agent = segment(params.agent_id.as_deref().unwrap_or(""))?;
-        let path = format!("{root}/subagents/{agent}/conversation");
+        let query = query([params.since_seq.map(|since| format!("since={since}"))]);
+        let path = format!("{root}/subagents/{agent}/conversation{query}");
         let reply = self.request("GET", path, None).await?;
         if params.result_chars.is_none() && params.known.is_none() {
             return Ok(reply);

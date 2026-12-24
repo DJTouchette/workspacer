@@ -220,6 +220,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Stopped Claude chats scroll back to messages that were cut off before: only
+  the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
+  phone page load older messages up to their own limits, and History shows as
+  much of a stopped chat as of a running one. Such a message can be forked
+  from too.
+- Claude chats load less data: a hidden usage record came with every message and
+  took up nearly half of each page. Context size, cost and spend are unchanged;
+  they never came from it.
+- Watching a running sub-agent in the native app no longer downloads its whole
+  chat every two seconds, only what is new.
 - On Windows, saving a project brief, settings or a saved list no longer fails with
   "Access is denied" when something else is reading the file at that moment.
 - Many agents streaming at once no longer stop the native app's backend, and
