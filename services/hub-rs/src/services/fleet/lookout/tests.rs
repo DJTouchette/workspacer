@@ -5315,3 +5315,145 @@ async fn a_thread_that_cannot_be_forked_is_read_instead() {
     }
     assert!(forker.asked.lock().unwrap().is_empty());
 }
+
+fn reacts(
+    message: &str,
+    previous: Option<&str>,
+    emoji: Option<&str>,
+) -> crate::services::sessions::fleet_hooks::UserReaction {
+    crate::services::sessions::fleet_hooks::UserReaction {
+        message_id: message.into(),
+        text: format!("Reply\n{message}."),
+        at: Some(now_ms() - 120_000),
+        emoji: emoji.map(str::to_owned),
+        previous: previous.map(str::to_owned),
+    }
+}
+
+#[test]
+fn the_users_reactions_come_with_their_next_message_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Lookout::open(Some(dir.path().into()), None, None, None, None);
+    let lookout = open();
+    lookout
+        .record(Record {
+            session_id: "lookout-1".into(),
+            provider: "claude".into(),
+            ..Record::default()
+        })
+        .unwrap();
+    assert!(lookout.takes_reactions("lookout-1"));
+    assert!(!lookout.takes_reactions("worker"));
+    lookout.hear_reaction(reacts("one", None, Some("👍")));
+    lookout.hear_reaction(reacts("two", None, Some("👎")));
+    lookout.hear_reaction(reacts("two", Some("👎"), None));
+    drop(lookout);
+    // A restart of the hub forgets none of it.
+    let lookout = open();
+    let message = lookout.user_message("lookout-1", "carry on").unwrap();
+    let line = "- reacted 👍 to your message (2m ago): \"Reply one.\"";
+    assert!(message.text.contains(line), "{}", message.text);
+    // Left and taken back before the Lookout heard: never mentioned.
+    assert!(!message.text.contains("two"), "{}", message.text);
+    assert!(message.text.ends_with("```\n\ncarry on"));
+    assert_eq!(
+        workspacer_kernel::hub_blocks::user_words(&message.text),
+        "carry on"
+    );
+    // A send that failed tells it again; one changed meanwhile, too.
+    let again = lookout.user_message("lookout-1", "hello?").unwrap();
+    assert!(again.text.contains(line));
+    lookout.hear_reaction(reacts("one", Some("👍"), Some("🎉")));
+    lookout.delivered("lookout-1", again.seq, "hello?");
+    let next = lookout.user_message("lookout-1", "and?").unwrap();
+    assert!(next.text.contains("changed 👍 to 🎉 on your message"));
+    lookout.delivered("lookout-1", next.seq, "and?");
+    assert_eq!(
+        lookout.user_message("lookout-1", "done").unwrap().text,
+        "done"
+    );
+}
+
+/// A conversation, and what was asked of it.
+#[derive(Default)]
+struct FakeChat {
+    items: Mutex<Vec<Value>>,
+    asked: Mutex<Vec<(String, String, Option<Value>)>>,
+}
+
+impl reactions::Chat for FakeChat {
+    fn request<'a>(
+        &'a self,
+        method: &'a str,
+        path: String,
+        payload: Option<Value>,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((method.into(), path, payload));
+            Ok(match method {
+                "GET" => json!({"items": *self.items.lock().unwrap()}),
+                _ => json!({"ok": true, "message": {"id": "u1", "text": "Thanks!"}}),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn react_puts_a_thumbs_up_on_the_users_latest_message() {
+    let lookout = recorded();
+    let me = caller(true, false);
+    let params = |id: &str| reactions::React {
+        caller_session_id: Some(id.into()),
+    };
+    let chat = Arc::new(FakeChat::default());
+    let refused = lookout.react(&me, params("lookout-1")).await.unwrap_err();
+    assert!(refused.to_string().contains("no engine"), "{refused}");
+    lookout.set_chat(chat.clone());
+    // Anyone else, a Peer too, is refused before anything is read.
+    lookout.react(&me, params("worker")).await.unwrap_err();
+    let peer = caller(false, true);
+    lookout.react(&peer, params("lookout-1")).await.unwrap_err();
+    assert!(chat.asked.lock().unwrap().is_empty());
+    // Nothing of the user's to react to.
+    *chat.items.lock().unwrap() =
+        vec![json!({"kind":"assistant_text","text":"Hello","message_id":"a1"})];
+    lookout.react(&me, params("lookout-1")).await.unwrap_err();
+    chat.asked.lock().unwrap().clear();
+    *chat.items.lock().unwrap() = vec![
+        json!({"kind":"user_message","text":"Thanks!","message_id":"u1"}),
+        json!({"kind":"tool_use","id":"t1","name":"react"}),
+    ];
+    let reply = lookout.react(&me, params("lookout-1")).await.unwrap();
+    assert_eq!(reply["emoji"], "👍");
+    assert_eq!(reply["message"], "Thanks!");
+    let asked = chat.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        asked[1],
+        (
+            "POST".to_owned(),
+            "/sessions/lookout-1/react".to_owned(),
+            Some(json!({"by":"agent","messageId":"u1","emoji":"👍"}))
+        )
+    );
+}
+
+/// The phone page offers what the engine takes, in the same words.
+#[test]
+fn the_phone_page_has_the_same_reactions() {
+    let page = include_str!("../../../../assets/web/m-next/js/reactions.js");
+    let list = page.split("export const REACTIONS = [").nth(1).unwrap();
+    let theirs: Vec<_> = list.split("];").next().unwrap().trim().lines().collect();
+    let ours: Vec<_> = workspacer_kernel::reactions::REACTIONS
+        .iter()
+        .map(|emoji| {
+            let name = workspacer_kernel::reactions::reaction_name(emoji);
+            format!("['{emoji}', '{name}'],")
+        })
+        .collect();
+    let theirs: Vec<_> = theirs.iter().map(|line| line.trim()).collect();
+    assert_eq!(theirs, ours);
+}

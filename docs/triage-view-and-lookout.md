@@ -586,6 +586,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
 | `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesMore?}], note}`; Lookout caller only (see *Old sessions*) |
 | `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, source: "fork"\|"transcript", answer, note, model?, usage, costUsd?, durationMs}`, plus `{firstRequest, requests, toolsUsed, toolsRefused}` from a fork or `{transcript: {entries, leftOut, olderUnread}}` from a reader; Lookout caller only (see *Asking a fork*) |
+| `lookout.react` | operator | `{}` | `{ok, emoji, message, note}`; a thumbs up on the user's latest message, for the Lookout's own Session only (tool `react`) |
+| `sessions.react` | triage | `{sessionId, messageId, emoji\|null}` | `{ok, emoji, previous}`; the user's reaction to a message of the Lookout's; an agent's or a Peer's call is refused |
 | `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
 | `lookout.skills` | view | — | `{skills:[{name, description, body, by?, at?, request?}], skipped:[{name, reason}], max}`; the Lookout or a user's client (see *Skills and jobs*) |
 | `lookout.skillWrite` | operator | `{name, description, body, request?}` | `{name, description, created, by}`; the Lookout or a user's operator client |
@@ -735,6 +737,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - `triage_lineage {action, sessionId, until?, reason?}`
   - `catch_up_lineage {rootId}`
   - `ask_fork {sessionId, question}`
+  - `react {}`
   - `resume_session {sessionId, message}`
   - `list_skills`, `write_skill {name, description, body, request}`,
     `remove_skill {name}`
@@ -974,6 +977,18 @@ cover that; none needs a model unless asked.
     `resumed`/`delivered` null and a note to check `get_conversation`
     before sending again, never a refusal. `delivered: false` says the
     launch did not confirm the first message.
+- **Reactions.** The engine keeps them (`claudemon`
+  `session/conversation/reactions.rs`, `POST /sessions/:id/react`, table
+  `reactions`) for any Session, by `message_id`; `Lookout::takes_reactions` is
+  the one gate that limits them to the Lookout's conversations. The Lookout's
+  own (`react`) is always a thumbs up on the user's latest message. In
+  Simplified chat a turn whose whole answer was that call shows nothing but the
+  reaction (`apps/native` `turn_work.rs` `only_reacted`, `/m-next`
+  `transcript.js` `onlyReacted`; change both together). The user's
+  (`sessions.react`) start no turn: the hub keeps what the Lookout has not
+  heard (`lookout.json` `reactions`) and puts one block before the user's next
+  message, quoting each message. Left and taken back before then, it is never
+  mentioned.
 - **Asking a fork.** `lookout.askFork {sessionId, question}` (tool
   `ask_fork`, Lookout-only) asks a running Claude stream session a question
   without messaging or interrupting it. The engine starts a second CLI on

@@ -29,12 +29,21 @@
 //! fragment). In every other case, including a missing name on either side
 //! or a read that carried `epoch` against a ready that did not, it reads
 //! again.
+//!
+//! Reactions are not part of the log: they come and go on messages of any
+//! age. A ready carries them all (`reactions`, absent when the session has
+//! none), and so does a fragment without items when one changes, which leaves
+//! `seq` where it stood. A reader takes the list whole, whether or not it
+//! reads the conversation again.
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::{
     daemon::embedded::EmbeddedClient,
-    session::{conversation::ConversationDelta, store::StatusLineUpdate},
+    session::{
+        conversation::{ConversationDelta, ReactionList},
+        store::StatusLineUpdate,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -82,6 +91,11 @@ trait Source: Send + Sync + 'static {
     /// was subscribed: the sequence of its last item and the epoch that
     /// sequence counts in (`(0, None)`: no live log). `None`: unknown.
     fn position(&self, session: &str) -> Option<Position>;
+    /// The reactions on `session`'s messages, read after
+    /// [`Self::conversations`] was subscribed; `None` when it has none.
+    fn reactions(&self, _session: &str) -> Option<ReactionList> {
+        None
+    }
     /// The name of what a read of `session` with no live log would serve now
     /// (see the module doc), `None` while it has a live log or when the
     /// engine cannot say.
@@ -109,6 +123,10 @@ impl Source for EngineSource {
     }
     fn idle_epoch(&self, session: &str) -> Option<u64> {
         self.0.conversation_idle_epoch(session).ok()?
+    }
+    fn reactions(&self, session: &str) -> Option<ReactionList> {
+        let list = self.0.conversation_reactions(session).ok()?;
+        (!list.is_empty()).then_some(list)
     }
 }
 struct Demand {
@@ -304,6 +322,9 @@ impl LiveStreams {
                         ready["idle_epoch"] = json!(idle);
                     }
                 }
+                if let Some(reactions) = delivery.data.get("reactions").filter(|r| !r.is_null()) {
+                    ready["reactions"] = reactions.clone();
+                }
                 Some(Event::new(
                     format!("{PREFIX}{}", delivery.session),
                     "brain",
@@ -340,15 +361,20 @@ impl LiveStreams {
             return None;
         }
         demand.ready_queued = true;
+        let mut data = position.map_or_else(
+            || json!({}),
+            |(seq, epoch)| {
+                // An idle name speaks only for a barrier with no live log.
+                let idle = idle_epoch.filter(|_| epoch.is_none());
+                json!({"seq":seq,"epoch":epoch,"idle_epoch":idle})
+            },
+        );
+        data["reactions"] = json!(self.source.reactions(id));
         Some(Delivery {
             session: id.into(),
             generation,
             kind: Kind::Ready,
-            data: position.map_or(Value::Null, |(seq, epoch)| {
-                // An idle name speaks only for a barrier with no live log.
-                let idle = idle_epoch.filter(|_| epoch.is_none());
-                json!({"seq":seq,"epoch":epoch,"idle_epoch":idle})
-            }),
+            data,
         })
     }
     fn invalidate_stream(&self) {
@@ -456,7 +482,9 @@ impl LiveStreams {
                if let Some(generation)=generation {
                 // This fragment goes out right behind its ready: the log stood
                 // just short of it (a reset starts the log over).
-                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(stood_before(&delta)),None){self.send(&hub,ready).await?;}
+                // One that only tells of reactions moves no log, and the ready still
+                // to come carries them.
+                if delta.reactions.is_none()&&let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(stood_before(&delta)),None){self.send(&hub,ready).await?;}
                 let delivery=Delivery{session:delta.session_id.clone(),generation,kind:Kind::Delta,data:serde_json::to_value(delta)?};self.send(&hub,delivery).await?;
                }
               },
@@ -493,6 +521,7 @@ mod tests {
         epochs: Mutex<BTreeMap<String, u64>>,
         /// Sessions with no live log, and what the engine calls that stretch.
         idle: Mutex<BTreeMap<String, u64>>,
+        reacted: Mutex<BTreeMap<String, ReactionList>>,
     }
     impl FixtureSource {
         fn new(capacity: usize, initial: Vec<ConversationDelta>) -> Arc<Self> {
@@ -506,6 +535,7 @@ mod tests {
                 seqs: Mutex::default(),
                 epochs: Mutex::default(),
                 idle: Mutex::default(),
+                reacted: Mutex::default(),
             })
         }
     }
@@ -527,6 +557,9 @@ mod tests {
         fn idle_epoch(&self, session: &str) -> Option<u64> {
             self.idle.lock().unwrap().get(session).copied()
         }
+        fn reactions(&self, session: &str) -> Option<ReactionList> {
+            self.reacted.lock().unwrap().get(session).cloned()
+        }
         fn position(&self, session: &str) -> Option<Position> {
             if self.idle.lock().unwrap().contains_key(session) {
                 return Some((0, None));
@@ -546,8 +579,10 @@ mod tests {
             reset: seq == 1,
             items: vec![ConversationItem::AssistantText {
                 text: text.into(),
+                message_id: None,
                 timestamp: None,
             }],
+            reactions: None,
         }
     }
     async fn until(mut condition: impl FnMut() -> bool) {
@@ -754,6 +789,46 @@ mod tests {
             json!({"session_id":"s2","ready":true,"seq":3,"epoch":EPOCH})
         );
     }
+    /// A ready names every reaction, and one that changes later comes on its
+    /// own, moving no sequence.
+    #[tokio::test]
+    async fn reactions_come_with_ready_and_when_they_change() {
+        let list = |emoji: &str| ReactionList {
+            version: emoji.into(),
+            items: vec![claudemon::session::conversation::WireReaction {
+                message_id: "m1".into(),
+                by: claudemon::session::conversation::Reactor::User,
+                emoji: emoji.into(),
+            }],
+        };
+        let source = FixtureSource::new(8, vec![]);
+        source.seqs.lock().unwrap().insert("s1".into(), 7);
+        source
+            .reacted
+            .lock()
+            .unwrap()
+            .insert("s1".into(), list("👍"));
+        let (_hub, _service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        let ready = next(&mut events).await.data.unwrap();
+        assert_eq!((&ready["ready"], &ready["seq"]), (&json!(true), &json!(7)));
+        assert_eq!(ready["reactions"], json!(list("👍")));
+        let _ = source.delta.send(ConversationDelta {
+            items: vec![],
+            reactions: Some(list("🎉")),
+            ..delta("s1", 7, "")
+        });
+        let changed = next(&mut events).await.data.unwrap();
+        assert_eq!(changed["reactions"], json!(list("🎉")));
+        assert_eq!(
+            (&changed["seq"], &changed["items"]),
+            (&json!(7), &json!([]))
+        );
+        assert!(changed["ready"].is_null());
+    }
     /// Ready says where the engine's live log stood, so a consumer whose own
     /// read ended there need not read again. Asked from the forwarding loop
     /// once the stream is subscribed; a fragment that brings its own ready
@@ -802,13 +877,16 @@ mod tests {
             items: vec![
                 ConversationItem::AssistantText {
                     text: "a".into(),
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
                     text: "b".into(),
+                    message_id: None,
                     timestamp: None,
                 },
             ],
+            reactions: None,
         });
         assert_eq!(
             next(&mut events).await.data.unwrap(),
@@ -1044,6 +1122,7 @@ mod tests {
         end_ready(&service, "s1");
         let rebuilt = |text: &str| ConversationItem::AssistantText {
             text: text.into(),
+            message_id: None,
             timestamp: None,
         };
         let _ = source.delta.send(ConversationDelta {
@@ -1053,6 +1132,7 @@ mod tests {
             epoch: EPOCH + 7,
             reset: true,
             items: vec![rebuilt("a"), rebuilt("b"), rebuilt("c")],
+            reactions: None,
         });
         // The ready comes with the fragment (the log stood at 0) or from
         // the loop's own pass (the engine's answer, the rebuilt log whole):

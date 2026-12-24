@@ -926,7 +926,7 @@ pub(super) async fn drive(
                             uuid: (!steering).then(|| uuid.clone()),
                             // It still has receipts, under the uuid sent.
                             receipt_uuid: steering.then(|| uuid.clone()),
-                            timestamp: None,
+                            message_id: None, timestamp: None,
                         });
                     conv.push(&session_id, vec![echo]);
                     // Busy only decides the older-CLI fallback (interrupt, then

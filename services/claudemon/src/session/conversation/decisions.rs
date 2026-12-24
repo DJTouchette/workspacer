@@ -95,7 +95,7 @@ fn clip(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(MAX_TEXT).collect())
 }
 
-fn now() -> Option<String> {
+pub(super) fn now() -> Option<String> {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .ok()

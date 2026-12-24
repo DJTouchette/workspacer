@@ -219,6 +219,7 @@ mod tests {
             text: text.into(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: None,
         }
     }
@@ -247,6 +248,7 @@ mod tests {
             user(&format!("{preamble}\n\nsay hi")),
             ConversationItem::AssistantText {
                 text: "hi".into(),
+                message_id: None,
                 timestamp: None,
             },
             // A resumed life prepends to its own first prompt again.

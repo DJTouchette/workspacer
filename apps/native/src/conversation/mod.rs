@@ -10,6 +10,7 @@ pub mod path_detect;
 pub mod plan;
 pub mod presentation;
 pub mod quotes;
+pub mod reactions;
 pub mod reading;
 pub mod requests;
 pub mod state;

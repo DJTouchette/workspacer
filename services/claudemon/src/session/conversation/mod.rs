@@ -12,6 +12,7 @@
 mod decisions;
 mod head;
 mod idle;
+mod reactions;
 mod replay;
 mod rows;
 mod tail;
@@ -31,6 +32,7 @@ use super::state::PlanStep;
 
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
+pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
 pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
 pub use replay::{
     items_before_user, replay_transcript, replay_transcript_before, replay_transcript_plan,
@@ -93,11 +95,21 @@ pub enum ConversationItem {
         /// (a message steered into a running turn).
         #[serde(skip_serializing_if = "Option::is_none")]
         receipt_uuid: Option<String>,
+        /// What a reaction names this message by (see [`reactions`]): the
+        /// uuid above, or one the engine gave it. Set as it enters a log.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
     AssistantText {
         text: String,
+        /// What a reaction names this message by (see [`reactions`]): the
+        /// provider's own message id, the same in the stream and in its
+        /// transcript, or one the engine gave it. Absent on an error the
+        /// driver put here. Text with another id is another message.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
@@ -257,6 +269,10 @@ pub struct ConversationDelta {
     /// truncated). Clients must discard prior state and adopt `items` wholesale.
     pub reset: bool,
     pub items: Vec<ConversationItem>,
+    /// The session's reactions, when this delta tells of a change to them: it
+    /// then carries no items and `seq` stands where it stood.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<ReactionList>,
 }
 
 /// One life of a log's sequence space. `seq` restarts whenever a log is
@@ -390,7 +406,7 @@ impl TailLog {
     /// original prompt, the early tool calls) is already gone, starting
     /// mid-sentence inside a recent reply.
     ///
-    /// Only contiguous assistant text merges: a tool use or a user message
+    /// Only contiguous text of one message merges: a tool use or a user message
     /// landing between two chunks ends the run, which is the turn boundary.
     /// Timestamps keep the first chunk's — when the message started.
     ///
@@ -399,9 +415,15 @@ impl TailLog {
     fn try_coalesce_assistant_text(&mut self, item: &ConversationItem) -> bool {
         match (item, self.items.last_mut()) {
             (
-                ConversationItem::AssistantText { text, .. },
-                Some(ConversationItem::AssistantText { text: prev, .. }),
-            ) => {
+                ConversationItem::AssistantText {
+                    text, message_id, ..
+                },
+                Some(ConversationItem::AssistantText {
+                    text: prev,
+                    message_id: prev_id,
+                    ..
+                }),
+            ) if message_id == prev_id => {
                 prev.push_str(text);
                 true
             }
@@ -435,6 +457,11 @@ pub struct ConversationStore {
     /// Per session, what was decided on its pending requests, so a log that
     /// starts over from the provider's transcript gets them back.
     decisions: Arc<DashMap<String, Vec<Decision>>>,
+    /// Per session, the reactions on its messages: all the store holds, so
+    /// they are known for a session with no live log too.
+    reactions: Arc<DashMap<String, Vec<Reaction>>>,
+    /// Per session, the message its provider is writing, where it says.
+    writing: Arc<DashMap<String, String>>,
     /// The file each session's last read with no live log replayed, for the
     /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
     idle: idle::IdleMemo,
@@ -449,6 +476,8 @@ impl ConversationStore {
             searches: Arc::new(DashMap::new()),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
+            reactions: Arc::new(DashMap::new()),
+            writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
         }
     }
@@ -658,9 +687,12 @@ impl ConversationStore {
         }
         self.strip_launch_preambles(session_id, &mut items);
         self.restore_decisions(session_id, &mut items, self.seq(session_id) == 0);
+        let writing = self.writing.get(session_id).map(|id| id.clone());
         let delta = {
             let mut log = self.logs.entry(session_id.to_string()).or_default();
             let reset = log.seq == 0;
+            let at = (log.epoch.0, log.seq);
+            reactions::name_live(&mut items, writing.as_deref(), log.items.last(), at);
             let first_of = log.seq + 1;
             log.seq += items.len() as u64;
             // The delta broadcast below is unchanged either way — live clients
@@ -683,6 +715,7 @@ impl ConversationStore {
                 epoch: log.epoch.0,
                 reset,
                 items,
+                reactions: None,
             }
         };
         let _ = self.tx.send(delta);
@@ -726,6 +759,7 @@ impl ConversationStore {
                 epoch: log.epoch.0,
                 reset: true,
                 items: log.items.clone(),
+                reactions: None,
             }
         };
         let _ = self.tx.send(delta);
@@ -743,6 +777,7 @@ impl ConversationStore {
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
         self.decisions.remove(session_id);
+        self.writing.remove(session_id);
     }
 }
 

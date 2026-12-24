@@ -709,6 +709,7 @@ pub fn replay_subagent_in(brain: &Path, agent_id: &str) -> Result<ChildReplay> {
                             text,
                             uuid: None,
                             receipt_uuid: None,
+                            message_id: None,
                             timestamp: ts,
                         });
                     }
@@ -751,6 +752,7 @@ pub fn replay_subagent_in(brain: &Path, agent_id: &str) -> Result<ChildReplay> {
                 {
                     items.push(ConversationItem::AssistantText {
                         text: text.to_owned(),
+                        message_id: None,
                         timestamp: ts,
                     });
                 }

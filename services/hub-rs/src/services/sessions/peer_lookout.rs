@@ -269,6 +269,7 @@ mod tests {
                 methods::SESSIONS_QUEUE_SEND_NOW,
                 methods::SESSIONS_ANSWER,
                 methods::SESSIONS_APPROVE,
+                methods::SESSIONS_REACT,
                 methods::SESSIONS_COMPACT,
                 methods::SESSIONS_REWIND_FILES,
                 methods::SESSIONS_REVERT,

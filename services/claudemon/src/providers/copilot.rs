@@ -1385,6 +1385,7 @@ fn replay_history(
                     text: message.to_owned(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 }],
             );
@@ -1641,6 +1642,7 @@ async fn run_session(
                     text: text.clone(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 }],
             );
@@ -1899,7 +1901,7 @@ async fn run_turn(
                 Some(text) => {
                     // Echo immediately so the user sees their message land, but
                     // hold the text for the next turn.
-                    conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, timestamp: None }]);
+                    conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, message_id: None, timestamp: None }]);
                     history.user(&text);
                     queued.push(text);
                 }

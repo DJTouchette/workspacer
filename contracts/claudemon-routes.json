@@ -192,6 +192,11 @@
     },
     {
       "method": "POST",
+      "pattern": "/sessions/:id/react",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
       "pattern": "/sessions/:id/resize",
       "server": "claudemon-api"
     },

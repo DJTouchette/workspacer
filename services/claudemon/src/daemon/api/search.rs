@@ -370,7 +370,9 @@ fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &O
         ConversationItem::UserMessage {
             text, timestamp, ..
         } => ("user", text.into(), timestamp),
-        ConversationItem::AssistantText { text, timestamp }
+        ConversationItem::AssistantText {
+            text, timestamp, ..
+        }
         | ConversationItem::AssistantQuestions {
             text, timestamp, ..
         }
@@ -592,10 +594,12 @@ mod tests {
                     text: "Please fix the Flaky Parser test".into(),
                     uuid: None,
                     receipt_uuid: None,
+                    message_id: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
                     text: "Done — nothing about that here.".into(),
+                    message_id: None,
                     timestamp: None,
                 },
             ],

@@ -114,6 +114,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
+- Reactions in Juno's chat, in the native app and on the new phone page. Juno
+  can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
+  that says it all there is no reply and no "Worked for" line. You can react to
+  what Juno says with 👍 ❤️ 😄 🎉 🤔 or 👎, change it, or take it back. Your
+  reaction does not start Juno working: Juno hears of it with your next message.
+  Reactions are kept with the conversation, on every device. They never answer
+  a question, a plan or a permission request.
 - Juno can ask a busy Claude session a question without interrupting it. It asks
   a read-only copy of the session, which knows what the session knew at that
   moment and why, and is then thrown away.

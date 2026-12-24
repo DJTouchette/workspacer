@@ -81,8 +81,11 @@ impl Drop for Asking<'_> {
 }
 
 impl Lookout {
-    /// Let the Lookout ask forks through `engine`.
+    /// Let the Lookout ask forks, and react in its own chat, through `engine`.
     pub(crate) fn attach_engine(&self, engine: EmbeddedClient) {
+        let _ = self
+            .chat
+            .set(Arc::new(super::reactions::EngineChat(engine.clone())));
         let _ = self.forker.set(Arc::new(EngineForker(engine)));
     }
 

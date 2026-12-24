@@ -18,6 +18,9 @@ use super::{UsageAcc, WindowReading};
 /// (e.g. a streamed text chunk is both "the agent is busy" and "here's text").
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentUpdate {
+    /// The assistant text that follows belongs to the provider's message with
+    /// this id (see `ConversationItem::AssistantText::message_id`).
+    Message(String),
     /// The agent finished responding — session is ready for input.
     Idle,
     /// The agent is actively producing output.
@@ -257,6 +260,7 @@ pub fn conversation_item(update: &AgentUpdate) -> Option<ConversationItem> {
     match update {
         AgentUpdate::AssistantText(text) => Some(ConversationItem::AssistantText {
             text: text.clone(),
+            message_id: None,
             timestamp: now,
         }),
         AgentUpdate::AssistantQuestions {
@@ -279,6 +283,7 @@ pub fn conversation_item(update: &AgentUpdate) -> Option<ConversationItem> {
             text: text.clone(),
             uuid: None,
             receipt_uuid: None,
+            message_id: None,
             timestamp: now,
         }),
         AgentUpdate::ToolUse { id, name, input } => Some(ConversationItem::ToolUse {
@@ -598,8 +603,16 @@ fn apply_updates_current(
                 // first line, so it is unaffected either way.
                 items.push(ConversationItem::AssistantText {
                     text: format!("⚠️ Error: {msg}\n"),
+                    message_id: None,
                     timestamp: None,
                 });
+            }
+            AgentUpdate::Message(id) => {
+                // What this batch holds so far is of the message before it.
+                if !items.is_empty() {
+                    conv.push(session_id, std::mem::take(&mut items));
+                }
+                conv.begin_message(session_id, id);
             }
             AgentUpdate::Plan(p) => plan = Some(p.clone()),
             AgentUpdate::Subagent(update) => subagents.push(update.clone()),

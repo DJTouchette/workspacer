@@ -33,6 +33,7 @@ fn a_forgotten_chats_memory_goes_back_to_the_system() {
                     let text = "x".repeat(8 * 1024);
                     let item = || ConversationItem::AssistantText {
                         text: text.clone(),
+                        message_id: None,
                         timestamp: None,
                     };
                     store.push(&format!("ends-{n}"), vec![item(), item()]);

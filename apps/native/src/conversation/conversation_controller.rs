@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::controller::*;
+use crate::conversation::reactions::ReactionList;
 use crate::conversation::transcript::{ConversationSnapshot, Delta, Fold, Transcript};
 use crate::kernel::methods;
 use crate::sessions::state::ChildTarget;
@@ -372,6 +373,7 @@ impl ControllerLoop {
         self.buffered_bytes = 0;
         self.resync_after_read = false;
         self.ready_position = None;
+        self.ready_reactions = None;
         self.reset_pending = false;
         self.last_conversation = Instant::now();
         let backend = self.backend.clone();
@@ -420,9 +422,19 @@ impl ControllerLoop {
         };
         // Where a `ready` says the log stood, when it says.
         let stood = LogMark::of(&data);
+        // A `ready` names every reaction, or none.
+        let reactions =
+            (data.get("ready") == Some(&Value::Bool(true))).then(|| ReactionList::of(&data));
         if let Ok(delta) = serde_json::from_value::<Delta>(data) {
             if delta.ready {
                 self.push_ready = true;
+                let reactions = reactions.unwrap_or_default();
+                if self.conversation_pending {
+                    // Newer than the read's own, or the same.
+                    self.ready_reactions = Some(reactions);
+                } else {
+                    self.view.conversation.transcript.set_reactions(reactions);
+                }
                 // A subscribe ack alone does not establish the
                 // provider's demand/SSE path. Reseed after ready so
                 // updates between the first read and readiness are
@@ -690,6 +702,8 @@ impl ControllerLoop {
             self.resync_after_read = true;
         }
         let header = result.as_ref().ok().map(PageHeader::parse);
+        let reactions = result.as_ref().map(ReactionList::of).unwrap_or_default();
+        let reactions = self.ready_reactions.take().unwrap_or(reactions);
         let window_first_seq = header.as_ref().and_then(|h| h.window_first_seq);
         let never_written = header.is_some_and(|h| h.never_written);
         match result.and_then(|v| {
@@ -714,6 +728,7 @@ impl ControllerLoop {
                     let unseeded = was_loading && self.view.conversation.transcript.seq.is_none();
                     if unseeded && !self.reset_pending && since.is_none() {
                         let streaming = self.streaming();
+                        self.view.conversation.transcript.set_reactions(reactions);
                         self.view.conversation.transcript.snapshot_page(
                             snapshot,
                             window_first_seq,
@@ -753,6 +768,7 @@ impl ControllerLoop {
                 self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
                 let streaming = self.streaming();
                 let transcript = &mut self.view.conversation.transcript;
+                transcript.set_reactions(reactions);
                 match since {
                     Some(since) => {
                         if !transcript.fold_since(snapshot, since, CONVERSATION_PAGE, streaming) {

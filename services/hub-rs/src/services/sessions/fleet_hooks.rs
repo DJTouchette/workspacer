@@ -104,6 +104,18 @@ pub(crate) trait LookoutObserver: Send + Sync {
     /// Lookout has seen up to `seq`, and the user wrote `text` (their own
     /// words, without what the hub put before them) to it.
     fn delivered(&self, target: &str, seq: i64, text: &str);
+    /// Whether the messages of session `id` can carry reactions: the one gate
+    /// for `sessions.react`. Off unless Fleet says otherwise.
+    fn takes_reactions(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
+    /// The user left, changed or took back a reaction on a message of a
+    /// session that takes them. It starts no turn: the agent is told with
+    /// the user's next message.
+    fn reacted(&self, reaction: UserReaction) {
+        let _ = reaction;
+    }
     /// Before the user's (not an agent's, not a Peer's) message to `target`
     /// is sent: where it goes. For one of the Lookout's conversations this
     /// waits for a reset in progress; a message to a former Lookout
@@ -120,6 +132,19 @@ pub(crate) trait LookoutObserver: Send + Sync {
         let _ = target;
         Box::pin(async { Ok(LookoutRoute::default()) })
     }
+}
+
+/// The user's reaction to one message, as it now stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserReaction {
+    pub message_id: String,
+    /// The message itself, and when it was written.
+    pub text: String,
+    pub at: Option<i64>,
+    /// `None`: taken back.
+    pub emoji: Option<String>,
+    /// What it replaces.
+    pub previous: Option<String>,
 }
 
 /// Where the user's message goes ([`LookoutObserver::route_user_message`]).

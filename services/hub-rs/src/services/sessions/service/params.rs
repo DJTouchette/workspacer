@@ -12,8 +12,13 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
         "sessions.rewindFiles" => &["userMessageId"],
         "sessions.revert" => &["userMessageId", "beforeTurnId"],
         "sessions.mcpReconnect" => &["server"],
+        "sessions.react" => &["messageId", "emoji", "callerSessionId"],
         _ => &[],
     };
+    // `emoji: null` takes a reaction back, so leaving it out is a mistake.
+    if method == "sessions.react" && params.get("emoji").is_none() {
+        bail!("sessions.react requires {{ sessionId, messageId, emoji: string|null }}");
+    }
     for key in texts {
         if params
             .get(*key)

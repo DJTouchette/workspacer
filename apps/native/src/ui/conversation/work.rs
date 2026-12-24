@@ -460,7 +460,7 @@ impl Workspace {
 
     /// Whether the conversation in the chat has a turn under way (or one that
     /// waits on an answer), and whether it is at work right now.
-    fn turn_under_way(&self) -> (bool, bool) {
+    pub(super) fn turn_under_way(&self) -> (bool, bool) {
         match &self.view.sessions.child {
             Some(target) => {
                 let agents = &self.child_ui.agents;
@@ -494,6 +494,15 @@ impl Workspace {
         let held = self.turn_lines()?;
         let turn = held.folds.of(ix)?;
         Some((held.folds.clone(), turn, held.open[turn]))
+    }
+
+    /// Row `ix` is a call that only left a reaction, or part of a turn that did
+    /// nothing else. Inside work opened to read whole, it shows with the rest.
+    pub(in crate::ui) fn hides(&self, ix: usize) -> bool {
+        self.turn_lines().is_some_and(|held| held.folds.hides(ix))
+            && !self.group_of(ix).is_some_and(|mut span| {
+                span.any(|ix| self.fold_of(ix).is_some_and(|(_, _, open)| open))
+            })
     }
 
     /// The turn whose line stands on row `ix`, and whether it is open.
