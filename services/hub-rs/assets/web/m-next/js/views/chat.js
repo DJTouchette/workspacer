@@ -8,7 +8,7 @@ import {
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
-import { transcriptBlocks, askText } from './transcript.js';
+import { transcriptBlocks, askText, tickWorked } from './transcript.js';
 import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
 import * as act from '../actions.js';
@@ -109,6 +109,7 @@ export function mount(root, ctx, sessionId) {
     if (t.dataset.tkOpen) { ctx.go('#/tickets/' + encodeURIComponent(t.dataset.tkOpen)); return; }
     if (t.hasAttribute('data-tk-next')) { const p = tickets.next(sessionId, ticketShown); ticketShown = p ? p.id : ''; renderDock(); return; }
     if (t.hasAttribute('data-tk-hide')) { ticketShown = ''; renderDock(); return; }
+    if (t.dataset.toggle && t.closest('.workline')) { toggleTurn(t); return; }
     if (t.dataset.toggle) { open.has(t.dataset.toggle) ? open.delete(t.dataset.toggle) : open.add(t.dataset.toggle); renderTranscript(); return; }
     if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
     if (t.dataset.childOpen) { ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`); return; }
@@ -293,14 +294,19 @@ export function mount(root, ctx, sessionId) {
       : `<button class="ibtn round" data-menu aria-label="More">${ic('ellipsis', 's18')}</button>`;
   }
 
+  // When this page saw the session start working, for a turn's running time;
+  // 0 when it was already at it.
+  let since = 0, rested = false;
   function renderTranscript() {
     const s = sessions.get(sessionId);
     if (!s) return;
+    if (!isWorking(s)) { since = 0; rested = !isBlocked(s); }
+    else if (rested) { since = Date.now(); rested = false; }
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
     const asks = [];
-    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), simple: simpleChat() });
+    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), partial: st.hasOlder, since });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
       const seen = turns.slice(-8).some((t) => t.role === 'user' && String(t.content || '').trim() === p.text);
@@ -329,6 +335,7 @@ export function mount(root, ctx, sessionId) {
     // Keep what you are reading where it is when blocks land above it.
     const anchor = pin.pinned ? null : firstVisible();
     patchBlocks(tx, visible);
+    tickWorked(tx);
     drawn = true;
     if (pin.pinned) pin.after();
     else if (anchor && anchor.el.isConnected) {
@@ -338,6 +345,17 @@ export function mount(root, ctx, sessionId) {
     nav.update(asks);
     // A short transcript cannot be scrolled toward its top: fill the screen.
     if ((hiddenBlocks || st.hasOlder) && scroll.scrollHeight <= scroll.clientHeight * 1.5) setTimeout(backfill);
+  }
+  /** Open or close a turn's work, with its line held where it was tapped. */
+  function toggleTurn(button) {
+    const key = button.dataset.toggle, top = button.getBoundingClientRect().top, was = total;
+    open.has(key) ? open.delete(key) : open.add(key);
+    renderTranscript();
+    // What opened must not push its own line out of the window of blocks.
+    if (hiddenBlocks && total > was) { shown += total - was; renderTranscript(); }
+    const line = [...tx.querySelectorAll('.workline > button')].find((b) => b.dataset.toggle === key);
+    if (line) { scroll.scrollTop += line.getBoundingClientRect().top - top; pin.sync(); }
+    lookAsk();
   }
   function firstVisible() {
     const top = scroll.scrollTop;
@@ -600,7 +618,7 @@ export function mount(root, ctx, sessionId) {
   renderAtts();
   render();
   pin.pin();
-  const tick = setInterval(() => { if (document.visibilityState === 'visible') renderDock(); }, 1000);
+  const tick = setInterval(() => { if (document.visibilityState === 'visible') { renderDock(); tickWorked(tx); } }, 1000);
   return {
     update(ids) {
       if (ids.has('*') || ids.has(sessionId)) render();

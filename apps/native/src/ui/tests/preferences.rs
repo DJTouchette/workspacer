@@ -561,7 +561,7 @@ fn settings_categories_and_search_filter_preferences(cx: &mut TestAppContext) {
     let chat = visual.debug_bounds("settings-nav-Chat").unwrap();
     visual.simulate_click(chat.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("setting-merge-turn").is_some());
+    assert!(visual.debug_bounds("setting-simple-chat").is_some());
     workspace.read_with(&visual, |this, cx| {
         assert!(this.settings_search.read(cx).value().is_empty())
     });

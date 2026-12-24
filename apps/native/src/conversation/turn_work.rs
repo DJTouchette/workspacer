@@ -1,0 +1,368 @@
+//! Simplified chat: what a turn did on the way to its reply, folded behind one
+//! line that says how long it worked. The phone page folds by the same rules
+//! (`services/hub-rs/assets/web/m-next/js/views/transcript.js`); change both
+//! together.
+use crate::conversation::{
+    presentation,
+    transcript::{Row, Transcript},
+};
+use std::{collections::VecDeque, ops::Range, sync::Arc};
+
+type Rows = VecDeque<Arc<Row>>;
+
+/// A silence this long after a reply, with no call running, was not work: the
+/// agent was at rest until something woke it (a background task ending leaves
+/// no message in the transcript).
+const REST_MS: i64 = 10 * 60_000;
+
+/// One turn's folded work.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TurnWork {
+    /// The turn's rows, without the message that began it.
+    pub rows: Range<usize>,
+    /// The first folded row: its place holds the line.
+    pub first: usize,
+    /// The turn is still going, so its last remark may not be its reply.
+    pub live: bool,
+    /// The turn's last words, by row key.
+    pub reply: Option<u64>,
+    /// When its message was sent; `None` when that is not in view or untimed.
+    began: Option<i64>,
+    /// Work up to the last thing recorded, and when that was.
+    worked: i64,
+    last: Option<i64>,
+    /// Whether a call was still running then.
+    running: bool,
+    /// When the next message came.
+    next: Option<i64>,
+}
+
+/// Every turn that has work to fold, and which one each folded row belongs to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folds {
+    pub turns: Vec<TurnWork>,
+    of: Vec<Option<usize>>,
+}
+
+impl Folds {
+    /// The turn row `ix` folds into; `None` for a row that always shows.
+    pub fn of(&self, ix: usize) -> Option<usize> {
+        self.of.get(ix).copied().flatten()
+    }
+}
+
+/// `live`: the transcript's last turn has not ended (working, or waiting on
+/// an answer).
+pub fn fold_turns(transcript: &Transcript, live: bool) -> Folds {
+    let rows = &transcript.rows;
+    let mut folds = Folds {
+        turns: Vec::new(),
+        of: vec![None; rows.len()],
+    };
+    let mut start = 0;
+    for ix in 0..=rows.len() {
+        if rows.get(ix).is_some_and(|row| !begins_turn(row)) {
+            continue;
+        }
+        let whole = start > 0 || !(transcript.has_older || transcript.omitted);
+        if let Some((turn, folded)) = fold_turn(rows, start..ix, whole, live && ix == rows.len()) {
+            for row in folded {
+                folds.of[row] = Some(folds.turns.len());
+            }
+            folds.turns.push(turn);
+        }
+        start = ix + 1;
+    }
+    folds
+}
+
+/// What you sent: a message, or a command.
+fn begins_turn(row: &Row) -> bool {
+    matches!(row.role.as_str(), "You" | "Command")
+}
+
+fn is_work(row: &Row) -> bool {
+    match &row.tool {
+        // A question's or a plan's receipt says what you decided.
+        Some(_) => !row.decision.as_ref().is_some_and(|d| d.is_receipt()),
+        None => matches!(row.role.as_str(), "Thinking" | "Plan"),
+    }
+}
+
+fn is_prose(row: &Row) -> bool {
+    row.tool.is_none() && row.role == "Assistant"
+}
+
+fn fold_turn(
+    rows: &Rows,
+    span: Range<usize>,
+    whole: bool,
+    live: bool,
+) -> Option<(TurnWork, Vec<usize>)> {
+    let last_work = span.clone().rev().find(|ix| is_work(&rows[*ix]))?;
+    let reply = span.clone().rev().find(|ix| is_prose(&rows[*ix]));
+    let folded: Vec<usize> = span
+        .clone()
+        .filter(|ix| {
+            let row = &rows[*ix];
+            is_work(row)
+                || (is_prose(row)
+                    && *ix < last_work
+                    && is_aside(&row.text)
+                    // Work after it does not make an ended turn's last words
+                    // a remark on the way.
+                    && (live || reply != Some(*ix)))
+        })
+        .collect();
+    let sent = span.start.checked_sub(1).and_then(|ix| rows.get(ix));
+    let mut turn = TurnWork {
+        first: *folded.first()?,
+        live,
+        reply: reply.map(|ix| rows[ix].key),
+        began: match sent {
+            Some(row) => row.timestamp_ms,
+            None if whole => rows.range(span.clone()).find_map(|row| row.timestamp_ms),
+            None => None,
+        },
+        next: rows.get(span.end).and_then(|row| row.timestamp_ms),
+        rows: span.clone(),
+        ..Default::default()
+    };
+    turn.measure(rows.range(span).map(AsRef::as_ref));
+    Some((turn, folded))
+}
+
+impl TurnWork {
+    fn measure<'a>(&mut self, rows: impl Iterator<Item = &'a Row>) {
+        let Some(mut at) = self.began else { return };
+        // The first answer may be slow to come: that wait is work too.
+        self.running = true;
+        for (n, row) in rows.enumerate() {
+            if let Some(time) = row.timestamp_ms
+                && time > at
+            {
+                if self.running || time - at <= REST_MS {
+                    self.worked += time - at;
+                }
+                at = time;
+            }
+            if n == 0 {
+                self.running = false;
+            }
+            let Some(tool) = &row.tool else { continue };
+            match tool.completed_at_ms {
+                Some(done) if done > at => {
+                    self.worked += done - at;
+                    at = done;
+                }
+                Some(_) => {}
+                None => self.running |= !tool.complete,
+            }
+        }
+        self.last = Some(at);
+    }
+
+    /// How long the turn worked. `now` while it works; `since`, when known, is
+    /// when the session last began to. `ends` are the ends of the turns this
+    /// client saw finish: a streamed reply is stamped when it starts, so its
+    /// own time falls short of them.
+    pub fn worked_ms(
+        &self,
+        now: Option<i64>,
+        since: Option<i64>,
+        ends: impl IntoIterator<Item = (i64, i64)>,
+    ) -> Option<i64> {
+        let last = self.last?;
+        let tail = match now {
+            Some(now) if self.running => now - last,
+            Some(now) => now - since.map_or(last, |since| since.max(last)),
+            None if self.live => 0,
+            None => ends
+                .into_iter()
+                .find(|(started, ended)| {
+                    *started <= last
+                        && *ended >= last
+                        && self.next.is_none_or(|next| next >= *ended)
+                })
+                .map_or(0, |(_, ended)| ended - last),
+        };
+        Some(self.worked + tail.max(0))
+    }
+}
+
+/// The line's words: "Worked for 4 min", also while the time still grows.
+pub fn worked_label(worked_ms: Option<i64>) -> String {
+    let Some(ms) = worked_ms else {
+        return "Worked".into();
+    };
+    let seconds = (ms / 1000).max(1);
+    match (seconds / 3600, seconds / 60 % 60) {
+        (0, 0) => format!("Worked for {seconds} sec"),
+        (0, minutes) => format!("Worked for {minutes} min"),
+        (hours, 0) => format!("Worked for {hours} hr"),
+        (hours, minutes) => format!("Worked for {hours} hr {minutes} min"),
+    }
+}
+
+/// A passing remark ("Now the tests."), which may be folded away. An answer,
+/// an error or a usage limit stays in view wherever it comes.
+fn is_aside(text: &str) -> bool {
+    let text = text.trim();
+    text.len() <= 280
+        && text.lines().count() <= 3
+        && !text.starts_with("⚠️")
+        && !text.contains("```")
+        && !text.ends_with('?')
+        && presentation::usage_limit(text).is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::{decision::Decision, presentation::Tool};
+
+    fn text(role: &str, text: &str) -> Row {
+        Row {
+            role: role.into(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+    fn tool(name: &str) -> Row {
+        Row {
+            role: "Tool".into(),
+            tool: Some(Tool {
+                name: name.into(),
+                complete: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+    fn at(mut row: Row, minute: i64) -> Row {
+        row.timestamp_ms = Some(minute * 60_000);
+        if let Some(tool) = &mut row.tool {
+            tool.completed_at_ms = row.timestamp_ms;
+        }
+        row
+    }
+    fn chat(rows: Vec<Row>) -> Transcript {
+        let mut transcript = Transcript::default();
+        for (key, row) in rows.into_iter().enumerate() {
+            let key = key as u64;
+            transcript.rows.push_back(Arc::new(Row { key, ..row }));
+        }
+        transcript
+    }
+    fn shown(folds: &Folds, count: usize) -> Vec<usize> {
+        (0..count).filter(|ix| folds.of(*ix).is_none()).collect()
+    }
+
+    #[test]
+    fn a_turn_folds_to_one_line_around_what_must_stay() {
+        let long = "x".repeat(281);
+        let mut receipt = tool("AskUserQuestion");
+        receipt.decision = Some(Box::new(Decision {
+            subject: "plan".into(),
+            outcome: "allowed".into(),
+            ..Default::default()
+        }));
+        let rows = chat(vec![
+            text("You", "Fix it"),
+            text("Assistant", "I will look first."),
+            text("Thinking", "Where is it?"),
+            tool("Read"),
+            text("Assistant", &long),
+            tool("Task"),
+            receipt,
+            text("Notice", "The model was busy."),
+            text("Plan", "1. Fix"),
+            tool("Skill"),
+            text("Assistant", "Fixed."),
+            text("You", "Thanks"),
+            text("Assistant", "Any time."),
+        ]);
+        let folds = fold_turns(&rows, false);
+        assert_eq!(shown(&folds, 13), [0, 4, 6, 7, 10, 11, 12]);
+        assert_eq!(folds.turns.len(), 1, "one line, whatever splits the work");
+        assert_eq!((folds.turns[0].first, folds.turns[0].reply), (1, Some(10)));
+        for kept in [
+            "a\nb\nc\nd",
+            "Use this:\n```sh\nls\n```",
+            "⚠️ Error: overloaded",
+            "Should I drop the table?",
+        ] {
+            let rows = chat(vec![tool("Read"), text("Assistant", kept), tool("Bash")]);
+            assert_eq!(shown(&fold_turns(&rows, true), 3), [1], "{kept}");
+        }
+    }
+
+    #[test]
+    fn an_ended_turns_last_words_show_whatever_ran_after_them() {
+        let rows = chat(vec![
+            text("You", "Fix it"),
+            tool("Edit"),
+            text("Assistant", "Fixed."),
+            tool("TodoWrite"),
+        ]);
+        assert_eq!(shown(&fold_turns(&rows, true), 4), [0]);
+        assert_eq!(shown(&fold_turns(&rows, false), 4), [0, 2]);
+    }
+
+    #[test]
+    fn a_turn_counts_its_work_and_not_its_rests() {
+        let minutes = |turn: &TurnWork, now, since, ends: &[(i64, i64)]| {
+            turn.worked_ms(now, since, ends.iter().copied())
+                .map(|ms| ms / 60_000)
+        };
+        let m = |n: i64| n * 60_000;
+        let mut rows = vec![
+            at(text("You", "Go"), 0),
+            at(tool("Bash"), 12),
+            at(text("Assistant", "Started it."), 14),
+        ];
+        let done = fold_turns(&chat(rows.clone()), false).turns.remove(0);
+        assert_eq!(minutes(&done, None, None, &[]), Some(14));
+        assert_eq!(minutes(&done, None, None, &[(0, m(15))]), Some(15));
+        // Another turn's end is not this one's.
+        assert_eq!(minutes(&done, None, None, &[(m(20), m(30))]), Some(14));
+        // Woken an hour later by a background task: the hour was no work.
+        rows.push(at(tool("Read"), 75));
+        rows.push(at(text("Assistant", "It passed."), 76));
+        let woken = fold_turns(&chat(rows.clone()), false).turns.remove(0);
+        assert_eq!(minutes(&woken, None, None, &[]), Some(15));
+        let live = fold_turns(&chat(rows.clone()), true).turns.remove(0);
+        assert_eq!(minutes(&live, Some(m(78)), Some(0), &[]), Some(17));
+        assert_eq!(minutes(&live, Some(m(200)), Some(m(198)), &[]), Some(17));
+        // Waiting on you: neither counting nor ended.
+        assert_eq!(minutes(&live, None, None, &[(0, m(90))]), Some(15));
+        // A call that is still running counts for as long as it does.
+        let mut running = at(tool("Bash"), 77);
+        let call = running.tool.as_mut().unwrap();
+        (call.complete, call.completed_at_ms) = (false, None);
+        rows.push(running);
+        let live = fold_turns(&chat(rows.clone()), true).turns.remove(0);
+        assert_eq!(minutes(&live, Some(m(117)), None, &[]), Some(56));
+        // Its message is further up than what is loaded: no time to give.
+        let mut cut = chat(rows.split_off(1));
+        cut.has_older = true;
+        assert_eq!(
+            minutes(&fold_turns(&cut, true).turns[0], Some(m(99)), None, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_line_says_how_long() {
+        for (ms, label) in [
+            (Some(0), "Worked for 1 sec"),
+            (Some(59_900), "Worked for 59 sec"),
+            (Some(4 * 60_000 + 59_000), "Worked for 4 min"),
+            (Some(3_600_000), "Worked for 1 hr"),
+            (Some(3_600_000 + 5 * 60_000), "Worked for 1 hr 5 min"),
+            (None, "Worked"),
+        ] {
+            assert_eq!(worked_label(ms), label);
+        }
+    }
+}

@@ -268,11 +268,15 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   sources, so run it with `--write` after ANY edit under `m-next/`; that needs
   `bun`, the check only Node (each bundle's first line hashes its sources). On
   a merge conflict in a generated file, take either side and rerun it.
-- `scripts/test-mobile-next-transcript.mjs` covers Simple mode
+- `scripts/test-mobile-next-transcript.mjs` covers Simplified chat
   (`js/views/transcript.js`). The choice is the hub's `ui.simpleChat`
   (`js/simple.js`; `localStorage` keeps a copy). Its
-  folding rules mirror `Grouping::Simple` and `is_aside` in the native
-  `tool_preview.rs`; change both together.
+  rules for what folds and for how long a turn worked mirror the native
+  `conversation/turn_work.rs`; change both together. While a turn works its line
+  carries only a start (`data-worked-from`) and `tickWorked` writes the time, so
+  the block's markup, and its spinner, stay put.
+  `node scripts/test-mobile-next-simplified.mjs` (needs Playwright, so not in
+  `make`) covers it in a browser.
 - `js/views/turnnav.js` is the pill that steps through your messages and lists
   them (native's `turn_rail.rs`). It works from `asks`, which `transcriptBlocks`
   fills by block index, so it knows messages the 60-block window has not drawn;

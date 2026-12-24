@@ -693,12 +693,8 @@ impl ReceiptLog {
     }
 }
 
-/// The work card of every row, and the view and grouping it was read from.
-type Groups = std::cell::RefCell<(
-    std::sync::Weak<View>,
-    wks_native::conversation::tool_preview::Grouping,
-    Vec<Option<std::ops::Range<usize>>>,
-)>;
+/// The work card of every row, and the view it was read from.
+type Groups = std::cell::RefCell<(std::sync::Weak<View>, Vec<Option<std::ops::Range<usize>>>)>;
 
 pub struct Workspace {
     ui_bus: bus_commands::UiState,
@@ -837,9 +833,10 @@ pub struct Workspace {
     island_motion: island::IslandMotion,
     /// The next redraw for spinners and pulses on screen.
     loop_ticker: motion::Ticker,
-    /// Which rows share a work card, for the view and grouping it was worked
-    /// out from.
+    /// Which rows share a work card, for the view it was worked out from.
     groups: Groups,
+    /// Which rows Simplified chat folds, likewise.
+    folds: std::cell::RefCell<conversation::work::FoldsHeld>,
     /// The marks at the chat's left edge, one per message sent.
     turn_rail: conversation::turn_rail::TurnRail,
     /// Work-card summaries, step previews and turn file lists, derived from
@@ -1319,6 +1316,7 @@ impl Workspace {
             island_motion: Default::default(),
             loop_ticker: Default::default(),
             groups: Default::default(),
+            folds: Default::default(),
             turn_rail: Default::default(),
             work_summaries: Default::default(),
             step_previews: Default::default(),

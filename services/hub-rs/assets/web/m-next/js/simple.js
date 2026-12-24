@@ -1,4 +1,4 @@
-// Simple mode: a turn's work as one line (views/transcript.js). The choice is
+// Simplified chat: a turn's work as one line (views/transcript.js). The choice is
 // the hub's `ui.simpleChat`, shared by every device and the native app. This
 // phone keeps a copy for before the config is read, and its own choice where
 // its token may not save the config or nobody has chosen yet.
@@ -21,7 +21,7 @@ export function simpleChat() {
 /** Resolves '' or an error text; an error changes nothing. */
 export async function setSimpleChat(want) {
   if (!simpleShared()) { keep(want); return ''; }
-  if (!bus.connected) return 'Connect to your hub to change Simple mode.';
+  if (!bus.connected) return 'Connect to your hub to change Simplified chat.';
   try {
     const saved = await call('config.save', { ui: { simpleChat: want } });
     if (!saved || !saved.ui || saved.ui.simpleChat !== want) return 'The hub did not save the setting. Its config may be locked by another writer; try again.';

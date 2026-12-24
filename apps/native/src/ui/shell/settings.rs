@@ -232,13 +232,7 @@ impl SettingsSection {
             ),
             group("REFERENCE", None, &["design-system"]),
         ];
-        const CHAT: &[SettingsGroup] = &[group(
-            "DISPLAY",
-            DEVICE,
-            // How much of a turn shows comes first; "simple-mode" is the
-            // coarsest of these.
-            &["simple-mode", "merge-turn", "clock"],
-        )];
+        const CHAT: &[SettingsGroup] = &[group("DISPLAY", DEVICE, &["simple-chat", "clock"])];
         const KEYBOARD: &[SettingsGroup] = &[
             group("INPUT", DEVICE, &["send-key", "vim"]),
             group("REFERENCE", None, &["shortcuts"]),
@@ -1000,33 +994,12 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Chat,
-            "simple-mode",
-            "Simple mode",
-            "Show a turn's work as one line: tool calls, thinking and the short notes between them. Click the line to see the steps. Replies, questions, errors and subagents stay in view. Shared with every device on this hub.",
-            "simple minimal compact quiet clean chat transcript hide tools thinking steps focus",
+            "simple-chat",
+            "Simplified chat",
+            "Show a turn's work as one line, \"Worked for 4 min\", in place of its tool calls, thinking and progress notes. Click the line to see them. Replies, questions and anything you denied stay in view. Shared with every device on this hub.",
+            "simplified simple mode minimal compact quiet clean chat transcript hide tools thinking steps focus one card per turn group merge collapse work",
             Layout::Row,
-            self.render_simple_mode(cx),
-        ));
-        entries.push(Entry::new(
-            S::Chat,
-            "merge-turn",
-            "One card per turn",
-            if self.settings.simple_chat {
-                "Included in Simple mode."
-            } else {
-                "Group a turn's tool calls into a single card, with the agent's notes between them inside it."
-            },
-            "tools work card group merge collapse steps",
-            Layout::Row,
-            Switch::new("settings-merge-turn")
-                .checked(self.settings.merge_turn_tools || self.settings.simple_chat)
-                .disabled(self.settings.simple_chat)
-                .tooltip("One card per turn")
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    this.settings.merge_turn_tools = *checked;
-                    this.regroup_chat();
-                    this.save_settings(cx);
-                })),
+            self.render_simple_chat(cx),
         ));
         entries.push(Entry::new(
             S::Chat,

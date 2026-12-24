@@ -2,13 +2,13 @@
 // prose (markdown, response cards, worker results), a work row per run of
 // tool calls (expandable), spawn-agent cards with their live child, the
 // files a turn changed, and "Took 1m 12s" under each finished turn.
-// In Simple mode a turn's calls and the short notes between them are one line
-// (native tool_preview.rs `Grouping::Simple`).
+// In Simplified chat a turn's calls and the short notes between them are one
+// line, "Worked for 4 min", that opens to them (native turn_work.rs).
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName } from '../util.js';
 import { renderMarkdown, assistantBlocks } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
 import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
-import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf } from '../store.js';
+import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
 const READ = new Set(['read', 'read_file', 'view']);
@@ -17,7 +17,6 @@ const SEARCH = new Set(['grep', 'glob', 'search', 'find', 'ls']);
 const SPAWN = new Set(['agent', 'task']);
 
 const lower = (n) => String(n || '').toLowerCase().replace(/^mcp__[^_]+__/, '');
-const isWorkflow = (tc) => /workflow/.test(lower(tc.name));
 const isSpawn = (tc) => SPAWN.has(lower(tc.name)) || /spawn_agent$/.test(String(tc.name || ''));
 function firstString(input) {
   if (!input || typeof input !== 'object') return typeof input === 'string' ? input : '';
@@ -211,9 +210,9 @@ function workHtml(calls, key, open) {
     (isOpen ? `<div class="tools">${calls.map((c) => toolRow(c, key, open)).join('')}</div>` : denials(calls)) + '</div>';
 }
 
-/** A passing remark ("Now the tests."), which Simple mode may fold away. An
+/** A passing remark ("Now the tests."), which Simplified chat may fold away. An
  *  answer, a card, an error or a usage limit stays in view wherever it comes
- *  (native tool_preview.rs `is_aside`). */
+ *  (native turn_work.rs `is_aside`). */
 export function isAside(content) {
   const text = String(content || '').trim();
   return new TextEncoder().encode(text).length <= 280 && text.split('\n').length <= 3
@@ -222,50 +221,69 @@ export function isAside(content) {
     && assistantBlocks(text).every((b) => b.kind !== 'card' && b.kind !== 'result');
 }
 
-/** Simple mode: a turn's work as one line, "4 steps · 1 file changed · read 2".
- *  While the turn runs it says what is running now. `items` are its calls and
- *  the notes between them, in order. */
-function workLineHtml(items, key, open, live) {
-  const calls = items.filter((it) => it.tc).map((it) => it.tc);
-  const n = (count, one, many = one + 's') => `${count} ${count === 1 ? one : many}`;
-  const edited = editedFiles(calls);
-  let added = 0, removed = 0;
-  for (const e of edited.values()) { added += e.added; removed += e.removed; }
-  const count = (set) => calls.filter((c) => set.has(lower(c.name))).length;
-  const reads = count(READ), shells = count(SHELL), searches = count(SEARCH);
-  const other = calls.filter((c) => ![EDIT, READ, SHELL, SEARCH].some((set) => set.has(lower(c.name)))).length;
-  const failed = calls.filter((c) => c.status === 'failed' && !denied(c.decision)).length;
-  const current = calls.findLast((c) => c.status === 'running' && !denied(c.decision));
-  const running = live || !!current;
-  const now = current && toolInfo(current);
-  const head = now ? now.verb : running ? 'Working' : n(calls.length, 'step');
-  const detail = now ? now.arg : [edited.size && `${n(edited.size, 'file')} changed`, reads && `read ${reads}`,
-    shells && n(shells, 'command'), searches && n(searches, 'search', 'searches'), other && n(other, 'other tool')].filter(Boolean).join(' · ');
-  const start = Math.min(...calls.map((c) => c.startedAt || Infinity));
-  const end = Math.max(...calls.map((c) => c.completedAt || c.startedAt || 0));
-  const right = [added || removed ? `<span class="t-success">+${added}</span><span class="t-error">−${removed}</span>` : '',
-    failed ? `<span class="t-error">${failed} failed</span>` : '',
-    !running && Number.isFinite(start) && end > start ? `<span>${esc(fmtElapsed(end - start))}</span>` : ''].join('');
-  const isOpen = open.has(key);
-  const rows = isOpen ? items.map((it) => (it.tc ? toolRow(it.tc, key, open) : `<div class="prose aside">${md(it.text)}</div>`)).join('') : '';
+// ── Simplified chat (native conversation/turn_work.rs) ────────────────────
+/** A silence this long after a reply, with no call running, was not work: the
+ *  agent was at rest until something woke it. */
+const REST_MS = 10 * 60000;
+/** How long a turn worked up to the last thing recorded: { ms, last, running },
+ *  or null when nothing says when it began. */
+function measure(turns, began) {
+  if (!began) return null;
+  let ms = 0, last = began, running = true;
+  turns.forEach((t, i) => {
+    const at = t.timestamp || 0;
+    if (at > last) { if (running || at - last <= REST_MS) ms += at - last; last = at; }
+    // The first answer may be slow to come: that wait is work too.
+    if (!i) running = false;
+    for (const tc of t.toolCalls || []) {
+      if (tc.completedAt > last) { ms += tc.completedAt - last; last = tc.completedAt; }
+      if (tc.status === 'running' && !denied(tc.decision)) running = true;
+    }
+  });
+  return { ms, last, running };
+}
+export function workedLabel(ms) {
+  const s = Math.max(1, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return 'Worked for ' + (h ? `${h} hr${m ? ` ${m} min` : ''}` : m ? `${m} min` : `${s} sec`);
+}
+/** The one line a turn's work folds behind. While the turn works the page
+ *  counts the time up in place (tickWorked), so the line is not redrawn. */
+function workedHtml(time, key, isOpen, working, since) {
+  const from = working && time ? (time.running ? time.last : Math.max(time.last, since || 0)) - time.ms : 0;
+  const label = from ? `<span class="h" data-worked-from="${from}"></span>` : `<span class="h">${time ? workedLabel(time.ms) : 'Worked'}</span>`;
   return `<div class="workline${isOpen ? ' open' : ''}"><button data-toggle="${esc(key)}" aria-expanded="${isOpen}">` +
-    `${running ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}<span class="h">${esc(head)}</span>` +
-    `<span class="d${now ? ' mono' : ''}">${esc(detail)}</span><span class="r">${right}</span></button>` +
-    (isOpen ? `<div class="work"><div class="tools">${rows}</div></div>` : denials(calls)) + '</div>';
+    `${working ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}${label}</button></div>`;
+}
+/** Bring the running times under `root` up to now. */
+export function tickWorked(root) {
+  for (const el of root.querySelectorAll('[data-worked-from]')) {
+    const label = workedLabel(Date.now() - Number(el.dataset.workedFrom));
+    if (el.textContent !== label) el.textContent = label;
+  }
 }
 
-/** Spawn agent: the native tool card with its live child row. In Simple mode
- *  the brief waits until the card's title is tapped. */
-function spawnHtml(tc, s, { simple, open, key }) {
+/** What a spawn call started: the provider's own subagent, or a session. */
+function spawnedBy(tc, s) {
   const i = tc.input || {};
   const target = String(i.description ?? i.label ?? i.title ?? '');
-  const prompt = String(i.prompt ?? i.message ?? i.task ?? '');
   const child = childrenOf(s).find((c) => c.toolUseId && c.toolUseId === tc.id) ||
     childrenOf(s).find((c) => !c.toolUseId && c.description && c.description === target);
   // A workspacer spawn_agent tool starts a whole session under this one.
   const spawned = !child && /spawn_agent$/.test(String(tc.name || ''))
     ? [...sessions.values()].find((x) => parentOf(x) === s.sessionId && (x.label === (i.label || i.title) || x.label === target))
     : null;
+  return { child, spawned };
+}
+function spawnNeedsYou(tc, s) {
+  const { child, spawned } = spawnedBy(tc, s);
+  return child ? childStatus(child).tone === 'warning' : !!spawned && needsYou(spawned);
+}
+/** Spawn agent: the native tool card with its live child row. */
+function spawnHtml(tc, s) {
+  const i = tc.input || {};
+  const target = String(i.description ?? i.label ?? i.title ?? '');
+  const prompt = String(i.prompt ?? i.message ?? i.task ?? '');
+  const { child, spawned } = spawnedBy(tc, s);
   const no = denied(tc.decision);
   const badge = no ? decisionChip(tc.decision) : tc.status === 'failed' ? '<span class="badge error">Failed</span>'
     : tc.status === 'running' && !child && !spawned ? `<span class="badge busy">${ic('loader-circle', 's12 spinning')}Starting</span>`
@@ -281,11 +299,8 @@ function spawnHtml(tc, s, { simple, open, key }) {
     row = `<button class="childrow" data-open="${esc(spawned.sessionId)}"><span class="a">${mark(providerOf(spawned))}<span>${esc(titleOf(spawned))}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span></button>`;
   }
   const title = `${ic('bot', 's14 t-accent')}<b>Spawn agent</b><span class="tg">${esc(target)}</span>${no ? '' : decisionChip(tc.decision)}${badge}`;
-  const folds = simple && prompt;
-  return `<div class="toolcard">` + (folds
-    ? `<button class="h" data-toggle="${esc(key)}" aria-expanded="${open.has(key)}">${title}${ic(open.has(key) ? 'chevron-down' : 'chevron-right', 's14')}</button>`
-    : `<div class="h">${title}</div>`) +
-    (prompt && (!folds || open.has(key)) ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + (no ? noteHtml(tc.decision) : '') + row + '</div>';
+  return `<div class="toolcard"><div class="h">${title}</div>` +
+    (prompt ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + (no ? noteHtml(tc.decision) : '') + row + '</div>';
 }
 
 function filesHtml(edited, cwd, key) {
@@ -311,16 +326,21 @@ export function transcriptHtml(turns, ctx) {
 
 /** Render turns as a list of blocks, each one element's markup, in order.
  *  `ctx`: { s, open:Set, resolved:[], pending:[], editedByKey:Map, readOnly,
- *  working, simple, asks? }. `asks` is filled with what you said, not the
+ *  working, waiting, simple, partial, since, asks? }. In Simplified chat
+ *  (`simple`) `waiting` says the last turn waits on an answer, `partial` that
+ *  earlier turns are not loaded, and `since` when the session was seen to
+ *  start working, if it was. `asks` is filled with what you said, not the
  *  wakes and updates the hub delivers as your turns: { block (its index),
  *  text, answer (the last thing said to it) }. */
 export function transcriptBlocks(turns, ctx) {
   const { s, open, simple } = ctx;
   if (!turns.length) return [];
   const out = [];
-  // `work` is the run of calls so far; in Simple mode also the notes between
-  // them, and `notes` those not yet known to have a call after them.
-  let work = [], notes = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
+  // `work` is the run of calls so far.
+  let work = [], groupCalls = [], group = 0, seq = 0, groupStart = 0, groupEnd = 0, sawAssistant = false;
+  // Simplified chat: the turn's blocks that may fold, by their place in `out`,
+  // and what each still shows folded.
+  let folds = [], first = 0, reply = -1;
   const anchors = new Map();
   // This page's own trace of an answer stands in only until the conversation
   // carries it: same questions, answered at that place or after.
@@ -337,23 +357,36 @@ export function transcriptBlocks(turns, ctx) {
     if (!anchors.has(a)) anchors.set(a, []);
     anchors.get(a).push(r);
   }
-  const flushWork = (live = false) => {
+  const flushWork = () => {
     if (!work.length) return;
-    const first = simple ? work[0].tc : work[0];
-    const key = `${s.sessionId}:w:${first.id || group + '.' + seq}`;
+    const key = `${s.sessionId}:w:${work[0].id || group + '.' + seq}`;
     seq++;
-    out.push(simple ? workLineHtml(work, key, open, live && !notes.length) : workHtml(work, key, open));
+    folds.push({ at: out.length, shows: denials(work) });
+    out.push(workHtml(work, key, open));
     work = [];
-    for (const note of notes) out.push(...assistantHtml(note.text, { key: keyFor(note.i), open }));
-    notes = [];
   };
-  const addWork = (tc) => {
-    if (!simple) { work.push(tc); return; }
-    work.push(...notes, { tc });
-    notes = [];
+  /** Put the turn's work behind one line. */
+  const foldTurn = (end, last) => {
+    const lastWork = folds.findLast((f) => !f.note);
+    if (!lastWork) return false;
+    const live = last && !!(ctx.working || ctx.waiting);
+    // Work after it does not make an ended turn's last words a remark on the way.
+    const gone = folds.filter((f) => !f.note || (f.at < lastWork.at && (live || f.i !== reply)));
+    // An earlier page may put another call first: any of them names the turn.
+    const keys = groupCalls.map((c, i) => `${s.sessionId}:t:${c.id || group + '.' + i}`);
+    const opened = keys.find((k) => open.has(k));
+    const span = turns.slice(first, end);
+    const began = groupStart || (first === 0 && !ctx.partial ? (span.find((t) => t.timestamp) || {}).timestamp : 0);
+    const line = workedHtml(measure(span, began), opened || keys[0], !!opened, last && !!ctx.working, ctx.since);
+    if (!opened) for (const f of gone) out.fill(f.shows || '', f.at, f.at + (f.count || 1));
+    out.splice(gone[0].at, 0, line);
+    for (let i = out.length - 1; i > gone[0].at; i--) if (!out[i]) out.splice(i, 1);
+    return true;
   };
-  const flushGroup = (last) => {
-    flushWork(last && !!ctx.working);
+  const flushGroup = (end) => {
+    const last = end === turns.length;
+    flushWork();
+    const folded = simple && foldTurn(end, last);
     const edited = editedFiles(groupCalls);
     if (edited.size) {
       const key = `${s.sessionId}:g:${group}`;
@@ -361,17 +394,17 @@ export function transcriptBlocks(turns, ctx) {
       out.push(filesHtml(edited, s.cwd, key));
     }
     // "Took" only for a finished turn: not the live one.
-    if (sawAssistant && groupStart && groupEnd > groupStart && !(last && ctx.working)) {
-      out.push(`<div class="meta-line"><span>Took ${esc(fmtElapsed(groupEnd - groupStart))}</span><span>${esc(when(groupEnd))}</span></div>`);
+    if (sawAssistant && groupStart && groupEnd > groupStart && !(last && (ctx.working || (folded && ctx.waiting)))) {
+      out.push(`<div class="meta-line">${folded ? '' : `<span>Took ${esc(fmtElapsed(groupEnd - groupStart))}</span>`}<span>${esc(when(groupEnd))}</span></div>`);
     }
-    groupCalls = []; group++; seq = 0; sawAssistant = false;
+    groupCalls = []; folds = []; reply = -1; first = end + 1; group++; seq = 0; sawAssistant = false;
   };
   const keyFor = (i) => (kind) => `${s.sessionId}:${i}:${kind}`;
   for (let i = 0; i < turns.length; i++) {
     for (const r of anchors.get(i) || []) { flushWork(); out.push(traceHtml(r)); }
     const t = turns[i];
     if (t.role === 'user') {
-      flushGroup(false);
+      flushGroup(i);
       groupStart = t.timestamp || 0; groupEnd = groupStart;
       const fleet = !t.command && parseFleetMessage(t.content);
       const link = !fleet && !t.command && parseLinkUpdate(t.content);
@@ -389,18 +422,28 @@ export function transcriptBlocks(turns, ctx) {
     }
     const text = String(t.content || '').trim();
     if (text && ctx.asks && ctx.asks.length) ctx.asks.at(-1).answer = text;
-    if (text && simple && work.length && isAside(text)) notes.push({ text: t.content, i });
-    else if (text) { flushWork(); out.push(...assistantHtml(t.content, { key: keyFor(i), open })); }
+    if (text) {
+      flushWork();
+      const blocks = assistantHtml(t.content, { key: keyFor(i), open });
+      if (isAside(text)) folds.push({ at: out.length, count: blocks.length, note: true, i });
+      reply = i;
+      out.push(...blocks);
+    }
     for (const tc of t.toolCalls || []) {
       groupCalls.push(tc);
       if (tc.completedAt) groupEnd = Math.max(groupEnd, tc.completedAt);
       if (isReceipt(tc.decision)) { flushWork(); out.push(receiptHtml(tc.decision, tc, `${s.sessionId}:d:${tc.id || i}`, open)); continue; }
-      if (isSpawn(tc)) { flushWork(); out.push(spawnHtml(tc, s, { simple, open, key: `${s.sessionId}:a:${tc.id || i}` })); continue; }
-      if (simple && isWorkflow(tc)) { flushWork(); out.push(workHtml([tc], `${s.sessionId}:w:${tc.id || i}`, open)); continue; }
-      addWork(tc);
+      if (isSpawn(tc)) {
+        flushWork();
+        const html = spawnHtml(tc, s);
+        folds.push({ at: out.length, shows: spawnNeedsYou(tc, s) ? html : denials([tc]) });
+        out.push(html);
+        continue;
+      }
+      work.push(tc);
     }
   }
-  flushGroup(true);
+  flushGroup(turns.length);
   for (const r of anchors.get(turns.length) || []) out.push(traceHtml(r));
   return out;
 }

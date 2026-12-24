@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// /m-next's Simple mode (assets/web/m-next/js/views/transcript.js): a turn's
-// calls and the short notes between them are one line, and nothing worth
-// reading is folded into it.
+// /m-next's Simplified chat (assets/web/m-next/js/views/transcript.js): a turn's
+// calls and progress notes are one line, and nothing worth reading is folded
+// into it.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,7 +14,7 @@ globalThis.window ??= globalThis;
 globalThis.addEventListener ??= () => {};
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { transcriptBlocks, isAside } = await import(
+const { transcriptBlocks, isAside, workedLabel } = await import(
   pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/views/transcript.js')).href
 );
 
@@ -27,44 +27,66 @@ const bash = call('b', 'Bash', { command: 'cargo test' });
 const render = (turns, more = {}) =>
   transcriptBlocks(turns, { s: { sessionId: 's', cwd: '/p' }, open: new Set(), editedByKey: new Map(), simple: true, ...more });
 const lines = (blocks) => blocks.filter((b) => b.startsWith('<div class="workline'));
+const label = (blocks) => (/class="h"[^>]*>([^<]*)</.exec(lines(blocks)[0]) || [])[1];
 
+// One line for the turn, then its reply.
 const turn = [user, says('I will look first.', read), says('Now the edit.', edit), says('Now the tests.', bash), says('All done.')];
 let out = render(turn);
-assert.equal(lines(out).length, 1, 'one line for the turn');
-assert.match(lines(out)[0], /3 steps.*1 file changed · read 1 · 1 command.*\+2.*−1/s);
-const joined = out.join('');
-assert.ok(joined.includes('I will look first.') && joined.includes('All done.'), 'text before and after the work stays');
-assert.ok(!joined.includes('Now the edit.') && !joined.includes('Now the tests.'), 'notes between calls fold');
-assert.ok(joined.indexOf('workline') < joined.indexOf('All done.'), 'the reply follows the line');
+assert.equal(lines(out).length, 1, 'one line');
+assert.equal(out.length, 5, 'what you said, the line, the reply, the changed files and the clock');
+let joined = out.join('');
+for (const folded of ['I will look first.', 'Now the edit.', 'cargo test']) assert.ok(!joined.includes(folded), folded);
+assert.ok(out[1].includes('Worked for 2 sec') && out[2].includes('All done.'), 'the reply follows the line');
 
-// Opened, it holds the calls and the notes in order.
-const opened = lines(render(turn, { open: new Set(['s:w:r']) }))[0];
-const at = ['>Read<', 'Now the edit.', '>Edit<', 'Now the tests.', '>Command<'].map((t) => opened.indexOf(t));
-assert.ok(at.every((n, i) => n > 0 && (!i || n > at[i - 1])), `in order: ${at}`);
+// Opened, the line stands over what the page shows without it.
+const plain = render(turn, { simple: false });
+assert.equal(lines(plain).length, 0);
+out = render(turn, { open: new Set(['s:t:r']) });
+assert.match(out[1], /^<div class="workline open"/);
+assert.deepEqual([out[0], ...out.slice(2, -1)], plain.slice(0, -1));
+assert.ok(plain.at(-1).includes('Took') && !out.at(-1).includes('Took'), 'the line says how long');
+// It stays open when an earlier page puts another call first.
+assert.match(lines(render([user, says('', call('z', 'Read', {})), ...turn.slice(1)], { open: new Set(['s:t:r']) }))[0], /data-toggle="s:t:r" aria-expanded="true"/);
 
-// Off, the page is as it was: a card per run of calls and every note in view.
-out = render(turn, { simple: false });
-assert.equal(lines(out).length, 0);
-assert.equal(out.filter((b) => b.startsWith('<div class="work"')).length, 3);
-
-// Running: the line names the running call, then waits as "Working".
-const running = call('x', 'Bash', { command: 'cargo build' }, 'running');
-assert.match(lines(render([user, says('', read, running)], { working: true }))[0], /class="h">Command<.*cargo build/s);
-assert.match(lines(render([user, says('', read)], { working: true }))[0], /class="h">Working</);
-assert.match(lines(render([user, says('', read)]))[0], /class="h">1 step</);
-assert.match(lines(render([user, says('', { ...bash, status: 'failed' })]))[0], /1 failed/);
-
-// Text worth reading, subagents and workflows split the work.
+// Text worth reading stays in view, and the turn still has one line.
 for (const text of ['Which one?', 'x'.repeat(281), 'a\nb\nc\nd', '```\ncode\n```', '⚠️ API error', "You've hit your weekly limit · resets 3pm"]) {
   assert.equal(isAside(text), false, text.slice(0, 20));
   const blocks = render([user, says('', read), says(text, bash)]);
-  assert.equal(lines(blocks).length, 2, text.slice(0, 20));
+  assert.equal(lines(blocks).length, 1, text.slice(0, 20));
+  assert.equal(blocks.length, 4, text.slice(0, 20));
 }
-assert.equal(lines(render([user, says('', read, call('w', 'Workflow', { name: 'w' }), bash)])).length, 2);
+// A turn's last words are its reply once it ends, whatever ran after them.
+const trailing = [user, says('', read), says('Fixed.'), says('', call('t', 'TodoWrite', {}))];
+assert.ok(render(trailing).join('').includes('Fixed.'));
+assert.ok(!render(trailing, { working: true }).join('').includes('Fixed.'));
+
+// Subagents and workflows are tool calls too, unless one waits on you.
 const agent = call('a', 'Agent', { description: 'Audit', prompt: 'Read every file.' });
-assert.ok(!render([user, says('', agent)]).join('').includes('Read every file.'), 'a brief waits for its card');
-assert.ok(render([user, says('', agent)], { open: new Set(['s:a:a']) }).join('').includes('Read every file.'));
-assert.ok(render([user, says('', agent)], { simple: false }).join('').includes('Read every file.'));
+const waiting = (status) => ({ s: { sessionId: 's', cwd: '/p', subagents: [{ id: 'c', toolUseId: 'a', description: 'Audit', status }] } });
+const dispatched = [user, says('', read, agent, call('w', 'Workflow', { name: 'w' }), bash)];
+assert.equal(render(dispatched, waiting('running')).length, 3);
+assert.ok(render(dispatched, waiting('waiting_approval')).join('').includes('Needs approval'));
+assert.ok(render(dispatched, { open: new Set(['s:t:r']) }).join('').includes('Read every file.'));
+
+// The time: counted by the page while the turn works, still while it waits
+// on you, and without the hours it lay at rest before a background task.
+const M = 60000, T = 1e12;
+const timed = (id, from, to, status = 'complete') => ({ role: 'assistant', content: '', timestamp: T + from * M, toolCalls: [{ id, name: 'Bash', input: {}, status, startedAt: T + from * M, ...(to ? { completedAt: T + to * M } : {}) }] });
+const said = (content, at) => ({ role: 'assistant', content, timestamp: T + at * M });
+const go = { ...user, timestamp: T };
+const work = [go, timed('b', 1, 12), said('Started it.', 14)];
+assert.equal(label(render(work)), 'Worked for 14 min');
+assert.ok(!render(work).join('').includes('Took'), 'said once');
+const woken = [...work, timed('c', 75, 75), said('It passed.', 76)];
+assert.equal(label(render(woken)), 'Worked for 15 min');
+const from = (turns, more = {}) => Number(/data-worked-from="(\d+)"/.exec(render(turns, { working: true, ...more }).join(''))[1]);
+assert.equal(from(woken), T + 61 * M);
+assert.equal(from(woken, { since: T + 200 * M }), T + 185 * M, 'counts on from when it was seen to start');
+const asks = [go, timed('b', 1, 0, 'running')];
+assert.equal(from(asks, { since: T + 5 * M }), T, 'a running call counts whole');
+assert.equal(label(render(asks, { waiting: true })), 'Worked for 1 min');
+assert.equal(label(render(woken.slice(1), { partial: true })), 'Worked', 'no time without its start');
+for (const [ms, text] of [[0, '1 sec'], [59900, '59 sec'], [4 * M + 59000, '4 min'], [60 * M, '1 hr'], [65 * M, '1 hr 5 min']]) assert.equal(workedLabel(ms), 'Worked for ' + text);
 
 // Settled cards: a permission is a chip on its call, a denial keeps its note
 // in view even in closed work, questions and plans are receipts.
@@ -87,8 +109,8 @@ for (const simple of [true, false]) {
     assert.ok(closed.includes('Denied') && closed.includes('Open a &lt;PR&gt;') && closed.includes('git push -f'), 'closed work shows a denial and its note');
     assert.ok(!closed.includes('failed') && !closed.includes('circle-x'), 'a denied call did not fail');
   }
-  const key = 's:w:t1';
-  const opened = render(fold([use, settledBy({ outcome: 'allowed_always', rule: 'git push' })]), { simple, open: new Set([key]) }).join('');
+  const open = new Set(['s:t:t1', 's:w:t1:t1', 's:w:t1']);
+  const opened = render(fold([use, settledBy({ outcome: 'allowed_always', rule: 'git push' })]), { simple, open }).join('');
   assert.match(opened, /class="dchip" title="git push">.*Allowed this session/s);
 }
 // No call names it: a line of its own, once, and no reply runs into it.
@@ -115,4 +137,4 @@ const planned = fold([{ kind: 'tool_use', id: 'p', name: 'ExitPlanMode', input: 
 assert.match(render(planned).join(''), /Kept planning.*Move it.*Split it/s);
 assert.match(render(planned, { open: new Set(['s:d:p']) }).join(''), /Hide plan.*Steps/s);
 
-console.log('test-mobile-next-transcript: Simple mode folds work and nothing else, settled cards read as chips, lines and receipts');
+console.log('test-mobile-next-transcript: Simplified chat folds work and nothing else, settled cards read as chips, lines and receipts');

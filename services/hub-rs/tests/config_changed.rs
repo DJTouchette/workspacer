@@ -21,7 +21,7 @@ async fn a_changed_config_is_announced_once_and_without_its_content() {
         .unwrap();
     let phone = Client::connect(&handle).await.unwrap();
 
-    // Nobody has chosen Simple mode yet: a device can tell, and keeps its own.
+    // Nobody has chosen Simplified chat yet: a device can tell, and keeps its own.
     let config = phone.call("config.get", json!({})).await.unwrap();
     assert!(config["ui"].get("simpleChat").is_none());
 
