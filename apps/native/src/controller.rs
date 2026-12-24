@@ -811,6 +811,7 @@ impl ControllerLoop {
             self.fetch_conversation();
         }
         self.read_shared_documents();
+        self.reread_jobs();
         self.read_hub_settings();
         if self.view.status("project-groups").is_some() {
             self.request(WorkspaceRequest::ProjectGroups);
@@ -854,10 +855,6 @@ impl ControllerLoop {
         // hub shows it to its owner only, and an older one to nobody.
         if self.view.may_call(methods::TICKETS_PROPOSALS) {
             self.request(WorkspaceRequest::TicketProposals);
-        }
-        // Agents' proposed jobs wait for the owner too; the menu counts them.
-        if self.view.may_call(methods::JOBS_LIST) {
-            self.request(FleetRequest::Jobs);
         }
         // A hub without the Lookout refuses the read, and its row stays
         // hidden.
@@ -1341,6 +1338,11 @@ impl ControllerLoop {
                     self.view_child(child).await;
                 }
                 self.reopen_terminals().await;
+                // Last, being the least pressing: agents' proposed jobs wait
+                // for the owner too, and the menu counts them.
+                if self.view.may_call(methods::JOBS_LIST) {
+                    self.request(FleetRequest::Jobs);
+                }
             }
             Event::Disconnected(reason) => self.disconnected(reason, false),
             Event::PowerPaused => self.disconnected(String::new(), true),
