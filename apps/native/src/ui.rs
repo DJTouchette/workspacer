@@ -2067,6 +2067,7 @@ impl Workspace {
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
         self.sync_review(window, cx);
+        self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
         self.land_on_latest();
         if self.open_wait.1.pending() {

@@ -834,6 +834,44 @@ async fn pushes_use_global_credential_helpers_never_the_repositorys() {
     );
 }
 
+/// `git.pull` signs in as a push does: with the user's helpers, never the
+/// repository's.
+#[tokio::test]
+async fn a_pull_uses_global_credential_helpers_never_the_repositorys() {
+    let repos = github_repos();
+    let remote = locked_remote().await;
+    let dir = repos.work.parent().unwrap();
+    let credentials = global_helpers(dir, &remote.base());
+    let url = format!("{}/o/r.git", remote.base());
+    let local = format!(
+        "!f() {{ echo local >> '{}'; }}; f",
+        credentials.log.display()
+    );
+    for (key, value) in [
+        ("remote.origin.url", url.as_str()),
+        (&format!("branch.{BRANCH}.remote"), "origin"),
+        (
+            &format!("branch.{BRANCH}.merge"),
+            &format!("refs/heads/{BRANCH}"),
+        ),
+        ("credential.helper", &local),
+    ] {
+        git(&repos.work, &["config", key, value]);
+    }
+    let pulled = git::TEST_GIT_ENV
+        .scope(
+            credentials.env.clone(),
+            git::call("git.pull", json!({"cwd": repos.work})),
+        )
+        .await;
+    remote.server.abort();
+    assert!(pulled.is_err(), "the remote refuses everyone");
+    assert!(remote.authorized() > 0, "the saved credential was not used");
+    let used = credentials.used();
+    assert!(used.contains(&"global".to_owned()), "{used:?}");
+    assert!(!used.contains(&"local".to_owned()), "{used:?}");
+}
+
 /// An `ssh` remote is reached with the user's own ssh, plain or as their
 /// global config has it, never with the command a repository names.
 #[cfg(unix)]

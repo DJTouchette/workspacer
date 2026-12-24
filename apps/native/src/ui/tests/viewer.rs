@@ -1637,6 +1637,7 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
                 Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff {
                     cwd,
                     path,
+                    old_path: None,
                     staged,
                     untracked,
                 })),
@@ -1654,6 +1655,7 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
         ContextRequest::Workspace(WorkspaceRequest::Diff {
             cwd: "/repo/sub".into(),
             path: "src/lib.rs".into(),
+            old_path: None,
             staged: false,
             untracked: false,
         }),
@@ -2513,4 +2515,72 @@ fn a_documents_own_pictures_are_read_from_the_session_and_drawn_inline(cx: &mut 
     deliver(&mut visual, vec!["/repo/docs/img/flow.png".into()], 6);
     pane.read_with(&visual, |pane, _| assert_eq!(pane.pictures_for_test(), 1));
     parsed(&pane, &mut visual);
+}
+
+/// Each folder keeps its own commit message, and a commit clears only the
+/// one it was made from. A staged rename is read with both of its names.
+#[gpui::test]
+fn a_commit_message_belongs_to_its_folder(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, WorkspaceRequest};
+    use wks_native::workspace::requests::GitAction;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    let mut number = 0;
+    let mut open = |visual: &mut VisualTestContext, cwd: &str| {
+        number += 1;
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = before_branch_review((*this.view).clone());
+                if view.sessions.roster.is_empty() {
+                    view = before_branch_review(state("a"));
+                }
+                Arc::make_mut(&mut view.sessions.roster)[0].cwd = cwd.into();
+                this.update_view(Arc::new(view), window, cx);
+                this.open_feature(Screen::Changes, window, cx);
+            })
+        });
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::Changes { cwd: cwd.into() }),
+            number,
+            serde_json::json!({"branch": "main", "root": cwd, "files": [
+                {"path": "new.rs", "orig_path": "old.rs", "staged": "R", "unstaged": " "}]}),
+        );
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+    };
+    let message = workspace.read_with(&visual, |this, _| this.extras.commit_message.clone());
+    let typed = |visual: &VisualTestContext| {
+        message.read_with(visual, |input, _| input.value().to_string())
+    };
+    open(&mut visual, "/one");
+    assert!(effects(&mut commands).iter().any(|c| matches!(c,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff {
+            path, old_path: Some(old), staged: true, untracked: false, ..
+        })) if path == "new.rs" && old == "old.rs")));
+    visual.update(|window, cx| {
+        message.update(cx, |input, cx| input.set_value("For one", window, cx))
+    });
+    open(&mut visual, "/two");
+    assert_eq!(typed(&visual), "");
+    visual.update(|window, cx| {
+        message.update(cx, |input, cx| input.set_value("For two", window, cx))
+    });
+    // One's commit ends while two is on screen.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Commit {
+            cwd: "/one".into(),
+            message: "For one".into(),
+        })),
+        50,
+        serde_json::json!({"ok": true}),
+    );
+    assert_eq!(typed(&visual), "For two");
+    open(&mut visual, "/one");
+    assert_eq!(typed(&visual), "");
+    open(&mut visual, "/two");
+    assert_eq!(typed(&visual), "For two");
 }

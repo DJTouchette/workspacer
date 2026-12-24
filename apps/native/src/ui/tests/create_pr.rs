@@ -544,3 +544,186 @@ fn the_lookup_is_asked_again_when_review_opens_or_focus_returns(cx: &mut TestApp
     visual.run_until_parked();
     assert!(proposal_reads(&effects(&mut commands)).is_empty());
 }
+
+fn open_link(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
+    status(
+        workspace,
+        visual,
+        1,
+        "feature/login",
+        Some("origin/feature/login"),
+        "abc1",
+    );
+    draft(workspace, visual, 2, login_draft());
+    lookup(
+        workspace,
+        visual,
+        3,
+        "feature/login",
+        pull_request(7, "open"),
+    );
+    click(visual, "review-open-pr");
+}
+
+#[gpui::test]
+fn the_branch_pull_request_opens_in_the_app(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = review(cx, None);
+    open_link(&workspace, &mut visual);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.screen, Screen::PullRequests);
+        let item = this.reviews.selected.as_ref().expect("its page");
+        assert_eq!(item.link.number, 7);
+        assert_eq!(item.projects, [CWD]);
+    });
+    assert!(effects(&mut commands).iter().any(|c| matches!(c,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::PrDetails(pr)))
+            if pr.url.ends_with("/pull/7"))));
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[gpui::test]
+fn the_sessions_own_pull_request_opens_its_page(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = review(cx, None);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            Arc::make_mut(&mut view.sessions.roster)[0].merge(
+                &serde_json::json!({"compacting": false, "pullRequest": pull_request(7, "open")}),
+            );
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    open_link(&workspace, &mut visual);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.screen, Screen::PullRequest)
+    });
+}
+
+#[gpui::test]
+fn a_hub_that_cannot_read_pull_requests_opens_the_browser(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = review(
+        cx,
+        Some(vec![
+            "git.status",
+            "git.diff",
+            "pr.draft",
+            "pr.forBranch",
+            "pr.create",
+        ]),
+    );
+    open_link(&workspace, &mut visual);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/o/r/pull/7")
+    );
+}
+
+/// The form open on `feature/login`, filled from its draft.
+fn form(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    VisualTestContext,
+    tokio::sync::mpsc::Receiver<Command>,
+    tokio::sync::watch::Sender<Arc<View>>,
+) {
+    let (workspace, mut visual, mut commands, updates) = review(cx, None);
+    status(&workspace, &mut visual, 1, "feature/login", None, "abc1");
+    lookup(
+        &workspace,
+        &mut visual,
+        2,
+        "feature/login",
+        serde_json::Value::Null,
+    );
+    draft(&workspace, &mut visual, 3, login_draft());
+    click(&mut visual, "review-create-pr");
+    effects(&mut commands);
+    (workspace, visual, commands, updates)
+}
+
+fn title(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> String {
+    workspace.read_with(visual, |this, cx| {
+        this.extras.pr_title.read(cx).value().to_string()
+    })
+}
+
+fn set_title(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras
+                .pr_title
+                .update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+        })
+    });
+}
+
+#[gpui::test]
+fn what_was_written_survives_cancel(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = form(cx);
+    // Untouched, the form starts from the newest draft.
+    click(&mut visual, "review-pr-cancel");
+    let mut newer = login_draft();
+    newer["title"] = "Add login page and logout".into();
+    draft(&workspace, &mut visual, 4, newer);
+    click(&mut visual, "review-create-pr");
+    assert_eq!(title(&workspace, &visual), "Add login page and logout");
+    set_title(&workspace, &mut visual, "Mine");
+    click(&mut visual, "review-pr-cancel");
+    click(&mut visual, "review-create-pr");
+    assert_eq!(title(&workspace, &visual), "Mine");
+}
+
+#[gpui::test]
+fn the_model_writes_the_description_when_asked(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = form(cx);
+    let written = |title: &str| {
+        serde_json::json!({"branch": "feature/login", "base": "main", "ahead": 2,
+            "title": title, "body": "Why and what.", "generated": true})
+    };
+    let mut ask = |visual: &mut VisualTestContext, number: u64, reply: serde_json::Value| {
+        click(visual, "review-pr-write");
+        match effects(&mut commands).as_slice() {
+            [
+                Command::Request(ContextRequest::Workspace(WorkspaceRequest::PrWrite {
+                    cwd,
+                    base: None,
+                })),
+            ] if cwd == CWD => {}
+            other => panic!("expected one ask, got {} commands", other.len()),
+        }
+        if number == 6 {
+            set_title(&workspace, visual, "Mine");
+        }
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::PrWrite {
+                cwd: CWD.into(),
+                base: None,
+            }),
+            number,
+            reply,
+        );
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+    };
+    ask(&mut visual, 4, written("Let people log in"));
+    assert_eq!(title(&workspace, &visual), "Let people log in");
+    click(&mut visual, "review-pr-write-undo");
+    assert_eq!(title(&workspace, &visual), "Add login page");
+    // A model that is off or failed changes nothing and says why.
+    ask(
+        &mut visual,
+        5,
+        serde_json::json!({"branch": "feature/login", "title": "Add login page",
+            "body": "", "generated": false, "modelError": "no model"}),
+    );
+    assert_eq!(title(&workspace, &visual), "Add login page");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.extras.notice.ends_with("no model"))
+    });
+    // Written over meanwhile: the user's words stay.
+    ask(&mut visual, 6, written("Let people log in"));
+    assert_eq!(title(&workspace, &visual), "Mine");
+}

@@ -142,6 +142,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   message, interface size, Vim navigation, Usage, Refresh and Quit.
 - Closing the desktop app while a terminal is still running a command asks
   first, and names the command (Linux and macOS).
+- "Write with AI" in the Create pull request form has the model behind
+  automatic titles write the title and description from the branch's changes.
+  Undo brings back what was there.
+- An agent hears when the pull request linked to its session starts to conflict
+  with its target branch, as it already does of comments and failing checks.
 - Reactions in Juno's chat, in the native app and on the new phone page. Juno
   can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
   that says it all there is no reply and no "Worked for" line. You can react to
@@ -257,6 +262,23 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
+  it may take ten minutes, and a push, a pull and opening a pull request several
+  minutes.
+- Pull signs in with your saved Git credentials, as Push already did.
+- A diff on the phone shows changes to files git already knows, and staged ones,
+  instead of treating every file as new. The Changes list says what happened to
+  each file in words.
+- A change to a file with very long lines, such as minified code, no longer
+  freezes the window. Long lines are cut in the diff and say so.
+- A very large commit's diff no longer drops the connection: its first part is
+  shown, with a note, and a count of its lines is not given for the whole.
+- A commit message stays with its folder, and a pull request comment or reply
+  with its pull request and thread. They leave the box only once they were sent.
+  An edited title and description survive closing the Create pull request form.
+- "Open pull request #N" in Changes opens it in the app instead of the browser.
+- A staged rename shows what changed in the file instead of all of it as new,
+  and a changed link can be staged, compared and discarded.
 - Phone page: a number typed as an answer is taken as typed. "3" used to be read
   as the third option.
 - Phone page: a message or reply that repeats an earlier one word for word shows

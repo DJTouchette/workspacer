@@ -262,6 +262,16 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // Up to four provider requests of 20 seconds, one after another; an
         // answer cut short would leave the user unsure whether it was sent.
         "pr.submitReview" => 120,
+        // A commit runs the repository's hooks, which may build and test; cut
+        // short, git is stopped and nothing is committed. Each is a little
+        // over what git itself is given (`workspace/git.rs`).
+        "git.commit" => 600,
+        "git.push" | "git.pull" => 300,
+        // It may publish the branch first, a push with its hooks, and then
+        // asks the provider several times.
+        "pr.create" => 420,
+        // With `generate`, the model has 60 seconds after the commits are read.
+        "pr.draft" => 90,
         // Every project's remotes, then the slowest provider (20 seconds).
         "pr.inbox" => 60,
         // Jira is read first (what the change takes), then has 40 s to answer

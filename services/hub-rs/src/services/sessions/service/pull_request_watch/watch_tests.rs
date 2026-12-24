@@ -507,6 +507,31 @@ async fn ci_is_news_once_per_commit_when_every_check_has_ended() -> Result<()> {
 }
 
 #[tokio::test]
+async fn new_conflicts_are_news_until_they_are_resolved() -> Result<()> {
+    let story = Story::new(linked_now(), json!({"mergeable": "MERGEABLE"})).await?;
+    assert_eq!(story.told().await, None);
+    // Not worked out yet: neither news nor forgotten.
+    story.set("mergeable", json!("UNKNOWN"));
+    assert_eq!(story.told().await, None);
+    story.set("mergeable", json!("CONFLICTING"));
+    let text = story.told().await.expect("it conflicts now");
+    assert!(text.contains("(event conflicts)"), "{text}");
+    assert!(text.contains("resolve the conflicts"), "{text}");
+    assert_eq!(story.told().await, None, "once");
+    story.set("mergeable", json!("MERGEABLE"));
+    assert_eq!(story.told().await, None);
+    story.set("mergeable", json!("CONFLICTING"));
+    assert!(story.told().await.is_some(), "it conflicts again");
+    story.rig.close().await?;
+
+    // There before the link: not news.
+    let story = Story::new(linked_now(), json!({"mergeable": "CONFLICTING"})).await?;
+    assert_eq!(story.told().await, None);
+    assert_eq!(story.told().await, None);
+    story.rig.close().await
+}
+
+#[tokio::test]
 async fn a_failure_from_before_the_link_is_not_news_nor_is_its_end() -> Result<()> {
     let story = Story::new(linked_now(), json!({"commits": commits("one", &[FAIL])})).await?;
     assert_eq!(story.told().await, None);
