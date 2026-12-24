@@ -317,6 +317,20 @@ pub(in crate::ui) fn chat_frame() -> Div {
     div().w_full().max_w(px(CHAT_WIDTH + 40.)).mx_auto()
 }
 
+/// The surface of every card in the transcript: work, receipts, file changes,
+/// wakes and updates.
+pub(in crate::ui) fn chat_card(p: Palette) -> Div {
+    div()
+        .w_full()
+        .rounded(px(p.panel_radius))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
 /// A glow around the island in a notice's tone; `strength` 1 is a new
 /// notice's greeting at its peak.
 pub(in crate::ui) fn tone_glow(tone: Tone, strength: f32, p: Palette) -> gpui::BoxShadow {
@@ -1362,6 +1376,20 @@ impl Workspace {
         enabled: bool,
     ) -> Stateful<Div> {
         self.icon_button_style(id, label, icon, enabled, false)
+    }
+
+    /// An action on a message or a card in the chat, there while the pointer is
+    /// on it (the row is the "message" group).
+    pub(in crate::ui) fn message_icon_button(
+        &self,
+        id: impl Into<SharedString>,
+        label: &'static str,
+        icon: impl Into<Icon>,
+    ) -> Stateful<Div> {
+        self.icon_button(id, label, icon, true)
+            .size(px(control::HEIGHT_XS))
+            .opacity(0.)
+            .group_hover("message", |style| style.opacity(1.))
     }
 
     pub(in crate::ui) fn primary_icon_button(

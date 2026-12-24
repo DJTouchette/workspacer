@@ -136,17 +136,9 @@ fn short_id(id: &str) -> String {
 /// The frame of a card for something that is not the user or the agent
 /// speaking: a wake, a link update, a usage limit.
 pub(super) fn event_shell(selector: &'static str, tone: u32, p: Palette) -> Div {
-    div()
+    chrome::chat_card(p)
         .debug_selector(move || selector.into())
         .relative()
-        .w_full()
-        .overflow_hidden()
-        .rounded(px(p.panel_radius))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-        .flex()
-        .flex_col()
         // Tone rail, as the desktop Surface's: the kind before any words.
         // Inset and rounded, because clipping is rectangular and a flush
         // bar would poke past the card's rounded corners.
@@ -188,7 +180,7 @@ impl Workspace {
         div()
             .debug_selector(move || format!("{selector}-header"))
             .pl_4()
-            .pr_2()
+            .pr_3()
             .pt_2()
             .pb_1()
             .flex()
@@ -224,26 +216,23 @@ impl Workspace {
                             .child(header.title),
                     ),
             )
+            // Before the badge: hidden, it must not hold the badge off the edge.
+            .child(
+                self.message_icon_button(
+                    SharedString::from(format!("copy-{}", header.key)),
+                    header.copy_label,
+                    IconName::Copy,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+            )
             .when_some(header.badge, |d, (label, tone)| {
                 d.child(
                     status_badge(label, tone).debug_selector(move || format!("{selector}-status")),
                 )
             })
             .children(action)
-            .child(
-                self.icon_button(
-                    SharedString::from(format!("copy-{}", header.key)),
-                    header.copy_label,
-                    IconName::Copy,
-                    true,
-                )
-                .size(px(24.))
-                .opacity(0.)
-                .group_hover("message", |style| style.opacity(1.))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                }),
-            )
     }
 
     /// The card title: the worker's own name, or how many there are. The
@@ -662,7 +651,7 @@ impl Workspace {
         let mut card = event_shell("usage-limit-card", tone, p).child(
             div()
                 .pl_4()
-                .pr_2()
+                .pr_3()
                 .pt_2()
                 .pb_2()
                 .flex()
@@ -698,21 +687,17 @@ impl Workspace {
                                 .child(limit.title()),
                         ),
                 )
-                .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into()))
                 .child(
-                    self.icon_button(
+                    self.message_icon_button(
                         SharedString::from(format!("copy-{key}")),
                         "Copy message",
                         IconName::Copy,
-                        true,
                     )
-                    .size(px(24.))
-                    .opacity(0.)
-                    .group_hover("message", |style| style.opacity(1.))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                     }),
-                ),
+                )
+                .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into())),
         );
         let lines: Vec<(String, u32)> = reset_line
             .map(|r| (r, p.text))

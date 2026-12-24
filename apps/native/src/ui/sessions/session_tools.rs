@@ -190,7 +190,6 @@ impl Workspace {
         div()
             .debug_selector(|| "thinking-row".into())
             .w_full()
-            .px_3()
             .py_1()
             .flex()
             .flex_col()
@@ -202,31 +201,10 @@ impl Workspace {
                     .debug_selector(|| "thinking-toggle".into())
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap_1()
                     .min_w_0()
                     .cursor_pointer()
                     .hover(move |s| s.text_color(rgb(p.text)))
-                    .child(
-                        // Wide enough for the spinner, so the label never
-                        // moves when the block finishes.
-                        div()
-                            .w(px(22.))
-                            .flex()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(if live && !open {
-                                brand_spinner(10., p)
-                            } else {
-                                div().child(
-                                    Icon::new(if open {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .size(px(11.)),
-                                )
-                            }),
-                    )
                     .child(if live {
                         // A slow breath, so the line reads as alive without
                         // pulling the eye from the reply.
@@ -240,6 +218,19 @@ impl Workspace {
                             .into_any_element()
                     } else {
                         title.into_any_element()
+                    })
+                    // After the words, so they line up with the replies.
+                    .child(if live && !open {
+                        brand_spinner(10., p)
+                    } else {
+                        div().flex_shrink_0().child(
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(icon_size::XS)),
+                        )
                     })
                     .when(!open && !preview.is_empty(), |d| {
                         d.child(
@@ -260,10 +251,7 @@ impl Workspace {
                     div()
                         .debug_selector(|| "thinking-body".into())
                         .mt_1()
-                        // Under the label, not the chevron: the rule hangs
-                        // from the icon's centre.
-                        .ml(px(10.5))
-                        .pl(px(16.5))
+                        .pl_3()
                         .py_0p5()
                         .border_l_1()
                         .border_color(rgb(p.border))
@@ -305,16 +293,12 @@ impl Workspace {
             let uuid = row.uuid.clone();
             let key = row.key;
             actions.push(
-                self.icon_button(
+                self.message_icon_button(
                     SharedString::from(format!("{selector}-{}", row.key)),
                     label,
                     icon,
-                    true,
                 )
                 .debug_selector(move || selector.into())
-                .size(px(24.))
-                .opacity(0.)
-                .group_hover("message", |style| style.opacity(1.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_message_action(key, uuid.clone(), kind, cx)
                 }))

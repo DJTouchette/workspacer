@@ -213,7 +213,7 @@ pub(in crate::ui) fn card(
                     .flex()
                     .items_center()
                     .gap_1()
-                    .px(px(7.))
+                    .px_2()
                     .py(px(1.))
                     .rounded_full()
                     .bg(gpui::Hsla::from(rgb(color)).opacity(0.12))
@@ -273,21 +273,12 @@ pub(in crate::ui) fn card(
             });
         });
 
-    div()
+    chrome::chat_card(p)
         .id(SharedString::from(format!("{element_key}-card")))
         .debug_selector(|| "orchestration-card".into())
-        .w_full()
-        .rounded(px(p.panel_radius))
-        .border_1()
-        .border_color(rgb(if tool.is_error && denied.is_none() {
-            p.error
-        } else {
-            p.border
-        }))
-        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
+        .when(tool.is_error && denied.is_none(), |d| {
+            d.border_color(rgb(p.error))
+        })
         .child(header)
         .children(note.map(|note| note.px_3().pb_2()))
         .when(!extras.is_empty(), |d| {

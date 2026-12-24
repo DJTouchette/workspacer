@@ -15,6 +15,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- The chat is tidier, and looks the same in the native app and on the new phone
+  page. Your messages are as wide as their words, with the time and actions on a
+  quiet line under them. Code, quotes and attached files in them are drawn as
+  such. Replies, cards and the "Worked for" line share one left edge, and cards
+  share one shape.
+- On the phone page, a plan waiting for you is shown to read instead of as raw
+  data, tables with a one-dash separator line are tables, notices about the
+  agent no longer look like its replies, and a message sent while the agent
+  works says when it is read.
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
   box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the

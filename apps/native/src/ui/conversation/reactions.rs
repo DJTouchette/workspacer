@@ -11,7 +11,7 @@ use wks_native::{
 };
 
 /// As tall as the copy button beside it, so a reaction moves nothing.
-const CHIP: f32 = 22.;
+const CHIP: f32 = control::HEIGHT_XS;
 
 /// Linux takes ❤️ and 😄 from the first text font that has them, in plain ink,
 /// unless the emoji font is named. macOS and Windows choose colour themselves.
@@ -99,16 +99,12 @@ impl Workspace {
                     .into_any_element()
             }
             None => self
-                .icon_button(
+                .message_icon_button(
                     SharedString::from(format!("react-{}", row.key)),
                     "React",
                     Icon::empty().path("lucide/smile-plus.svg"),
-                    true,
                 )
                 .debug_selector(|| "react".into())
-                .size(px(CHIP))
-                .opacity(0.)
-                .group_hover("message", |style| style.opacity(1.))
                 .on_click(open)
                 .into_any_element(),
         })
@@ -119,7 +115,7 @@ impl Workspace {
         div()
             .id(SharedString::from(id))
             .h(px(CHIP))
-            .px(px(7.))
+            .px_2()
             .flex()
             .items_center()
             .flex_shrink_0()

@@ -893,18 +893,10 @@ impl Workspace {
                 .child(text)
         };
         let toggle = key.clone();
-        div()
+        chrome::chat_card(p)
             .id(SharedString::from(format!("{key}-card")))
             .debug_selector(|| "subagent-overview".into())
             .mt_2()
-            .w_full()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .id(SharedString::from(format!("{key}-toggle")))

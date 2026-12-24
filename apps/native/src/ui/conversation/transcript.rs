@@ -347,18 +347,20 @@ impl Workspace {
             .when(ix + 1 == rows.len(), |d| {
                 d.debug_selector(|| "chat-content-column".into())
             });
-        body = body.children(line);
+        // Over what it leads to in this row, the line keeps the gap it has
+        // over the next one.
+        body = body.children(line.map(|line| line.when(!folded || kept.is_some(), |d| d.mb_2())));
         if folded {
             body = body.children(kept);
         } else if let Some(span) = group {
             body = body.child(self.render_work_card(span, window, cx)).when(
                 row.timestamp_ms.is_some(),
                 |d| {
-                    d.child(meta_spacing(
-                        self.timestamp_footer(None, row.timestamp_ms)
+                    d.child(
+                        meta_line()
                             .debug_selector(|| "work-card-timestamp".into())
-                            .px_3(),
-                    ))
+                            .child(self.timestamp_footer(None, row.timestamp_ms)),
+                    )
                 },
             );
         } else if !self.is_takeover(row) {
@@ -368,7 +370,8 @@ impl Workspace {
         // tools' estimate.
         let recorded = self.render_turn_changes(ix, cx);
         let estimate_shown = recorded.is_none();
-        body = body.children(recorded);
+        // Your next message keeps the same distance from it as from a reply.
+        body = body.children(recorded.map(|card| div().mb_2().child(card)));
         if estimate_shown
             && row.role != "You"
             && (ix + 1 == rows.len() || rows[ix + 1].role == "You")
@@ -403,7 +406,11 @@ impl Workspace {
                     enabled: true,
                     review: open || last,
                 };
-                body = body.child(self.render_estimated_changes(head, open_key, files, cx));
+                body = body.child(
+                    div()
+                        .mb_2()
+                        .child(self.render_estimated_changes(head, open_key, files, cx)),
+                );
             }
         }
         let tail_probe = (ix + 1 == rows.len()).then(|| {
@@ -523,7 +530,7 @@ impl Workspace {
             // A receipt or a decision's line carries its own.
             .filter(|_| row.role != "Thinking" && !shows_decision(row));
         let has_meta = duration.is_some() || timestamp.is_some();
-        let mut footer = self.timestamp_footer(duration.map(Into::into), timestamp);
+        let footer = self.timestamp_footer(duration.map(Into::into), timestamp);
         let reactions = (namespace == "live")
             .then(|| self.render_reactions(row, cx))
             .flatten();
@@ -537,11 +544,10 @@ impl Workspace {
             let card = self.render_fleet_card(&key, fleet, row.copy_text(), window, cx);
             return div()
                 .w_full()
-                .py_1()
                 .flex()
                 .flex_col()
                 .child(card)
-                .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
+                .when(has_meta, |d| d.child(meta_line().child(footer)));
         }
         // So does what the hub says about a linked pull request.
         if row.role == "You"
@@ -552,11 +558,10 @@ impl Workspace {
             let card = self.render_link_update_card(&key, update, row.copy_text(), window, cx);
             return div()
                 .w_full()
-                .py_1()
                 .flex()
                 .flex_col()
                 .child(card)
-                .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
+                .when(has_meta, |d| d.child(meta_line().child(footer)));
         }
         // A provider's "you've hit your limit" reply (Codex's as an error
         // line) is not the agent speaking either: a card says what ran out
@@ -569,65 +574,373 @@ impl Workspace {
             let card = self.render_usage_limit_card(&key, limit, row.copy_text());
             return div()
                 .w_full()
-                .py_1()
                 .flex()
                 .flex_col()
                 .child(card)
-                .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
+                .when(has_meta, |d| d.child(meta_line().child(footer)));
         }
-        if row.tool.is_none() && row.role == "Assistant" {
-            // Hover-only copy lives on the metadata line so it reserves no row.
-            let owner = self.chat_owner();
-            let copy = row.copy_text();
-            footer = div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_1()
+        if row.tool.is_none() && matches!(row.role.as_str(), "You" | "Command") {
+            return self.render_sent_message(row, namespace, footer, reactions, window, cx);
+        }
+        // A marker is one line, and its time ends it.
+        if !continued && matches!(row.role.as_str(), "Notice" | "Compaction" | "Switch") {
+            return self
+                .render_message_content(row, namespace, continued, window, cx)
+                .when(has_meta, |d| d.child(footer));
+        }
+        // What the agent said starts on the left, and so does the line under
+        // it: its time, your reaction, then what the pointer brings out.
+        let copies = row.tool.is_none() && row.role == "Assistant";
+        let line = (has_meta || copies || reactions.is_some()).then(|| {
+            meta_line()
+                .when(has_meta, |d| d.child(footer))
                 .children(reactions)
-                .child(
-                    self.icon_button(
-                        SharedString::from(format!("copy-{namespace}:{owner}:{}", row.key)),
-                        "Copy message",
-                        IconName::Copy,
-                        true,
-                    )
-                    .size(px(22.))
-                    .opacity(0.)
-                    .group_hover("message", |style| style.opacity(1.))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                    }),
-                )
-                .child(footer);
-        } else if let Some(reactions) = reactions {
-            footer = div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(reactions)
-                .child(footer);
-        }
-        // Tool cards span the column edge to edge; inset their metadata to
-        // the same right edge as messages and work cards.
-        let footer = footer.when(row.tool.is_some(), |d| d.px_3());
-        let footer = if has_meta {
-            meta_spacing(footer)
-        } else {
-            footer
-        };
-        self.render_message_content(row, namespace, continued, window, cx)
-            .child(footer)
+                .when(copies, |d| {
+                    d.child(self.copy_message(row, &format!("{namespace}:{}", self.chat_owner())))
+                })
+        });
+        div()
+            .w_full()
+            .child(self.render_message_content(row, namespace, continued, window, cx))
+            .children(line)
     }
 
-    /// Quiet, right-aligned metadata below a message or work card; place it
-    /// with `meta_spacing` so it never touches the card above or below.
+    /// Copy, in the line under a message: there while the pointer is on it.
+    fn copy_message(&self, row: &Row, owner: &str) -> Stateful<Div> {
+        let copy = row.copy_text();
+        self.message_icon_button(
+            SharedString::from(format!("copy-{owner}:{}", row.key)),
+            "Copy message",
+            IconName::Copy,
+        )
+        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
+    }
+
+    /// A message of yours, or a command: a bubble as wide as its words, on
+    /// the right, and under it what became of it, its time and its actions.
+    fn render_sent_message(
+        &mut self,
+        row: &Row,
+        namespace: &str,
+        footer: Div,
+        reactions: Option<gpui::AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let owner = format!("{namespace}:{}", self.chat_owner());
+        let key = format!("{owner}:{}", row.key);
+        let command = row.role == "Command";
+        let content = if command {
+            vec![self.sent_command(key, row, window, cx)]
+        } else {
+            let images = self.sent_images(&row.text);
+            self.schedule_previews(cx);
+            self.sent_words(&key, &row.text, &images, true, window, cx)
+        };
+        // A live message of yours: what the agent did with it, and the
+        // history controls that can name it.
+        let live = !command && namespace == "live" && self.view.sessions.child.is_none();
+        let receipt = live
+            .then(|| {
+                self.selected_session()
+                    .and_then(|s| s.status.receipt(row.receipt_uuid()))
+                    .and_then(|r| r.label())
+            })
+            .flatten();
+        let actions = if live {
+            self.message_actions(row, cx)
+        } else {
+            Vec::new()
+        };
+        let panel = live.then(|| self.render_message_action(row, cx)).flatten();
+        let line = meta_line()
+            .children(actions)
+            .child(self.copy_message(row, &owner))
+            .children(reactions)
+            .children(receipt.map(|label| {
+                div()
+                    .debug_selector(|| "message-receipt".into())
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.disabled))
+                    .child(format!("{label} ·"))
+            }))
+            .child(footer);
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_end()
+            .child(
+                sent_bubble(p)
+                    .debug_selector(|| "sent-message".into())
+                    .when(command, |d| {
+                        d.bg(gpui::transparent_black())
+                            .border_1()
+                            .border_color(rgb(p.border))
+                    })
+                    .when(row.truncated, |d| d.child(clipped_note(p)))
+                    .children(content),
+            )
+            .child(line)
+            .children(panel.map(|panel| div().w_full().child(panel)))
+    }
+
+    /// The previews of the images a sent message named, by path.
+    fn sent_images(&mut self, text: &str) -> BTreeMap<String, Arc<gpui::Image>> {
+        let cwd = self.chat_cwd();
+        content::image_paths(text, true, &cwd)
+            .into_iter()
+            .filter_map(|(_, path)| Some((path.clone(), self.preview(path)?)))
+            .collect()
+    }
+
+    /// A sent message's own content: its quotes, what it carried, and its
+    /// words as typed with fenced code set apart.
+    fn sent_words(
+        &self,
+        key: &str,
+        text: &str,
+        images: &BTreeMap<String, Arc<gpui::Image>>,
+        quotable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let p = self.palette();
+        // A reply to the agent's async questions reads as its answers.
+        if let Some(replies) = wks_native::sessions::questions::parse_reply(text) {
+            return vec![async_questions::render_reply(&replies, p).into_any_element()];
+        }
+        let mut parts = Vec::new();
+        let (text, files) = content::attachments(text);
+        let cwd = self.chat_cwd();
+        let (shown, named): (Vec<_>, Vec<_>) = files
+            .iter()
+            .map(|file| (file, content::resolve_path(&cwd, &file.path)))
+            .partition(|(file, path)| file.image && images.contains_key(path));
+        for (_, path) in shown {
+            parts.push(
+                self.thumbnail(key, &path, &images[&path], cx)
+                    .into_any_element(),
+            );
+        }
+        if !named.is_empty() {
+            let chips = named.into_iter().enumerate().map(|(n, (file, path))| {
+                self.attachment_chip(format!("{key}-file-{n}"), file, path, cx)
+            });
+            parts.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(chips)
+                    .into_any_element(),
+            );
+        }
+        // Quotes the message opened with read as quotes, and only its own
+        // words stay literal.
+        let (quotes, own) = wks_native::conversation::quotes::split(&text);
+        if !quotes.is_empty() {
+            parts.push(super::quotes::sent_quotes(&quotes, p).into_any_element());
+        }
+        if own.trim().is_empty() && !parts.is_empty() {
+            return parts;
+        }
+        for (n, part) in content::sent_parts(own).into_iter().enumerate() {
+            let id = match n {
+                0 => key.to_owned(),
+                n => format!("{key}-part-{n}"),
+            };
+            let (content::SentPart::Words(words) | content::SentPart::Code(words)) = part;
+            let mut view = literal(id, words, window, cx);
+            if quotable {
+                view = view.on_selection(self.quote_selection_events(cx));
+            }
+            parts.push(match part {
+                content::SentPart::Words(_) => view.into_any_element(),
+                content::SentPart::Code(_) => div()
+                    .debug_selector(|| "message-code".into())
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(radius::BADGE))
+                    .bg(rgb(p.code_block))
+                    .font_family(gpui_component::Theme::global(cx).mono_font_family.clone())
+                    .text_size(gpui_component::Theme::global(cx).mono_font_size)
+                    .child(view)
+                    .into_any_element(),
+            });
+        }
+        parts
+    }
+
+    /// A command you ran. A sent MCP prompt reads like the `/` menu showed it
+    /// (`demo: greet`); the raw `/mcp__demo__greet …` stays on hover and in
+    /// Copy. The line is literal text, so it selects and quotes as it reads.
+    fn sent_command(
+        &self,
+        key: String,
+        row: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = self.palette();
+        let prompt = wks_native::sessions::slash_commands::mcp_prompt_invocation(&row.text);
+        let shown = match &prompt {
+            Some((server, prompt, "")) => format!("{server}: {prompt}"),
+            Some((server, prompt, args)) => format!("{server}: {prompt} {args}"),
+            None => row.text.clone(),
+        };
+        let raw = SharedString::from(row.text.trim().to_owned());
+        div()
+            .id(SharedString::from(format!("{key}-command")))
+            .flex()
+            .items_center()
+            .gap_2()
+            .font_family(gpui_component::Theme::global(cx).mono_font_family.clone())
+            .text_size(gpui_component::Theme::global(cx).mono_font_size)
+            .when(prompt.is_some(), |d| {
+                d.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(raw.clone()).build(window, cx)
+                })
+            })
+            .child(
+                Icon::new(IconName::SquareTerminal)
+                    .size(px(icon_size::MD))
+                    .flex_shrink_0()
+                    .text_color(rgb(p.accent)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "mcp-command".into())
+                    .min_w_0()
+                    .child(
+                        literal(key, &shown, window, cx)
+                            .on_selection(self.quote_selection_events(cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn chat_cwd(&self) -> String {
+        self.selected_session()
+            .map(|s| s.cwd.to_string())
+            .unwrap_or_default()
+    }
+
+    /// The preview of an image in the chat; asked for when there is none yet.
+    fn preview(&mut self, path: String) -> Option<Arc<gpui::Image>> {
+        if self
+            .chat
+            .previews
+            .get(&path)
+            .is_some_and(|p| p.at.elapsed() > Duration::from_secs(300))
+        {
+            self.chat.previews.remove(&path);
+        }
+        match self.chat.previews.get(&path) {
+            Some(preview) => preview.image.clone(),
+            None => {
+                self.chat.wanted.insert(path);
+                None
+            }
+        }
+    }
+
+    /// An image in the chat, its file's name under it and its whole path on
+    /// hover; a click opens it.
+    fn thumbnail(
+        &self,
+        key: &str,
+        path: &str,
+        image: &Arc<gpui::Image>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let link = wks_native::conversation::links::tool_file(&self.chat_cwd(), path, None);
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
+        let tip = SharedString::from(path.to_owned());
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        div()
+            .id(SharedString::from(format!("{key}-image-{path}")))
+            .debug_selector(|| "chat-image-thumbnail".into())
+            .cursor_pointer()
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.open_link(owner.as_str(), link.clone(), cx)),
+            )
+            .child(
+                gpui::img(image.clone())
+                    .max_w(px(320.))
+                    .max_h(px(180.))
+                    .rounded(px(radius::BADGE))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(name),
+            )
+    }
+
+    /// A file a sent message carried, by name; a click opens it.
+    fn attachment_chip(
+        &self,
+        key: String,
+        file: &content::Attachment,
+        path: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let link = wks_native::conversation::links::tool_file(&self.chat_cwd(), &path, None);
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
+        let enabled = self.view.shell.connected;
+        let tip = SharedString::from(path);
+        chrome::interactive_control(div().id(SharedString::from(key)), p, enabled)
+            .debug_selector(|| "message-attachment".into())
+            .h(px(control::HEIGHT_XS))
+            .max_w_full()
+            .min_w_0()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(radius::BADGE))
+            .bg(chrome::tonal(p, alpha::SUBTLE))
+            .text_size(px(scale::META))
+            .text_color(rgb(p.prose))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .child(
+                Icon::new(if file.image {
+                    IconName::GalleryVerticalEnd
+                } else {
+                    IconName::File
+                })
+                .size(px(icon_size::SM))
+                .flex_shrink_0()
+                .text_color(rgb(p.muted)),
+            )
+            .child(div().min_w_0().truncate().child(file.name().to_owned()))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(chrome::tonal(p, alpha::HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_link(owner.as_str(), link.clone(), cx)
+                    }))
+            })
+    }
+
+    /// Quiet metadata: how long it took and when, for a [`meta_line`].
     fn timestamp_footer(&self, duration: Option<SharedString>, timestamp: Option<i64>) -> Div {
         div()
             .debug_selector(|| "message-timestamp-footer".into())
             .flex()
-            .justify_end()
             .items_center()
             .gap_2()
             .text_size(px(scale::CAPTION))
@@ -653,7 +966,7 @@ impl Workspace {
         let session = self.view.sessions.selected.clone().unwrap_or_default();
         let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
         if !continued && let Some(decision) = self.render_decision_row(row, &key, window, cx) {
-            return div().w_full().py_1().child(decision);
+            return div().w_full().child(decision);
         }
         // Rows that are not anyone's message: task-list markers, the
         // daemon's notices and the agent's non-blocking questions.
@@ -661,14 +974,13 @@ impl Workspace {
             match row.role.as_str() {
                 "Plan" => {
                     if let Some(marker) = self.render_plan_marker(&key, &row.text, cx) {
-                        return div().w_full().px_3().py_1().child(marker);
+                        return div().w_full().py_1().child(marker);
                     }
                 }
                 "Notice" => {
                     return div()
                         .debug_selector(|| "notice-row".into())
                         .w_full()
-                        .px_3()
                         .py_1()
                         .flex()
                         .items_start()
@@ -690,44 +1002,14 @@ impl Workspace {
                     return self.render_thinking(row, &key, window, cx);
                 }
                 "Compaction" => {
-                    return div()
-                        .debug_selector(|| "compaction-row".into())
-                        .w_full()
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .text_size(px(scale::CAPTION))
-                        .text_color(rgb(p.muted))
-                        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
-                        .child(div().flex_shrink_0().child(row.text.clone()))
-                        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)));
+                    return marker_line(None, row.text.clone(), p)
+                        .debug_selector(|| "compaction-row".into());
                 }
                 // Where the session's model, window or thinking level
                 // changed: everything below ran on the new selection.
                 "Switch" => {
-                    return div()
-                        .debug_selector(|| "model-switch-row".into())
-                        .w_full()
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .text_size(px(scale::CAPTION))
-                        .text_color(rgb(p.muted))
-                        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(Icon::new(IconName::Replace).size(px(icon_size::SM)))
-                                .child(row.text.clone()),
-                        )
-                        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)));
+                    return marker_line(Some(IconName::Replace), row.text.clone(), p)
+                        .debug_selector(|| "model-switch-row".into());
                 }
                 "Questions" if !row.questions.is_empty() => {
                     return div().w_full().py_1().child(self.render_async_questions(
@@ -740,89 +1022,38 @@ impl Workspace {
                 _ => {}
             }
         }
-        let copy = row.copy_text();
-        // A live message of yours: what the agent did with it, and the
-        // history controls that can name it.
-        let live_you =
-            row.role == "You" && namespace == "live" && self.view.sessions.child.is_none();
-        let receipt = live_you
-            .then(|| {
-                self.selected_session()
-                    .and_then(|s| s.status.receipt(row.receipt_uuid()))
-                    .and_then(|r| r.label())
-            })
-            .flatten();
-        let actions = if live_you {
-            self.message_actions(row, cx)
-        } else {
-            Vec::new()
-        };
-        let panel = live_you
-            .then(|| self.render_message_action(row, cx))
-            .flatten();
         let mut body = div()
             .w_full()
-            .px_3()
-            .py_1()
             .flex()
             .flex_col()
             .gap_2()
-            .when(row.tool.is_some(), |d| d.relative().px_0().py_1().gap_1())
-            .when(row.role == "You", |d| {
-                d.max_w(gpui::relative(0.85))
-                    .ml_auto()
-                    .bg(rgb(p.user))
-                    .rounded(px(p.composer_radius))
-                    .px_4()
-                    .py_3()
+            .when(row.tool.is_some(), |d| d.relative().gap_1())
+            // What a command answered: its own quiet card.
+            .when(row.role == "Command output", |d| {
+                d.rounded(px(p.panel_radius))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .px(px(chat::PAD_X))
+                    .py(px(chat::PAD_Y))
+                    .font_family(gpui_component::Theme::global(cx).mono_font_family.clone())
+                    .text_size(gpui_component::Theme::global(cx).mono_font_size)
             })
             .when(row.tool.is_none() && row.role != "Assistant", |d| {
                 d.child(
                     div()
                         .flex()
+                        .items_center()
                         .justify_between()
+                        .font_family(gpui_component::Theme::global(cx).font_family.clone())
                         .text_size(px(scale::CAPTION))
                         .text_color(rgb(p.muted))
+                        .child(row.role.clone())
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(row.role != "Assistant" && row.tool.is_none(), |d| {
-                                    d.child(row.role.clone())
-                                })
-                                .children(receipt.map(|label| {
-                                    div()
-                                        .debug_selector(|| "message-receipt".into())
-                                        .text_color(rgb(p.disabled))
-                                        .child(format!("· {label}"))
-                                })),
-                        )
-                        .child(
-                            div().flex().items_center().gap_1().children(actions).child(
-                                self.icon_button(
-                                    SharedString::from(format!("copy-{key}")),
-                                    "Copy message",
-                                    IconName::Copy,
-                                    true,
-                                )
-                                .size(px(24.))
-                                .opacity(0.)
-                                .group_hover("message", |style| style.opacity(1.))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                                }),
-                            ),
+                            self.copy_message(row, &format!("{namespace}:{}", self.chat_owner())),
                         ),
                 )
             })
-            .when(row.truncated, |d| {
-                d.child(
-                    div()
-                        .text_color(rgb(p.warning))
-                        .child("Some content was clipped. Open History for retained text."),
-                )
-            });
+            .when(row.truncated, |d| d.child(clipped_note(p)));
         if let Some(tool) = &row.tool {
             let live = namespace == "live";
             let input = tool.value();
@@ -1017,14 +1248,14 @@ impl Workspace {
             }
             let tool_copy = row.copy_text();
             return body.child(
-                div().absolute().top(px(9.)).right(px(8.)).child(
+                div().absolute().top_1().right_2().child(
                     self.icon_button(
                         SharedString::from(format!("copy-{key}")),
                         "Copy message",
                         IconName::Copy,
                         true,
                     )
-                    .size(px(24.))
+                    .size(px(control::HEIGHT_XS))
                     .opacity(0.)
                     .group_hover("message", |style| style.opacity(1.))
                     .on_click(move |_, _, cx| {
@@ -1046,117 +1277,19 @@ impl Workspace {
                     .child(format!("{status} · {content}"))
             }));
         }
-        // A sent MCP prompt reads like the `/` menu showed it (`demo: greet`);
-        // the raw `/mcp__demo__greet …` stays on hover and in Copy. The line
-        // is literal text like any other command row's, so it selects and
-        // quotes as it reads.
-        if !continued
-            && row.role == "Command"
-            && let Some((server, prompt, args)) =
-                wks_native::sessions::slash_commands::mcp_prompt_invocation(&row.text)
-        {
-            let raw = SharedString::from(row.text.trim().to_owned());
-            let shown = match args.is_empty() {
-                true => format!("{server}: {prompt}"),
-                false => format!("{server}: {prompt} {args}"),
-            };
-            return body.child(
-                div()
-                    .id(SharedString::from(format!("{key}-mcp-command")))
-                    .debug_selector(|| "mcp-command".into())
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(raw.clone()).build(window, cx)
-                    })
-                    .child(
-                        literal(key, &shown, window, cx)
-                            .on_selection(self.quote_selection_events(cx)),
-                    ),
-            );
-        }
-        if continued || !matches!(row.role.as_str(), "You" | "Assistant") {
+        if continued || row.role != "Assistant" {
             return body.child(
                 literal(key, &row.text, window, cx).on_selection(self.quote_selection_events(cx)),
             );
         }
-        let cwd = self
-            .selected_session()
-            .map(|s| s.cwd.to_string())
-            .unwrap_or_default();
-        let paths = content::image_paths(&row.text, row.role == "You", cwd.as_str());
-        let mut text = row.text.clone();
-        for (marker, path) in paths {
-            if self
-                .chat
-                .previews
-                .get(&path)
-                .is_some_and(|p| p.at.elapsed() > Duration::from_secs(300))
-            {
-                self.chat.previews.remove(&path);
-            }
-            if let Some(preview) = self.chat.previews.get(&path) {
-                if let Some(image) = &preview.image {
-                    if !marker.is_empty() {
-                        text = text.replace(&marker, "");
-                    }
-                    let link =
-                        wks_native::conversation::links::tool_file(cwd.as_str(), &path, None);
-                    let owner = session.clone();
-                    body = body.child(
-                        div()
-                            .id(SharedString::from(format!("{key}-image-{path}")))
-                            .debug_selector(|| "chat-image-thumbnail".into())
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_link(owner.as_str(), link.clone(), cx)
-                            }))
-                            .child(
-                                gpui::img(image.clone())
-                                    .max_w(px(320.))
-                                    .max_h(px(180.))
-                                    .object_fit(gpui::ObjectFit::Contain),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(scale::CAPTION))
-                                    .text_color(rgb(p.muted))
-                                    .child(path),
-                            ),
-                    );
-                }
-            } else {
-                self.chat.wanted.insert(path);
+        let cwd = self.chat_cwd();
+        for (_, path) in content::image_paths(&row.text, false, &cwd) {
+            if let Some(image) = self.preview(path.clone()) {
+                body = body.child(self.thumbnail(&key, &path, &image, cx));
             }
         }
         self.schedule_previews(cx);
-        if row.role == "You" {
-            // A reply to the agent's async questions reads as its answers.
-            let body = match wks_native::sessions::questions::parse_reply(&row.text) {
-                Some(replies) => body.child(async_questions::render_reply(&replies, p)),
-                None => {
-                    // Quotes the message opened with read as quotes, and
-                    // only its own words stay literal.
-                    let (quotes, own) = wks_native::conversation::quotes::split(&text);
-                    let body = if quotes.is_empty() {
-                        body
-                    } else {
-                        body.child(super::quotes::sent_quotes(&quotes, p))
-                    };
-                    if own.trim().is_empty() && !quotes.is_empty() {
-                        body
-                    } else {
-                        body.child(
-                            literal(key, own, window, cx)
-                                .on_selection(self.quote_selection_events(cx)),
-                        )
-                    }
-                }
-            };
-            return match panel {
-                Some(panel) => div().w_full().flex().flex_col().child(body).child(panel),
-                None => body,
-            };
-        }
-        for (n, block) in content::assistant_blocks(&text).into_iter().enumerate() {
+        for (n, block) in content::assistant_blocks(&row.text).into_iter().enumerate() {
             let block_key = format!("{key}-{n}");
             match block {
                 AssistantBlock::Markdown(markdown) => {
@@ -1175,11 +1308,19 @@ impl Workspace {
                     let mut card_body = div()
                         .p_3()
                         .bg(rgb(p.surface))
-                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .rounded(px(p.panel_radius))
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(card.title)
+                        .child(
+                            div()
+                                .text_size(px(scale::HEADING))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(card.title),
+                        )
                         .child(literal(block_key.clone(), &card.fallback, window, cx));
                     if !card.body.trim().is_empty() {
                         // Card links take the same routes as Markdown links;
@@ -1560,15 +1701,14 @@ impl Workspace {
             .iter()
             .filter(|p| Some(&p.session) == self.view.sessions.selected.as_ref())
             .map(|pending| {
-                let content = match wks_native::sessions::questions::parse_reply(&pending.text) {
-                    Some(replies) => async_questions::render_reply(&replies, p),
-                    None => div().child(literal(
-                        format!("pending-{}", pending.number),
-                        &pending.text,
-                        window,
-                        cx,
-                    )),
-                };
+                let content = self.sent_words(
+                    &format!("pending-{}", pending.number),
+                    &pending.text,
+                    &BTreeMap::new(),
+                    false,
+                    window,
+                    cx,
+                );
                 unechoed_bubble(content, pending_status(pending), p)
             })
             .collect()
@@ -1583,7 +1723,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let content = div().child(literal("launching-message".into(), text, window, cx));
+        let content = self.sent_words(
+            "launching-message",
+            text,
+            &BTreeMap::new(),
+            false,
+            window,
+            cx,
+        );
         unechoed_bubble(content, "Starting…", self.palette())
     }
 
@@ -1697,7 +1844,11 @@ pub(in crate::ui) fn transcript_stamp(
 
 /// A message of the user's that the transcript has not echoed yet: their
 /// bubble, with how it stands underneath.
-fn unechoed_bubble(content: Div, status: &'static str, p: Palette) -> gpui::AnyElement {
+fn unechoed_bubble(
+    content: Vec<gpui::AnyElement>,
+    status: &'static str,
+    p: Palette,
+) -> gpui::AnyElement {
     div()
         .debug_selector(|| "pending-message".into())
         .w_full()
@@ -1705,25 +1856,60 @@ fn unechoed_bubble(content: Div, status: &'static str, p: Palette) -> gpui::AnyE
         .flex()
         .flex_col()
         .items_end()
-        .gap_1()
+        .child(sent_bubble(p).children(content))
         .child(
-            div()
-                .max_w(gpui::relative(0.85))
-                .bg(rgb(p.user))
-                .rounded(px(p.composer_radius))
-                .px_4()
-                .py_3()
-                .child(content),
-        )
-        .child(
-            div()
+            meta_line()
                 .debug_selector(|| "pending-message-status".into())
-                .px_1()
                 .text_size(px(scale::CAPTION))
                 .text_color(rgb(p.disabled))
                 .child(status),
         )
         .into_any_element()
+}
+
+/// The bubble of anything you sent, before and after the agent has it: as wide
+/// as its words, up to most of the column.
+fn sent_bubble(p: Palette) -> Div {
+    div()
+        .max_w(gpui::relative(0.85))
+        .min_w_0()
+        .bg(rgb(p.user))
+        .rounded(px(p.panel_radius))
+        .px(px(chat::PAD_X))
+        .py(px(chat::PAD_Y))
+        .flex()
+        .flex_col()
+        .gap_2()
+}
+
+fn clipped_note(p: Palette) -> Div {
+    div()
+        .text_color(rgb(p.warning))
+        .child("Some content was clipped. Open History for retained text.")
+}
+
+/// A line across the chat for something that changed at that point.
+fn marker_line(icon: Option<IconName>, label: String, p: Palette) -> Div {
+    let rule = || div().flex_1().h(px(1.)).bg(rgb(p.border));
+    div()
+        .w_full()
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_size(px(scale::CAPTION))
+        .text_color(rgb(p.muted))
+        .child(rule())
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(icon.map(|icon| Icon::new(icon).size(px(icon_size::SM))))
+                .child(label),
+        )
+        .child(rule())
 }
 
 /// How an unechoed send went out, under its bubble.
@@ -1753,13 +1939,16 @@ pub(in crate::ui) fn pending_status(
     }
 }
 
-/// Breathing room around a timestamp/duration line: it belongs to the content
-/// above (a smaller gap) and is set apart from whatever follows.
-pub(in crate::ui) const META_GAP_ABOVE: f32 = 6.;
-pub(in crate::ui) const META_GAP_BELOW: f32 = 8.;
-
-fn meta_spacing(footer: Div) -> Div {
-    footer.mt(px(META_GAP_ABOVE)).mb(px(META_GAP_BELOW))
+/// The line under a message or a card: its time, reactions and actions. It
+/// belongs to what is above it and is set apart from whatever follows.
+fn meta_line() -> Div {
+    div()
+        .mt(px(chat::META_GAP_ABOVE))
+        .mb(px(chat::META_GAP_BELOW))
+        .h(px(chat::META_HEIGHT))
+        .flex()
+        .items_center()
+        .gap_1()
 }
 
 impl Workspace {
@@ -1859,7 +2048,6 @@ impl Workspace {
                     if part.omitted {
                         column = column.child(
                             div()
-                                .px_3()
                                 .py_1()
                                 .text_size(px(scale::CAPTION))
                                 .text_color(rgb(p.muted))
@@ -1975,25 +2163,5 @@ fn switch_divider(session: &Session, p: Palette) -> Div {
     } else {
         format!("Switched to {} · {model}", session.provider.label())
     };
-    div()
-        .debug_selector(|| "provider-switch-row".into())
-        .w_full()
-        .px_3()
-        .py_2()
-        .flex()
-        .items_center()
-        .gap_3()
-        .text_size(px(scale::CAPTION))
-        .text_color(rgb(p.muted))
-        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(Icon::new(IconName::Replace).size(px(icon_size::SM)))
-                .child(label),
-        )
-        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
+    marker_line(Some(IconName::Replace), label, p).debug_selector(|| "provider-switch-row".into())
 }

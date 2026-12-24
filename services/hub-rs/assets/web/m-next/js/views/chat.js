@@ -8,7 +8,8 @@ import {
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
-import { transcriptBlocks, askText, tickWorked } from './transcript.js';
+import { transcriptBlocks, askText, sentHtml, tickWorked } from './transcript.js';
+import { renderMarkdown } from '../markdown.js';
 import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
@@ -19,7 +20,7 @@ import { openTasks } from './tasks.js';
 import * as tickets from '../tickets.js';
 import { cardHtml, lineHtml, whereHtml, cardClick, settler, markCut } from './tickets.js';
 
-const pendingSends = new Map();   // sessionId -> [{text, at, queued}]
+const pendingSends = new Map();   // sessionId -> [{text, at, steered}]
 const CARD_SETTLE_MS = 700;       // as the ticket cards' (tickets.js)
 const dismissedCold = new Set();  // sessionId@expiresAt
 const qstate = new Map();         // sessionId -> {sig, page, picks: Map<qi, Set<oi>>, text: Map<qi, string>}
@@ -269,7 +270,7 @@ export function mount(root, ctx, sessionId) {
       // The hub started the assistant afresh: follow the message there.
       if (typeof ok === 'string' && ok !== sessionId) {
         const list = pendingSends.get(ok) || [];
-        list.push({ text, at: Date.now(), queued: false });
+        list.push({ text, at: Date.now(), steered: false });
         pendingSends.set(ok, list);
         clearComposer(); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return;
       }
@@ -277,7 +278,7 @@ export function mount(root, ctx, sessionId) {
     sending = false;
     if (ok) {
       const list = pendingSends.get(sessionId) || [];
-      list.push({ text, at: Date.now(), queued: isWorking(s) });
+      list.push({ text, at: Date.now(), steered: isWorking(s) });
       pendingSends.set(sessionId, list);
       clearComposer();
       nav.letGo();
@@ -327,8 +328,7 @@ export function mount(root, ctx, sessionId) {
     pendingSends.set(sessionId, pend);
     for (const p of pend) {
       asks.push({ block: blocks.length, text: askText({ content: p.text }), answer: '' });
-      blocks.push(`<div class="you pending"><div class="lbl">You</div><div class="tx">${esc(p.text)}</div>` +
-        `<div class="meta">${p.queued ? 'Queued — sends when this turn ends' : 'Sent'}</div></div>`);
+      blocks.push(sentHtml(p.text, p.steered ? 'Sent · the agent reads it at its next step' : 'Sent', true));
     }
     if (!blocks.length) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
@@ -513,6 +513,17 @@ export function mount(root, ctx, sessionId) {
     const body = summarizeInput(input);
     const details = open.has('approval');
     const allowed = can('sessions.approve');
+    // Claude finished planning: the plan itself, readable (native
+    // `render_plan_card`).
+    const plan = a.toolName === 'ExitPlanMode' && typeof input.plan === 'string' ? input.plan.trim() : '';
+    if (plan) {
+      return `<div class="ask plan" data-card="${esc(cardId(s))}" role="region" aria-label="Plan ready">
+      <div class="ah"><span class="dot"></span>Plan ready · review it before Claude starts</div>
+      <div class="planbody prose">${renderMarkdown(plan)}</div>
+      <div class="row2 ratio"><button class="btn block" data-approve="no"${allowed ? '' : ' disabled'}>Keep planning</button><button class="btn block primary" data-approve="yes"${allowed ? '' : ' disabled'}>Approve plan</button></div>
+      ${allowed ? '' : '<div class="faint small">This device’s token cannot approve tools.</div>'}
+    </div>`;
+    }
     return `<div class="ask" data-card="${esc(cardId(s))}" role="region" aria-label="Needs approval">
       <div class="ah"><span class="dot"></span>Needs approval</div>
       <div class="ap">${ic(/bash|shell|command/i.test(a.toolName || '') ? 'square-terminal' : 'shield-check', 's18 t-accent')}<div><div class="tn">${esc(a.toolName || 'Tool')}</div>${desc ? `<div class="td muted">${esc(desc)}</div>` : ''}</div></div>

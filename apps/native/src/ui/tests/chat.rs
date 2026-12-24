@@ -1790,6 +1790,46 @@ fn ordinary_user_messages_keep_their_bubble(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("last-transcript-row").is_some());
 }
 
+/// Your message is as wide as its words, up to a limit, and its time sits in
+/// the line under it, at the bubble's right edge.
+#[gpui::test]
+fn your_message_is_as_wide_as_its_words_with_its_time_under_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    let mut show = |id: &str, text: &str| {
+        let mut view = state(id);
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items: vec![Item {
+                kind: "user_message".into(),
+                text: text.into(),
+                timestamp: Some(chrono::Utc::now().to_rfc3339()),
+                ..Default::default()
+            }],
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        (
+            visual.debug_bounds("sent-message").unwrap(),
+            visual.debug_bounds("message-timestamp-footer").unwrap(),
+            visual.debug_bounds("chat-content-column").unwrap(),
+        )
+    };
+    let (short, time, column) = show("a", "Continue");
+    let (long, _, _) = show("b", &"Please carry on with the queue. ".repeat(30));
+    assert!(short.size.width < px(160.), "{short:?}");
+    assert!(short.size.height < px(48.), "one line: {short:?}");
+    assert!(time.top() >= short.bottom(), "{time:?} under {short:?}");
+    assert!((time.right() - short.right()).abs() < px(1.));
+    assert!((short.right() - column.right()).abs() < px(1.));
+    assert!((long.right() - column.right()).abs() < px(1.));
+    let share = long.size.width / column.size.width;
+    assert!((0.8..=0.86).contains(&share), "wraps at a limit: {share}");
+}
+
 #[gpui::test]
 fn timestamps_keep_clear_space_from_neighbouring_cards(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);
@@ -1832,11 +1872,11 @@ fn timestamps_keep_clear_space_from_neighbouring_cards(cx: &mut TestAppContext) 
     let above = footer.top() - card.bottom();
     let below = next.top() - footer.bottom();
     assert!(
-        above >= px(transcript::META_GAP_ABOVE - 0.5),
+        above >= px(crate::ui::tokens::chat::META_GAP_ABOVE - 0.5),
         "card→time {above:?}"
     );
     assert!(
-        below >= px(transcript::META_GAP_BELOW - 0.5),
+        below >= px(crate::ui::tokens::chat::META_GAP_BELOW - 0.5),
         "time→next {below:?}"
     );
     // Deliberate, not huge.

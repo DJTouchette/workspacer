@@ -25,7 +25,7 @@ use kit::{
     chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
     typography, window_destroy,
 };
-use tokens::{alpha, control, icon_size, radius, scale};
+use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.
 use conversation::{island, plan, tools, transcript};
 use sessions::{
