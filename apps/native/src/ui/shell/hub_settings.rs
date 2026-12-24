@@ -1,6 +1,6 @@
 //! Hub settings that used to live only in `config.yaml`: keep-warm
 //! (`claude.keepWarm`), worktree artifact cleanup (`agents.artifactCleanup`),
-//! Fleet workers' access, the Fleet Manager's provider and the hub's startup
+//! the assistant's provider and the hub's startup
 //! checks. The hub runs all of them, so they are its shared settings, read
 //! and verified on readback like child access (see `wks_native::shell::hub_settings`).
 use super::*;
@@ -109,7 +109,7 @@ impl Workspace {
         }
     }
 
-    fn hub_bool(&self, read: fn(&HubSettings) -> bool) -> Option<bool> {
+    pub(super) fn hub_bool(&self, read: fn(&HubSettings) -> bool) -> Option<bool> {
         self.hub_value().map(read)
     }
 
@@ -660,10 +660,10 @@ impl Workspace {
                     "settings-provider-check",
                     |s| s.check_provider_on_startup,
                     "/agents/checkProviderOnStartup",
-                    "Check the Fleet Manager's provider at startup",
+                    "Check the assistant's provider at startup",
                     cx,
                 ),
-                "Check the Fleet Manager's provider at startup",
+                "Check the assistant's provider at startup",
                 "provider-check-switch",
             ))
             .children(self.hub_note(

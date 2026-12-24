@@ -645,8 +645,8 @@ impl Workspace {
             S::General,
             "sidebar-view",
             "Sidebar view",
-            "Status groups sessions by what they're doing. Triage lets you pin, set aside and mark sessions done; pins and marks are shared by every client of this hub.",
-            "sidebar view status triage pin pinned later snooze done inbox list sort group sessions",
+            "Status groups sessions by what they're doing. Triage puts Juno, the assistant that watches your sessions, at the top, and lets you pin, set aside and mark sessions done; pins and marks are shared by every client of this hub.",
+            "sidebar view status triage pin pinned later snooze done inbox list sort group sessions juno assistant lookout",
             Layout::Row,
             self.segmented(
                 "sidebar-view",
@@ -987,8 +987,8 @@ impl Workspace {
             S::Background,
             "startup-checks",
             "At startup",
-            "Reading usage fills the usage gauges before any session runs. The provider check sends one disposable turn to the Fleet Manager's provider, so a broken sign-in shows before you need it.",
-            "startup boot usage poll gauges provider check login sign in manager",
+            "Reading usage fills the usage gauges before any session runs. The provider check sends one disposable turn to the assistant's provider, so a broken sign-in shows before you need it.",
+            "startup boot usage poll gauges provider check login sign in assistant juno",
             Layout::Block,
             self.render_startup_checks(cx),
         ));
@@ -1525,20 +1525,26 @@ impl Workspace {
         )
     }
 
-    fn fleet_access_entry(&self, cx: &mut Context<Self>) -> Entry {
+    /// Full access for a Fleet Manager and its workers. Nothing starts a
+    /// Fleet Manager any more, so it is shown only where an earlier version
+    /// left it on, to be turned off.
+    fn fleet_access_entry(&self, cx: &mut Context<Self>) -> Option<Entry> {
+        if self.hub_bool(|s| s.fleet_full_access) != Some(true) {
+            return None;
+        }
         let (switch, note) = self.fleet_access_parts(cx);
-        Entry::new(
+        Some(Entry::new(
             SettingsSection::Providers,
             "fleet-access",
             "Fleet workers start with full access",
-            "The Fleet Manager and the workers it dispatches skip provider approval prompts, regardless of the child-session setting. Applies to the next launch.",
+            "Left on by an earlier version. Workers of a Fleet Manager skip provider approval prompts, regardless of the child-session setting. This row goes once it is off.",
             "fleet manager worker dispatch full access bypass permissions yolo approvals prompts",
             match note {
                 Some(note) => Layout::RowWithFooter(note.into_any_element()),
                 None => Layout::Row,
             },
             switch,
-        )
+        ))
     }
 
     fn external_mcp_entry(&self, cx: &mut Context<Self>) -> Entry {
@@ -1675,13 +1681,13 @@ impl Workspace {
         entries.push(self.child_access_entry(cx));
         entries.push(self.job_access_entry(cx));
         entries.push(self.external_mcp_entry(cx));
-        entries.push(self.fleet_access_entry(cx));
+        entries.extend(self.fleet_access_entry(cx));
         entries.push(Entry::new(
             S::Providers,
             "manager-provider",
-            "Fleet Manager provider",
-            "Which provider a new Fleet Manager runs on.",
-            "fleet manager provider claude codex antigravity copilot opencode harness",
+            "Assistant provider",
+            "Which provider Juno starts on. Automatic titles and Diagnose use it too, unless they have their own.",
+            "assistant juno lookout provider claude codex antigravity copilot opencode harness",
             Layout::Block,
             self.render_manager_provider(cx),
         ));
@@ -1967,22 +1973,25 @@ impl Workspace {
                         ],
                     ))
                     .child(self.settings_group(
-                        "AUTOMATION & FLEET",
+                        "ASSISTANT & AUTOMATION",
                         Some("Hub settings"),
-                        vec![
-                            self.child_access_entry(cx),
-                            self.job_access_entry(cx),
+                        [
+                            Some(self.child_access_entry(cx)),
+                            Some(self.job_access_entry(cx)),
                             self.fleet_access_entry(cx),
-                            Entry::new(
+                            Some(Entry::new(
                                 S::Providers,
                                 "manager-provider",
-                                "Fleet Manager provider",
-                                "Which provider a new Fleet Manager runs on.",
-                                "fleet manager provider claude codex antigravity copilot opencode harness",
+                                "Assistant provider",
+                                "Which provider Juno starts on. Automatic titles and Diagnose use it too, unless they have their own.",
+                                "assistant juno lookout provider claude codex antigravity copilot opencode harness",
                                 Layout::Block,
                                 self.render_manager_provider(cx),
-                            ),
-                        ],
+                            )),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
                     ));
             }
             AgentsTab::Claude | AgentsTab::Codex | AgentsTab::Antigravity => {

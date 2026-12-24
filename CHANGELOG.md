@@ -23,6 +23,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - On the phone page, tables with a one-dash separator line are tables, notices
   about the agent no longer look like its replies, and a message sent while the
   agent works says when it is read.
+- Agents that approve or answer for another session (Juno included) must name
+  the request they read. A request that was settled meanwhile is refused, where
+  a second approval could land on a command nobody had looked at. A typed answer
+  that is a number is no longer taken for that option.
+- The `list_agents` tool returns running sessions only, about half the size per
+  session; `includeEnded` adds the stopped ones.
+- Settings names Juno in "Sidebar view", and "Fleet Manager provider" is now
+  "Assistant provider", which is what it still chooses. The Fleet workers switch
+  shows only where it was left on.
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
   box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the
@@ -122,6 +131,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   whole file every five minutes, so a day of long chats writes far less to disk.
 
 ### Added
+- Juno can tell you when a session is done: `notify_when` takes
+  `on: ["finished", "blocked", "ended"]`, and wakes the agent that asked.
+- The `get_conversation` tool takes a `limit`.
 - Reactions in Juno's chat, in the native app and on the new phone page. Juno
   can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
   that says it all there is no reply and no "Worked for" line. You can react to
@@ -262,6 +274,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   "Folder not found", and Jobs says why it could not load.
 - Phone page: an open chat and Settings no longer redraw for every change in other
   sessions.
+- An agent is told when a session it started finishes with the same words as
+  last time ("Done."), and when one is stopped while waiting for an approval or
+  an answer. Both went unreported.
+- A watch on a session that ends says so instead of disappearing.
+- A brief written from a worktree goes to the project's own brief, not to a
+  copy that no other session reads and that goes with the worktree. A brief
+  kept in Git stays on its branch.
+- A progress update that could not be delivered can be sent again.
 - Stopped Claude chats scroll back to messages that were cut off before: only
   the last 8 MB of a chat, and 2,000 entries, could be reached. The app and the
   phone page load older messages up to their own limits, and History shows as

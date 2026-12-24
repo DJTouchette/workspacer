@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use workspacer_hub::services::fleet::progress::{Deliver, Progress, flatten_note};
+use workspacer_hub::services::fleet::progress::{
+    Deliver, Progress, UncertainDelivery, flatten_note,
+};
 
 /// The service, the (target, text) deliveries, and the session rows it reads.
 type Fixture = (
@@ -9,6 +11,16 @@ type Fixture = (
     Arc<Mutex<Vec<Value>>>,
 );
 fn fixture(fail: bool) -> Fixture {
+    if fail {
+        fixture_with(|| anyhow::anyhow!("delivery unavailable"))
+    } else {
+        fixture_of(None)
+    }
+}
+fn fixture_with(error: fn() -> anyhow::Error) -> Fixture {
+    fixture_of(Some(error))
+}
+fn fixture_of(error: Option<fn() -> anyhow::Error>) -> Fixture {
     let rows = Arc::new(Mutex::new(vec![
         json!({"sessionId":"worker","parentSessionId":"parent","cwd":"/project/leaf"}),
         json!({"sessionId":"parent","status":"idle"}),
@@ -20,8 +32,7 @@ fn fixture(fail: bool) -> Fixture {
         let sent = sent.clone();
         Box::pin(async move {
             sent.lock().unwrap().push((id, text));
-            anyhow::ensure!(!fail, "delivery unavailable");
-            Ok(())
+            error.map_or(Ok(()), |error| Err(error()))
         })
     });
     (
@@ -64,30 +75,38 @@ async fn progress_only_reaches_current_parent_and_never_claims_completion() {
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
 #[tokio::test]
-async fn failures_consume_budget_and_duplicates_and_rate_limits_refuse_out_loud() {
-    let (reports, sent, _) = fixture(true);
-    assert!(
-        reports
-            .report(json!({"callerSessionId":"worker","note":"first"}), 0)
-            .await
-            .is_err()
-    );
-    assert!(
-        reports
-            .report(json!({"callerSessionId":"worker","note":"first"}), 60000)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("same note")
-    );
-    assert!(
-        reports
-            .report(json!({"callerSessionId":"worker","note":"second"}), 1000)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("one per 60s")
-    );
+async fn an_undelivered_report_can_be_sent_again_and_repeats_still_refuse_out_loud() {
+    let rejected = || anyhow::anyhow!("delivery unavailable");
+    let (reports, sent, _) = fixture_with(rejected);
+    let report = |note: &'static str, at| {
+        reports.report(json!({"callerSessionId":"worker","note":note}), at)
+    };
+    for at in 0..25 {
+        // More than the 20 a session may send: none of these arrived.
+        let error = report("first", at).await.unwrap_err().to_string();
+        assert!(error.contains("delivery unavailable"), "{error}");
+    }
+    assert_eq!(sent.lock().unwrap().len(), 25);
+
+    let (reports, sent, _) = fixture(false);
+    let report = |note: &'static str, at| {
+        reports.report(json!({"callerSessionId":"worker","note":note}), at)
+    };
+    report("first", 0).await.unwrap();
+    let same = report("first", 60_000).await.unwrap_err().to_string();
+    assert!(same.contains("same note"), "{same}");
+    let soon = report("second", 1000).await.unwrap_err().to_string();
+    assert!(soon.contains("one per 60s"), "{soon}");
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}
+#[tokio::test]
+async fn a_report_that_may_have_arrived_stays_charged() {
+    let (reports, sent, _) = fixture_with(|| UncertainDelivery("timed out".into()).into());
+    let report = |at| reports.report(json!({"callerSessionId":"worker","note":"first"}), at);
+    let error = report(0).await.unwrap_err().to_string();
+    assert!(error.contains("do not retry automatically"), "{error}");
+    let same = report(60_000).await.unwrap_err().to_string();
+    assert!(same.contains("same note"), "{same}");
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
 #[tokio::test]
