@@ -21,12 +21,17 @@ use std::time::{Duration, Instant};
 /// second. Each redraw renders the whole view, so this is what a working
 /// agent costs the machine while it shows.
 pub(in crate::ui) const LOOP_FRAME: Duration = Duration::from_millis(80);
+/// The same while everything looping on screen is [`breathing`]: 6 frames a
+/// second, enough for a slow fade and half the redraws.
+pub(in crate::ui) const BREATH_FRAME: Duration = Duration::from_millis(160);
 /// The same while the window is not active: 2 frames a second.
 pub(in crate::ui) const BACKGROUND_LOOP_FRAME: Duration = Duration::from_millis(500);
 
 thread_local! {
     /// Bumped by every looping indicator drawn; a ticker redraws when it moved.
     static LOOPS: Cell<u64> = const { Cell::new(0) };
+    /// Bumped by those of them that need only [`BREATH_FRAME`].
+    static BREATHS: Cell<u64> = const { Cell::new(0) };
     /// Reduced motion: indicators hold still and ask for no frames.
     static REDUCED: Cell<bool> = const { Cell::new(false) };
 }
@@ -48,9 +53,19 @@ pub(in crate::ui) fn looping(period: Duration, rest: f32) -> f32 {
     (elapsed.as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
+/// [`looping`] for a slow fade, which asks for fewer redraws. It may not
+/// travel: movement shows its steps at [`BREATH_FRAME`].
+pub(in crate::ui) fn breathing(period: Duration, rest: f32) -> f32 {
+    if !REDUCED.get() {
+        BREATHS.set(BREATHS.get().wrapping_add(1));
+    }
+    looping(period, rest)
+}
+
 /// A view's next looping-indicator redraw. [`arm`](Self::arm) it on every
 /// render: once [`LOOP_FRAME`] passes, the view redraws if any indicator was
-/// drawn meanwhile (in its render or in list rows laid out after it).
+/// drawn meanwhile (in its render or in list rows laid out after it), or at
+/// [`BREATH_FRAME`] if every one of them was [`breathing`].
 #[derive(Default)]
 pub(in crate::ui) struct Ticker(Option<gpui::Task<()>>);
 
@@ -64,7 +79,7 @@ impl Ticker {
         if self.0.is_some() {
             return;
         }
-        let seen = LOOPS.get();
+        let (seen, breaths) = (LOOPS.get(), BREATHS.get());
         let frame = if window.is_window_active() {
             LOOP_FRAME
         } else {
@@ -72,6 +87,11 @@ impl Ticker {
         };
         self.0 = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(frame).await;
+            let drawn = LOOPS.get().wrapping_sub(seen);
+            if drawn != 0 && drawn == BREATHS.get().wrapping_sub(breaths) {
+                let rest = BREATH_FRAME.saturating_sub(frame);
+                cx.background_executor().timer(rest).await;
+            }
             let _ = this.update(cx, |this, cx| {
                 ticker(this).0 = None;
                 if LOOPS.get() != seen {
@@ -257,11 +277,15 @@ mod tests {
         let t = looping(period, 0.5);
         assert!((0. ..1.).contains(&t));
         assert_eq!(LOOPS.get(), before + 1);
+        let breaths = BREATHS.get();
+        breathing(period, 0.5);
+        assert_eq!((LOOPS.get(), BREATHS.get()), (before + 2, breaths + 1));
         reduce_loops(true);
         assert_eq!(looping(period, 0.5), 0.5);
+        assert_eq!(breathing(period, 0.25), 0.25);
         assert_eq!(
-            LOOPS.get(),
-            before + 1,
+            (LOOPS.get(), BREATHS.get()),
+            (before + 2, breaths + 1),
             "a still indicator asks for no frames"
         );
         reduce_loops(false);

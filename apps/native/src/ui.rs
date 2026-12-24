@@ -309,7 +309,7 @@ fn rows_signature(view: &View) -> RowsSignature {
 fn brand_spinner(size: f32, p: Palette) -> Div {
     let bar_width = (size * 0.18).round().max(2.);
     let track_width = (size * 0.85).round();
-    let faded = gpui::bounce(gpui::ease_in_out)(motion::looping(
+    let faded = gpui::bounce(gpui::ease_in_out)(motion::breathing(
         std::time::Duration::from_millis(2400),
         0.,
     ));
