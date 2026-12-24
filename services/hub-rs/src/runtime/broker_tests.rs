@@ -237,7 +237,8 @@ async fn slow_consumer_drops_are_nonblocking_bounded_and_stream_specific() {
         started.elapsed() < Duration::from_secs(2),
         "full queue stalled publisher or healthy consumer"
     );
-    assert_eq!(core.peers[&1].desynced.lock().unwrap().len(), 64);
+    // 64 streams by name, and one mark for all that is past those.
+    assert_eq!(core.peers[&1].desynced.lock().unwrap().len(), 65);
     assert!(core.peers[&2].desynced.lock().unwrap().is_empty());
     let repairs = std::mem::take(&mut *core.peers[&1].desynced.lock().unwrap());
     assert!(repairs.contains("pty.bytes.session-0"));
@@ -245,9 +246,10 @@ async fn slow_consumer_drops_are_nonblocking_bounded_and_stream_specific() {
     assert_eq!(event(&mut slow).topic, "pty.bytes.filler");
     core.publish(Event::new("agent.spawned", "fixture", Value::Null));
     core.publish(Event::new("agent.spawned", "fixture", Value::Null));
-    assert!(
-        core.peers[&1].desynced.lock().unwrap().is_empty(),
-        "discrete drop invented a stream repair"
+    assert_eq!(
+        *core.peers[&1].desynced.lock().unwrap(),
+        BTreeSet::from([MISSED.to_owned()]),
+        "a discrete drop is marked, and invents no stream repair"
     );
     assert_eq!(event(&mut slow).topic, "agent.spawned");
 }

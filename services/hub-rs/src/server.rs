@@ -254,8 +254,13 @@ async fn connected(
         // Said before anything else, so the client knows not to ask again.
         let taken = Message::Text(r#"{"op":"first"}"#.into());
         let said = tokio::time::timeout(Duration::from_secs(5), writer.send(taken)).await;
-        if !matches!(said, Ok(Ok(()))) || frames.into_iter().any(|f| inbound.send(f).is_err()) {
+        if !matches!(said, Ok(Ok(()))) {
             return;
+        }
+        for frame in frames {
+            if inbound.send(frame).await.is_err() {
+                return;
+            }
         }
     }
     // Read and write side by side: a large reply crossing a slow link must
@@ -272,7 +277,7 @@ async fn connected(
             };
             match decoded {
                 Ok(frame) => {
-                    if inbound.send(frame).is_err() {
+                    if inbound.send(frame).await.is_err() {
                         break;
                     }
                 }

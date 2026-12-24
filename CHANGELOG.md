@@ -205,6 +205,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Many agents streaming at once no longer stop the native app's backend, and
+  every agent with it, while the window stays open. A busy hub now makes the
+  window (and phones and other clients) wait instead of cutting it off, and a
+  window that fell behind reads again what it missed.
 - The server no longer hangs, very rarely, when it is stopped just after it
   started.
 - Windows: quitting, or restarting the server, right after it started no longer

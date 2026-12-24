@@ -86,6 +86,13 @@ retired per-agent Workspacer tool tiers.
 - Event publisher/consumer rules and payload vocabulary remain explicit.
 - Redact bearer query parameters from every bus dial error and log site.
 - Local handlers take precedence and call timeouts stay bounded.
+- A full command queue (256) says the hub is busy, never that a connection is
+  lost. Whoever can wait does (`Handle::ask`, `client.rs`'s outbox, a socket's
+  reader). Services that lose their client end the hub.
+- Events never wait for a slow reader: they are dropped, and in-process clients
+  are told with `events.missed`, after every older event. Conversation and
+  terminal streams have their own repair (`ready`, `pty.desync`). Socket clients
+  are not told of other drops.
 
 Run bus RPC/authentication, plugin ambient/provenance, capspec composition,
 federation and headless/desktop parity suites for control-plane changes. A
