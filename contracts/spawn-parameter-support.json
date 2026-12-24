@@ -656,7 +656,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reserved(json!({\"repoCwd\":project,\"name\":params[\"label\"]}))"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reported(json!({\"repoCwd\":project,\"name\":worktree_name(&params)}),&report)"
         ]
       }
     }
