@@ -312,6 +312,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - An agent watched for its finish reports "Finished" on its card, not "Threshold
   crossed". Juno's chat no longer warns that its folder is no git repository,
   and a job's run status sits beside the first line of its output.
+- Opening Juno after its idle pause shows its chat at once instead of "Starting…"
+  until it gives up, and a new session asked for from there no longer offers
+  Juno's own folder. A project counts its paused sessions as stopped, not ended.
+- The Sign in button also comes with the words Claude uses when it runs without a
+  terminal ("Failed to authenticate. API Error: 401 …").
+- The phone page says when a session was paused for sitting idle.
 - Phone page: a long "Always allow…" button stays on the screen, the model list
   marks only the model that runs, and Access follows a plan you approved.
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:

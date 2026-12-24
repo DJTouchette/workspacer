@@ -434,7 +434,7 @@ export function mount(root, ctx, sessionId) {
       const access = act.accessLabel(act.accessWire(providerOf(s) === 'codex' ? 'codex' : 'claude', permissionOf(s)));
       const model = modelName(modelOf(s));
       notes.push(isPaused(s)
-        ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">Paused when the app closed</div><div class="nb">Send a message to pick up where it left off: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`
+        ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">${(s.stop_reason || s.stopReason) === 'idle' ? 'Paused after a while idle' : 'Paused when the app closed'}</div><div class="nb">Send a message to pick up where it left off: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`
         : `<div class="ns">${ic('circle-stop', 's16')}<div><div class="nt">This session ended</div><div class="nb">Send a message to resume it: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`);
     }
     const cold = coldCache(s);

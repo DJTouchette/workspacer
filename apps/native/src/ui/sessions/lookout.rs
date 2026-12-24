@@ -389,7 +389,15 @@ impl Workspace {
         else {
             return;
         };
-        if self.lookout_live(&id) {
+        // The hub leaves one its idle shutdown paused as it is: its next
+        // message wakes it, so its conversation opens without a process.
+        let paused = self
+            .view
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.id == id && self.paused(s));
+        if paused || self.lookout_live(&id) {
             let pending = self.lookout.pending.take();
             if pending.is_some_and(|pending| pending.selection == self.lookout_selection()) {
                 self.open_lookout_session(id, cx);

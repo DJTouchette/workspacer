@@ -1240,14 +1240,15 @@ impl Workspace {
         let pinned = project.favourite;
         let on_device = project.source == wks_native::workspace::projects::Source::Device;
         let live = project.live_sessions;
-        let ended = project.sessions.saturating_sub(live);
+        // Paused, archived or ended: the list says which.
+        let stopped = project.sessions.saturating_sub(live);
         // What runs there, plainly; the whole card is the way in.
-        let activity = match (live, ended) {
+        let activity = match (live, stopped) {
             (0, 0) => "No sessions yet".to_owned(),
-            (0, 1) => "1 ended session".to_owned(),
-            (0, n) => format!("{n} ended sessions"),
+            (0, 1) => "1 stopped session".to_owned(),
+            (0, n) => format!("{n} stopped sessions"),
             (live, 0) => format!("{live} running"),
-            (live, n) => format!("{live} running · {n} ended"),
+            (live, n) => format!("{live} running · {n} stopped"),
         };
         let path = project.path.to_string();
         let new_path = path.clone();

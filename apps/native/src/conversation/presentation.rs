@@ -1070,14 +1070,27 @@ fn strip_error_marker(text: &str) -> &str {
 }
 
 /// Whether the whole row is Claude saying it has no working login ("Not
-/// logged in · Please run /login", "Please run /login · API Error: 401 …").
+/// logged in · Please run /login", "Please run /login · API Error: 401 …"; run
+/// without a terminal, "Failed to authenticate. API Error: 401 …").
 /// `/login` cannot run in a chat, so the row needs another way in.
 pub fn signed_out(text: &str) -> bool {
     let text = strip_error_marker(text);
-    text.len() <= 400
-        && !text.contains("\n\n")
-        && text.contains("Please run /login")
-        && (text.starts_with("Please run /login") || text.contains(" · Please run /login"))
+    if text.len() > 400 || text.contains("\n\n") {
+        return false;
+    }
+    let headless = text
+        .strip_prefix("Failed to authenticate")
+        .is_some_and(|rest| {
+            [
+                ". API Error: 401",
+                ": OAuth ",
+                ": this login ",
+                ": your claude.ai login ",
+            ]
+            .iter()
+            .any(|why| rest.starts_with(why))
+        });
+    headless || text.starts_with("Please run /login") || text.contains(" · Please run /login")
 }
 
 /// `Some` only when the whole row is a usage-limit notice: a short, single
@@ -1207,12 +1220,15 @@ mod tests {
             "Not logged in · Please run /login",
             "Please run /login · API Error: 401 OAuth token has expired",
             "⚠️ Error: Invalid API key · Please run /login\n",
+            "Failed to authenticate. API Error: 401 OAuth token has expired",
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
         ] {
             assert!(signed_out(text), "{text}");
         }
         for text in [
             "The CLI prints \"Please run /login\" when the token expired.",
             "Not logged in",
+            "Failed to authenticate: the test server refused the password.",
             "",
         ] {
             assert!(!signed_out(text), "{text}");

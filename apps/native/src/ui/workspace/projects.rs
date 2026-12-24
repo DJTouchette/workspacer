@@ -168,10 +168,14 @@ impl Workspace {
         projects::repository_of(path, &self.known_projects_shared(), self.worktree_root())
     }
 
-    /// The project folder of the open conversation.
+    /// The project folder of the open conversation. None for the
+    /// assistant's: it works in a folder of its own that is no project.
     pub(in crate::ui) fn selected_project(&self) -> Option<String> {
         let sessions = &self.view.sessions;
         let selected = sessions.selected.as_ref()?;
+        if self.lookout_session().is_some_and(|s| s.id == *selected) {
+            return None;
+        }
         let at = sessions.roster.iter().position(|s| s.id == *selected)?;
         projects::session_project(
             &sessions.roster,
@@ -1001,9 +1005,10 @@ impl Workspace {
             if project.live_sessions > 0 {
                 facts.push(format!("{} running", project.live_sessions));
             }
-            let ended = project.sessions - project.live_sessions;
-            if ended > 0 {
-                facts.push(format!("{ended} ended"));
+            // Paused, archived or ended: the list says which.
+            let stopped = project.sessions - project.live_sessions;
+            if stopped > 0 {
+                facts.push(format!("{stopped} stopped"));
             }
             match project.source {
                 Source::Device => facts.push("Saved on this device".into()),
@@ -1476,7 +1481,7 @@ impl Workspace {
                 let can_pin = enabled && !saving && self.view.shell.connected && !self.demo;
                 let detail = match (project.live_sessions, project.sessions) {
                     (0, 0) => None,
-                    (0, n) => Some(format!("{n} ended")),
+                    (0, n) => Some(format!("{n} stopped")),
                     (live, _) => Some(format!("{live} running")),
                 };
                 base.child(self.project_mark(Some(&project.as_mark()), project.path.as_str(), 32.))
