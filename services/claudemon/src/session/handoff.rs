@@ -201,7 +201,6 @@ fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
         // a compaction boundary or model switch is bookkeeping.
         ConversationItem::ToolResult { .. }
         | ConversationItem::CommandOutput { .. }
-        | ConversationItem::Usage { .. }
         | ConversationItem::AssistantNotice { .. }
         | ConversationItem::Reasoning { .. }
         | ConversationItem::Compaction { .. }

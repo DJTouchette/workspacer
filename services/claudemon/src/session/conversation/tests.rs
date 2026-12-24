@@ -133,11 +133,11 @@ async fn a_cached_replay_is_shared_not_copied() {
     let (_dir, path) = transcript_fixture(&two_turn_rows());
     let first = replay_transcript_shared(&path).await.unwrap();
     let again = replay_transcript_shared(&path).await.unwrap();
-    assert!(Arc::ptr_eq(&first, &again));
+    assert!(Arc::ptr_eq(&first.items, &again.items));
     // The owned form is a copy of the same items.
     assert_eq!(
         serde_json::to_string(&replay_transcript(&path).await.unwrap()).unwrap(),
-        serde_json::to_string(first.as_ref()).unwrap()
+        serde_json::to_string(first.items.as_ref()).unwrap()
     );
 }
 
@@ -147,7 +147,7 @@ fn the_replay_cache_drops_the_least_recently_read_past_either_bound() {
     let entry = |name: usize, bytes: u64| CachedReplay {
         key: (name.to_string(), bytes, std::time::UNIX_EPOCH),
         bytes,
-        items: Arc::new(Vec::new()),
+        replay: Default::default(),
     };
     let names = |cache: &std::collections::VecDeque<CachedReplay>| -> Vec<String> {
         cache.iter().map(|cached| cached.key.0.clone()).collect()
@@ -404,6 +404,16 @@ fn children_beside(path: &str, children: usize, rows: usize) {
             .collect();
         std::fs::write(dir.join(format!("agent-a{child}.jsonl")), body).unwrap();
     }
+}
+
+/// One tail of `path` into `id`'s live log.
+pub(crate) async fn tail_once(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    id: &str,
+    path: &str,
+) {
+    tail_one(store, conv, id, path).await.unwrap();
 }
 
 /// `passes` tail passes over one session, as the tail loop runs them.
@@ -883,20 +893,17 @@ fn assistant_row_interlaces_usage_text_and_tool_use() {
     let items = items_from_row(&row, ApiErrorMarking::Tailer);
     assert_eq!(
         items.len(),
-        4,
-        "usage + reasoning + text + tool_use (thinking is its own item)"
+        3,
+        "reasoning + text + tool_use (thinking is its own item, usage is none)"
     );
     assert!(
-        matches!(&items[0], ConversationItem::Usage { model: Some(m), message_id: Some(id), .. } if m == "claude-fable-5" && id == "msg_1")
+        matches!(&items[0], ConversationItem::Reasoning { item_id, text, .. } if item_id == "msg_1" && text == "hmm")
     );
     assert!(
-        matches!(&items[1], ConversationItem::Reasoning { item_id, text, .. } if item_id == "msg_1" && text == "hmm")
+        matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "I'll read the file.")
     );
     assert!(
-        matches!(&items[2], ConversationItem::AssistantText { text, .. } if text == "I'll read the file.")
-    );
-    assert!(
-        matches!(&items[3], ConversationItem::ToolUse { id, name, .. } if id == "tu_2" && name == "Read")
+        matches!(&items[2], ConversationItem::ToolUse { id, name, .. } if id == "tu_2" && name == "Read")
     );
 }
 
@@ -1091,13 +1098,7 @@ fn only_the_main_threads_usage_is_an_item() {
             "content": []
         }
     });
-    let items = items_from_row(&main, ApiErrorMarking::Tailer);
-    assert_eq!(items.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&items[0]).unwrap(),
-        json!({ "kind": "usage", "model": "claude-fable-5", "message_id": "msg_main",
-            "usage": { "input_tokens": 5 } })
-    );
+    assert!(items_from_row(&main, ApiErrorMarking::Tailer).is_empty());
 }
 
 #[test]
@@ -2358,6 +2359,87 @@ fn replayed_logs_get_their_decisions_back() {
     conv.push("s", items);
     let (seq, live) = conv.snapshot("s").unwrap();
     assert_eq!((order(&live), seq), (want.map(String::from).to_vec(), 6));
+}
+
+/// Decisions in the part of a long transcript that is read a page at a time
+/// stand where they would were every item at hand, and are numbered with them.
+#[tokio::test]
+async fn a_long_replay_places_decisions_as_if_it_held_every_item() {
+    let time = |n: usize| format!("2026-10-07T{:02}:{:02}:30Z", n / 60, n % 60);
+    let filler = "y".repeat(60 * 1024);
+    let rows: Vec<Value> = (0..200)
+        .map(|n| {
+            json!({"type":"assistant","timestamp":time(n),"message":{"role":"assistant","content":[
+                {"type":"text","text":format!("{n} {filler}")},
+                {"type":"tool_use","id":format!("t{n}"),"name":"Bash","input":{}}]}})
+        })
+        .collect();
+    let (_dir, path) = transcript_fixture(&rows);
+    let all: Vec<ConversationItem> = rows
+        .iter()
+        .flat_map(|row| items_from_row(row, ApiErrorMarking::Tailer))
+        .collect();
+    let replay = replay_transcript_shared(&path).await.unwrap();
+    let seam = all.len() - replay.items.len();
+    assert!(seam > 20 && replay.items.len() > 20, "held from {seam}");
+    let decision = |id: String, call: Option<usize>, at: usize| Decision {
+        subject: Subject::Approval,
+        outcome: Outcome::Allowed,
+        request_id: Some(id),
+        tool_use_id: call.map(|n| format!("t{n}")),
+        tool: None,
+        summary: None,
+        rule: None,
+        note: None,
+        questions: vec![],
+        // Between this turn and the next.
+        timestamp: Some(time(at).replace(":30Z", ":45Z")),
+    };
+    let last_before = seam / 2 - 1;
+    let known: Vec<Decision> = [
+        (Some(3), 3),
+        (None, 3),
+        (Some(3), 5),
+        (None, 3),
+        (None, 0),
+        (Some(last_before), last_before),
+        (None, last_before),
+        (Some(last_before + 1), last_before + 1),
+        (Some(199), 199),
+        (None, 180),
+        (Some(999), 7),
+        (None, 500),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(n, (call, at))| decision(format!("r{n}"), call, at))
+    .collect();
+    let whole = ReplayedLog::new(Arc::new(all), Preambles::default()).with_decisions(&known);
+    let paged = ReplayedLog::new(replay, Preambles::default()).with_decisions(&known);
+    let text = |items: &[ConversationItem]| serde_json::to_string(items).unwrap();
+    for (since, before, limit) in [
+        (None, None, None),
+        (None, None, Some(7)),
+        (None, Some(seam as u64 + 9), Some(12)),
+        (None, Some(seam as u64 + 6), Some(1)),
+        (None, Some(20), Some(13)),
+        (None, Some(9), Some(1)),
+        (None, Some(4), Some(50)),
+        (Some(5), Some(12), None),
+        (Some(1000), None, None),
+    ] {
+        let (want, got) = (
+            whole.snapshot_window("s", since, before, limit),
+            paged.snapshot_window("s", since, before, limit),
+        );
+        let place = |w: &ConversationWindow| (w.seq, w.first_seq, w.window_first_seq);
+        assert_eq!(place(&got), place(&want), "{since:?} {before:?} {limit:?}");
+        assert!(
+            text(&got.items) == text(&want.items),
+            "{since:?} {before:?} {limit:?}"
+        );
+        assert_eq!(got.item_ids, want.item_ids);
+    }
 }
 
 /// A live decision is one item whichever client answers twice, and a card that

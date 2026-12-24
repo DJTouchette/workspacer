@@ -10,7 +10,10 @@ use super::ConversationItem;
 /// Parse one transcript row into zero or more conversation items.
 ///
 /// Mirrors what clients used to derive themselves: user text, assistant text
-/// per content block, tool_use starts, tool_results joined by id, and usage.
+/// per content block, tool_use starts and tool_results joined by id. The usage
+/// each assistant row carries is no item: context size, cost and spend are
+/// folded from the transcript itself (`session::usage`), and as items they took
+/// up nearly half of every page.
 /// Thinking blocks and meta rows are skipped.
 /// Injected, non-conversational user blocks Claude Code writes into the
 /// transcript: system reminders, the caveat wrapper around local-command
@@ -115,22 +118,6 @@ fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationI
     out
 }
 
-/// Extract the `Usage` item off an assistant transcript row, if it carries a
-/// usage block.
-fn usage_item_from_assistant_row(value: &Value) -> Option<ConversationItem> {
-    let msg = value.get("message")?;
-    let usage = msg.get("usage")?;
-    Some(ConversationItem::Usage {
-        model: msg.get("model").and_then(Value::as_str).map(str::to_owned),
-        usage: usage.clone(),
-        message_id: msg
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| value.get("uuid").and_then(Value::as_str).map(str::to_owned)),
-    })
-}
-
 /// Who owns the agent-error marker for a session's api-error turns.
 ///
 /// The marker is a per-turn failure signal and must have exactly ONE producer.
@@ -165,8 +152,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
     // subagent/workflow cards — not the main timeline. Without this, every
     // tool call a sub-agent makes (Bash, Read, …) floods the conversation as
     // orphaned rows under the spawning Agent card. Their token usage is real
-    // spend, counted by `session::usage` from the transcripts, and no item
-    // either: it would crowd the messages out of a page. (Current Claude Code
+    // spend, counted by `session::usage` from the transcripts. (Current Claude Code
     // writes sub-agents to their own `subagents/*.jsonl` files — this covers
     // older transcripts that interleave them.)
     if value
@@ -254,7 +240,6 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
             }
         }
         "assistant" => {
-            out.extend(usage_item_from_assistant_row(value));
             // Claude Code CLI marks a turn it never actually got a model
             // response for — an API refusal (credit balance, rate limit, a
             // 5xx) — with a row-level `isApiErrorMessage: true` (confirmed

@@ -350,6 +350,12 @@ pub(super) struct ConversationQuery {
     pub(super) message: Option<String>,
 }
 
+/// `since`: see [`get_subagent_conversation`].
+#[derive(Debug, Deserialize)]
+pub(super) struct SubagentQuery {
+    since: Option<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Clip {
@@ -417,7 +423,8 @@ impl Retained {
         }
     }
 
-    pub(super) fn snapshot_window(
+    /// Off the async workers when a replay may have to read its file for it.
+    pub(super) async fn snapshot_window(
         &self,
         id: &str,
         since: Option<u64>,
@@ -426,6 +433,12 @@ impl Retained {
     ) -> Option<crate::session::conversation::ConversationWindow> {
         match self {
             Self::Live(conv) => conv.snapshot_window(id, since, before, limit),
+            Self::Replayed(log) if log.reads_file() => {
+                let (log, id) = (log.clone(), id.to_owned());
+                tokio::task::spawn_blocking(move || log.snapshot_window(&id, since, before, limit))
+                    .await
+                    .ok()
+            }
             Self::Replayed(log) => Some(log.snapshot_window(id, since, before, limit)),
         }
     }
@@ -444,11 +457,12 @@ impl Retained {
         matches!(self, Self::Replayed(log) if log.omits_older())
     }
 
-    /// Some of the conversation's beginning is known to be missing here.
+    /// Some of the conversation's beginning is known to be missing from
+    /// [`Self::snapshot`].
     pub(super) fn truncated(&self, id: &str) -> bool {
         match self {
             Self::Live(conv) => conv.history_truncated(id),
-            Self::Replayed(log) => log.omits_older(),
+            Self::Replayed(log) => log.snapshot_truncated(),
         }
     }
 
@@ -588,10 +602,10 @@ async fn replayed_conversation(
             let adapter = session_adapter(&state);
             if let Some(path) = adapter.source_transcript(&state).await {
                 let source = stamp_of(&path).await;
-                let items = adapter.replay_transcript_shared(&path).await;
-                if !items.is_empty() {
+                let replay = adapter.replay_transcript_shared(&path).await;
+                if !replay.is_empty() {
                     return Retained::Replayed(
-                        ReplayedLog::new(items, preambles)
+                        ReplayedLog::new(replay, preambles)
                             .with_decisions(&decided)
                             .from_source(source),
                     );
@@ -635,10 +649,10 @@ async fn replayed_conversation(
                 return Retained::Live(conv.clone());
             };
             let source = stamp_of(&path).await;
-            let items = adapter.replay_transcript_shared(&path).await;
-            if !items.is_empty() {
+            let replay = adapter.replay_transcript_shared(&path).await;
+            if !replay.is_empty() {
                 return Retained::Replayed(
-                    ReplayedLog::new(items, preambles)
+                    ReplayedLog::new(replay, preambles)
                         .with_decisions(&decided)
                         .from_source(source),
                 );
@@ -723,7 +737,7 @@ fn codex_view(path: &std::path::Path) -> CodexView {
     use crate::session::conversation::{cached_replay, remember_replay};
     let key = crate::session::conversation::replay_stamp(path);
     if let Some(items) = key.as_ref().and_then(cached_replay) {
-        return CodexView::Tail(items, key);
+        return CodexView::Tail(items.items, key);
     }
     let recent = crate::providers::codex_rollout::replay_recent(path);
     if recent.whole {
@@ -731,7 +745,7 @@ fn codex_view(path: &std::path::Path) -> CodexView {
     }
     let items = std::sync::Arc::new(recent.items);
     if let Some(key) = key.clone() {
-        remember_replay(key, recent.bytes, items.clone());
+        remember_replay(key, recent.bytes, items.clone().into());
     }
     CodexView::Tail(items, key)
 }
@@ -798,9 +812,8 @@ pub(super) async fn get_conversation(
         }
         return Json(source.summary_source(&id)).into_response();
     }
-    let Some(mut window) =
-        source.snapshot_window(&id, q.since, q.before, q.limit.filter(|limit| *limit > 0))
-    else {
+    let limit = q.limit.filter(|limit| *limit > 0);
+    let Some(mut window) = source.snapshot_window(&id, q.since, q.before, limit).await else {
         // Nothing replayed, so nothing named: a reader cannot be told that a
         // file which was not there still is not, and reads again after ready.
         let mut reply =
@@ -903,9 +916,14 @@ pub(super) async fn get_conversation(
 /// directory. This read path is intentionally scoped
 /// through the parent session's current subagent list: a caller may only ask for
 /// a child id the daemon already exposed on that parent snapshot.
+/// With `?since=N` a reader that holds the items up to sequence N gets only
+/// the ones after it, and the reply echoes `since`. It is left out, and the
+/// reply whole, when N cannot be continued from: the transcript is shorter
+/// than that now, or no longer holds the item after it.
 pub(super) async fn get_subagent_conversation(
     State(store): State<SessionStore>,
     Path((id, agent_id)): Path<(String, String)>,
+    Query(q): Query<SubagentQuery>,
 ) -> impl IntoResponse {
     if !valid_session_id(&id) || !valid_session_id(&agent_id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
@@ -936,13 +954,24 @@ pub(super) async fn get_subagent_conversation(
             .into_response();
     }
     match replay.await {
-        Ok(replay) => {
+        Ok(mut replay) => {
+            // Every child replay numbers its items one by one, the last `seq`.
+            let new = q
+                .since
+                .and_then(|since| replay.seq.checked_sub(since))
+                .filter(|new| *new <= replay.items.len());
+            if let Some(new) = new {
+                replay.items.drain(..replay.items.len() - new);
+            }
             let mut reply = json!({
                 "session_id": id,
                 "agent_id": agent_id,
                 "seq": replay.seq,
                 "items": replay.items,
             });
+            if new.is_some() {
+                reply["since"] = json!(q.since);
+            }
             // Codex rollouts have no window, and their reply never carried one.
             if let Some(first_seq) = replay.first_seq {
                 reply["first_seq"] = json!(first_seq);
@@ -1194,6 +1223,180 @@ mod tests {
             transport: None,
             conversation_on_record: false,
         }]);
+    }
+
+    /// A stopped chat longer than its replay holds is paged back to its first
+    /// message: every item once, numbered from 1, whatever the page size.
+    #[tokio::test]
+    async fn a_long_stopped_claude_chat_pages_back_to_its_beginning() {
+        const TURNS: usize = 280;
+        let filler = "x".repeat(40 * 1024);
+        let mut rows = Vec::new();
+        for n in 0..TURNS {
+            rows.push(json!({"type":"user","uuid":format!("u{n}"),
+                "message":{"role":"user","content":format!("ask {n}")}}));
+            rows.push(
+                json!({"type":"assistant","message":{"id":format!("m{n}"),"role":"assistant",
+                "usage":{"input_tokens":1,"output_tokens":1},
+                "content":[{"type":"text","text":format!("{n} {filler}")}]}}),
+            );
+        }
+        let (_dir, path) = crate::session::conversation::tests::transcript_fixture(&rows);
+        assert!(
+            std::fs::metadata(&path).unwrap().len()
+                > crate::session::conversation::REPLAY_TAIL_BYTES + 1024 * 1024
+        );
+        let state = test_state();
+        hydrate_ended(&state, "ended-long", path.clone());
+        let page = |query: String| {
+            let state = state.clone();
+            async move {
+                let url = format!("/sessions/ended-long/conversation?result_chars=9{query}");
+                let (status, body) = request(state, get(&url)).await;
+                assert_eq!(status, StatusCode::OK);
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let label = |item: &Value| {
+            let text = item["text"].as_str().unwrap();
+            text.split(" x").next().unwrap().to_owned()
+        };
+        let all: Vec<String> = (0..TURNS)
+            .flat_map(|n| [format!("ask {n}"), n.to_string()])
+            .collect();
+        for size in [37, 200] {
+            let mut read = page(format!("&limit={size}")).await;
+            let mut held: Vec<String> = Vec::new();
+            loop {
+                assert_eq!(read["seq"], 2 * TURNS);
+                assert_eq!(read["first_seq"], 1);
+                assert_eq!(read.get("older_omitted"), None);
+                let first = read["window_first_seq"].as_u64().unwrap();
+                let items = read["items"].as_array().unwrap();
+                let ids: Vec<u64> = (first..).take(items.len()).collect();
+                assert_eq!(read["item_ids"], json!(ids));
+                held.splice(0..0, items.iter().map(label));
+                assert_eq!(held.len() as u64, 2 * TURNS as u64 + 1 - first);
+                if first == 1 {
+                    break;
+                }
+                read = page(format!("&limit={size}&before={first}")).await;
+                assert_eq!(read["before"], first);
+            }
+            assert_eq!(held, all, "pages of {size}");
+        }
+        // Read whole, it is all there too (as much as a live log would keep).
+        let whole = page(String::new()).await;
+        assert_eq!(whole["items"].as_array().unwrap().len(), 2 * TURNS);
+
+        // A message only reachable by paging back can be forked from.
+        let before = |uuid| crate::session::conversation::replay_transcript_before(&path, uuid);
+        let seed = before("u3").await.unwrap().unwrap();
+        assert_eq!(seed.len(), 6);
+        assert!(before("nope").await.unwrap().is_none());
+
+        // The file replaced behind a held page: no older item is made up.
+        std::fs::write(&path, "").unwrap();
+        let (status, _) = request(
+            state.clone(),
+            get("/sessions/ended-long/conversation?limit=5&before=9"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Context size, cost and spend are read off the transcript, never off the
+    /// conversation: the numbers here are the ones read when every assistant
+    /// row also put a usage item in the chat, and still are now that none does.
+    #[tokio::test]
+    async fn context_cost_and_spend_read_the_same_without_usage_in_the_chat() {
+        let usage = |input: u64, read: u64, output: u64| {
+            json!({"input_tokens":input,"cache_read_input_tokens":read,
+                "cache_creation_input_tokens":2000,"output_tokens":output,
+                "cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":1500}})
+        };
+        let said = |id: &str, block: Value, usage: Value| {
+            json!({"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":id,
+                "role":"assistant","model":"claude-sonnet-4-6","content":[block],"usage":usage}})
+        };
+        let text = |text: &str| json!({"type":"text","text":text});
+        let rows = [
+            json!({"type":"user","message":{"role":"user","content":"go"},
+                "timestamp":"2026-10-07T10:00:00Z"}),
+            // One message in two rows, each repeating its usage.
+            said("m1", text("looking"), usage(1000, 0, 100)),
+            said(
+                "m1",
+                json!({"type":"tool_use","id":"t1","name":"Bash","input":{}}),
+                usage(1000, 0, 100),
+            ),
+            json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}),
+            said("m2", text("done"), usage(3000, 40_000, 700)),
+        ];
+        let (_dir, path) = crate::session::conversation::tests::transcript_fixture(&rows);
+        let children =
+            std::path::PathBuf::from(path.strip_suffix(".jsonl").unwrap()).join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let mut child = said("c1", text("child"), usage(5000, 0, 50));
+        child["isSidechain"] = json!(true);
+        std::fs::write(children.join("agent-c.jsonl"), format!("{child}\n")).unwrap();
+
+        // Stopped (replayed), and live (tailed).
+        let stopped = test_state();
+        hydrate_ended(&stopped, "spender", path.clone());
+        let live = test_state();
+        live.store.ingest(
+            serde_json::from_value(
+                json!({"session_id":"spender","hook_event_name":"SessionStart",
+                "cwd":"/work","transcript_path":path}),
+            )
+            .unwrap(),
+        );
+        crate::session::conversation::tests::tail_once(&live.store, &live.conv, "spender", &path)
+            .await;
+        assert!(live.conv.has_conversation("spender"));
+        for state in [stopped, live] {
+            let (_, body) = request(state.clone(), get("/sessions/spender/conversation")).await;
+            let chat = serde_json::from_slice::<Value>(&body).unwrap();
+            let kinds: Vec<&str> = chat["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["kind"].as_str().unwrap())
+                .collect();
+            let (_, body) = request(state.clone(), get("/sessions/spender")).await;
+            let row = serde_json::from_slice::<Value>(&body).unwrap();
+            let read = &row["usage"];
+            assert_eq!(read["context_tokens"], 45_000, "{read}");
+            assert_eq!(read["context_limit"], 200_000, "{read}");
+            let cost = read["cost_usd"].as_f64().unwrap();
+            // Sonnet: $3 in, $15 out; reads 0.1x, writes 1.25x and 2x.
+            let write = 500.0 * 3.75 + 1500.0 * 6.0;
+            let owed = (9000.0 * 3.0 + 3.0 * write + 40_000.0 * 0.3 + 850.0 * 15.0) / 1e6;
+            assert!((cost - owed).abs() < 1e-9, "{cost} is not {owed}");
+            // The Usage page's spend is the same fold.
+            let report = crate::session::usage_report::build(&state.store);
+            let report = serde_json::to_value(report).unwrap();
+            let claude = report["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["provider"] == "claude")
+                .unwrap()
+                .to_string();
+            assert!(claude.contains(&cost.to_string()), "{cost} in {claude}");
+            assert_eq!(
+                kinds,
+                [
+                    "user_message",
+                    "assistant_text",
+                    "tool_use",
+                    "tool_result",
+                    "assistant_text"
+                ]
+            );
+        }
     }
 
     /// `?message=<uuid>` is answered from the provider's own transcript of a
@@ -2376,6 +2579,31 @@ mod tests {
         let replay: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(replay["agent_id"], "child");
         assert_eq!(replay["items"][0]["text"], "Claude child result");
+        // A reader that holds some of it is sent the rest, and told so.
+        let child = directory.join("agent-child.jsonl");
+        let first = std::fs::read_to_string(&child).unwrap();
+        let more = first.replace("Claude child result", "and then some");
+        std::fs::write(&child, format!("{first}\n{more}\n")).unwrap();
+        for (since, echoed, texts) in [
+            (0, true, vec!["Claude child result", "and then some"]),
+            (1, true, vec!["and then some"]),
+            (2, true, vec![]),
+            // More than there is: another transcript, sent whole.
+            (3, false, vec!["Claude child result", "and then some"]),
+        ] {
+            let (_, body) = request(state.clone(), get(&format!("{url}?since={since}"))).await;
+            let reply: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(reply["seq"], 2);
+            assert_eq!(
+                reply["since"],
+                if echoed { json!(since) } else { Value::Null }
+            );
+            let got = reply["items"].as_array().unwrap().iter();
+            assert_eq!(
+                got.map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(),
+                texts
+            );
+        }
         state
             .store
             .register_managed("other-parent", "/project", "claude");

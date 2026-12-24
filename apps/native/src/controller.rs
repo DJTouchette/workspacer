@@ -426,8 +426,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) installed_pending: bool,
     pub(crate) last_installed: Instant,
     pub(crate) child_pending: bool,
-    /// The (seq, items) of the subagent transcript last folded: a poll that
-    /// read the same one changes nothing and republishes nothing.
+    /// The (seq, items) of the subagent transcript last read whole, in this
+    /// visit to it: a read of the same one changes nothing and republishes
+    /// nothing, and once there is one, polls ask only for what came after.
     pub(crate) child_seen: Option<(u64, usize)>,
     pub(crate) last_child: Instant,
     /// Settled transcripts of sessions shown earlier in this connection
@@ -720,6 +721,8 @@ impl ControllerLoop {
                         .is_some_and(|id| !self.launching(id));
                 self.fetch_fleet();
                 if self.view.sessions.child.is_some() {
+                    // Asked for: the whole transcript, not what is new in it.
+                    self.child_seen = None;
                     self.fetch_child();
                 } else {
                     self.fetch_conversation();
