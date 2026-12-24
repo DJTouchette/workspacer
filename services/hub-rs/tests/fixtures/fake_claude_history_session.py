@@ -9,6 +9,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -50,6 +51,18 @@ def chain(row):
         out.write(json.dumps(row) + "\n")
 
 
+def wait_for_start_snapshot():
+    # A turn under way has a start ref and no end ref yet.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        refs = subprocess.run(
+            ["git", "for-each-ref", "--format=%(refname)", "refs/workspacer/checkpoints/" + session],
+            capture_output=True, text=True, check=True).stdout.split()
+        if any(ref.endswith("/start") and ref[:-len("start")] + "end" not in refs for ref in refs):
+            return
+        time.sleep(0.02)
+
+
 def emit(value):
     print(json.dumps(value), flush=True)
 
@@ -87,9 +100,10 @@ for line in sys.stdin:
         prompt = "\n".join(block.get("text", "") for block in content if block.get("type") == "text")
     record({"message": prompt, "uuid": frame.get("uuid")})
     if prompt.startswith("write "):
-        # An agent edit for the turn checkpoint checks, a moment into the
-        # turn (after the engine's start snapshot).
-        time.sleep(0.6)
+        # An agent edit for the turn checkpoint checks, made once the engine
+        # has this turn's start snapshot: one that caught the edit would
+        # record a turn that changed nothing.
+        wait_for_start_snapshot()
         (Path(os.getcwd()) / prompt.split()[1]).write_text("written by the agent\n")
     chain({"type": "user", "uuid": frame.get("uuid"), "message": {"role": "user", "content": prompt}})
     if not prompt.startswith("/compact"):
