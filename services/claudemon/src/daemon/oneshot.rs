@@ -29,17 +29,26 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::api::ApiState;
+use crate::providers::claude_stream::ask::AskUsage;
+use serde_json::Value;
 
 /// Cheapest model that can write a sentence; callers normally pass their own.
 const DEFAULT_MODEL: &str = "haiku";
 /// Whole-run ceiling: spawn + one small turn + exit.
 const DEFAULT_TIMEOUT_SECS: u64 = 45;
 const MAX_TIMEOUT_SECS: u64 = 120;
+pub(crate) const MAX_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(MAX_TIMEOUT_SECS);
 /// Titles send an opening exchange; a handoff summary sends a bounded digest
 /// and conversation tail (the hub caps those at 48k chars, ~12k tokens).
 const MAX_PROMPT_CHARS: usize = 64_000;
 /// A one-shot answers in a sentence; anything past this is a runaway.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// A `report` one-shot reads a whole conversation (the hub sends at most
+/// 240,000 bytes of one, plus the question).
+const MAX_REPORT_PROMPT_BYTES: usize = 300_000;
+/// Its stdout is event lines (partial messages too, where a CLI sends them).
+const MAX_REPORT_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct OneshotRequest {
@@ -55,9 +64,14 @@ pub struct OneshotRequest {
     pub no_tools: bool,
     #[serde(default)]
     pub harness_default: bool,
+    /// Also say which model answered, its tokens and cost. Always runs
+    /// without tools, and gives no answer unless the CLI itself reports that
+    /// it started with none.
+    #[serde(default)]
+    pub report: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct OneshotResponse {
     pub ok: bool,
     /// The model's raw stdout, untouched — callers own their own sanitizing.
@@ -65,6 +79,50 @@ pub struct OneshotResponse {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `report` only: the model that answered, its tokens and list price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AskUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+/// The answer in a `report` run's event lines. Refused unless the CLI's own
+/// `init` says it had no tool and no MCP server: the flags asking for that
+/// are not trusted by themselves.
+fn reported(out: &str) -> anyhow::Result<OneshotResponse> {
+    use anyhow::{bail, Context};
+    let (mut init, mut result) = (None, None);
+    for value in out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        match (value["type"].as_str(), value["subtype"].as_str()) {
+            (Some("system"), Some("init")) => init = Some(value),
+            (Some("result"), _) => result = Some(value),
+            _ => {}
+        }
+    }
+    let init = init.context("claude did not say which tools it started with")?;
+    for key in ["tools", "mcp_servers"] {
+        if init[key].as_array().is_none_or(|list| !list.is_empty()) {
+            bail!("claude did not start without {key}; its answer was dropped");
+        }
+    }
+    let result = result.context("claude gave no result")?;
+    let text = result["result"].as_str().unwrap_or("").trim();
+    if result["is_error"] == true || result["subtype"] != "success" {
+        bail!("claude gave no answer: {text}");
+    }
+    Ok(OneshotResponse {
+        ok: true,
+        text: Some(text.to_owned()),
+        model: init["model"].as_str().map(str::to_owned),
+        usage: Some(AskUsage::of(&result["usage"])),
+        cost_usd: result["total_cost_usd"].as_f64(),
+        error: None,
+    })
 }
 
 fn bad_request(msg: &str) -> Response {
@@ -72,8 +130,8 @@ fn bad_request(msg: &str) -> Response {
         StatusCode::BAD_REQUEST,
         Json(OneshotResponse {
             ok: false,
-            text: None,
             error: Some(msg.to_string()),
+            ..Default::default()
         }),
     )
         .into_response()
@@ -87,6 +145,7 @@ async fn run_claude_print(
     prompt: &str,
     session_id: &str,
     no_tools: bool,
+    report: bool,
 ) -> anyhow::Result<String> {
     use anyhow::Context;
 
@@ -116,6 +175,17 @@ async fn run_claude_print(
             "{\"disableAllHooks\":true}",
         ]);
     }
+    if report {
+        cmd.args(["--output-format", "stream-json", "--verbose"]);
+        // Nothing reads this prompt again, and writing the cache costs up to
+        // twice the input price.
+        cmd.env("DISABLE_PROMPT_CACHING", "1");
+    }
+    let cap = if report {
+        MAX_REPORT_OUTPUT_BYTES
+    } else {
+        MAX_OUTPUT_BYTES
+    } as u64;
     let mut child = cmd
         // Home, not a repo: a one-shot has no project context to pick up.
         .current_dir(super::heartbeat::home_dir())
@@ -144,7 +214,7 @@ async fn run_claude_print(
     let stderr = child.stderr.take().context("one-shot: no stderr")?;
     let read_capped = |r: tokio::process::ChildStdout| async move {
         let mut buf = Vec::new();
-        let _ = r.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut buf).await;
+        let _ = r.take(cap).read_to_end(&mut buf).await;
         String::from_utf8_lossy(&buf).to_string()
     };
     let read_capped_err = |r: tokio::process::ChildStderr| async move {
@@ -178,7 +248,9 @@ pub async fn handle(State(state): State<ApiState>, Json(req): Json<OneshotReques
     if prompt.is_empty() {
         return bad_request("prompt must be non-empty");
     }
-    if prompt.chars().count() > MAX_PROMPT_CHARS {
+    if (req.report && prompt.len() > MAX_REPORT_PROMPT_BYTES)
+        || (!req.report && prompt.chars().count() > MAX_PROMPT_CHARS)
+    {
         return bad_request("prompt too long");
     }
     let model = match req.model.as_deref() {
@@ -204,7 +276,8 @@ pub async fn handle(State(state): State<ApiState>, Json(req): Json<OneshotReques
             },
             prompt,
             &sid,
-            req.no_tools,
+            req.no_tools || req.report,
+            req.report,
         ),
     )
     .await;
@@ -213,22 +286,25 @@ pub async fn handle(State(state): State<ApiState>, Json(req): Json<OneshotReques
     state.store.unmark_heartbeat(&sid);
 
     match outcome {
+        Ok(Ok(out)) if req.report => Json(reported(&out).unwrap_or_else(|err| OneshotResponse {
+            error: Some(format!("{err:#}")),
+            ..Default::default()
+        }))
+        .into_response(),
         Ok(Ok(text)) => Json(OneshotResponse {
             ok: true,
             text: Some(text),
-            error: None,
+            ..Default::default()
         })
         .into_response(),
         Ok(Err(err)) => Json(OneshotResponse {
-            ok: false,
-            text: None,
             error: Some(format!("{err:#}")),
+            ..Default::default()
         })
         .into_response(),
         Err(_) => Json(OneshotResponse {
-            ok: false,
-            text: None,
             error: Some(format!("timed out after {timeout_secs}s")),
+            ..Default::default()
         })
         .into_response(),
     }
@@ -247,7 +323,7 @@ mod summary_tests {
             r#"cat >/dev/null; printf '%s\n' "$@""#.into(),
             "fake-cli".into(),
         ];
-        let out = run_claude_print(&argv, None, "data", "fake-session", true)
+        let out = run_claude_print(&argv, None, "data", "fake-session", true, false)
             .await
             .unwrap();
         assert!(out.contains("--tools"));
@@ -255,10 +331,58 @@ mod summary_tests {
         assert!(out.contains("mcpServers"));
         assert!(out.contains("disableAllHooks"));
         assert!(!out.contains("--model"));
-        let ordinary = run_claude_print(&argv, Some("haiku"), "data", "fake-session", false)
+        let ordinary = run_claude_print(&argv, Some("haiku"), "data", "fake-session", false, false)
             .await
             .unwrap();
         assert!(ordinary.contains("haiku"));
         assert!(!ordinary.contains("--tools"));
+    }
+
+    /// A `report` answer counts only when the CLI itself says it started
+    /// with no tool and no MCP server.
+    #[test]
+    fn a_report_needs_the_cli_to_confirm_it_has_no_tools() {
+        let run = |init: &str, result: &str| reported(&format!("{init}\nnoise\n{result}\n"));
+        let bare =
+            r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[],"model":"haiku-x"}"#;
+        let good = r#"{"type":"result","subtype":"success","is_error":false,"result":" Because. ","total_cost_usd":0.02,"usage":{"input_tokens":9,"output_tokens":3}}"#;
+        let answer = run(bare, good).unwrap();
+        assert_eq!(answer.text.as_deref(), Some("Because."));
+        assert_eq!(answer.model.as_deref(), Some("haiku-x"));
+        assert_eq!(answer.usage.unwrap().input_tokens, 9);
+        assert_eq!(answer.cost_usd, Some(0.02));
+        for init in [
+            r#"{"type":"system","subtype":"init","tools":["Bash"],"mcp_servers":[]}"#,
+            r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[{"name":"x"}]}"#,
+            r#"{"type":"system","subtype":"init","tools":[]}"#,
+            "",
+        ] {
+            assert!(run(init, good).is_err(), "{init}");
+        }
+        assert!(run(bare, "").is_err());
+        let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+        assert!(run(bare, failed).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_report_runs_without_tools_and_asks_for_events() {
+        let argv = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            r#"cat >/dev/null; printf '%s\n' "$@" "uncached=$DISABLE_PROMPT_CACHING""#.into(),
+            "fake-cli".into(),
+        ];
+        let out = run_claude_print(&argv, Some("haiku"), "data", "fake-session", true, true)
+            .await
+            .unwrap();
+        for flag in [
+            "--tools",
+            "--strict-mcp-config",
+            "stream-json",
+            "--verbose",
+            "uncached=1",
+        ] {
+            assert!(out.contains(flag), "{flag}");
+        }
     }
 }

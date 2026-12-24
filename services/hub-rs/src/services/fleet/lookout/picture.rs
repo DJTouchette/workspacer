@@ -14,7 +14,7 @@
 use super::{
     Lookout, Part, REBUILD_EXCHANGES, SUMMARY_INPUT, SUMMARY_MEMBERS, base, clip, millis, now_ms,
     reading::{self, Read, Reading},
-    render_requests, short, summary_prompt, text_of,
+    render_requests, short, summary_prompt, text_of, transcript,
 };
 use crate::{
     Caller,
@@ -255,6 +255,17 @@ pub(crate) trait SummarySource: Send + Sync {
         let _ = (session, since);
         Box::pin(async { None })
     }
+    /// One `sessions.conversation` page of `session` for the reader (the
+    /// newest, or the one before `before`), tool results cut away.
+    fn page<'a>(&'a self, session: &'a str, before: Option<u64>) -> BoxFuture<'a, Option<Value>> {
+        let _ = (session, before);
+        Box::pin(async { None })
+    }
+    /// The reader's answer to `prompt`: `{text, model?, usage, cost_usd?}`.
+    fn ask_reader<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<Value>> {
+        let _ = prompt;
+        Box::pin(async { Err(anyhow!("unsupported")) })
+    }
 }
 
 /// The hub's own source: `sessions.conversation` over the bus and the
@@ -314,6 +325,25 @@ impl SummarySource for HubSource {
             let items = reading::items(&client, session, since).await;
             client.close();
             items
+        })
+    }
+
+    fn page<'a>(&'a self, session: &'a str, before: Option<u64>) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            let client = Client::connect_service(&self.hub).await.ok()?;
+            let page = reading::page(&client, transcript::page_params(session, before)).await;
+            client.close();
+            page
+        })
+    }
+
+    fn ask_reader<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            let model = transcript::reader_model(summary_target(self.config.as_deref()));
+            self.utilities
+                .read_conversation(&model, prompt)
+                .await
+                .map_err(|reason| anyhow!("{reason}"))
         })
     }
 }

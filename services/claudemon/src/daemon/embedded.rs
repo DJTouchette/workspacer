@@ -60,7 +60,7 @@ fn lane_full(envelope: Envelope, message: &str) {
     })));
 }
 /// The longest one [`EmbeddedClient::request`] takes to answer, but for an
-/// ask of a fork ([`command_timeout`]).
+/// ask of a fork and a one-shot ([`command_timeout`]).
 pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether `path` asks a read-only fork of a session a question.
@@ -75,6 +75,10 @@ fn command_timeout(command: &Command) -> std::time::Duration {
     match command {
         Command::Request { path, .. } if is_ask(path) => {
             crate::providers::claude_stream::ask::ASK_TIMEOUT + COMMAND_TIMEOUT
+        }
+        // Bounds itself by the `timeout_secs` it was asked with.
+        Command::Request { path, .. } if path == "/oneshot" => {
+            super::oneshot::MAX_TIMEOUT + COMMAND_TIMEOUT
         }
         _ => COMMAND_TIMEOUT,
     }
@@ -884,5 +888,24 @@ mod response_tests {
         assert_eq!(effects.load(Ordering::SeqCst), 1);
         assert!(error.downcast_ref::<CommandRejected>().is_none());
         assert!(error.to_string().contains("outcome is unknown"));
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    /// A one-shot is not cut off before the time it was given.
+    #[test]
+    fn a_one_shot_outlasts_its_own_limit() {
+        let post = |path: &str| {
+            command_timeout(&Command::Request {
+                method: "POST".into(),
+                path: path.into(),
+                payload: None,
+            })
+        };
+        assert!(post("/oneshot") > crate::daemon::oneshot::MAX_TIMEOUT);
+        assert_eq!(post("/sessions/s/message"), COMMAND_TIMEOUT);
     }
 }

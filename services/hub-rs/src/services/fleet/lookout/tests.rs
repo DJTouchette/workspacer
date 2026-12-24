@@ -5164,6 +5164,7 @@ async fn an_ask_answers_from_a_copy_and_says_so() {
     assert_eq!(reply["sessionId"], "busy");
     assert_eq!(reply["working"], true);
     assert_eq!(reply["costUsd"], 0.03);
+    assert_eq!(reply["source"], "fork");
     assert!(
         reply["note"]
             .as_str()
@@ -5178,7 +5179,7 @@ async fn an_ask_answers_from_a_copy_and_says_so() {
 }
 
 #[tokio::test]
-async fn only_the_lookout_asks_and_only_a_running_claude_thread() {
+async fn only_the_lookout_asks_and_only_about_a_local_thread() {
     let (lookout, forker) = askable();
     for (who, session) in [
         (caller(true, false), Some("busy")),
@@ -5206,9 +5207,6 @@ async fn only_the_lookout_asks_and_only_a_running_claude_thread() {
         ("lookout-1", "why?", "assistant's own"),
         ("old-juno", "why?", "assistant's own"),
         ("nobody", "why?", "no session"),
-        ("done", "why?", "not running; read it with get_conversation"),
-        ("codex", "why?", "only a Claude session"),
-        ("terminal", "why?", "only a Claude session"),
     ] {
         let error = lookout
             .ask_fork(&me, question(id, text, Some("lookout-1")))
@@ -5257,4 +5255,63 @@ async fn asks_are_bounded_and_a_failed_or_dropped_one_frees_its_place() {
     }
     forker.release.notify_waiters();
     assert!(first.await.unwrap().is_ok() && third.await.unwrap().is_ok());
+}
+
+/// Only a running Claude chat is forked; everything else is read, and the
+/// reply says so.
+#[tokio::test]
+async fn a_thread_that_cannot_be_forked_is_read_instead() {
+    struct Pages;
+    impl picture::SummarySource for Pages {
+        fn read<'a>(
+            &'a self,
+            _: &'a str,
+            _: Read,
+        ) -> futures_util::future::BoxFuture<'a, Option<reading::Reading>> {
+            Box::pin(async { None })
+        }
+        fn first_request<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+        fn summarize<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<String>> {
+            Box::pin(async { bail!("not a summary") })
+        }
+        fn page<'a>(
+            &'a self,
+            session: &'a str,
+            _: Option<u64>,
+        ) -> futures_util::future::BoxFuture<'a, Option<Value>> {
+            Box::pin(async move {
+                Some(json!({"seq": 1, "first_seq": 1, "window_first_seq": 1,
+                    "items": [{"kind": "user_message", "text": session}]}))
+            })
+        }
+        fn ask_reader<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+            Box::pin(async { Ok(json!({"text": "It says X.", "cost_usd": 0.01})) })
+        }
+    }
+    let (lookout, forker) = askable();
+    lookout.set_summary_source(Arc::new(Pages));
+    let me = caller(true, false);
+    for (id, working) in [("codex", true), ("terminal", true), ("done", false)] {
+        let reply = lookout
+            .ask_fork(&me, question(id, "why?", Some("lookout-1")))
+            .await
+            .unwrap();
+        assert_eq!(reply["source"], "transcript", "{id}");
+        assert_eq!(reply["answer"], "It says X.");
+        assert_eq!(reply["sessionId"], id);
+        assert_eq!(reply["working"], working, "{id}");
+    }
+    assert!(forker.asked.lock().unwrap().is_empty());
 }

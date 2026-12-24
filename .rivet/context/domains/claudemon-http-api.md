@@ -138,6 +138,9 @@ health endpoint does not carry that API contract.
 
 `POST /oneshot` accepts argv, prompt, optional model/timeout, `no_tools`, and
 `harness_default`. It runs a single headless prompt and returns `{ok,text?,error?}`.
+`report: true` (Claude, always without tools) adds `model`, `usage` and
+`cost_usd`, takes a longer prompt, and fails unless the CLI's own `init` event
+lists no tool and no MCP server.
 The request is bounded by prompt/output/timeout limits in `daemon/oneshot.rs`;
 a successful HTTP response still requires checking `ok`. The harness-default
 option omits an explicit model choice rather than silently applying the fallback.

@@ -84,6 +84,16 @@ pub(crate) trait Generate: Send + Sync {
     {
         Box::pin(async { Err(text::Failure::Unsupported) })
     }
+    /// Answers from a conversation it is given (see [`completion::reader`]).
+    fn read<'a>(
+        &'a self,
+        _model: &'a str,
+        _config: &'a Value,
+        _prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = completion::Outcome<Value>> + Send + 'a>>
+    {
+        Box::pin(async { Err(text::Failure::Unsupported) })
+    }
 }
 struct Cli {
     home: PathBuf,
@@ -123,6 +133,20 @@ impl Generate for Cli {
             self.engine.as_ref(),
             prompt,
             completion::Limits::BRIEF,
+        ))
+    }
+    fn read<'a>(
+        &'a self,
+        model: &'a str,
+        config: &'a Value,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = completion::Outcome<Value>> + Send + 'a>>
+    {
+        Box::pin(completion::reader(
+            model,
+            config,
+            self.engine.as_ref(),
+            prompt,
         ))
     }
 }
@@ -519,6 +543,20 @@ impl Service {
             Ok(_) => outcome(Err(text::Failure::Empty.reason())),
             Err(failure) => outcome(Err(failure.reason())),
         }
+    }
+    /// Have a tool-less Claude answer from the conversation in `prompt`:
+    /// `{text, model?, usage, cost_usd?}`, or why there is no answer. The
+    /// caller bounds concurrency.
+    pub(crate) async fn read_conversation(
+        &self,
+        model: &str,
+        prompt: &str,
+    ) -> Result<Value, &'static str> {
+        let config = self.config.get();
+        self.generator
+            .read(model, &config, prompt)
+            .await
+            .map_err(|failure| failure.reason())
     }
     /// Write a pull request's title and description (`pr.draft {generate}`)
     /// with the harness and model automatic titles resolve to

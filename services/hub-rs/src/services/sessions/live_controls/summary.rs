@@ -38,7 +38,9 @@ fn clip(text: &str, max: usize) -> String {
     format!("{cut}… [truncated]")
 }
 
-fn tool_line(item: &Value) -> String {
+/// One tool call as its name and what it was about. Masked before it is cut:
+/// half a credential no longer looks like one.
+pub(crate) fn tool_line(item: &Value) -> String {
     let name = item["name"].as_str().unwrap_or("tool");
     let input = &item["input"];
     let detail = [
@@ -54,7 +56,10 @@ fn tool_line(item: &Value) -> String {
     .iter()
     .find_map(|key| input[*key].as_str().filter(|s| !s.trim().is_empty()));
     match detail {
-        Some(detail) => format!("{name}: {}", clip(&detail.replace('\n', " "), TOOL_CHARS)),
+        Some(detail) => format!(
+            "{name}: {}",
+            clip(&redact(detail).replace('\n', " "), TOOL_CHARS)
+        ),
         None => name.to_owned(),
     }
 }

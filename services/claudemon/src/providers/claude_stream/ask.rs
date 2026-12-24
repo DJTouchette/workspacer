@@ -71,7 +71,7 @@ pub struct Prompt {
 }
 
 impl AskUsage {
-    fn of(usage: &Value) -> Self {
+    pub(crate) fn of(usage: &Value) -> Self {
         let get = |key: &str| usage[key].as_u64().unwrap_or(0);
         Self {
             input_tokens: get("input_tokens"),
