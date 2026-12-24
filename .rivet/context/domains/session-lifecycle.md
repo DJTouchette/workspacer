@@ -626,3 +626,12 @@ row and resumes when it is next messaged. Ask `Row::over()` when deciding
 whether anyone is still there: hidden from `list_agents`, dropped as the target
 of a wake, a progress update or a watch. `Row::ended()` only says that no
 process runs.
+
+## A paused assistant is open, but no process runs
+
+The idle shutdown stops the assistant's Session too. `lookout.open` then
+answers `started: false` and starts nothing, because its next message wakes it.
+So a client must not wait for a live row after `lookout.open`: a Paused one
+opens as it is (native `sync_lookout`). Its folder (`agents.lookout` or
+`~/.workspacer/lookout`) is no project and no repository: do not offer it as a
+default project, and do not warn there about skipped turn checkpoints.

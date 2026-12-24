@@ -33,7 +33,9 @@ export function mount(root, ctx, params) {
 
   if (!st.cwd) {
     const list = projectList();
-    st.cwd = (list[0] && list[0].path) || '';
+    // The assistant's own folder is no project to start in.
+    const own = new Set([...sessions.values()].filter((s) => s.lookout === true).map((s) => s.cwd));
+    st.cwd = (list.find((p) => !own.has(p.path)) || {}).path || '';
   }
 
   async function loadModels(force) {

@@ -317,7 +317,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Juno's own folder. A project counts its paused sessions as stopped, not ended.
 - The Sign in button also comes with the words Claude uses when it runs without a
   terminal ("Failed to authenticate. API Error: 401 …").
-- The phone page says when a session was paused for sitting idle.
+- The phone page says when a session was paused for sitting idle, shows the whole
+  time of each session in history, and no longer starts New agent in Juno's own
+  folder.
 - Phone page: a long "Always allow…" button stays on the screen, the model list
   marks only the model that runs, and Access follows a plan you approved.
 - A commit whose hooks take longer than 30 seconds is no longer stopped halfway:
