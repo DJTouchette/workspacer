@@ -1021,7 +1021,7 @@ impl Workspace {
             )
     }
 
-    /// Follow the hub's Simple mode. Where this client may not save the hub's
+    /// Follow the hub's Simplified chat. Where this client may not save the hub's
     /// config, or nobody has chosen yet, it keeps its own.
     pub(in crate::ui) fn adopt_simple_chat(&mut self, next: &View, cx: &mut Context<Self>) {
         let shared = self.hub_value().and_then(|hub| hub.simple_chat);
@@ -1030,14 +1030,14 @@ impl Workspace {
             && on != self.settings.simple_chat
         {
             self.settings.simple_chat = on;
-            self.regroup_chat_of(next);
+            self.remeasure_chat();
             self.save_settings(cx);
         }
     }
 
-    /// Settings' "Simple mode": `ui.simpleChat`, with the hub's answer under
+    /// Settings' "Simplified chat": `ui.simpleChat`, with the hub's answer under
     /// it, or this device's own where the hub's config may not be saved.
-    pub(in crate::ui) fn render_simple_mode(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn render_simple_chat(&self, cx: &mut Context<Self>) -> Div {
         let own =
             self.demo || (self.view.shell.connected && !self.view.may_call(methods::CONFIG_SAVE));
         div()
@@ -1046,15 +1046,15 @@ impl Workspace {
             .items_end()
             .gap_2()
             .child(
-                div().debug_selector(|| "simple-mode-switch".into()).child(
+                div().debug_selector(|| "simple-chat-switch".into()).child(
                     Switch::new("settings-simple-chat")
                         .checked(self.settings.simple_chat)
                         .disabled(!own && !self.hub_writable())
-                        .tooltip("Simple mode")
+                        .tooltip("Simplified chat")
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             if own {
                                 this.settings.simple_chat = *checked;
-                                this.regroup_chat();
+                                this.remeasure_chat();
                                 this.save_settings(cx);
                             } else {
                                 this.change_hub(HubChange::new("/ui/simpleChat", *checked), cx);

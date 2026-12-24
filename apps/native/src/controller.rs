@@ -1281,7 +1281,7 @@ impl ControllerLoop {
                 // from before this connection.
                 self.view.sessions.set_lookout(None);
                 self.read_shared_documents();
-                // What this client follows from the shared config (Simple mode),
+                // What this client follows from the shared config (Simplified chat),
                 // from a hub that says it can be read.
                 if self.view.shell.methods.is_some() {
                     self.read_hub_settings();

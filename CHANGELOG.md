@@ -127,15 +127,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   the default branch, or the commit the agent's worktree started from, whichever
   fits; pick another from the menu. Changes opens on it when the branch has
   commits of its own.
-- Native app: Simple mode (Settings, Chat; off by default) shows a turn's work
-  as one line: tool calls, thinking, plan changes and the short notes between
-  them. The line says what is running now, then the steps, files and failures,
-  and opens into the steps. Replies, questions, errors and subagents stay in
-  view, and a subagent's brief waits behind its card.
-- Phone page (`/m-next/`): Simple mode (Settings, Appearance; off by default)
-  shows a turn's tool calls and short notes as one line that says what is
-  running now and opens into the steps.
-- Simple mode follows you: switch it in the native app or on a phone and every
+- Simplified chat, in the native app (Settings, Chat) and on the new phone page
+  (Settings, Appearance): one line, "Worked for 4 min", stands for a turn's tool
+  calls, thinking and progress notes, and counts up while the agent works. Click
+  it to see them as they look without it. Replies, questions, what waits on you
+  and denials with their notes stay in view. It is off by default and replaces
+  the native app's "One card per turn", which carries over if you had it on.
+- Simplified chat follows you: switch it in the native app or on a phone and every
   device on that hub changes (`ui.simpleChat`). A device whose token may not
   save the hub's settings keeps its own. The hub publishes `config.changed`
   when its shared settings change.
@@ -300,8 +298,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   after a restart, and on Azure DevOps a new thread's comments are no longer
   missed. A fault in this watch no longer stops the hub.
 - Native app: the chat no longer jumps to its first message while you read
-  history. An image preview arriving, or toggling "One card per turn" or the
-  12-hour clock, re-measured every message and dropped the scroll position;
+  history. An image preview arriving, or toggling the 12-hour clock,
+  re-measured every message and dropped the scroll position;
   so could new messages landing while the window was in the background.
 
 ## [0.171.0] - 2026-12-08

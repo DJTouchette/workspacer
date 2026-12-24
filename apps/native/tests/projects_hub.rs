@@ -749,7 +749,7 @@ async fn child_access_setting_round_trips_through_the_hub() {
         text.contains("dailyAt: 06:30") || text.contains("dailyAt: '06:30'"),
         "{text}"
     );
-    // Simple mode: read on connecting (nobody has chosen), and a change made
+    // Simplified chat: read on connecting (nobody has chosen), and a change made
     // by another client arrives without being asked for.
     assert_eq!(v.simple_chat, None);
     let phone = host.controller();

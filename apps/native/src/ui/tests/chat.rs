@@ -1068,89 +1068,51 @@ fn consecutive_tools_group_expand_and_keep_draft(cx: &mut TestAppContext) {
     assert!(commands.try_effect().is_err());
 }
 
+/// Simplified chat: a turn's work is one line that says how long it took,
+/// whatever splits it, and opens into the cards the normal view shows.
 #[gpui::test]
-fn merged_turn_card_carries_interior_notes_only(cx: &mut TestAppContext) {
+fn simplified_chat_folds_a_turns_work_behind_one_line(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
-    let mut view = state("a");
-    let call = |i: usize| Item {
-        kind: "tool_use".into(),
-        id: format!("call-{i}"),
-        name: "Read".into(),
-        input: serde_json::json!({"file_path":format!("src/file-{i}.rs")}),
-        ..Default::default()
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    let item = |minute: i64, value: serde_json::Value| {
+        let mut item: Item = serde_json::from_value(value).unwrap();
+        let time = chrono::DateTime::from_timestamp(1_790_000_000 + minute * 60, 0).unwrap();
+        item.timestamp = Some(time.to_rfc3339());
+        item
     };
-    let note = |text: &str| Item {
-        kind: "assistant_text".into(),
-        text: text.into(),
-        ..Default::default()
+    let call = |minute, id: &str, name: &str| {
+        item(
+            minute,
+            serde_json::json!({"kind":"tool_use","id":id,"name":name,
+                "input":{"file_path":format!("src/{id}.rs"),"description":"Look","prompt":"Look into it."}}),
+        )
     };
-    view.conversation.transcript.snapshot(ConversationSnapshot {
-        seq: 4,
-        first_seq: 1,
-        items: vec![
-            call(0),
-            note("Now the second file."),
-            call(2),
-            note("All done."),
-        ],
-    });
-    let view = Arc::new(view);
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| this.update_view(view.clone(), window, cx))
-    });
-    visual.run_until_parked();
-    // Off (the default): prose splits the calls into separate cards.
-    assert!(visual.debug_bounds("work-note-1").is_none());
-    assert!(visual.debug_bounds("work-card-toggle").is_none());
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.settings.merge_turn_tools = true;
-            let count = this.view.conversation.transcript.rows.len();
-            this.list.splice(0..count, count);
-            this.update_view(view.clone(), window, cx);
-            cx.notify();
-        })
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("work-card-toggle").is_some());
-    assert!(visual.debug_bounds("work-note-1").is_some());
-    // The closing answer stays an ordinary message below the card.
-    assert!(visual.debug_bounds("work-note-3").is_none());
-}
-
-/// Simple mode: a turn's work is one closed line that opens into its steps.
-/// It stays closed over a failure, says what runs now, and leaves answers and
-/// subagents in view.
-#[gpui::test]
-fn simple_mode_shows_a_turns_work_as_one_line(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _, _updates) = fixture(cx);
-    let call = |id: &str, name: &str| Item {
-        kind: "tool_use".into(),
-        id: id.into(),
-        name: name.into(),
-        input: serde_json::json!({"file_path":format!("src/{id}.rs"),"description":"Look","prompt":"Look into it."}),
-        ..Default::default()
+    let result = |minute, id: &str| {
+        item(
+            minute,
+            serde_json::json!({"kind":"tool_result","tool_use_id":id,"content":"ok"}),
+        )
     };
-    let result = |id: &str, is_error: bool| -> Item {
-        serde_json::from_value(serde_json::json!({
-            "kind":"tool_result","tool_use_id":id,"content":"ok","is_error":is_error
-        }))
-        .unwrap()
-    };
-    let text = |kind: &str, text: &str| Item {
-        kind: kind.into(),
-        text: text.into(),
-        ..Default::default()
+    let says = |minute, text: &str| {
+        item(
+            minute,
+            serde_json::json!({"kind":"assistant_text","text":text}),
+        )
     };
     let mut items = vec![
-        text("user_message", "Fix it"),
-        call("one", "Read"),
-        result("one", true),
-        text("assistant_text", "Now the second file."),
-        call("two", "Read"),
-        result("two", false),
-        text("assistant_text", "All done."),
-        call("sub", "Agent"),
+        item(
+            0,
+            serde_json::json!({"kind":"user_message","text":"Fix it"}),
+        ),
+        says(0, "I will look first."),
+        call(1, "one", "Read"),
+        result(1, "one"),
+        says(1, "Now the second file."),
+        call(2, "two", "Read"),
+        result(2, "two"),
+        call(3, "sub", "Agent"),
+        result(4, "sub"),
+        says(4, "All done."),
     ];
     let view = |items: &[Item]| {
         let mut view = state("a");
@@ -1159,78 +1121,106 @@ fn simple_mode_shows_a_turns_work_as_one_line(cx: &mut TestAppContext) {
             first_seq: 1,
             items: items.to_vec(),
         });
-        Arc::new(view)
+        view
     };
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.settings.simple_chat = true;
-            this.update_view(view(&items), window, cx)
-        })
-    });
-    visual.run_until_parked();
-    let line = visual.debug_bounds("work-line").expect("one line");
-    assert!(line.size.height < px(40.));
-    assert!(visual.debug_bounds("work-line-failed").is_some());
-    assert!(visual.debug_bounds("tool-activity-group").is_none());
-    assert!(visual.debug_bounds("work-note-2").is_none());
-    assert!(visual.debug_bounds("orchestration-card").is_some());
-    visual.simulate_click(line.center(), gpui::Modifiers::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("tool-activity-group").is_some());
-    assert!(visual.debug_bounds("tool-toggle-1").is_some());
-    assert!(visual.debug_bounds("work-note-2").is_some());
-    let shown = workspace.read_with(&visual, |this, _| {
-        this.chat
-            .open
-            .iter()
-            .any(|(key, open)| key.ends_with(":simple") && *open)
-    });
-    assert!(shown);
+    let show = |visual: &mut VisualTestContext, view: View, simple: bool| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.settings.simple_chat = simple;
+                this.update_view(Arc::new(view), window, cx);
+                this.remeasure_chat();
+                window.clear_debug_bounds();
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+    };
+    let repaint = |visual: &mut VisualTestContext| {
+        visual.update(|window, _| {
+            window.clear_debug_bounds();
+            window.refresh();
+        });
+        visual.run_until_parked();
+    };
+    let cards = ["tool-activity-group", "orchestration-card"];
+    show(&mut visual, view(&items), false);
+    assert!(visual.debug_bounds("work-line").is_none());
+    let normal = cards.map(|card| visual.debug_bounds(card).expect(card).size);
 
-    // The same turn in the normal view is more than one line again.
-    let simple = visual.debug_bounds("last-transcript-row").unwrap();
-    visual.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            this.settings.simple_chat = false;
-            this.regroup_chat();
-            cx.notify();
-        })
-    });
-    visual.run_until_parked();
-    // A subagent's brief shows again on its card.
-    assert!(
-        visual
-            .debug_bounds("last-transcript-row")
-            .unwrap()
-            .size
-            .height
-            > simple.size.height
-    );
-    items.truncate(1);
-    items.push(call("only", "Read"));
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.settings.simple_chat = true;
-            this.regroup_chat();
-            this.update_view(view(&items), window, cx)
-        })
-    });
-    visual.run_until_parked();
+    show(&mut visual, view(&items), true);
+    let line = visual.debug_bounds("work-line:Worked for 4 min").unwrap();
+    assert!(line.size.height < px(40.));
+    for card in cards {
+        assert!(visual.debug_bounds(card).is_none(), "{card} is folded");
+    }
+    // The question, the line and the reply are all there is.
+    let last = visual.debug_bounds("last-transcript-row").unwrap();
+    assert!(last.top() - line.bottom() < px(16.), "{line:?} {last:?}");
+    visual.simulate_click(line.center(), gpui::Modifiers::default());
+    repaint(&mut visual);
+    for (card, size) in cards.into_iter().zip(normal) {
+        assert_eq!(visual.debug_bounds(card).expect(card).size, size, "{card}");
+    }
+    // An earlier page of the same turn, or more of it, leaves it open.
+    items.insert(1, call(0, "zero", "Read"));
+    show(&mut visual, view(&items), true);
+    assert!(visual.debug_bounds("tool-activity-group").is_some());
     let line = visual.debug_bounds("work-line").unwrap();
-    assert!(line.size.height < px(40.), "one call is a line too");
-    assert!(visual.debug_bounds("work-line:1 step").is_some());
-    // While the turn runs the line names the call that is running.
-    let mut working = (*view(&items)).clone();
-    Arc::make_mut(&mut working.sessions.roster)[0].mode = Some("responding".into());
+    visual.simulate_click(line.center(), gpui::Modifiers::default());
+    repaint(&mut visual);
+    assert!(visual.debug_bounds("tool-activity-group").is_none());
+
+    // At work the time grows; waiting on an answer it stands still.
+    items.truncate(4);
+    let mut working = view(&items);
     working.shell.connected = true;
+    Arc::make_mut(&mut working.sessions.roster)[0].mode = Some("responding".into());
     assert!(working.sessions.roster[0].working());
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.update_view(Arc::new(working), window, cx)
-        })
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("work-line:Look").is_some());
+    show(&mut visual, working.clone(), true);
+    assert!(visual.debug_bounds("work-line-working").is_some());
+    Arc::make_mut(&mut working.sessions.roster)[0].approval =
+        Some(wks_native::wire::dto::session::approval(
+            &serde_json::json!({"toolName":"Bash","toolInput":{"command":"ls"}}),
+        ));
+    show(&mut visual, working, true);
+    assert!(visual.debug_bounds("work-line-working").is_none());
+    assert!(visual.debug_bounds("work-line:Worked for 1 min").is_some());
+    assert!(visual.debug_bounds("approval-card").is_some());
+}
+
+/// A subagent that waits on you shows through the fold; one at work does not.
+#[gpui::test]
+fn a_subagent_that_needs_you_stays_in_view(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    let items: Vec<Item> = serde_json::from_value(serde_json::json!([
+        {"kind":"user_message","text":"Go"},
+        {"kind":"tool_use","id":"sub","name":"Agent","input":{"description":"Look","prompt":"Look into it."}},
+        {"kind":"assistant_text","text":"It is on its way."}
+    ]))
+    .unwrap();
+    for (status, shown) in [("running", false), ("waiting_approval", true)] {
+        let mut view = state("a");
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 3,
+            first_seq: 1,
+            items: items.clone(),
+        });
+        Arc::make_mut(&mut view.sessions.roster)[0].merge(&serde_json::json!({
+            "subagents":[{"id":"x","toolUseId":"sub","description":"Look","status":status}]
+        }));
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.settings.simple_chat = true;
+                this.update_view(Arc::new(view), window, cx);
+                window.clear_debug_bounds();
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("work-line").is_some());
+        let card = visual.debug_bounds("orchestration-card");
+        assert_eq!(card.is_some(), shown, "{status}");
+    }
 }
 
 #[gpui::test]

@@ -808,7 +808,7 @@ await Promise.all([act.send('lk', 'refused'), settle(200)]);
 check('a refused send says it was not sent', /Not sent: session is gone/.test(shown || ''), String(shown));
 document.getElementById = findEl;
 
-// ── Simple mode: the hub's `ui.simpleChat` ────────────────────────────────
+// ── Simplified chat: the hub's `ui.simpleChat` ────────────────────────────────
 const simple = await import(pathToFileURL(path.join(JS, 'simple.js')).href);
 const SIMPLE = 'wks.mnext.simpleChat';
 config = {};
@@ -841,5 +841,5 @@ check('simple: a token that may not save keeps its own', simple.simpleChat() ===
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simple mode shared through the hub`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simplified chat shared through the hub`);
 process.exit(0);

@@ -1906,20 +1906,16 @@ status line's percentage and window are one claim, rejected for the daemon's
 resolved window when the session demonstrably holds more; a provider that knows
 its window but not current usage shows `—` rather than a guess.
 
-**Settings → Chat → One card per turn** (off by default) also folds the agent's
-notes *between* calls into the card, so a turn's work reads as one narrated card
-of up to 48 rows; text before the first call and the closing answer stay normal
-messages.
-
-**Settings → Chat → Simple mode** (off by default, shared with every device on the hub) shows a
-turn's work as one closed line instead of cards: tool calls, skills, thinking,
-plan changes and the short notes between them. While the turn runs the line says
-what is happening now; afterwards it gives the steps, files, failures and time.
-Click it for the steps. It includes One card per turn. These stay in view: text
-before the first step and after the last, any note longer than 280 characters or
-three lines, one with a code block or ending in a question, errors and usage
-limits, approvals and questions, the changed files, and subagents (without their
-brief until the card is opened).
+**Settings → Chat → Simplified chat** (off by default, shared with every device
+on the hub) puts a turn's work behind one line, "Worked for 4 min": tool calls,
+subagents, thinking, plan changes and progress notes. The time grows while the
+agent works and stands still while it waits on you. Click the line for the work,
+drawn as it is without Simplified chat. These stay in view: the reply, denials
+with their notes, approvals and questions (waiting or settled), a subagent that
+waits on you, any note longer than 280 characters or three lines, one with a code
+block or ending in a question, errors and usage limits, and the changed files. It
+replaced Simple mode and One card per turn; a device that had either on starts
+with it on, unless its hub has it switched off.
 
 Markdown tables follow the desktop chat: a rounded frame, a bright bold header
 on the code-header tint, hairline row rules, faint zebra stripes, smaller text

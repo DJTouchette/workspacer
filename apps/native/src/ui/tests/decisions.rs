@@ -91,7 +91,7 @@ fn a_pending_permission_is_a_card_in_the_chat_and_folds_into_its_call(cx: &mut T
     assert!(visual.debug_bounds("decision-denied").is_some());
     assert!(visual.debug_bounds("decision-note").is_some());
     assert!(visual.debug_bounds("tool-details").is_none());
-    // Simple mode folds the work into a closed line, never the denial.
+    // Simplified chat folds the work into a closed line, never the denial.
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             this.settings.simple_chat = true;

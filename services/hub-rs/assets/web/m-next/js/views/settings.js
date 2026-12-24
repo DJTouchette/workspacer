@@ -130,7 +130,7 @@ export function mount(root, ctx) {
         <div class="gi"><span class="tx">Match the phone<span class="s">Dark and Light follow the system setting</span></span>${toggle(p.match, 'data-match', 'Match the phone')}</div>
         <button class="gi" data-size><span class="tx">Text size<span class="s">Conversation text</span></span><span class="v">${textSize()} ${ic('chevron-right', 's14')}</span></button>
         <div class="gi"><span class="tx">Reduce motion<span class="s">Sheets and the island change at once</span></span>${toggle(reduceMotion(), 'data-motion', 'Reduce motion')}</div>
-        <div class="gi"><span class="tx">Simple mode<span class="s">Each turn’s tool calls and short notes as one line you can open. ${simpleShared() ? 'Shared with your other devices' : 'Saved on this phone'}</span></span>${toggle(simpleChat(), 'data-simple', 'Simple mode')}</div>
+        <div class="gi"><span class="tx">Simplified chat<span class="s">A turn’s tool calls and progress notes as one line, “Worked for 4 min”, that you can open. ${simpleShared() ? 'Shared with your other devices' : 'Saved on this phone'}</span></span>${toggle(simpleChat(), 'data-simple', 'Simplified chat')}</div>
         ${triageSupported ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebarView() === 'triage' ? 'Your pins, Later and Done, shared with your other devices' : 'What each session is doing right now'}</span></span>
           <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebarView() === v}" class="${sidebarView() === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
         ${assistantRow()}

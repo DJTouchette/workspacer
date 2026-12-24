@@ -280,17 +280,15 @@ impl Workspace {
     }
     /// The rows that share row `ix`'s work card.
     fn group_of(&self, ix: usize) -> Option<std::ops::Range<usize>> {
-        let grouping = self.settings.grouping();
         let mut groups = self.groups.borrow_mut();
-        if !std::ptr::eq(groups.0.as_ptr(), Arc::as_ptr(&self.view)) || groups.1 != grouping {
+        if !std::ptr::eq(groups.0.as_ptr(), Arc::as_ptr(&self.view)) {
             let rows = &self.view.conversation.transcript.rows;
             *groups = (
                 Arc::downgrade(&self.view),
-                grouping,
-                wks_native::conversation::tool_preview::group_spans(rows, grouping),
+                wks_native::conversation::tool_preview::group_spans(rows),
             );
         }
-        groups.2.get(ix).cloned().flatten()
+        groups.1.get(ix).cloned().flatten()
     }
 
     pub(in crate::ui) fn render_chat_row(
@@ -306,11 +304,39 @@ impl Workspace {
         let Some(row) = rows.get(ix) else {
             return div().into_any_element();
         };
-        let group = self.group_of(ix);
+        let fold = self.fold_of(ix);
+        // The line that stands for the turn's work, where the work begins.
+        let line = fold.as_ref().and_then(|(folds, turn, open)| {
+            let turn = &folds.turns[*turn];
+            (turn.first == ix).then(|| self.render_worked_line(turn, *open, cx))
+        });
+        let folded = fold.is_some_and(|(_, _, open)| !open);
+        let kept = folded
+            .then(|| self.render_folded_row(row, window, cx))
+            .flatten();
+        let mut children = self.child_ui.overview.get(&ix).cloned();
+        if folded {
+            children = children.filter(|c| c.iter().any(|child| child.needs_you()));
+        }
+        if folded
+            && line.is_none()
+            && kept.is_none()
+            && children.is_none()
+            && ix > 0
+            && ix + 1 < rows.len()
+            && !matches!(rows[ix + 1].role.as_str(), "You")
+            && !self.turn_changes.placed.contains_key(&ix)
+        {
+            return div().w_full().h(px(0.)).into_any_element();
+        }
+        let group = (!folded).then(|| self.group_of(ix)).flatten();
         // Preserve raw list indices for bookmarks and selection. The final slot
         // owns the group, so the existing tail probe still tracks its painted end.
         if group.as_ref().is_some_and(|span| ix + 1 < span.end) {
-            return div().w_full().h(px(0.)).into_any_element();
+            return div()
+                .w_full()
+                .children(line.map(|line| chrome::chat_column().child(line)))
+                .into_any_element();
         }
         let session = self.view.sessions.selected.clone().unwrap_or_default();
         let mut body = div()
@@ -320,9 +346,12 @@ impl Workspace {
             .when(ix + 1 == rows.len(), |d| {
                 d.debug_selector(|| "chat-content-column".into())
             });
-        if let Some(span) = group {
+        body = body.children(line);
+        if folded {
+            body = body.children(kept);
+        } else if let Some(span) = group {
             body = body.child(self.render_work_card(span, window, cx)).when(
-                row.timestamp_ms.is_some() && !self.settings.simple_chat,
+                row.timestamp_ms.is_some(),
                 |d| {
                     d.child(meta_spacing(
                         self.timestamp_footer(None, row.timestamp_ms)
@@ -386,7 +415,7 @@ impl Workspace {
             })
         });
         // Children with no spawning call in view, pinned where they started.
-        if let Some(children) = self.child_ui.overview.get(&ix).cloned() {
+        if let Some(children) = children {
             body = body.child(self.render_overview(session.as_str(), &children, window, cx));
         }
         let earlier = (ix == 0 && self.view.conversation.transcript.has_older)
@@ -483,7 +512,8 @@ impl Workspace {
     ) -> Div {
         let duration = (namespace == "live")
             .then(|| self.duration_labels.get(&row.key).cloned())
-            .flatten();
+            .flatten()
+            .filter(|label| !label.starts_with("Took") || !self.worked_says_took(row.key));
         let timestamp = row
             .timestamp_ms
             .or_else(|| row.timestamp.as_deref().and_then(timing::parse_timestamp))
@@ -826,56 +856,35 @@ impl Workspace {
                     let long = description.lines().count() > 6 || description.len() > 600;
                     let open_key = format!("{key}-task-open");
                     let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
-                    // Simple mode names the task; its brief is behind the card.
-                    let hidden = live
-                        && self.settings.simple_chat
-                        && !self
-                            .tool_expansion
-                            .get(&tools::identity(row))
-                            .copied()
-                            .unwrap_or(tool.is_error);
-                    if !hidden {
-                        lead.push(
-                            div()
-                                .pl(px(10.))
-                                .border_l_2()
-                                .border_color(gpui::Hsla::from(rgb(p.accent)).opacity(0.45))
-                                .text_color(rgb(p.prose))
-                                .child(
+                    lead.push(
+                        div()
+                            .pl(px(10.))
+                            .border_l_2()
+                            .border_color(gpui::Hsla::from(rgb(p.accent)).opacity(0.45))
+                            .text_color(rgb(p.prose))
+                            .child(
+                                div()
+                                    .when(long && !open, |d| d.max_h(px(132.)).overflow_hidden())
+                                    .child(literal(format!("{key}-task"), description, window, cx)),
+                            )
+                            .when(long, |d| {
+                                d.child(
                                     div()
-                                        .when(long && !open, |d| {
-                                            d.max_h(px(132.)).overflow_hidden()
-                                        })
-                                        .child(literal(
-                                            format!("{key}-task"),
-                                            description,
-                                            window,
-                                            cx,
-                                        )),
+                                        .id(SharedString::from(format!("{open_key}-toggle")))
+                                        .debug_selector(|| "task-brief-toggle".into())
+                                        .mt_1()
+                                        .text_size(px(scale::CAPTION))
+                                        .text_color(rgb(p.accent))
+                                        .cursor_pointer()
+                                        .hover(|s| s.underline())
+                                        .child(if open { "Show less" } else { "Show full task" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_open(open_key.clone(), false, cx)
+                                        })),
                                 )
-                                .when(long, |d| {
-                                    d.child(
-                                        div()
-                                            .id(SharedString::from(format!("{open_key}-toggle")))
-                                            .debug_selector(|| "task-brief-toggle".into())
-                                            .mt_1()
-                                            .text_size(px(scale::CAPTION))
-                                            .text_color(rgb(p.accent))
-                                            .cursor_pointer()
-                                            .hover(|s| s.underline())
-                                            .child(if open {
-                                                "Show less"
-                                            } else {
-                                                "Show full task"
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_open(open_key.clone(), false, cx)
-                                            })),
-                                    )
-                                })
-                                .into_any_element(),
-                        );
-                    }
+                            })
+                            .into_any_element(),
+                    );
                 }
             }
             if let Some(path) = input["file_path"]

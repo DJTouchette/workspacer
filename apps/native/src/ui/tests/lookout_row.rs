@@ -1452,11 +1452,11 @@ fn settings_lists_the_users_skills_and_deletes_one_on_a_second_click(cx: &mut Te
     });
 }
 
-/// Settings → Chat → "Simple mode" is the hub's `ui.simpleChat`: a change on
+/// Settings → Chat → "Simplified chat" is the hub's `ui.simpleChat`: a change on
 /// another device shows here, a switch here is saved there, and a client that
 /// may not save the hub's config keeps its own.
 #[gpui::test]
-fn simple_mode_follows_the_hub(cx: &mut TestAppContext) {
+fn simplified_chat_follows_the_hub(cx: &mut TestAppContext) {
     use wks_native::requests::ShellRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(2400.)));
@@ -1502,7 +1502,7 @@ fn simple_mode_follows_the_hub(cx: &mut TestAppContext) {
     });
     redraw(&mut visual);
     let _ = effects(&mut commands);
-    click(&mut visual, "simple-mode-switch");
+    click(&mut visual, "simple-chat-switch");
     let sent: Vec<_> = effects(&mut commands)
         .into_iter()
         .filter_map(|c| match c {
