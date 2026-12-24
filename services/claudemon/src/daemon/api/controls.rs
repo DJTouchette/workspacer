@@ -15,6 +15,11 @@ use crate::session::{MessageOutcome, PermissionMode, PermissionSwitchError};
 #[derive(Debug, Deserialize)]
 pub(super) struct SignalPayload {
     pub(super) signal: crate::protocol::Signal,
+    /// The `raw.pending_id` of the card this interrupt declines. Refused (409)
+    /// when another card, or none, is on screen now: a decline must not stop
+    /// whatever the session went on to.
+    #[serde(default, rename = "requestId")]
+    pub(super) request_id: Option<String>,
 }
 
 pub(super) async fn post_signal(
@@ -23,6 +28,15 @@ pub(super) async fn post_signal(
     Path(id): Path<String>,
     Json(payload): Json<SignalPayload>,
 ) -> impl IntoResponse {
+    if let Some(got) = payload.request_id.as_deref() {
+        let Some(state) = store.get(&id) else {
+            return (StatusCode::NOT_FOUND, "session not found").into_response();
+        };
+        let shown = super::pending::pending_id_of(state.pending());
+        if shown != Some(got) {
+            return super::pending::stale_card(shown, got);
+        }
+    }
     // Managed (adapter-driven) sessions have no Claude-style PTY lifecycle: a
     // terminate/kill must stop the driver loop (which then kills the provider
     // server + TUI), not just poke the attached TUI. SIGINT still forwards to the

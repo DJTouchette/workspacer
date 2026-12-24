@@ -48,10 +48,10 @@ function fakeBus() {
       const f = JSON.parse(text);
       if (f.op === 'subscribe') this.frame({ op: 'subscribed', topics: f.topics });
       if (f.op !== 'call') return;
-      const decides = f.method === 'sessions.approve' || f.method === 'sessions.answer';
+      const decides = ['sessions.approve', 'sessions.answer', 'sessions.signal'].includes(f.method);
       if (decides) window.__decisions.push(f.params);
       const refused = decides && window.__refuse;
-      setTimeout(() => this.frame(refused ? { op: 'error', id: f.id, error: 'that card is no longer the one awaiting the user' } : { op: 'result', id: f.id, result: answer(f.method) }), 0);
+      setTimeout(() => this.frame(refused ? { op: 'error', id: f.id, error: 'daemon returned 409 Conflict: {"current":null,"error":"that card is no longer the one awaiting the user","requestId":"r5"}' } : { op: 'result', id: f.id, result: answer(f.method) }), 0);
     }
     close() { this.readyState = 3; }
   }
@@ -112,6 +112,10 @@ await page.evaluate(() => { window.__refuse = true; });
 await click('[data-approve="yes"]');
 await same([{ sessionId: 'a', decision: 'yes', requestId: 'r5' }], 'a request that looks like the last one has its own id');
 check(await page.evaluate(() => !document.querySelector('[data-approve="yes"]').disabled), 'a refused decision can be made again');
+{
+  const said = await page.evaluate(() => document.getElementById('notice').textContent);
+  check(/Already settled/.test(said) && !said.includes('{'), 'one answered elsewhere is said in words', said);
+}
 await page.evaluate(() => { window.__refuse = false; });
 
 // A hook approval has no id: none is sent, and not the one before it.
@@ -123,7 +127,7 @@ await set({ pendingRequestId: 'q1', mode: 'question', pendingQuestions: [{ quest
 await shows('Which one?');
 await click('[data-opt="1"]'); await sleep(80);
 await click('[data-qsend]');
-await same([{ sessionId: 'a', answers: ['Right'], requestId: 'q1' }], 'an answer names its question card');
+await same([{ sessionId: 'a', answers: ['Right'], answerKinds: ['text'], requestId: 'q1' }], 'an answer names its question card');
 
 // The card ends the chat, and scrolled away it leaves a way back to it.
 const place = () => page.evaluate(() => {
@@ -146,6 +150,59 @@ check(await page.evaluate(() => document.querySelector('[data-scroll]').scrollTo
 await click('[data-waiting]'); await sleep(200);
 at = await place();
 check(at.clear && !at.pill, 'the pill leads back to the card', JSON.stringify(at));
+
+// What a card asks is readable, and every way native has to settle it is here.
+const text = (sel) => page.evaluate((q) => (document.querySelector(q) || {}).textContent || '', sel);
+const plan = '# Move it\n\n' + Array.from({ length: 60 }, (_, i) => `${i + 1}. Step ${i + 1}`).join('\n') + '\n\nThe very end.';
+await set({ pendingRequestId: 'p1', pendingApproval: { toolName: 'ExitPlanMode', toolInput: { plan }, alwaysOptions: [{ id: 'p1:0', label: 'Always' }] } });
+await shows('The very end.'); await sleep(800);
+check(await page.evaluate(() => document.querySelector('[data-ask] .prose h1').textContent === 'Move it' && document.querySelectorAll('[data-ask] .prose li').length === 60), 'a plan reads as a document, whole');
+check((await text('[data-approve="yes"]')) === 'Approve plan' && (await text('[data-approve="no"]')) === 'Keep planning' && !(await text('[data-always]')), 'a plan is approved or planned on');
+await click('[data-note-open]');
+await page.keyboard.type('Split step 3');
+await sleep(1200);   // the clock's redraw leaves the note alone
+check(await page.evaluate(() => document.activeElement.matches('[data-note]') && document.activeElement.value === 'Split step 3'), 'a note being written is kept');
+await click('[data-approve="no"]');
+await same([{ sessionId: 'a', decision: 'no', reason: 'Split step 3', requestId: 'p1' }], 'planning on carries the note');
+
+const edit = { file_path: '/w/a/x.ts', old_string: 'one\ntwo <b>\nthree', new_string: 'one\n2\nthree' };
+await set({ pendingRequestId: 'e1', pendingApproval: { toolName: 'Edit', toolInput: edit, alwaysOptions: [{ id: 'e1:0', label: 'Always allow edits this session' }] } });
+await shows('x.ts'); await sleep(800);
+const diff = await page.evaluate(() => [...document.querySelectorAll('[data-ask] .diff > div')].map((d) => d.className + '|' + d.textContent));
+check(JSON.stringify(diff) === JSON.stringify(['|  one', 'del|- two <b>', 'add|+ 2', '|  three']), 'an edit shows the lines it changes', JSON.stringify(diff));
+await click('[data-note-open]'); await sleep(50); await click('[data-note-x]');
+check(await page.evaluate(() => !document.querySelector('[data-note]') && !!document.querySelector('[data-always]')), 'Cancel puts the note away');
+await click('[data-always]');
+await same([{ sessionId: 'a', decision: 'yes', alwaysOption: 'e1:0', requestId: 'e1' }], 'always allow names its option and its card');
+
+// A note for one request is not sent with the next.
+await set(bash('n1', 'make a')); await shows('make a'); await sleep(800);
+await click('[data-note-open]'); await page.keyboard.type('Not this one');
+await set(bash('n2', 'make b')); await shows('make b'); await sleep(800);
+check(!(await page.evaluate(() => !!document.querySelector('[data-note]'))), 'the note goes with its card');
+await click('[data-approve="no"]');
+await same([{ sessionId: 'a', decision: 'no', requestId: 'n2' }], 'and the next is denied without it');
+
+// Declining interrupts the agent: only for the question that was read.
+const ask = (id, question) => ({ pendingRequestId: id, mode: 'question', pendingQuestions: [{ question, options: [{ label: 'Left' }, { label: 'Right' }, { label: '3 of them' }] }] });
+await set(ask('q3', 'How many?')); await shows('How many?'); await sleep(800);
+await page.fill('[data-qtext]', '3'); await click('[data-opt="0"]'); await sleep(50);
+check(await page.evaluate(() => document.querySelector('[data-opt="0"]').classList.contains('on')), 'an option picked after typing lights up');
+await page.fill('[data-qtext]', '3');
+await click('[data-qsend]');
+await same([{ sessionId: 'a', answers: ['3'], answerKinds: ['text'], requestId: 'q3' }], 'a typed number is said to be text, not the third option');
+await set(ask('q4', 'Where?')); await shows('Where?'); await sleep(800);
+await page.evaluate((row) => { window.__set(row); document.querySelector('[data-decline]').click(); }, ask('q5', 'When?'));
+await same([], 'a decline for a question already replaced is not sent');
+await shows('When?'); await sleep(800);
+await click('[data-decline]');
+await same([{ sessionId: 'a', signal: 'SIGINT', requestId: 'q5' }], 'a decline names its question');
+
+// A phone that may not answer says so, and what would.
+await set(ask('q6', 'Who?')); await shows('Who?');
+await page.evaluate(() => { window.__socket.frame({ op: 'hello', scope: 'triage', methods: ['sessions.approve', 'sessions.signal', 'sessions.sendMessage'] }); });
+await page.waitForFunction(() => /Full control/.test(document.querySelector('[data-qfooter]').textContent));
+check(await page.evaluate(() => [...document.querySelectorAll('[data-opt]')].every((b) => b.disabled) && !document.querySelector('[data-decline]')), 'its options take no tap');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));

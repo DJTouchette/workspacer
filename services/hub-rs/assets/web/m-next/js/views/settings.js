@@ -2,14 +2,14 @@
 // themes rendered from their real tokens, Match the phone, text size, reduce
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
-import { bus, can, isOperator, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
-import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triageSupported,
+import { bus, can, isOperator, signOut, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
+import { peers, proposals, sessions, refresh, drafts, sidebarView, setSidebarView, triageSupported,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
   userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
 import { esc, ic, errText } from '../util.js';
-import { notice, pick, ask, sheet } from '../ui.js';
+import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import { simpleChat, simpleShared, setSimpleChat } from '../simple.js';
 import * as push from '../push.js';
@@ -121,7 +121,7 @@ export function mount(root, ctx) {
     const after = push.FINISHED_CHOICES.find((c) => c.sec === push.finishedAfter()) || push.FINISHED_CHOICES[1];
     const scope = bus.scope.name || 'operator';
     const props = proposals().length;
-    page.innerHTML = `
+    setHtml(page, `
       <div class="ptitle"><span class="overline">Make it yours</span><h1>Settings</h1></div>
       <div class="glabel">Appearance</div>
       <div class="group">
@@ -172,8 +172,8 @@ export function mount(root, ctx) {
       <div class="group">
         <div class="gi"><span class="ico">${ic('smartphone', 's16')}</span><span class="tx">Workspacer for phones<span class="s">The native-aligned client (/m-next). The previous one stays at /m.</span></span></div>
         <button class="gi" data-diag><span class="ico">${ic('info', 's16')}</span><span class="tx">Viewport diagnostics</span><span class="v">${ic('copy', 's14')}</span></button>
-        <button class="gi danger" data-signout><span class="ico">${ic('x', 's16')}</span><span class="tx">Forget this device’s token</span></button>
-      </div>`;
+        <button class="gi danger" data-signout><span class="ico">${ic('x', 's16')}</span><span class="tx">Sign out on this phone<span class="s">Removes its access and what it keeps here</span></span></button>
+      </div>`);
   }
 
   page.addEventListener('click', async (e) => {
@@ -234,9 +234,10 @@ export function mount(root, ctx) {
       try { await navigator.clipboard.writeText('Viewport diagnostics: ' + JSON.stringify(d)); notice('Copied — paste it to an agent'); }
       catch { alert(JSON.stringify(d, null, 2)); }
     } else if (b.hasAttribute('data-signout')) {
-      if (await ask({ title: 'Forget this token?', body: 'This phone disconnects and asks for a token next time. The token itself stays valid until you revoke it on the desktop.', confirm: 'Forget', danger: true })) {
-        localStorage.removeItem('hubToken');
-        location.replace(location.pathname);
+      if (await ask({ title: 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
+        const err = await signOut();
+        if (err) notice('Still signed in: ' + err, 'error');
+        else { drafts.clear(); await push.stopPush(); location.replace(location.pathname); return; }
       }
     }
     update();
