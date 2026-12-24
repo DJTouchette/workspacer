@@ -246,7 +246,7 @@ async fn real_scheduler_polls_hand_edits_without_read_rpc_and_preserves_them_on_
     clock.store(base + 600_001, Ordering::SeqCst);
     until(|| {
         calls.load(Ordering::SeqCst) == 1
-            && !service.state.lock().unwrap().running.contains(&hand_id)
+            && !service.state.lock().unwrap().running.contains_key(&hand_id)
     })
     .await;
     let mut edited = row(&hand_id, 240);
@@ -291,7 +291,7 @@ async fn real_scheduler_polls_hand_edits_without_read_rpc_and_preserves_them_on_
     );
     until(|| {
         calls.load(Ordering::SeqCst) == before + 1
-            && !service.state.lock().unwrap().running.contains("manual")
+            && !service.state.lock().unwrap().running.contains_key("manual")
     })
     .await;
     task.abort();

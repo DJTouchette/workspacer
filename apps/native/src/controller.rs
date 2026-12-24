@@ -27,8 +27,8 @@ pub use crate::wire::bus::{hello_methods, method_matches};
 pub use crate::workspace::state::ProjectTouchReceipt;
 
 use crate::requests::{
-    ContextRequest, ConversationRequest, FollowUp, Policy, SessionsRequest, Settled, ShellRequest,
-    TopologyRequest, WorkspaceRequest,
+    ContextRequest, ConversationRequest, FleetRequest, FollowUp, Policy, SessionsRequest, Settled,
+    ShellRequest, TopologyRequest, WorkspaceRequest,
 };
 use crate::{
     conversation::transcript::Delta,
@@ -855,10 +855,34 @@ impl ControllerLoop {
         if self.view.may_call(methods::TICKETS_PROPOSALS) {
             self.request(WorkspaceRequest::TicketProposals);
         }
+        // Agents' proposed jobs wait for the owner too; the menu counts them.
+        if self.view.may_call(methods::JOBS_LIST) {
+            self.request(FleetRequest::Jobs);
+        }
         // A hub without the Lookout refuses the read, and its row stays
         // hidden.
         if self.view.may_call(methods::LOOKOUT_STATUS) {
             self.request(SessionsRequest::Lookout);
+        }
+    }
+
+    /// The hub's jobs or their runs changed: read again what this client has
+    /// read before. The runs, and one job's own, only once a page showed them.
+    fn reread_jobs(&mut self) {
+        // A hub that refused the first read refuses every one.
+        let refused = self
+            .view
+            .status("jobs")
+            .is_some_and(|s| !s.loading && s.error.is_some());
+        if refused || !self.view.may_call(methods::JOBS_LIST) {
+            return;
+        }
+        self.request(FleetRequest::Jobs);
+        let fleet = &self.view.fleet;
+        let runs = fleet.runs.request.clone();
+        let history = fleet.history.request.clone();
+        for request in [runs, history].into_iter().flatten() {
+            self.request(request);
         }
     }
 
@@ -1409,6 +1433,8 @@ impl ControllerLoop {
                     if !refused && self.view.may_call(methods::TICKETS_PROPOSALS) {
                         self.request(WorkspaceRequest::TicketProposals);
                     }
+                } else if topic == events::JOBS_CHANGED {
+                    self.reread_jobs();
                 } else if topic == events::SESSION_OPEN_CHANGED {
                     if self.view.sessions.adopt_open_document(&data) {
                         self.dirty = true;
@@ -1627,6 +1653,7 @@ impl ControllerLoop {
             events::LOOKOUT_CHANGED.into(),
             events::CONFIG_CHANGED.into(),
             events::TICKETS_PROPOSALS_CHANGED.into(),
+            events::JOBS_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);

@@ -849,11 +849,7 @@ impl Workspace {
             Switch::new("settings-background")
                 .checked(self.settings.keep_running)
                 .tooltip("Keep running when closed")
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    this.settings.keep_running = *checked;
-                    this.extras.keep_running.set(*checked);
-                    this.save_settings(cx);
-                })),
+                .on_click(cx.listener(|this, checked, _, cx| this.set_keep_running(*checked, cx))),
         ));
         entries.push(Entry::new(
             S::General,

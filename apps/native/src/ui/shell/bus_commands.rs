@@ -20,6 +20,8 @@ pub(in crate::ui) struct UiState {
 pub(in crate::ui) enum Offer {
     Command(TerminalRequest),
     Page(String),
+    /// The Jobs page, from a notice about a job.
+    Jobs,
 }
 #[cfg(test)]
 impl UiState {
@@ -83,7 +85,9 @@ impl Workspace {
                     body,
                     session,
                     quiet,
+                    jobs,
                 } => {
+                    self.ui_bus.offer = jobs.then_some(Offer::Jobs);
                     self.ui_bus.notice = match (title.trim(), body.trim()) {
                         (title, "") => title.to_owned(),
                         ("", body) => body.to_owned(),
@@ -96,7 +100,11 @@ impl Workspace {
                             vec![super::features::Alert {
                                 title,
                                 body,
-                                session,
+                                opens: if jobs {
+                                    super::features::AlertTarget::Jobs
+                                } else {
+                                    super::features::AlertTarget::Session(session)
+                                },
                             }],
                             self.extras.alert_clicks.clone(),
                             cx,
@@ -391,6 +399,22 @@ impl Workspace {
                                             this.accept_command(request.clone(), window, cx)
                                         }))
                                     }),
+                                ),
+                                Offer::Jobs => d.child(
+                                    self.quiet_button(
+                                        "open-ui-jobs",
+                                        "Open Jobs",
+                                        IconName::Calendar,
+                                        true,
+                                    )
+                                    .debug_selector(|| "open-ui-jobs".into())
+                                    .py_1()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.ui_bus.notice.clear();
+                                        this.ui_bus.offer = None;
+                                        this.ui_bus.payload = None;
+                                        this.open_feature(Screen::Jobs, window, cx)
+                                    })),
                                 ),
                                 Offer::Page(url) => d.child(
                                     self.quiet_button(

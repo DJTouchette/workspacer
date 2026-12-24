@@ -4,9 +4,13 @@
 use super::Sessions;
 use super::handlers::{Target, session};
 use crate::runtime::params::lenient;
+use crate::services::platform::paths;
+use crate::services::sessions::roster;
 use crate::services::sessions::row::SessionRow;
+use crate::services::sessions::session_references::Kind as ReferenceKind;
 use crate::services::workspace::pull_requests::{
     Service as PullRequests,
+    create::Ticket,
     links::{Link, Source},
     model::PullRequest,
     remote::Kind,
@@ -221,6 +225,40 @@ impl Sessions {
         let link = Link::new(pull_request.url.clone(), source, Some(pull_request));
         let wire = self.store_link(&service, &id, link, existing).await?;
         Ok(json!({"ok": true, "pullRequest": wire}))
+    }
+
+    /// The tickets attached to this machine's sessions working in `cwd`: a
+    /// pull request opened from there names its ticket.
+    pub(super) fn tickets_in(&self, cwd: &Path) -> Vec<Ticket> {
+        let Some(references) = &self.references else {
+            return Vec::new();
+        };
+        let ctx = self.roster.ctx();
+        let now = time::OffsetDateTime::now_utc();
+        // Open sessions only: an old one's ticket is not this branch's.
+        let sessions: Vec<(String, String)> = self
+            .rows
+            .read()
+            .unwrap()
+            .values()
+            .filter(|row| roster::listed(row, &ctx, now))
+            .map(SessionRow::new)
+            .filter(|row| !row.is_remote())
+            .filter_map(|row| Some((row.id_str().to_owned(), row.cwd()?.to_owned())))
+            .collect();
+        sessions
+            .iter()
+            .filter(|(_, at)| {
+                let at = Path::new(at);
+                at == cwd || paths::canonicalize(at).is_ok_and(|at| at == cwd)
+            })
+            .flat_map(|(id, _)| references.get(id))
+            .filter(|reference| reference.kind == ReferenceKind::Ticket)
+            .map(|reference| Ticket {
+                key: reference.jira_key().unwrap_or(reference.key),
+                url: reference.url,
+            })
+            .collect()
     }
 
     pub(super) async fn pull_request_changed(&self, id: &str) {
