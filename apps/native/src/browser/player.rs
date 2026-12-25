@@ -160,9 +160,15 @@ impl Player {
         };
         // The one shown, then what plays next.
         let until = self.position() + (AHEAD_MS as f64 * f64::from(self.speed)) as u64;
+        let mut ahead = 0;
         for next in index..self.count {
-            if !self.held.contains_key(&next) {
+            let Some(frame) = self.held.get(&next) else {
                 return Some(next);
+            };
+            // Reading further would only push out what plays next.
+            ahead += frame.data.len();
+            if ahead > MAX_HELD / 2 {
+                break;
             }
             if self.times.get(&next).is_some_and(|at| *at > until) {
                 break;

@@ -204,6 +204,8 @@ impl Workspace {
                     BrowserPane::new(workspace, controller, feed, session.clone(), window, cx)
                 });
                 self.browser.pane = Some(pane.clone());
+                let connected = self.view.shell.connected;
+                pane.update(cx, |pane, cx| pane.sync(&self.view.browser, connected, cx));
                 pane
             }
         };

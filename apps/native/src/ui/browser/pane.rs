@@ -628,6 +628,9 @@ impl BrowserPane {
                     .flex_1()
                     .min_w_0()
                     .px_1()
+                    // Heard by the field already: left alone, the key would
+                    // go on and be typed into it.
+                    .on_action(|_: &gpui_component::input::Enter, _, _| {})
                     .child(Input::new(&self.address).small().disabled(!may)),
             )
             .child(act(
