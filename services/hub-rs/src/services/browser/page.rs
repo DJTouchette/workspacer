@@ -294,8 +294,23 @@ impl Page {
         )
     }
 
-    /// The middle of the visible part of `node`, scrolled into view.
+    /// The middle of the visible part of `node`, scrolled into view. A page
+    /// being laid out may have none for a moment.
     pub(super) async fn place(&self, node: u64) -> Result<(f64, f64)> {
+        for wait in [50, 150, 300] {
+            if let Some(at) = self.visible(node).await? {
+                return Ok(at);
+            }
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        self.visible(node).await?.ok_or_else(|| {
+            anyhow!(
+                "e{node} has no visible area on the page, so it cannot be used. Take a new snapshot."
+            )
+        })
+    }
+
+    async fn visible(&self, node: u64) -> Result<Option<(f64, f64)>> {
         self.call("DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": node}))
             .await
             .map_err(|error| about(node, error))?;
@@ -306,9 +321,7 @@ impl Page {
         .map_err(|error| about(node, error))?;
         let view = &metrics["cssLayoutViewport"];
         let side = |name: &str| view[name].as_f64().unwrap_or(f64::INFINITY);
-        middle(&quads, side("clientWidth"), side("clientHeight")).ok_or_else(|| {
-            anyhow!("e{node} has no visible area on the page, so it cannot be clicked. Take a new snapshot.")
-        })
+        Ok(middle(&quads, side("clientWidth"), side("clientHeight")))
     }
 
     /// What is on top of `node` at `at`; empty when it is `node` itself.

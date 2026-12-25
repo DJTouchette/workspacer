@@ -42,7 +42,7 @@ pub(crate) fn open(
     rows: Rows,
     config: Option<Arc<Config>>,
 ) -> Option<Arc<Browsers>> {
-    if host.control_plane_only {
+    if host.control_plane_only || host.browser.off {
         return None;
     }
     let recordings = match (&host.data_dir, &config) {

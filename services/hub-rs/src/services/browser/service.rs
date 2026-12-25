@@ -32,6 +32,8 @@ use workspacer_kernel::events;
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct Tuning {
+    /// No browser at all, for a test that answers `browser.*` itself.
+    pub off: bool,
     pub switches: Vec<String>,
     pub lease: Duration,
     pub ask_wait: Duration,
@@ -43,6 +45,7 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            off: false,
             switches: Vec::new(),
             lease: Duration::from_secs(20),
             ask_wait: Duration::from_secs(100),
