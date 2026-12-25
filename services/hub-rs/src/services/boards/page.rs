@@ -7,6 +7,8 @@ use regex::Regex;
 use std::{fmt::Write as _, sync::LazyLock};
 
 const SCRIPT: &str = include_str!("../../../assets/boards/page.js");
+/// Where a preview puts the word that lets this script run, and no other.
+pub(super) const NONCE: &str = "{nonce}";
 const SAMPLE: &str = include_str!("../../../assets/boards/sample.html");
 
 /// A phone's screen: narrow, or as tall as one where each point is several
@@ -52,7 +54,7 @@ fn document(styles: &[String; 3], kind: &str, title: &str, script: bool, main: &
     let title = escape(title);
     let [base, theme, own] = styles;
     let script = if script {
-        format!("<script>{SCRIPT}</script>")
+        format!("<script nonce=\"{NONCE}\">{SCRIPT}</script>")
     } else {
         String::new()
     };
@@ -75,7 +77,11 @@ pub(super) fn board(styles: &[String; 3], board: &Board, content: &str) -> Strin
     let main = if kind == "prototype" {
         content.to_owned()
     } else {
-        let mut meta = date(board.updated_at);
+        let mut meta = check::label(kind).unwrap_or_default().to_owned();
+        if !board.agent.is_empty() {
+            let _ = write!(meta, " by {}", board.agent);
+        }
+        let _ = write!(meta, " · {}", date(board.updated_at));
         if board.revision > 1 {
             let _ = write!(meta, " · version {}", board.revision);
         }
@@ -233,14 +239,15 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
         },
         &match boards.len() {
             0 => "None yet".to_owned(),
-            n => format!("{n} · {}", amount(bytes)),
+            1 => format!("1 board · {}", amount(bytes)),
+            n => format!("{n} boards · {}", amount(bytes)),
         },
     );
     if boards.is_empty() {
         main.push_str("<p>Ask any agent for one: \u{201c}show me the screens you changed as a board\u{201d}.</p>");
         return document(styles, "list", "Boards", false, &main);
     }
-    main.push_str("<form id=\"many\" method=\"post\" action=\"delete/\"><details><summary>Delete selected</summary><button>Delete the ticked boards for good</button></details></form>\n<ul class=\"list\">\n");
+    main.push_str("<form id=\"many\" class=\"bulk\" method=\"post\" action=\"delete/\"><details><summary>Delete selected</summary><button>Delete the ticked boards for good</button></details><span>Tick boards to delete several at once.</span></form>\n<ul class=\"list\">\n");
     for (bytes, one) in boards {
         let id = &one.id;
         let title = escape(&one.title);
@@ -248,12 +255,13 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
             "" => String::new(),
             text => format!("<p>{}</p>", escape(text)),
         };
-        let mut facts = vec![check::label(&one.kind).unwrap_or_default().to_owned()];
+        let kind = check::label(&one.kind).unwrap_or_default();
+        let mut facts = Vec::new();
         match (one.agent.as_str(), one.project.as_str()) {
             ("", "") => {}
-            ("", place) => facts.push(format!("in {}", escape(place))),
-            (who, "") => facts.push(format!("by {}", escape(who))),
-            (who, place) => facts.push(format!("by {} in {}", escape(who), escape(place))),
+            ("", place) => facts.push(format!("In {}", escape(place))),
+            (who, "") => facts.push(format!("By {}", escape(who))),
+            (who, place) => facts.push(format!("By {} in {}", escape(who), escape(place))),
         }
         facts.extend([date(one.updated_at), amount(*bytes), left(one, days)]);
         let facts = facts.join(" · ");
@@ -264,7 +272,7 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
         };
         let _ = writeln!(
             main,
-            "<li><input type=\"checkbox\" name=\"id\" value=\"{id}\" form=\"many\" aria-label=\"Select {title}\"><div><a href=\"../{id}/\">{title}</a>{summary}<p class=\"muted\">{facts}</p><div class=\"acts\"><form method=\"post\" action=\"{act}/{id}\"><button>{word}</button></form><details><summary>Rename</summary><form method=\"post\" action=\"rename/{id}\"><input name=\"title\" value=\"{title}\" maxlength=\"120\" required aria-label=\"New name\"><button>Save</button></form></details><details><summary>Delete</summary><form method=\"post\" action=\"delete/{id}\"><button>Delete for good</button></form></details></div></div></li>",
+            "<li><input type=\"checkbox\" name=\"id\" value=\"{id}\" form=\"many\" aria-label=\"Select {title}\"><a class=\"thumb\" href=\"../{id}/\" tabindex=\"-1\" aria-hidden=\"true\"><iframe src=\"../{id}/?preview\" sandbox=\"allow-scripts\" loading=\"lazy\" scrolling=\"no\" tabindex=\"-1\"></iframe></a><div><h2><a href=\"../{id}/\">{title}</a> <span class=\"badge\">{kind}</span></h2>{summary}<p class=\"muted\">{facts}</p><div class=\"acts\"><form method=\"post\" action=\"{act}/{id}\"><button>{word}</button></form><details name=\"act\"><summary>Rename</summary><form method=\"post\" action=\"rename/{id}\"><input name=\"title\" value=\"{title}\" maxlength=\"120\" required aria-label=\"New name\"><button>Save</button></form></details><details name=\"act\"><summary>Delete</summary><form method=\"post\" action=\"delete/{id}\"><button>Delete for good</button></form></details></div></div></li>",
         );
     }
     main.push_str("</ul>");

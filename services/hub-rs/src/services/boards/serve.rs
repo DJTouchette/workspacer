@@ -21,8 +21,12 @@ use std::sync::Arc;
 /// Bytes of a form: the ids of every board there could be.
 const FORM: usize = 1024 * 1024;
 const PAGE: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-modals allow-popups allow-popups-to-escape-sandbox";
-/// The owner's list: no script, and forms that keep, rename and delete.
-const LIST: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/// A board small in the owner's list. Its own scripts do not run there, only
+/// the design's, which has the nonce.
+const PREVIEW: &str = "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+/// The owner's list: no script, previews from here only, and forms that keep,
+/// rename and delete.
+const LIST: &str = "default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 pub(super) async fn start(boards: &Arc<Boards>) {
     let mut server = boards.store.server();
@@ -56,18 +60,18 @@ pub(super) async fn start(boards: &Arc<Boards>) {
     boards.tasks.lock().unwrap().push(task);
 }
 
-fn html(policy: &'static str, body: String) -> Response {
+fn html(policy: &str, body: String) -> Response {
     with(policy, "text/html; charset=utf-8", body.into())
 }
 
-fn with(policy: &'static str, kind: &'static str, body: Body) -> Response {
+fn with(policy: &str, kind: &str, body: Body) -> Response {
     (
         [
-            (header::CONTENT_TYPE, kind),
-            (header::CONTENT_SECURITY_POLICY, policy),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::REFERRER_POLICY, "no-referrer"),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, kind.to_owned()),
+            (header::CONTENT_SECURITY_POLICY, policy.to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::REFERRER_POLICY, "no-referrer".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
         body,
     )
@@ -92,6 +96,7 @@ async fn answer(State(boards): State<Arc<Boards>>, request: Request) -> Response
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let preview = request.uri().query() == Some("preview");
     let form = if method == Method::POST {
         match axum::body::to_bytes(request.into_body(), FORM).await {
             Ok(form) => form,
@@ -100,12 +105,12 @@ async fn answer(State(boards): State<Arc<Boards>>, request: Request) -> Response
     } else {
         Default::default()
     };
-    tokio::task::spawn_blocking(move || route(&boards, &method, &path, &form))
+    tokio::task::spawn_blocking(move || route(&boards, &method, &path, preview, &form))
         .await
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn route(boards: &Boards, method: &Method, path: &str, form: &[u8]) -> Response {
+fn route(boards: &Boards, method: &Method, path: &str, preview: bool, form: &[u8]) -> Response {
     let store = &boards.store;
     let mut parts = path.trim_start_matches('/').splitn(2, '/');
     let first = parts.next().unwrap_or_default();
@@ -168,8 +173,16 @@ fn route(boards: &Boards, method: &Method, path: &str, form: &[u8]) -> Response 
     if rest.is_empty() {
         return match (store.get(first), store.content(first)) {
             (Ok(board), Ok(content)) => {
+                let body = page::board(&boards.design.styles(), &board, &content);
+                // A look at the list is no look at every board in it.
+                if preview {
+                    let nonce = uuid::Uuid::new_v4().simple().to_string();
+                    // The first is the design's: it is in the head.
+                    let body = body.replacen(page::NONCE, &nonce, 1);
+                    return html(&PREVIEW.replace(page::NONCE, &nonce), body);
+                }
                 store.used(&board);
-                html(PAGE, page::board(&boards.design.styles(), &board, &content))
+                html(PAGE, body)
             }
             _ => match store.gone(first) {
                 Some(gone) => {

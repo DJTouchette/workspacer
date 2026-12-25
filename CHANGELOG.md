@@ -24,8 +24,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   screenshots side by side, a report, comparison, plan, explainer, dashboard,
   code review or prototype. A card in the chat opens it in the browser pane. Pages wear your
   theme; Settings → Integrations → Boards sets font, width and spacing and
-  opens your own stylesheet and rules. "Boards" in the palette lists them all, to
-  rename, keep or delete. One nobody opened or updated for 30 days expires, unless you keep
+  opens your own stylesheet and rules. "Boards" in the palette lists them all with a
+  small picture of each, to rename, keep or delete. One nobody opened or updated for 30 days expires, unless you keep
   it; Settings changes how long.
   Not on the phone page or in the terminal client yet. See
   `docs/architecture/boards.md`.

@@ -206,7 +206,10 @@ trusted: an agent wrote it, and may have copied it from anywhere.
   128-bit id, which is the access: any process on this machine that learns an
   id can read that page. The list that can keep, rename and delete is behind a
   separate random key that only the server owner's `boards.open` answers. It has no
-  script, and no `sandbox`, since its forms must work.
+  script, and no `sandbox`, since its forms must work. The small picture of
+  each board in it is the board in a frame (`?preview`), sandboxed, with
+  nothing from the network and only the design's own script, named by a nonce:
+  the page's scripts do not run there.
 - **Who can publish.** `admission::sanitize` stamps the session from its
   token. Any of the user's own agents can list, read and replace
   boards, those of other projects too; none can delete, rename or keep one, change the design, or edit the user's

@@ -102,6 +102,18 @@ A prototype draws its own page: where its guide differs, the guide wins.
   <li class="good"><span>branch</span><i style="--v:58"></i><b>1.8 s</b></li>
 </ul>
 
+<figure class="chart" data-unit=" s">
+  <h3>Checkout went from 2.1 to 3.4 s</h3>
+  <table>
+    <thead><tr><th>Week</th><th class="bad">Checkout</th><th class="good">Home</th></tr></thead>
+    <tbody>
+      <tr><td>17 Nov</td><td>2.1</td><td>1.9</td></tr>
+      <tr><td>22 Dec</td><td>3.4</td><td>1.2</td></tr>
+    </tbody>
+  </table>
+  <figcaption>It rose in the week the payment form went live.</figcaption>
+</figure>
+
 <div class="shots">
   <figure><img src="img-3f9a1c07b2.png" alt="The cart, empty"><figcaption>Empty cart</figcaption></figure>
 </div>
@@ -118,6 +130,10 @@ A prototype draws its own page: where its guide differs, the guide wins.
   `info` for a callout or badge. No tone when nothing is good or bad.
 - `callout`: at most two on a page. `card`: only for things of equal rank, never
   around a whole section.
+- `chart` draws its table as lines over time; `references/dashboard.md` says how.
+  Bars go in one too, `<ul class="bars">` in place of the table, for a statement above.
+- Text keeps to a line that reads well; tables, charts and cards are as wide as the
+  page. Set no widths, and never pull text into two columns.
 - `--v` is a bar's length in percent of the longest one.
 - `shots` puts two pictures beside each other; add `phones` for phone screens,
   `one` for a single wide picture, and `phone-first` or `phone-last` for one phone

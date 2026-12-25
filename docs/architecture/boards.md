@@ -43,6 +43,12 @@ Later wins:
    (`board-design.json`).
 3. `board-design.css`: the user's own stylesheet.
 
+One layout holds for every kind. Text keeps to a line of about 70 characters;
+tables, charts, cards, figures and code are panels as wide as the page. Agents
+give a chart as a table (`figure.chart`) and `page.js` draws it at the width it has,
+with the numbers behind a click, so it needs no sizes and works without the
+script. What is wider than its place scrolls by itself and fades at that side.
+
 How to write one is the bundled `boards` skill
 (`assets/skills/boards/`, one guide per kind), which ordinary agents,
 Fleet Managers and the Lookout all get. `board-rules.md` holds the user's own rules;
@@ -91,7 +97,8 @@ answers for one, and its address says that it expired, instead of an error.
 An agent that names one is told to publish a new one.
 
 The user renames boards in the list; publishing again then keeps their name.
-The list shows who made a board, in which project, its size and when it
+The list shows a small picture of a board (the page itself, `/<id>/?preview`, which
+runs no script of the page's own and does not count as opening it), who made it, in which project, its size and when it
 expires. Agents can publish and update, not delete, rename or keep.
 
 ## In the app
@@ -105,6 +112,9 @@ machine is this one.
 
 The app sends its theme with each opening, and when the theme changes after
 one was opened. An open page shows the new theme when reloaded.
+
+The pane's address field shows a board's title, and its address while the
+field is in use.
 
 ## Limits
 

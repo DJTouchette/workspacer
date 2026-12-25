@@ -4,13 +4,13 @@ For how something works, for a reader who does not know this code.
 
 1. The idea in two sentences, with an everyday word for each new term.
 2. **The path**: a `flow` of 3 to 6 boxes that follows one real case from start to
-   end. Words, not file names.
+   end. A few words each, not file names.
 3. One `<h2>` for each part that needs more, at most 4: what it does, why it is so,
    and the one place in the code to look.
 4. **Where it goes wrong**: what surprises people.
 
 One example runs through the whole page. If a diagram needs more than a `flow`,
-draw one inline `<svg>` in a `<figure>`, with a `viewBox` and `width` of at most 480,
+draw one inline `<svg>` in a `<figure>`, with a `viewBox` about 600 wide,
 `font-size="16"`, `currentColor` and the design's values, and a `<figcaption>` that
 says the same.
 

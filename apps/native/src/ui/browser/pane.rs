@@ -565,13 +565,19 @@ impl BrowserPane {
 
     // ── Drawing ───────────────────────────────────────────────────────────
 
-    /// The field says where the page is, unless the user is typing in it.
+    /// The field says where the page is, unless the user is typing in it. A
+    /// board goes by its title until the field is in use.
     fn follow_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self
-            .browser()
-            .and_then(|b| b.active_tab())
+        let focused = self.address.focus_handle(cx).is_focused(window);
+        let tab = self.browser().and_then(|b| b.active_tab());
+        let url = tab
             .map(|tab| address::shown(&tab.url).to_owned())
             .unwrap_or_default();
+        let title = tab
+            .filter(|tab| address::is_board(&tab.url) && !tab.title.trim().is_empty())
+            .map(|tab| tab.title.trim().to_owned());
+        let titled = title.is_some() && title.as_ref() == Some(&self.address_shown);
+        let url = title.filter(|_| !focused).unwrap_or(url);
         if self.new_tab && url.is_empty() {
             self.new_tab = false;
             let field = self.address.clone();
@@ -582,8 +588,9 @@ impl BrowserPane {
         // Another browser's address goes even with the cursor in it, and an
         // empty field gives way to the first page.
         let untouched = self.switched
-            || (self.address_shown.is_empty() && self.address.read(cx).value().is_empty());
-        let typing = !untouched && self.address.focus_handle(cx).is_focused(window);
+            || (self.address_shown.is_empty() && self.address.read(cx).value().is_empty())
+            || (titled && self.address.read(cx).value() == self.address_shown);
+        let typing = !untouched && focused;
         if url == self.address_shown || typing {
             return;
         }

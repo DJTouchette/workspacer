@@ -296,6 +296,23 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
         list.contains(&format!("../{id}/")) && !policy.contains("script"),
         "{policy}"
     );
+    // Its picture there runs the design's script and none of the page's own.
+    assert!(list.contains(&format!(
+        "src=\"../{id}/?preview\" sandbox=\"allow-scripts\""
+    )));
+    let (_, policy, page) = world.get(&format!("{url}?preview")).await;
+    let scripts = policy
+        .split(';')
+        .find(|p| p.contains("script-src"))
+        .unwrap();
+    let nonce = scripts.split(['-', '\'']).nth(3).unwrap();
+    assert!(
+        scripts.trim() == format!("script-src 'nonce-{nonce}'")
+            && nonce.len() == 32
+            && page.matches(nonce).count() == 1
+            && policy.contains("frame-ancestors 'self'"),
+        "{policy}"
+    );
     let sample = world
         .owner
         .call("boards.open", json!({"page":"design"}))

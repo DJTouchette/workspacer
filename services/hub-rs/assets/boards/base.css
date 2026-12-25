@@ -1,10 +1,14 @@
 /* The default design of a board. Colours, corners and the reader's choices
    come from the :root values that `services/boards/design.rs` writes after
    this file; the user's own stylesheet comes last. The class names here are
-   the ones the `boards` skill offers, and a test holds the two together. */
+   the ones the `boards` skill offers, and a test holds the two together.
+
+   One layout for every kind: text keeps to a line that reads well, and
+   everything else is a panel as wide as the page. */
 :root {
   --font-sans: Inter, "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
   --font-serif: Charter, "Iowan Old Style", "Source Serif 4", "Noto Serif", Georgia, serif;
+  --line: 70ch;
   --font-mono: "JetBrains Mono", "CaskaydiaMono Nerd Font", ui-monospace, Menlo, Consolas, monospace;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -15,9 +19,9 @@ body { margin: 0; background: var(--chat); color: var(--prose); font: 16px/1.6 v
 main { max-width: var(--page); margin: 0 auto; padding: 48px 32px 96px; }
 
 /* Heading of the page: the hub writes it. */
-.page-head { margin-bottom: calc(var(--gap) * 2); }
+.page-head { margin-bottom: calc(var(--gap) * 1.75); }
 .page-head h1 { margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -.015em; text-wrap: balance; }
-.page-head .summary { margin: 12px 0 0; max-width: 68ch; font-size: 18px; line-height: 1.5; color: var(--prose); }
+.page-head .summary { margin: 12px 0 0; max-width: var(--line); font-size: 18px; line-height: 1.5; color: var(--prose); }
 .page-head .meta { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
 
 /* Text */
@@ -27,7 +31,7 @@ h3 { margin: calc(var(--gap) * 1.25) 0 calc(var(--gap) * .5); font-size: 17px; }
 h4 { margin: var(--gap) 0 4px; font-size: 15px; }
 main > h2:first-child, section > h2:first-child, .page-head + h2, .page-head + section > h2:first-child { margin-top: 0; }
 p, ul, ol, dl, blockquote { margin: 0 0 var(--gap); }
-main > p, main > ul, main > ol, main > dl, main > blockquote, section > p, section > ul, section > ol { max-width: 72ch; }
+main > p, main > ul, main > ol, main > dl, main > blockquote, section > p, section > ul, section > ol, .callout > p, details > p { max-width: var(--line); }
 li + li { margin-top: 4px; }
 strong { color: var(--text); font-weight: 650; }
 a { color: var(--accent); text-underline-offset: 3px; text-decoration-thickness: 1px; }
@@ -44,7 +48,7 @@ code { padding: .1em .35em; border-radius: 5px; background: var(--code-inline); 
 kbd { padding: .1em .45em; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--text); }
 pre { margin: 0 0 var(--gap); padding: 14px 16px; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-block); color: var(--text); font-size: 13px; line-height: 1.55; tab-size: 4; }
 pre code { padding: 0; background: none; font-size: inherit; }
-.file { margin: 0 0 var(--gap); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.file { margin: 0 0 var(--gap); overflow: hidden; background: var(--code-block); }
 .file > figcaption { margin: 0; padding: 8px 16px; background: var(--code-header); color: var(--muted); font: 12.5px/1.5 var(--font-mono); text-align: left; }
 .file > pre { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
 /* As wide as the longest line, so that a change is colored to its end. */
@@ -53,21 +57,37 @@ pre ins, pre del { display: block; margin: 0 -16px; padding: 0 16px; text-decora
 pre ins { background: color-mix(in srgb, var(--success) 16%, transparent); }
 pre del { background: color-mix(in srgb, var(--error) 16%, transparent); }
 
-/* Tables scroll by themselves, never the page. */
-table { display: block; width: max-content; max-width: 100%; margin: 0 0 var(--gap); overflow-x: auto; border-collapse: collapse; font-size: 14.5px; line-height: 1.5; }
-caption { padding-bottom: 8px; color: var(--muted); font-size: 13px; text-align: left; }
-th, td { padding: var(--cell) 20px var(--cell) 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
-th:last-child, td:last-child { padding-right: 0; }
+/* A panel. In a card or a chart it is part of that one. */
+.scroll, .stats, .bars, .chart, .card, .file, figure:has(> svg), details { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+:is(.card, .chart, details) > :is(.scroll, .stats, .bars, .chart, details) { border: 0; border-radius: 0; background: none; }
+
+/* What is wider than its place scrolls by itself, never the page, and fades
+   where there is more (`page.js` marks it). */
+.scroll { margin: 0 0 var(--gap); overflow-x: auto; }
+[data-more] { mask-image: linear-gradient(90deg, #000 calc(100% - 64px), transparent); }
+table { display: block; width: 100%; margin: 0 0 var(--gap); overflow-x: auto; border-collapse: collapse; font-size: 14.5px; line-height: 1.5; }
+.scroll > table { display: table; margin: 0; }
+caption { padding: 10px 16px; color: var(--muted); font-size: 13px; text-align: left; }
+th, td { padding: var(--cell) 16px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+tbody > tr:last-child > * { border-bottom: 0; }
 th { color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
 tbody th { color: var(--text); font-size: inherit; white-space: normal; }
-tbody th, td:not(.num) { min-width: 110px; }
+td:not(.num) { min-width: 120px; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+td.num { white-space: nowrap; }
+tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+:is(.card, .chart, details) > .scroll th:first-child, :is(.card, .chart, details) > .scroll td:first-child { padding-left: 0; }
+:is(.card, .chart, details) > .scroll th:last-child, :is(.card, .chart, details) > .scroll td:last-child { padding-right: 0; }
 
 /* Blocks */
+/* Never one left over in the last row: two, three or four beside each other,
+   or all below each other. */
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--gap); margin: 0 0 var(--gap); }
-.grid:has(> :nth-child(4):last-child) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
-.card { padding: var(--pad); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.grid:has(> :nth-child(3):last-child) { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(190px, (640px - 100%) * 999)), 1fr)); }
+.grid:has(> :nth-child(4):last-child), .grid:has(> .chart) { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(50% - var(--gap), (640px - 100%) * 999)), 1fr)); }
+.grid > .chart:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.grid > :is(.card, .chart) { margin: 0; }
+.card { padding: var(--pad); }
 .card > :first-child { margin-top: 0; }
 .card > :last-child { margin-bottom: 0; }
 .card.pick { border-color: var(--accent); }
@@ -80,11 +100,12 @@ tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .warn { --tone: var(--warning); }
 .bad { --tone: var(--error); }
 .info { --tone: var(--accent); }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: var(--gap); margin: 0 0 var(--gap); }
-.stat { padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; color: var(--muted); }
-.stat b { display: block; color: var(--text); font-size: 28px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
+/* One panel with a rule between the figures. */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1px; margin: 0 0 var(--gap); overflow: hidden; }
+.stat { padding: 14px 16px; box-shadow: 0 0 0 1px var(--border); font-size: 14px; line-height: 1.45; color: var(--muted); text-wrap: balance; }
+.stat b { display: block; color: var(--text); font-size: 28px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .stat .good, .stat .warn, .stat .bad { color: var(--tone); }
-.steps { max-width: 72ch; padding: 0; list-style: none; counter-reset: step; }
+.steps { max-width: var(--line); padding: 0; list-style: none; counter-reset: step; }
 .steps > li { position: relative; margin: 0; padding: 0 0 var(--gap) 44px; counter-increment: step; }
 .steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .steps > li:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 32px; bottom: 6px; border-left: 1px solid var(--border); }
@@ -92,24 +113,49 @@ tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .steps > li > :last-child { margin-bottom: 0; }
 .steps > li:last-child { min-height: 26px; padding-bottom: 0; }
 .steps > li.done::before { content: "\2713"; border-color: var(--success); color: var(--success); }
-main > .flow { max-width: none; }
+main > :is(.flow, .bars), section > :is(.flow, .bars) { max-width: none; }
 .flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px 36px; margin: 0 0 var(--gap); padding: 0; list-style: none; }
-.flow > li { position: relative; flex: 1 1 110px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 14.5px; line-height: 1.45; }
+.flow > li { position: relative; display: grid; align-content: center; flex: 1 1 110px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 14.5px; line-height: 1.45; }
 .flow > li:not(:last-child)::after { content: "\2192"; position: absolute; right: -26px; top: 50%; translate: 0 -50%; color: var(--muted); }
-.bars { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr) max-content; gap: 8px 12px; align-items: center; margin: 0 0 var(--gap); font-size: 14px; }
+.bars { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr) max-content; gap: 10px 14px; align-items: center; margin: 0 0 var(--gap); padding: var(--pad); font-size: 14px; list-style: none; }
+.chart > .bars { margin: 0; padding: 0; }
 .bars > li { display: contents; }
-.bars { padding: 0; list-style: none; }
 .bars i { display: block; width: calc(var(--v) * 1%); min-width: 2px; height: 14px; border-radius: 3px; background: var(--accent); }
 .bars .good i, .bars .warn i, .bars .bad i { background: var(--tone); }
 .bars b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
-details { margin: 0 0 var(--gap); border: 1px solid var(--border); border-radius: var(--radius); }
+details { margin: 0 0 var(--gap); }
 summary { padding: 10px 16px; color: var(--text); font-weight: 600; cursor: pointer; }
 details[open] > summary { border-bottom: 1px solid var(--border); }
 details > :not(summary) { margin: var(--gap) 16px; }
 
+/* A chart: its statement, the lines or bars, what to notice, the numbers. */
+.chart { margin: 0 0 var(--gap); padding: var(--pad); }
+.chart > h3 { margin: 0 0 14px; }
+.chart > figcaption { margin-top: 12px; }
+.chart > details { margin: 10px 0 0; font-size: 14px; }
+.chart > details > summary { width: fit-content; padding: 0; border: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
+.chart > details > .scroll { max-height: 280px; margin: 8px 0 0; overflow: auto; }
+.plot { display: block; width: 100%; overflow: visible; color: var(--muted); font: 13px/1 var(--font); font-variant-numeric: tabular-nums; touch-action: pan-y; }
+.plot text { fill: currentColor; }
+.plot .name { fill: var(--text); font-weight: 600; }
+.plot .rule { stroke: var(--border); }
+.plot .mark { stroke: var(--muted); stroke-dasharray: 3 4; }
+.plot polyline { fill: none; stroke: var(--tone); stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; }
+.plot circle { fill: var(--tone); stroke: var(--surface); stroke-width: 2; }
+.plot g { --tone: var(--accent); }
+.plot g.good { --tone: var(--success); }
+.plot g.warn { --tone: var(--warning); }
+.plot g.bad { --tone: var(--error); }
+.plot g.plain { --tone: var(--muted); }
+.plot g.third { --tone: var(--text); }
+
+/* A drawing of the agent's own. */
+figure:has(> svg):not(.chart) { padding: var(--pad); }
+figure > svg:not(.plot) { display: block; width: 100%; max-width: 600px; }
+
 /* Pictures: two beside each other when there is room, phones four. */
 figure { margin: 0 0 var(--gap); }
-figcaption { margin-top: 8px; color: var(--muted); font-size: 14px; line-height: 1.45; }
+figcaption { margin-top: 8px; color: var(--muted); font-size: 14px; line-height: 1.45; text-wrap: pretty; }
 .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: calc(var(--gap) * 1.5) var(--gap); align-items: start; margin: 0 0 calc(var(--gap) * 2); }
 .shots.phones { grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
 .shots.one { grid-template-columns: 1fr; }
@@ -140,25 +186,70 @@ label { color: var(--text); font-size: 14px; }
 html[data-kind=prototype] main { max-width: none; padding: 0; }
 
 /* The list of boards. */
-.list { padding: 0; list-style: none; }
+.list { max-width: none; margin: 0; padding: 0; list-style: none; }
 main > .list { max-width: none; }
-.list > li { display: flex; align-items: flex-start; gap: 16px; margin: 0; padding: 14px 0; border-bottom: 1px solid var(--border); }
-.list > li > div { flex: 1; min-width: 0; }
-.list a { font-weight: 600; }
-.list p { margin: 2px 0 0; }
-.list > li > input { margin-top: 5px; }
-.acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 16px; margin-top: 6px; }
-.acts details, #many details { margin: 0; border: 0; }
-.acts summary, #many summary, .acts > form > button { min-height: 0; padding: 0; border: 0; line-height: 20px; background: none; color: var(--muted); font-size: 13px; font-weight: 400; }
-.acts > form > button:hover { background: none; color: var(--text); }
-.acts details form { display: flex; gap: 8px; margin: 8px 0 0; }
-.acts input { min-width: 0; }
-#many button { margin-top: 8px; }
+.list > li { display: grid; grid-template-columns: auto 208px minmax(0, 1fr); gap: 4px 20px; margin: 0; padding: 20px 0; border-top: 1px solid var(--border); }
+.list input[type=checkbox] { width: 16px; height: 16px; margin: 4px 0 0; }
+.thumb { position: relative; display: block; height: 130px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--chat); }
+.thumb iframe { position: absolute; inset: 0 auto auto 0; width: 1000px; height: 625px; border: 0; pointer-events: none; transform: scale(.208); transform-origin: 0 0; }
+.thumb:hover { border-color: var(--accent); }
+.list h2 { margin: 0; font-size: 17px; letter-spacing: 0; }
+.list h2 a { color: inherit; text-decoration: none; }
+.list h2 a:hover { text-decoration: underline; }
+.list .badge { margin-left: 6px; vertical-align: 1px; }
+.list p { max-width: var(--line); margin: 4px 0 0; font-size: 15px; line-height: 1.5; }
+.list p.muted { font-size: 13px; }
+.acts { position: relative; display: flex; align-items: center; gap: 6px; margin: 10px 0 0; }
+.acts form { margin: 0; }
+.acts details, .bulk details { margin: 0; border: 0; background: none; }
+.acts summary, .acts > form > button, .bulk summary { display: block; min-height: 0; padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--control); background: var(--surface); color: var(--text); font: 500 13px/1.5 var(--font); list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+.acts summary:hover, .acts > form > button:hover, .bulk summary:hover, .acts [open] > summary { background: var(--selected); }
+.acts details form, .bulk details > button { position: absolute; z-index: 1; top: calc(100% + 6px); left: 0; }
+.acts details form { display: flex; gap: 8px; max-width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
+.acts input { min-width: 0; width: 300px; }
+.bulk summary { white-space: nowrap; }
+.bulk { position: relative; display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+.acts details:last-child { position: relative; }
+.acts details:last-child button, .bulk details > button { white-space: nowrap; color: var(--error); }
+.bulk details > button { margin: 0; box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
 
+@media (max-width: 760px) {
+  .stat b { font-size: 24px; }
+  .list > li { grid-template-columns: auto 125px minmax(0, 1fr); gap: 4px 14px; }
+  .thumb { height: 78px; }
+  .thumb iframe { transform: scale(.125); }
+}
 @media (max-width: 640px) {
   main { padding: 28px 18px 64px; }
   .page-head h1 { font-size: 26px; }
+  .steps > li { padding-left: 40px; }
+  /* Tighter, so that most tables fit. */
+  table { font-size: 14px; }
+  th, td { padding-inline: 10px; }
+  td:not(.num) { min-width: 96px; }
+  thead th { white-space: normal; vertical-align: bottom; }
+  .scroll tbody th { min-width: 84px; }
+  /* A change wraps: none of it is out of sight. */
+  pre:has(> ins, > del) { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre ins, pre del { padding-left: calc(16px + 2ch); text-indent: -2ch; }
+}
+@media (max-width: 480px) {
+  .stats { grid-template-columns: 1fr 1fr; }
+  .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .list > li { grid-template-columns: auto minmax(0, 1fr); }
+  .list .thumb { grid-column: 2; width: 208px; height: 116px; }
+  .thumb iframe { transform: scale(.208); }
+  .list > li > div { grid-column: 2; margin-top: 8px; }
+}
+/* Boxes below each other: on a phone, and in the app's pane from the fifth. */
+@media (max-width: 480px) {
   .flow { flex-direction: column; gap: 32px; }
   .flow > li { flex-basis: auto; }
   .flow > li:not(:last-child)::after { right: 50%; top: auto; bottom: -28px; translate: 50% 0; rotate: 90deg; }
+}
+@media (max-width: 760px) {
+  .flow:has(> :nth-child(5)) { flex-direction: column; gap: 32px; }
+  .flow:has(> :nth-child(5)) > li { flex-basis: auto; }
+  .flow:has(> :nth-child(5)) > li:not(:last-child)::after { right: 50%; top: auto; bottom: -28px; translate: 50% 0; rotate: 90deg; }
 }

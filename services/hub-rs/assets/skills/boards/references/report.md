@@ -15,7 +15,8 @@ Sections, in this order; leave out one with nothing in it:
 
 Limits: 7 findings, the rest in a table. One paragraph of at most 4 sentences for
 each. When numbers carry the answer, put `stats`, 4 at most, directly after the first
-paragraph. A chart or table goes inside the finding it proves.
+paragraph. A `chart` (how: `references/dashboard.md`) or table goes inside
+the finding it proves.
 
 ```html
 <!-- summary: Checkout loses the cart when the session ends. -->
