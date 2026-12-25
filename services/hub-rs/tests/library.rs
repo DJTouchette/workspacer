@@ -161,7 +161,7 @@ fn library_seeding_merge_edit_secret_roundtrip_and_selected_mcp() {
     let config = dir.path().join("config");
     let service = Library::new(config.clone());
     let initial = service.list(&json!({})).unwrap();
-    assert_eq!(initial.as_array().unwrap().len(), 8);
+    assert_eq!(initial.as_array().unwrap().len(), 7);
     service
         .remove(&json!({"scope":"global","id":"summarize-and-plan"}))
         .unwrap();
@@ -578,11 +578,11 @@ fn library_seed_upgrade_preserves_edits_and_deletions_and_all_starter_contracts(
     let service = Library::new(config.clone());
     let first = service.list(&json!({})).unwrap();
     let rows = first.as_array().unwrap();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 7);
     assert_eq!(rows[0]["title"], "Careful refactor (skill)");
     let ids: std::collections::BTreeSet<_> =
         rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 8);
+    assert_eq!(ids.len(), 7);
     assert!(!ids.contains(""));
     for (id, role) in [
         ("ship-task", "implementer"),
@@ -671,6 +671,64 @@ fn library_seed_upgrade_preserves_edits_and_deletions_and_all_starter_contracts(
     for id in ["ship-task", "review-task", "scout-task", "two-explanations"] {
         assert!(old.join(format!("library/{id}.md")).is_file());
     }
+}
+
+/// The plugin starter is hidden until plugins work in the native app. A copy an
+/// earlier release wrote is left out of the list, but its file stays, and a copy
+/// its owner changed is still listed.
+#[test]
+fn a_hidden_starter_is_not_seeded_and_only_unchanged_copies_are_left_out() {
+    const ID: &str = "make-workspacer-plugin";
+    let starters: Vec<Value> =
+        serde_json::from_str(include_str!("../assets/library-starters.json")).unwrap();
+    let hidden: Vec<_> = starters.iter().filter(|s| s["hidden"] == true).collect();
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hidden[0]["id"], ID);
+    let root = tempfile::tempdir().unwrap();
+
+    let fresh = root.path().join("fresh");
+    let listed = Library::new(fresh.clone()).list(&json!({})).unwrap();
+    assert!(listed.as_array().unwrap().iter().all(|r| r["id"] != ID));
+    assert!(!fresh.join(format!("library/{ID}.md")).exists());
+    // Not recorded, so it can arrive once it is no longer hidden.
+    let marker = std::fs::read_to_string(fresh.join("library-seeded.json")).unwrap();
+    assert!(!marker.contains(ID));
+
+    let config = root.path().join("config");
+    let path = config.join(format!("library/{ID}.md"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let service = Library::new(config);
+    let shown = || {
+        let rows = service.list(&json!({"id":ID})).unwrap();
+        rows.as_array().unwrap().len()
+    };
+    let shipped = &hidden[0]["item"];
+    let current = shipped["body"].as_str().unwrap();
+    let write = |title: &str, body: &str| {
+        let text = format!(
+            "---\ntitle: {title}\nkind: skill\ndescription: {}\ntags:\n  - plugin\n  - dev\naction: insert\n---\n\n{body}\n",
+            shipped["description"].as_str().unwrap()
+        );
+        std::fs::write(&path, &text).unwrap();
+        text
+    };
+    let title = shipped["title"].as_str().unwrap();
+    // Every text a release has written, the oldest ones as fixtures.
+    for body in [
+        current,
+        include_str!("fixtures/plugin-starter-v1.txt"),
+        include_str!("fixtures/plugin-starter-v2.txt"),
+        include_str!("fixtures/plugin-starter-v3.txt"),
+    ] {
+        let text = write(title, body.trim_end());
+        assert_eq!(shown(), 0, "{}", &body[..80]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+    let edited = write(title, &format!("{current}\nUse Bun."));
+    assert_eq!(shown(), 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    write("My plugin helper", current);
+    assert_eq!(shown(), 1);
 }
 
 #[test]

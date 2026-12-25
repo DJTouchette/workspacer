@@ -1,0 +1,52 @@
+Build a workspacer plugin that talks the hub bus. Pick one kind:
+
+- webview: an origin-isolated pane served from ui/index.html.
+- sidecar: a zero-dependency Node process (server.js); Node >=22 built-ins only.
+
+1) plugin.json - apiVersion MUST be exactly "1"; id is "owner.name".
+
+Sidecar:
+{
+  "id": "you.my-plugin", "name": "My Plugin", "apiVersion": "1",
+  "server": { "command": "node", "args": ["server.js"], "port": 9300, "health": "/health" },
+  "capabilities": ["agents.sendMessage", "notifications.post"],
+  "consumes": ["agent.state_changed"]
+}
+
+Webview (omit server; set ui + a pane):
+{
+  "id": "you.my-plugin", "name": "My Plugin", "apiVersion": "1", "ui": "ui",
+  "panes": [{ "type": "you.my-plugin", "title": "My Plugin", "scope": "both", "path": "/" }],
+  "capabilities": ["agents.list"], "consumes": ["agent.state_changed"]
+}
+
+Trust model:
+- Enabling installs trusted local code. capabilities/emits/consumes and legacy paths are advisory metadata.
+- Provider registrations stay in the plugin namespace; host-owned topics and app-document origin isolation remain protected.
+- Never hand-write .bus-token/.settings.json/.install-source/.disabled; gitignore them.
+
+2) Talk to the bus.
+Webview: the host auto-injects window.workspacer (no bus boilerplate). Use:
+  await workspacer.ready
+  workspacer.on(type, (data) => {})
+  await workspacer.call(method, params)
+  workspacer.publish(type, data)
+  workspacer.settings                      live; workspacer.onSettings(cb) for changes
+Sidecar: connect to ws://127.0.0.1:7895/bus?token=<t> and speak JSON frames:
+- {op:"subscribe", topics:[...]}          (topics allow ns.* and *)
+- {op:"call", id, method, params}  ->  {op:"result", id, result} or {op:"error", id, error}
+- {op:"publish", event:{type, source, data}}    inbound: {op:"event", event}
+Token: a sidecar reads env HUB_TOKEN; a webview needs no token (the SDK is wired).
+
+3) Develop with hot-reload:
+    workspacer plugin dev <plugin-dir>
+boots the backend against just this plugin and reloads it on every save.
+
+Common capabilities: agents.list, agents.sendMessage, notifications.post (params in
+apps/desktop/src/main/services/hubCapabilities.ts). Common events: agent.state_changed
+{sessionId,mode,cwd}, agent.snapshot, workflow.completed, fs.changed (after fs.watch).
+
+Full guide: the "build a plugin" page on the landing site (build-plugin.html and build-plugin.md).
+Working examples: the workspacer-plugins catalog (test-on-save = sidecar, cost-hud = webview).
+
+Tell me the plugin name and what it should do, and I will scaffold and implement it: {{?What should the plugin do?}}
