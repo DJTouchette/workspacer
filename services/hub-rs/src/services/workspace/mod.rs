@@ -2,18 +2,21 @@
 //!
 //! Owns **Projects** and **Project groups**, files and file watches, git,
 //! **worktrees** (allocation and artifact cleanup), **pull requests** and their
-//! session links, search, the prompt/skill **library** and **Project links**
+//! session links, search, the prompt/skill **library**, the **project memory**
+//! agents share and **Project links**
 //! (`projectLinks.*`, registered here over the store the work queue keeps,
 //! see `scheduling::work_queue::install_project_links`).
 //!
 //! Bus namespaces: `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`,
-//! `git.*`, `worktrees.*`, `pr.*`, `tickets.*`, `library.*`, `search.*`. A session's link
+//! `git.*`, `worktrees.*`, `pr.*`, `tickets.*`, `library.*`, `memory.*`,
+//! `search.*`. A session's link
 //! to a pull request is Sessions' (`sessions.linkPullRequest`).
 pub mod files;
 pub mod filewatch;
 pub mod git;
 pub mod library;
 pub(crate) mod library_watch;
+pub mod memory;
 pub mod project_groups;
 pub mod pull_requests;
 pub mod search;
@@ -66,6 +69,18 @@ pub(crate) fn open_tickets(
     (service, proposals)
 }
 
+/// The notes agents share about a project, in the hub's data directory
+/// (`Services::build`; Launch opens sessions with them).
+pub(crate) fn open_memory(
+    directory: &Path,
+    tokens: std::path::PathBuf,
+    config: Arc<Config>,
+) -> Arc<memory::Memory> {
+    memory::Memory::open(directory.join("project-memory.json"), tokens, move || {
+        config.get()["agents"]["sharedMemory"] == true
+    })
+}
+
 /// Registers Workspace: the library and pull requests of a configured hub,
 /// project groups (every hub with a config directory, including a
 /// `--hub-only` control plane, which owns them: no worker serves them),
@@ -100,6 +115,9 @@ pub(crate) fn install(
             tickets::install(registrar, service);
             tickets::proposals::install(registrar, proposals);
         }
+    }
+    if let Some(memory) = services.memory.clone() {
+        memory::install(registrar, memory);
     }
     if let Some(directory) = host.config_dir.clone() {
         project_groups::install(registrar, directory, handle.clone());

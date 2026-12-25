@@ -22,6 +22,14 @@ use crate::workspace::pull_requests::{
     ProviderClis, Threads,
 };
 
+/// `memory.list` (or a deletion's refreshed list); no answer without a
+/// `projects` array.
+impl Reply for crate::workspace::project_memory::ProjectMemory {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::deserialize(reply).ok()
+    }
+}
+
 fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()

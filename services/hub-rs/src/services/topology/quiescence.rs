@@ -641,6 +641,8 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "tickets.proposals"
             | "tickets.ownProposals"
             | "tickets.proposalStatus"
+            | "memory.recall"
+            | "memory.list"
             | "sessions.pullRequest"
             | "fleet.tasks"
             | "fleet.workers"
