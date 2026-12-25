@@ -44,6 +44,20 @@ impl Snapshot {
             evidence,
         }
     }
+    /// A directory known to have held nothing: the process that started this
+    /// one looked before it wrote there.
+    pub fn empty(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_path_buf(),
+            evidence: Vec::new(),
+        }
+    }
+    /// Whether it held nothing but entries `ours` accepts.
+    pub fn only(&self, ours: impl Fn(&str) -> bool) -> bool {
+        self.evidence
+            .iter()
+            .all(|name| name.to_str().is_some_and(&ours))
+    }
     pub fn directory(&self) -> &Path {
         &self.directory
     }

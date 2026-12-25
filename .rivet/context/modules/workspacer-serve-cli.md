@@ -8,6 +8,11 @@ related_paths:
   - "services/hub-rs/src/cli/identity.rs"
   - "services/hub-rs/src/cli/admin.rs"
   - "services/hub-rs/src/cli/install.rs"
+  - "services/hub-rs/src/cli/agents.rs"
+  - "services/hub-rs/src/cli/background.rs"
+  - "services/hub-rs/src/cli/target.rs"
+  - "services/hub-rs/src/cli/watch.rs"
+  - "docs/background-agents-cli.md"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/CLI_MIGRATION.md"
 owner: Damien Touchette
@@ -72,6 +77,27 @@ supervision has a separate owner; see [process supervision](hub-process-supervis
 A borrowed daemon remains alive when the CLI exits. Similarly, quitting Electron
 must preserve an adopted hub while removing Electron's registered capabilities;
 the surviving hub's tool catalog should reflect its remaining providers.
+
+## Agent commands and the background hub
+
+`run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer` and `stop` are bus
+clients; the design and the exit codes are in `docs/background-agents-cli.md`.
+Things that are easy to break:
+
+- Anything written to the config folder beside a missing `remote-token` reads as
+  STATE LOSS. `serve --detach` therefore creates the identity first, and passes the
+  hidden `--new-install` so the child's config store does not warn either.
+- The start banner holds the pairing credential, so the background child's stdout
+  goes to null and only stderr is logged.
+- `background-hub.json` counts only while `background-hub.lock` is held.
+- Unknown `launch.spawn` keys pass through an older hub, so `run --worktree` also
+  checks the receipt. A new spawn key needs entries in both
+  `contracts/spawn-parameter-*.json` and the counts in
+  `tools/capability-source-check`.
+- `cli/compat.rs` scopes flags to the subcommand: `-f` takes a value in `jobs add`
+  and none in `logs`.
+- A driver error in a transcript is an `assistant_text` with no `message_id`; that is
+  how `wait` tells a failed turn from a reply.
 
 ## Status and credentials
 
