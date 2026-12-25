@@ -9,6 +9,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- Agents from the command line, with no window open. `workspacer run "…"` starts
+  one and returns its id; `ps`, `logs`, `send`, `wait`, `approve`, `deny`,
+  `answer` and `stop` do the rest. `run` starts a hub in the background when none
+  is running, or do it yourself with `workspacer serve --detach`; `workspacer
+  shutdown` stops it. `workspacer link-app` shows those agents in the desktop
+  app. See `docs/background-agents-cli.md`.
+
 ### Removed
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
@@ -27,6 +35,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   which a client could forge to lock everyone else out of pairing.
 
 ### Changed
+- The working indicator is calmer: its braces are grey and still, and the bar
+  between them fades down and back instead of bouncing, in the native app and on
+  the new phone page. It also redraws less often while agents work.
 - Questions, plans and permission requests are cards at the end of the chat, in
   the native app and on the new phone page, instead of sitting over the message
   box. Scrolled away, "Waiting on you" leads back to the card. Once settled, the

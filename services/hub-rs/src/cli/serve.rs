@@ -293,7 +293,11 @@ pub(super) async fn run(
         .map(|(cert, key)| crate::server::tls::load(cert, key))
         .transpose()?;
     // Before this start writes its identity, locks or stores into it.
-    let config_before = crate::state_loss::Snapshot::take(&plan.config);
+    let config_before = if serve.new_install {
+        crate::state_loss::Snapshot::empty(&plan.config)
+    } else {
+        crate::state_loss::Snapshot::take(&plan.config)
+    };
     preflight(&plan)?;
     if let Some(notice) = super::webapp_dir_notice(
         serve.webapp_dir.as_deref(),
@@ -529,8 +533,12 @@ pub(super) async fn run(
         .filter(|_| serve.provider_scope == crate::provider_relay::Scope::Full)
         .cloned()
         .unwrap_or_else(|| format!("ws://{local_address}/bus"));
+    let mut presence = None;
     let result:Result<()>=async {
     if let Some(mcp)=mcp {tokio::select!{result=wait_mcp(mcp,&expected_mcp_hub)=>result?,result=&mut shutdown_signal=>return result,result=&mut parent_signal=>return result}}
+    if serve.background_child {
+        presence = Some(super::background::Presence::announce(&plan.config, format!("ws://{local_address}/bus"))?);
+    }
     if let Some((source,_,_))=&dev {reload(&format!("http://{local_address}"),&token,source).await?;}
     // Operator pairing codes for the printed links: the host token itself
     // never goes in a URL. Not minted when nothing is printed.
@@ -583,10 +591,18 @@ pub(super) async fn run(
             std::future::pending::<Result<()>>().await
         }
     };
-    tokio::select! {result=&mut shutdown_signal=>result,result=&mut parent_signal=>result,result=ended=>result,result=watch=>result}
+    let asked = async {
+        match &presence {
+            Some(presence) => presence.asked_to_stop().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {result=&mut shutdown_signal=>result,result=&mut parent_signal=>result,result=ended=>result,result=watch=>result,()=asked=>Ok(())}
     }.await;
     let cleanup =
         tokio::select! {result=backend.shutdown()=>result,_=signal()=>std::process::exit(130)};
+    // Only now is the hub gone: `shutdown` waits for this.
+    drop(presence);
     drop(temporary);
     result.and(cleanup)?;
     Ok(0)

@@ -89,7 +89,7 @@ export const mark = (provider, cls = '') => {
   if (p === 'other') return `<svg class="pm other ${cls}" aria-hidden="true"><use href="./icons.svg#i-bot"/></svg>`;
   return `<svg class="pm ${p} ${cls}" aria-hidden="true"><use href="./icons.svg#b-${p === 'codex' ? 'openai' : 'claude'}"/></svg>`;
 };
-/** Native's working indicator: the brand mark with its bar bouncing. */
+/** Native's working indicator: the brand mark with its bar fading. */
 export const spinner = (cls = '') => `<span class="spin ${cls}" aria-hidden="true">{<span class="trk"><i></i></span>}</span>`;
 export const brand = `<span class="brand" aria-hidden="true">{<span class="bar"></span>}</span>`;
 
