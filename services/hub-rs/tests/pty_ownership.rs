@@ -11,7 +11,10 @@ fn stopped(pid: i32) -> bool {
             Ok(stat) => stat
                 .rsplit_once(") ")
                 .is_some_and(|(_, tail)| matches!(tail.as_bytes().first(), Some(b'Z' | b'X'))),
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            // Reaped between the open and the read is ESRCH, not NotFound.
+            Err(e) => {
+                e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
