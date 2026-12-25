@@ -757,8 +757,19 @@ impl Browsers {
             json!({"patterns": [{"urlPattern": "*"}], "handleAuthRequests": true}),
         )
         .await?;
+        let viewport = self
+            .world()
+            .browsers
+            .get(key)
+            .map(|browser| browser.viewport)
+            .unwrap_or_default();
+        place_window(cdp, target, viewport).await;
         let on = |method: &'static str, params: Value| cdp.call(session, method, params);
+        // Sent in this order, and only then waited for: the tab of a link
+        // with `target=_blank` answers most of these once it may run, so
+        // whoever waits before letting it run waits for ever.
         tokio::try_join!(
+            biased;
             on("Page.enable", json!({})),
             on("Inspector.enable", json!({})),
             on("Runtime.enable", json!({})),
@@ -775,16 +786,9 @@ impl Browsers {
                 "Page.setInterceptFileChooserDialog",
                 json!({"enabled": true})
             ),
+            on("Emulation.setDeviceMetricsOverride", metrics(viewport)),
+            on("Runtime.runIfWaitingForDebugger", json!({})),
         )?;
-        let viewport = self
-            .world()
-            .browsers
-            .get(key)
-            .map(|browser| browser.viewport)
-            .unwrap_or_default();
-        lay_out(cdp, target, session, viewport).await?;
-        cdp.call(session, "Runtime.runIfWaitingForDebugger", json!({}))
-            .await?;
         if popup {
             // Whoever waits for its page must see that one is coming. A
             // window opened empty has none.
@@ -1538,9 +1542,32 @@ fn frame_event(key: &str, browser: &mut Browser) -> Option<Event> {
     ))
 }
 
-/// Lay the page out to `viewport`, in a window on the screen whose pixels
-/// are as dense, which decides how sharp its frames are.
+/// Lay the page out to `viewport`, in a window that suits it.
 async fn lay_out(cdp: &Cdp, target: &str, session: &str, viewport: Viewport) -> Result<()> {
+    place_window(cdp, target, viewport).await;
+    cdp.call(
+        session,
+        "Emulation.setDeviceMetricsOverride",
+        metrics(viewport),
+    )
+    .await?;
+    Ok(())
+}
+
+fn metrics(viewport: Viewport) -> Value {
+    json!({
+        "width": viewport.width,
+        "height": viewport.height,
+        "screenWidth": viewport.width,
+        "screenHeight": viewport.height,
+        "deviceScaleFactor": viewport.scale,
+        "mobile": false,
+    })
+}
+
+/// Put the tab's window on the screen whose pixels are as dense as the
+/// viewport's, which decides how sharp its frames are.
+async fn place_window(cdp: &Cdp, target: &str, viewport: Viewport) {
     let Viewport {
         width,
         height,
@@ -1568,20 +1595,6 @@ async fn lay_out(cdp: &Cdp, target: &str, session: &str, viewport: Viewport) -> 
             )
             .await;
     }
-    cdp.call(
-        session,
-        "Emulation.setDeviceMetricsOverride",
-        json!({
-            "width": width,
-            "height": height,
-            "screenWidth": width,
-            "screenHeight": height,
-            "deviceScaleFactor": scale,
-            "mobile": false,
-        }),
-    )
-    .await?;
-    Ok(())
 }
 
 #[cfg(test)]

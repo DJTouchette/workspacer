@@ -40,6 +40,7 @@ const FORM: &str = r#"<!doctype html><title>Form</title>
 <button onclick="window.open('/plain?t=Popup')">Open window</button>
 <button onclick="alert('Careful!'); document.title='after alert'">Warn</button>
 <a href="/plain?t=Next">Next page</a>
+<a href="/plain?t=Linked" target=_blank>New tab</a>
 <a href="/to?u=http%3A%2F%2Ftwo.test%3APORT%2Fplain%3Ft%3DTwo" id=away>Away</a>
 <p id=out></p><p id=keys></p>
 <iframe title=inner srcdoc="<button onclick=&quot;parent.document.title='from inside'&quot;>Inside</button>"></iframe>
@@ -1108,6 +1109,13 @@ async fn browsers_are_apart_and_outlive_neither_a_crash_nor_the_hub() {
         1
     );
     let first = popup["tabs"][0]["id"].clone();
+
+    // So is the one of a link, which starts apart from the page it is on.
+    one.call("open", json!({"tab": first})).await.unwrap();
+    let linked = one.act("click", "New tab", json!({})).await.unwrap();
+    assert_eq!(linked["title"], "Linked", "{linked}");
+    let tab = linked["tabs"][2]["id"].clone();
+    one.call("close", json!({"tab": tab})).await.unwrap();
     let switched = one.call("open", json!({"tab": first})).await.unwrap();
     assert_eq!(switched["title"], "Form");
     one.act("click", "button Save", json!({})).await.unwrap();
