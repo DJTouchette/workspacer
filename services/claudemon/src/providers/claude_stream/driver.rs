@@ -499,6 +499,40 @@ pub(super) fn with_system_prompt(extra_args: &[String], instructions: Option<&st
     args
 }
 
+/// The flag a launch carries when the hub's `sessions.promptSuggestions` is on
+/// (`--prompt-suggestions true`, always as two arguments).
+pub(super) const PROMPT_SUGGESTIONS: &str = "--prompt-suggestions";
+
+/// The first CLI whose suggestions cost what they should: before it, one
+/// answered with a tool call made extra API requests (CLI changelog).
+const PROMPT_SUGGESTIONS_MIN_VERSION: (u32, u32, u32) = (2, 1, 321);
+
+/// Take [`PROMPT_SUGGESTIONS`] out of `argv` for a CLI that is too old for it,
+/// or whose version is unknown: one that does not know the flag would refuse
+/// to start.
+pub(super) fn drop_unsupported_suggestions(
+    version: Option<(u32, u32, u32)>,
+    argv: &mut Vec<String>,
+) {
+    if version.is_none_or(|v| v < PROMPT_SUGGESTIONS_MIN_VERSION) {
+        *argv = without_suggestions(argv);
+    }
+}
+
+/// `argv` without [`PROMPT_SUGGESTIONS`] and its value.
+pub(super) fn without_suggestions(argv: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(argv.len());
+    let mut args = argv.iter().peekable();
+    while let Some(arg) = args.next() {
+        if arg == PROMPT_SUGGESTIONS {
+            let _ = args.next_if(|value| !value.starts_with("--"));
+        } else {
+            kept.push(arg.clone());
+        }
+    }
+    kept
+}
+
 /// Splice version-gated flags in right after `build_argv`'s fixed head (it
 /// ends with `--replay-user-messages`), ahead of `--resume`, the model flags
 /// and the caller's extra args.
@@ -569,6 +603,7 @@ pub(super) async fn spawn_cli_as(
     // for this session too, a process per hook; the stream needs none of them.
     let env = cfg.env.clone();
     let _ = tokio::task::spawn_blocking(move || crate::daemon::init::strip_legacy_for(&env)).await;
+    drop_unsupported_suggestions(version, &mut argv);
     let settings_choose = settings_choose_thinking_display(&cfg.cwd, &cfg.env, &cfg.extra_args);
     let mut gated = thinking_display_args(version, &cfg.extra_args, settings_choose);
     // Hook lifecycle frames feed the row's `active_hooks` (see

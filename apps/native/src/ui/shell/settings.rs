@@ -232,7 +232,10 @@ impl SettingsSection {
             ),
             group("REFERENCE", None, &["design-system"]),
         ];
-        const CHAT: &[SettingsGroup] = &[group("DISPLAY", DEVICE, &["simple-chat", "clock"])];
+        const CHAT: &[SettingsGroup] = &[
+            group("DISPLAY", DEVICE, &["simple-chat", "clock"]),
+            group("COMPOSER", HUB, &["prompt-suggestions"]),
+        ];
         const KEYBOARD: &[SettingsGroup] = &[
             group("INPUT", DEVICE, &["send-key", "vim"]),
             group("REFERENCE", None, &["shortcuts"]),
@@ -1012,6 +1015,15 @@ impl Workspace {
             "pre-warm prewarm preload resume paused claude cli start faster first message boot",
             Layout::Row,
             self.render_prewarm_resume(cx),
+        ));
+        entries.push(Entry::new(
+            S::Chat,
+            "prompt-suggestions",
+            "Suggest the next prompt",
+            "After a turn, Claude suggests what you might send next, in the empty composer: Tab uses it, typing dismisses it, and it is never sent by itself. Each one is a short extra request on the session's own model and counts toward your usage. For Claude sessions you start; applies to sessions started or resumed after you change it.",
+            "prompt suggestions suggested next follow-up autocomplete ghost text tab composer claude predict",
+            Layout::Row,
+            self.render_prompt_suggestions(cx),
         ));
         entries.push(Entry::new(
             S::Background,

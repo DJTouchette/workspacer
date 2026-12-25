@@ -3,7 +3,7 @@
 //! and fast mode. Flattened into [`super::SessionState`], so every field is a
 //! top-level snapshot key (`message_receipts`, `mcp_servers`, `active_hooks`,
 //! `fast_mode`, `fast_mode_disabled_reason`, `resume_refused`, `start_failed`,
-//! `api_retry`, `exit_reason`). Runtime facts only: nothing here
+//! `api_retry`, `exit_reason`, `prompt_suggestion`). Runtime facts only: nothing here
 //! is consulted by the mode state machine, and each field is omitted while it
 //! carries nothing.
 //!
@@ -94,6 +94,16 @@ pub struct ApiRetry {
     pub error: Option<String>,
 }
 
+/// What the provider expects the user to send next (Claude's
+/// `prompt_suggestion`, sent shortly after a turn ends). Only a suggestion:
+/// a client offers it and never sends it by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSuggestion {
+    /// The provider's id for this one, so a client counts it once.
+    pub id: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -132,6 +142,10 @@ pub struct ProviderStatus {
     /// it stops, until the session's next life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_reason: Option<String>,
+    /// Present from shortly after a turn until the next one begins, on a
+    /// session launched with suggestions on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestion: Option<PromptSuggestion>,
 }
 
 pub(crate) fn clip(s: &str) -> String {
@@ -229,6 +243,21 @@ impl ProviderStatus {
         changed
     }
 
+    /// Offer `text` as the next prompt. One too long to be a prompt someone
+    /// would have typed is dropped, never cut: accepting half of it would
+    /// send something nobody meant.
+    pub fn suggest_prompt(&mut self, id: &str, text: &str) -> bool {
+        let text = text.trim();
+        if id.is_empty() || text.is_empty() || text.len() > TEXT_KEPT {
+            return false;
+        }
+        self.prompt_suggestion = Some(PromptSuggestion {
+            id: clip(id),
+            text: text.to_owned(),
+        });
+        true
+    }
+
     pub fn hook_started(&mut self, hook: ActiveHook) -> bool {
         if self.active_hooks.iter().any(|h| h.id == hook.id) {
             return false;
@@ -294,9 +323,11 @@ impl ProviderStatus {
         let held = |r: &MessageReceipt| r.state == "queued";
         let had = !self.active_hooks.is_empty()
             || self.api_retry.is_some()
+            || self.prompt_suggestion.is_some()
             || self.message_receipts.iter().any(held);
         self.active_hooks.clear();
         self.api_retry = None;
+        self.prompt_suggestion = None;
         self.message_receipts.retain(|r| !held(r));
         had
     }

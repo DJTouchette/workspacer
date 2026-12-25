@@ -465,6 +465,20 @@ pub fn resolve(
         if !effort.is_empty() {
             request["effort"] = json!(effort);
         }
+        // Only where someone types: a manager, the assistant and the agents
+        // other agents start are mostly driven by messages, so their
+        // suggestions would cost and never be read.
+        if provider == "claude"
+            && crate::services::shell::config::prompt_suggestions(config)
+            && !manager
+            && !fleet_parent
+            && lineage.assistant.is_none()
+            && text(params, "parentSessionId").is_empty()
+        {
+            // The engine drops it for a CLI that does not have it.
+            unpin(&mut extras, "--prompt-suggestions", true);
+            extras.extend(["--prompt-suggestions".into(), "true".into()]);
+        }
         if !extras.is_empty() {
             request["extra_args"] = json!(extras);
         }
@@ -989,8 +1003,8 @@ mod continues_from_tests {
 
 #[cfg(test)]
 mod codex_experimental_tests {
-    use super::resolve;
-    use serde_json::json;
+    use super::{Assistant, Lineage, resolve};
+    use serde_json::{Value, json};
 
     #[test]
     fn codex_experimental_api_is_opt_in_and_codex_only() {
@@ -1055,6 +1069,44 @@ mod codex_experimental_tests {
         assert_eq!(plan.request["effort"], "xhigh");
         assert_eq!(plan.request["resume"], "prev-1");
         assert_eq!(plan.metadata["settings"]["permissionMode"], "auto");
+    }
+
+    #[test]
+    fn suggestions_are_asked_for_only_where_the_user_types() {
+        let root = tempfile::tempdir().unwrap();
+        let asks = |mut params: Value, config: Value, lineage: Lineage| {
+            params["cwd"] = json!(root.path());
+            let plan = resolve(&params, &config, None, root.path(), "new-1", lineage).unwrap();
+            let args = plan.request["extra_args"].as_array().cloned();
+            args.unwrap_or_default()
+                .windows(2)
+                .any(|pair| pair == [json!("--prompt-suggestions"), json!("true")])
+        };
+        let on = || json!({"sessions": {"promptSuggestions": true}});
+        let own = || json!({"provider": "claude"});
+        assert!(asks(own(), on(), Lineage::default()));
+        assert!(
+            !asks(own(), json!({}), Lineage::default()),
+            "off by default"
+        );
+        let odd = json!({"sessions": {"promptSuggestions": "yes"}});
+        assert!(!asks(own(), odd, Lineage::default()));
+        // A resume of the user's own session keeps them.
+        let resumed = json!({"provider": "claude", "resumeSessionId": "old-1"});
+        assert!(asks(resumed, on(), Lineage::default()));
+        for driven in [
+            json!({"provider": "codex"}),
+            json!({"provider": "claude", "transport": "pty"}),
+            json!({"provider": "claude", "manager": true}),
+            json!({"provider": "claude", "parentSessionId": "boss"}),
+        ] {
+            assert!(!asks(driven.clone(), on(), Lineage::default()), "{driven}");
+        }
+        let assistant = Lineage {
+            assistant: Some(Assistant::Own),
+            ..Default::default()
+        };
+        assert!(!asks(own(), on(), assistant));
     }
 
     #[test]

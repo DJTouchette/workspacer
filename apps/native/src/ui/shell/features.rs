@@ -342,6 +342,8 @@ pub(in crate::ui) struct Extras {
     /// The paused session opened to resume, or whose composer took focus:
     /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
     pub prewarm_asked: Option<String>,
+    /// Claude's suggested next prompts ([`Workspace::sync_suggestion`]).
+    pub suggestions: crate::ui::sessions::suggestions::Suggestions,
     /// The session last told to the controller as the one to keep warm.
     pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
@@ -572,6 +574,7 @@ impl Extras {
             resumed: Default::default(),
             rename_sent: None,
             prewarm_asked: None,
+            suggestions: Default::default(),
             prewarm_sent: None,
             archive_inflight: Default::default(),
             archive_receipt: 0,

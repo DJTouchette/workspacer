@@ -7,6 +7,16 @@ rolling `nightly` prerelease tracks `main` between tagged releases.
 
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- Claude can suggest your next prompt. After a turn, the empty composer shows it
+  as faint text: Tab puts it in the composer, typing dismisses it, and it is
+  never sent by itself. Off until you turn on "Suggest the next prompt"
+  (Settings, Chat), because each one is a short extra request that counts toward
+  your usage. Needs Claude Code 2.1.321 or newer and a session started or
+  resumed after you turn it on.
+
 ## [0.172.0] - 2026-12-25
 
 ### Added
