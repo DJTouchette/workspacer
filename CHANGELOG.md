@@ -20,6 +20,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   marked; delete them there, or turn recording off in Settings → Integrations →
   Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs
   Workspacer. See `docs/architecture/browser.md`.
+- Artifacts. Any agent, Juno and Fleet Managers included, can make you a page:
+  screenshots side by side, a report, comparison, plan, explainer, dashboard,
+  code review or prototype. A card in the chat opens it in the browser pane. Pages wear your
+  theme; Settings → Integrations → Artifacts sets font, width and spacing and
+  opens your own stylesheet and rules. "Artifacts" in the palette lists them all.
+  Not on the phone page or in the terminal client yet. See
+  `docs/architecture/artifacts.md`.
 - Agents can see the load of every linked host before they start work: the
   `list_hosts` tool gives each one's CPU, memory, disk and pressure, its live
   agents, the project's folder there and the one the hub would pick.
