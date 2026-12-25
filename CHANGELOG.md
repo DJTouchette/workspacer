@@ -44,6 +44,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - Showing the title's tools in a narrow chat no longer keeps the window redrawing
   while the context figures come and go.
+- The title's tools stay inside the capsule in narrow windows. Tools that do not
+  fit are in the command palette, and the context figures move to the composer.
 - `workspacer send --wait` waits for the answer to its own message. When another
   message reached the agent first, it printed the answer to that one.
 - On Windows, settings no longer refuse to save for ten seconds when a scanner

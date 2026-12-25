@@ -245,6 +245,10 @@ fn agents_run_from_the_command_line_without_an_app() {
         cli(&["logs", "first", "--json"]).is(0).out.lines().count(),
         4
     );
+    // Sent while another message is answered, it waits for its own answer.
+    cli(&["send", "first", "slow", "one"]).is(0);
+    let second = cli(&["send", "first", "--wait", "slow", "two"]).is(0);
+    assert!(second.out.ends_with("echo: slow two\n"), "{}", second.out);
     cli(&["logs", "nobody"]).is(FAILED).says("no agent called");
     cli(&["approve", "first"]).is(FAILED).says("not waiting");
 

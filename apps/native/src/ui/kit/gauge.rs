@@ -26,6 +26,8 @@ const INSET: f32 = 14.;
 /// this (a short title in a narrow window), the track would be too short to
 /// read, so the composer keeps its meter.
 const MIN_CAPSULE: f32 = 120.;
+/// Room the figures take beside the tools, at their longest.
+pub(in crate::ui) const FIGURES: f32 = 130.;
 /// The hairline's fill follows a new reading on a firm spring with no
 /// visible overshoot.
 const FILL: Tune = Tune {
@@ -397,7 +399,12 @@ impl Workspace {
     /// the actions squeeze counts as wide as it was: dropping the gauge would
     /// make room to put it back, forever.
     pub(in crate::ui) fn title_carries_context(&self) -> bool {
-        self.view.sessions.child.is_none() && capsule_fits(self.title_rest_width.0)
+        // Beside at least three tools, else in the composer. Judged by the
+        // column, never by the figures or tools shown now.
+        let room = self
+            .title_tools_room()
+            .is_none_or(|room| room >= px(FIGURES + 3. * chrome::TITLE_TOOL));
+        self.view.sessions.child.is_none() && capsule_fits(self.title_rest_width.0) && room
     }
 
     #[cfg(test)]
