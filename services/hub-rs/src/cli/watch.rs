@@ -233,11 +233,40 @@ fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
     })
 }
 
+/// A message this command sent, to know the turn it starts from one that
+/// another message (a worker's finish notice) started first.
+#[derive(Debug, Clone)]
+pub(super) struct Sent {
+    pub uuid: String,
+    pub text: String,
+}
+impl Sent {
+    /// Whether the transcript shows it: by its id, or by its words where a
+    /// Provider keeps no id.
+    fn arrived(&self, items: &[Value]) -> bool {
+        let command = self.text.trim_start().starts_with('/');
+        items.iter().any(|item| {
+            // A command is listed by its name and arguments, not its text.
+            if item["kind"] == "slash_command" {
+                return command;
+            }
+            item["kind"] == "user_message"
+                && (item["uuid"] == self.uuid.as_str()
+                    || item["receipt_uuid"] == self.uuid.as_str()
+                    || item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(self.text.trim())))
+        })
+    }
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
     /// Only what the transcript holds after this counts.
     pub since: Option<u64>,
+    /// The turn is the one that answers this.
+    pub sent: Option<Sent>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -249,6 +278,7 @@ impl Turn {
         Self {
             id: id.to_owned(),
             since,
+            sent: None,
             worked: false,
             idle_since: None,
             asked: false,
@@ -291,7 +321,10 @@ impl Turn {
             .as_array()
             .and_then(|receipts| receipts.iter().max_by_key(|r| r["at"].as_i64()))
             .is_some_and(|last| last["state"] == "cancelled");
-        match (state, answered(items)) {
+        // Until our own message is in the transcript, a reply there is to
+        // somebody else's.
+        let arrived = self.sent.as_ref().is_none_or(|sent| sent.arrived(items));
+        match (state, answered(items).filter(|_| arrived)) {
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
                 "it was interrupted before it finished".into(),
             ))),
@@ -306,10 +339,9 @@ impl Turn {
             // that has not begun.
             (_, None) => {
                 let idle = self.idle_since.get_or_insert_with(Instant::now);
-                Ok(
-                    (self.worked && idle.elapsed() > LOOK || idle.elapsed() > BEGIN_BUDGET)
-                        .then_some(Outcome::Finished),
-                )
+                Ok((self.worked && arrived && idle.elapsed() > LOOK
+                    || idle.elapsed() > BEGIN_BUDGET)
+                    .then_some(Outcome::Finished))
             }
         }
     }
@@ -383,6 +415,27 @@ mod tests {
         );
         // An earlier failure the agent got past.
         assert_eq!(answered(&[user, error, reply]), Some(Ok(())));
+    }
+    #[test]
+    fn a_sent_message_is_not_answered_by_the_reply_to_another() {
+        let sent = Sent {
+            uuid: "u1".into(),
+            text: "go".into(),
+        };
+        let notice = json!({"kind":"user_message","uuid":"u0","text":"Worker finished"});
+        let reply = json!({"kind":"assistant_text","message_id":"m","text":"go on"});
+        assert!(!sent.arrived(&[notice.clone(), reply.clone()]));
+        let ours = json!({"kind":"user_message","uuid":"u1","text":"wrapped"});
+        assert!(sent.arrived(&[notice.clone(), reply.clone(), ours]));
+        let no_id = json!({"kind":"user_message","text":"go"});
+        assert!(sent.arrived(&[notice, reply, no_id]));
+        let command = json!({"kind":"slash_command","name":"/compact"});
+        assert!(!sent.arrived(std::slice::from_ref(&command)));
+        let compact = Sent {
+            uuid: "u2".into(),
+            text: "/compact".into(),
+        };
+        assert!(compact.arrived(&[command]));
     }
     #[test]
     fn several_agents_report_the_most_serious_code() {

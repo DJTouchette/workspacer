@@ -6,7 +6,7 @@ use super::{
     CommandLine, background, print_json,
     target::{self, Kind, Target, exit, stop},
     transcript::{self, Printer},
-    watch::{Outcome, State, Turn, Watch, worst},
+    watch::{Outcome, Sent, State, Turn, Watch, worst},
 };
 use crate::client::Client;
 use anyhow::Result;
@@ -435,13 +435,16 @@ async fn finish(
     id: &str,
     short: &str,
     since: Option<u64>,
+    sent: Option<Sent>,
     deadline: Option<Instant>,
     mut about: Value,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32> {
     let mut watch = Watch::open(target, None).await?;
-    let outcome = Turn::new(id, since).finish(&mut watch, deadline).await?;
+    let mut turn = Turn::new(id, since);
+    turn.sent = sent;
+    let outcome = turn.finish(&mut watch, deadline).await?;
     let text = match outcome {
         Outcome::Finished => reply(&mut watch, id, since).await?,
         _ => None,
@@ -623,7 +626,10 @@ pub(super) async fn run(
         return follow(args, &target, &id, &short, None, false, deadline, out, err).await;
     }
     if run.wait {
-        return finish(args, &target, &id, &short, None, deadline, about, out, err).await;
+        return finish(
+            args, &target, &id, &short, None, None, deadline, about, out, err,
+        )
+        .await;
     }
     if args.json {
         print_json(out, &about)?;
@@ -976,8 +982,11 @@ pub(super) async fn send(
     } else {
         None
     };
-    let mut params =
-        json!({"sessionId":id,"text":text,"messageUuid":uuid::Uuid::new_v4().to_string()});
+    let message = Sent {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        text,
+    };
+    let mut params = json!({"sessionId":id,"text":message.text,"messageUuid":message.uuid});
     match &target.session {
         Some(session) => params["fromSessionId"] = session.as_str().into(),
         // The user typed it, so it also wakes an agent their hub paused.
@@ -1013,7 +1022,16 @@ pub(super) async fn send(
     let about = json!({"sessionId":id,"shortId":short,"resumed":sent["resumed"] == true});
     if send.wait {
         return finish(
-            args, &target, &id, &short, before, deadline, about, out, err,
+            args,
+            &target,
+            &id,
+            &short,
+            before,
+            Some(message),
+            deadline,
+            about,
+            out,
+            err,
         )
         .await;
     }
