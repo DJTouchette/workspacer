@@ -827,6 +827,7 @@ impl SessionState {
     /// A message reaches the agent now. At the prompt it begins a turn; the
     /// one before it is over, even if the prompt came back only just now.
     pub(crate) fn note_message(&mut self) {
+        self.provider_status.prompt_suggestion = None;
         if self.mode == SessionMode::Input {
             self.previous_turn_ended_at = self.rested_at.take().or(self.previous_turn_ended_at);
         }

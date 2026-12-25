@@ -905,6 +905,7 @@ impl Fixture {
             ("pullRequests", "autoLink"),
             ("pullRequests", "notifyAgent"),
             ("tickets", "notifyAgent"),
+            ("sessions", "promptSuggestions"),
         ] {
             if let Some(value) = params.pointer(&format!("/{section}/{key}")) {
                 self.config[section][key] = value.clone();

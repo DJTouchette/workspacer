@@ -123,6 +123,27 @@ tools still serve stored ones.)
   model ceilings) was removed on 2026-12-06, and its bus methods answer as
   retired (`contracts/backend-capabilities.json` `droppedMethods`).
 
+## Suggested prompts (`--prompt-suggestions`)
+
+Off unless `sessions.promptSuggestions` is exactly `true` (native: Settings >
+Chat > "Suggest the next prompt"). The CLI itself predicts the user's next
+prompt after a turn; Workspacer only asks for it and shows it.
+
+- **Hub** (`launch/spawn_plan.rs`): adds `--prompt-suggestions true` to a Claude
+  stream launch the user types into. Never for managers, dispatched children or
+  the assistant: each suggestion is an extra request on the session's own model
+  and nobody would see theirs.
+- **Engine** (`claude_stream/driver.rs` `drop_unsupported_suggestions`): takes
+  the flag out again for a CLI older than 2.1.321 or of unknown version. An
+  older one refuses to start on an unknown flag, or bills extra requests. Forks
+  made by an ask never carry it.
+- The CLI's `prompt_suggestion` frame arrives a moment **after** `result`, and
+  often not at all. It becomes the row's `promptSuggestion {id, text}` only while
+  the session waits for input; a new message or turn clears it.
+- **Native** (`ui/sessions/suggestions.rs`): the empty composer's placeholder.
+  Tab inserts it, typing settles it, nothing sends it. Settings shows how many
+  were used; the counts live in this device's settings, without the words.
+
 ## Resume pre-warm (`launch.prewarm`)
 
 Off unless `sessions.prewarmResume` is exactly `true` (native: Settings >

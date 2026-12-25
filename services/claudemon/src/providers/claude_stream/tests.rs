@@ -3149,3 +3149,25 @@ fn the_initialize_reply_records_the_logins_models() {
         "only its own login"
     );
 }
+
+#[test]
+fn suggestions_are_asked_for_only_of_a_cli_that_has_them() {
+    let argv: Vec<String> = [
+        "--print",
+        "--prompt-suggestions",
+        "true",
+        "--mcp-config",
+        "/m.json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let on = |version| {
+        let mut argv = argv.clone();
+        super::driver::drop_unsupported_suggestions(version, &mut argv);
+        argv
+    };
+    assert_eq!(on(Some((2, 1, 321))), argv);
+    let without = ["--print", "--mcp-config", "/m.json"];
+    assert_eq!(on(Some((2, 1, 320))), without);
+    assert_eq!(on(None), without, "an unknown version may refuse the flag");
+}

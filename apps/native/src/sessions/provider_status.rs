@@ -106,8 +106,17 @@ pub struct Status {
     pub api_retry: Option<ApiRetry>,
     /// Why the stopped session's process ended, when nobody here ended it.
     pub exit_reason: Option<String>,
+    /// The next prompt the provider suggests, until the next turn begins.
+    pub prompt_suggestion: Option<PromptSuggestion>,
     /// The launch profile the session runs under, where the row names it.
     pub profile_id: Option<String>,
+}
+
+/// The next prompt the provider predicts for the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromptSuggestion {
+    pub id: String,
+    pub text: String,
 }
 
 /// The provider's API failed and it is about to try the request again.
@@ -228,6 +237,15 @@ impl Status {
         match field(row, &["exitReason", "exit_reason"]) {
             Some(_) => self.exit_reason = text(row, &["exitReason", "exit_reason"]),
             None if full => self.exit_reason = None,
+            None => {}
+        }
+        match field(row, &["promptSuggestion", "prompt_suggestion"]) {
+            Some(offered) => {
+                self.prompt_suggestion = text(offered, &["id"])
+                    .zip(text(offered, &["text"]))
+                    .map(|(id, text)| PromptSuggestion { id, text })
+            }
+            None if full => self.prompt_suggestion = None,
             None => {}
         }
         match field(row, &["apiRetry", "api_retry"]) {
@@ -499,5 +517,26 @@ mod tests {
             .notice(|_| None),
             ""
         );
+    }
+
+    /// The hub's row holds a suggestion until the next turn begins; a partial
+    /// update that does not mention it keeps it.
+    #[test]
+    fn a_suggested_prompt_follows_the_row() {
+        let mut status = Status::default();
+        let row = json!({"promptSuggestion": {"id": "s1", "text": "Run the tests"}});
+        status.merge(&row, true);
+        let offered = Some(PromptSuggestion {
+            id: "s1".into(),
+            text: "Run the tests".into(),
+        });
+        assert_eq!(status.prompt_suggestion, offered);
+        status.merge(&json!({"mode": "input"}), false);
+        assert_eq!(status.prompt_suggestion, offered);
+        status.merge(&json!({"promptSuggestion": null}), false);
+        assert_eq!(status.prompt_suggestion, None);
+        status.merge(&row, true);
+        status.merge(&json!({}), true);
+        assert_eq!(status.prompt_suggestion, None);
     }
 }
