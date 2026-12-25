@@ -2219,14 +2219,16 @@ async fn an_agent_reads_the_load_of_every_host_and_a_viewer_cannot() {
     let here = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let answer = tool_value(&ask(agent.token.clone(), json!({"cwd": cwd})).await);
-            if answer["hosts"][0]["stats"]["liveAgents"].is_u64() {
+            // The sessions are counted before the machine is first measured.
+            let stats = &answer["hosts"][0]["stats"];
+            if stats["liveAgents"].is_u64() && stats["cores"].is_u64() {
                 return answer;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("the sessions are counted");
+    .expect("the sessions are counted and the machine is measured");
     assert_eq!(here["suggested"], "local", "{here}");
     let row = &here["hosts"][0];
     assert_eq!(row["host"], "local");
