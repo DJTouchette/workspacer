@@ -11,13 +11,16 @@ use wks_native::topology::requests::HostAction;
 
 fn resources(host: &str, open: bool) -> serde_json::Value {
     json!({"host": host, "sampledAt": 1,
-        "cpu": {"cores": 8, "usagePct": 23.5, "pressureAvg10": 3.1},
-        "memory": {"totalMb": 31800, "availableMb": 12288, "pressureAvg10": null},
+        "cpu": {"model": "Test CPU", "cores": 8, "usagePct": 23.5, "usageAvgPct": 20.0,
+            "pressureAvg10": 3.1},
+        "memory": {"totalMb": 31800, "availableMb": if open { 12288 } else { 700 }, "pressureAvg10": null},
         "io": {"pressureAvg10": 0.4},
-        "disk": {"freeMb": 80000},
-        "queue": {"agentSlots": 4, "agentsRunning": 1, "shellSlots": 2, "shellRunning": 0,
+        "disk": {"freeMb": 80000, "totalMb": 500000},
+        "system": {"os": "Linux", "arch": "x86_64", "uptimeSec": 86400},
+        "sessions": {"live": 5, "working": 2},
+        "queue": {"agentsRunning": 1, "shellSlots": 2, "shellRunning": 0,
             "queued": 1, "gate": {"open": open,
-                "reasons": if open { json!([]) } else { json!(["memory pressure 34.0 >= 25.0"]) }}}})
+                "reasons": if open { json!([]) } else { json!(["available memory 700 MB < 1024 MB"]) }}}})
 }
 
 fn targets() -> serde_json::Value {
@@ -40,14 +43,14 @@ fn snapshot() -> serde_json::Value {
              "enqueuedAt": 1, "startedAt": 2},
             {"id": "q_wait", "kind": "spawn", "state": "queued", "label": "Nightly", "priority": 2,
              "spawn": {"provider": "claude", "cwd": "/work/api"}, "enqueuedAt": 3,
-             "waitReason": "no free agent slot"}
+             "waitReason": "the last agent is still being measured"}
         ], "peers": [
             {"peer": "gpu-box", "ok": true, "items": [
                 {"id": "q_peer", "kind": "spawn", "state": "queued", "label": "Eval",
                  "spawn": {"provider": "claude", "cwd": "/srv/models"}, "enqueuedAt": 4}]}
         ]},
         "targets": targets(),
-        "config": {"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
+        "config": {"maxShell": 2, "maxCpuUsage": 90, "maxCpuPressure": 60,
             "maxMemoryPressure": 25, "minAvailableMemoryMb": 1024, "minFreeDiskMb": 2048}
     })
 }
@@ -90,9 +93,43 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
         "queue-row-0-1",
         "queue-row-1-0",
         "host-facts-0",
+        "hosts-fleet",
+        "hosts-best",
+        "host-machine-0",
+        "host-cpu-0",
+        "host-memory-0",
+        "host-disk-0",
+        "host-agents-0",
+        "host-pressure-0",
+        "host-holding-1",
+        "host-memory-flag-1",
+        "host-dispatch-1",
     ] {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
+    // This machine accepts work; the offline laptop is one short line, with
+    // no stats that could pass for current ones.
+    for selector in [
+        "host-holding-0",
+        "host-memory-flag-0",
+        "host-cpu-2",
+        "host-facts-2",
+        "host-dispatch-2",
+    ] {
+        assert!(visual.debug_bounds(selector).is_none(), "{selector}");
+    }
+    let height = |visual: &mut VisualTestContext, card: &'static str| {
+        visual.debug_bounds(card).unwrap().size.height
+    };
+    assert!(height(&mut visual, "host-card-2") * 2. < height(&mut visual, "host-card-1"));
+    // Side by side on a wide page.
+    let top = |visual: &mut VisualTestContext, tile: &'static str| {
+        visual.debug_bounds(tile).unwrap().origin.y
+    };
+    assert_eq!(
+        top(&mut visual, "host-cpu-0"),
+        top(&mut visual, "host-disk-0")
+    );
     // Running work has no Cancel; queued work does, on its own host.
     assert!(visual.debug_bounds("queue-cancel-0-0").is_none());
     click(&mut visual, "queue-cancel-1-0");
@@ -113,7 +150,7 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("host-limits-editor").is_some());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.extras.limit_inputs[0].update(cx, |input, cx| input.set_value("6", window, cx));
+            this.extras.limit_inputs[0].update(cx, |input, cx| input.set_value("75", window, cx));
         })
     });
     click(&mut visual, "host-limits-save");
@@ -126,7 +163,7 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
             _ => None,
         })
         .expect("save sends queue.setConfig");
-    assert_eq!(patch, json!({"maxAgents": 6}));
+    assert_eq!(patch, json!({"maxCpuUsage": 75}));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
@@ -144,6 +181,58 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert!(visual.debug_bounds("host-limits-error").is_some());
     assert!(visual.debug_bounds("host-limits-editor").is_some());
+}
+
+/// A hub from before the machine stats: what it does not send reads as
+/// unknown, and what it does still shows.
+#[gpui::test]
+fn an_older_hubs_card_shows_what_it_knows(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1200.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.open_feature(Screen::Hosts, window, cx);
+        })
+    });
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Topology(TopologyRequest::Hosts),
+        1,
+        json!({"resources": {"host": "old", "sampledAt": 1, "cpu": {"usagePct": 12},
+                "queue": {"agentSlots": 4, "agentsRunning": 1}},
+            "list": {"host": "old", "items": [], "peers": []},
+            "targets": {"targets": [], "best": null},
+            "config": {"maxAgents": 4, "maxShell": 2}}),
+    );
+    for selector in [
+        "host-cpu-0",
+        "host-memory-0",
+        "host-disk-0",
+        "host-agents-0",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    for selector in [
+        "host-machine-0",
+        "host-pressure-0",
+        "host-holding-0",
+        "hosts-fleet",
+    ] {
+        assert!(visual.debug_bounds(selector).is_none(), "{selector}");
+    }
+    workspace.read_with(&visual, |this, _| {
+        let card = &wks_native::topology::hosts::cards(
+            &this.host_snapshot().unwrap(),
+            &this.view.topology.hosts_live,
+        )[0];
+        let r = card.resources.as_ref().unwrap();
+        assert_eq!(r.agents_line(), "— agents");
+        assert_eq!(r.memory_pct(), None);
+        assert_eq!(r.state_label(), "State unknown");
+    });
 }
 
 #[gpui::test]
@@ -632,4 +721,68 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
             "Best fit chose gpu-box: queued as q_best in /srv/api."
         );
     });
+}
+
+/// The picker's figures decide where work goes: opening the form reads the
+/// hosts again, it keeps reading while open, and a failed read leaves the
+/// chosen host alone rather than turning the launch into a local one.
+#[gpui::test]
+fn the_new_agent_form_reads_the_hosts_when_it_opens_and_while_it_stays_open(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let targets_request = || {
+        ContextRequest::Topology(TopologyRequest::QueueTargets {
+            provider: None,
+            cwd: None,
+        })
+    };
+    let asked = |commands: &mut _| {
+        effects(commands)
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Command::Request(ContextRequest::Topology(
+                        TopologyRequest::QueueTargets { .. }
+                    ))
+                )
+            })
+            .count()
+    };
+    request_state(&workspace, &mut visual, targets_request(), 1, targets());
+    effects(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            Arc::make_mut(&mut this.view).shell.connected = true;
+            this.show_new_session(window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(asked(&mut commands), 1, "read on opening");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+    visual.run_until_parked();
+    assert_eq!(asked(&mut commands), 1, "and again while open");
+
+    click(&mut visual, "launch-host-1");
+    workspace.update(&mut visual, |this, _| {
+        let view = Arc::make_mut(&mut this.view);
+        view.topology.targets.error = Some("timed out".into());
+        view.topology.targets.value = None;
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.launch_peer().as_deref(), Some("gpu-box"));
+    });
+
+    workspace.update(&mut visual, |this, _| this.new_session = false);
+    effects(&mut commands);
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    visual.run_until_parked();
+    assert_eq!(asked(&mut commands), 0, "a closed form asks nothing");
 }

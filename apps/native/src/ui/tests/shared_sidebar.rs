@@ -210,6 +210,7 @@ fn the_sidebar_view_is_the_hubs(cx: &mut TestAppContext) {
     assert_eq!(chosen(&mut visual), SidebarView::Status, "not flipped back");
     // Refused: the hub's stands, and the user is told.
     view.sessions.sidebar_set = wks_native::requests::Slot {
+        answered: 0,
         number: 1,
         request: None,
         loading: false,

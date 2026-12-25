@@ -168,7 +168,7 @@
 <li><strong>Model, thinking level and access</strong> share one menu. Search across every provider, star the models you use, and press <code>Ctrl/Cmd+1</code> to <code>9</code> for your favorites. <strong>Custom ID…</strong> takes an exact model name.</li>
 <li><strong>Isolated worktree</strong> gives the agent its own branch in a separate folder, so two agents can work on one repository without touching each other's files. The choice is remembered per project. Workspacer never deletes a worktree or a branch. It does clean build output out of the worktrees of stopped sessions (<strong>Settings → Background</strong>).</li>
 <li><strong>Account</strong> appears when you have two or more Claude accounts set up.</li>
-<li><strong>Run on</strong> appears when other machines are <a href="#machines">linked</a>: this machine, one of them, or <strong>Best fit</strong>. <strong>Queue if busy</strong> waits for a free slot.</li>
+<li><strong>Run on</strong> appears when other machines are <a href="#machines">linked</a>: this machine, one of them, or <strong>Best fit</strong>. <strong>Queue if busy</strong> waits until the machine has room.</li>
 </ul>
 <p>Leave the name empty and the hub writes one after the first exchange. A name you type always wins. Turn automatic names off in <strong>Settings → Providers</strong>.</p>
 <h3>Access</h3>
@@ -378,7 +378,7 @@
 <figcaption>Projects, and the folders in them.</figcaption>
 </figure>
 <h3>Hosts <code class="n">g o</code></h3>
-<p>This machine and the ones <a href="#machines">linked</a> to it: free memory and disk, free slots, and the work waiting in each queue. You can change the queue limits here.</p>
+<p>This machine and the ones <a href="#machines">linked</a> to it: processor, memory and disk use, with the last ten minutes as a graph, how many agents are live there, and the work waiting in each queue. There is no agent limit to set: a machine takes queued work while its load allows. You can change the load limits here. Agents see the same numbers through <code>list_hosts</code>, and use them to pick where to start work.</p>
 </section>
 
 <section id="pull-requests" class="doc">
@@ -761,7 +761,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <p>Fill in only the trigger, the action and the step kind you use. The hub refuses a job it does not understand and says why. A <code>call</code> may not use <code>jobs.*</code> or another machine's methods.</p>
 
 <h3 id="jobs-queue">Running a job through the queue</h3>
-<p>Without <code>host</code>, a job runs the moment it is due. With it, a spawn or shell job waits in a machine's queue until a slot is free and the machine is not short of memory, processor or disk. <code>local</code> is this machine, a name is a <a href="#machines">linked one</a> that accepts dispatched work, and <code>any</code> picks the best. Context steps still run here first. Follow the item on the <strong>Hosts</strong> page. While it is queued or running, the job's next time is skipped. If the connection drops while the job is handed over, it is reported as an error and not sent twice.</p>
+<p>Without <code>host</code>, a job runs the moment it is due. With it, a spawn or shell job waits in a machine's queue until the machine is not short of memory, processor or disk. A shell job also waits for a free shell slot. <code>local</code> is this machine, a name is a <a href="#machines">linked one</a> that accepts dispatched work, and <code>any</code> picks the best. Context steps still run here first. Follow the item on the <strong>Hosts</strong> page. While it is queued or running, the job's next time is skipped. If the connection drops while the job is handed over, it is reported as an error and not sent twice.</p>
 
 <h3>The jobs file</h3>
 <p>The hub keeps jobs in <code>jobs.json</code>, mode <code>0600</code>. For a hub on its own that is <code>~/.config/workspacer-hub/jobs.json</code>. For the app's hub it is <code>hub/jobs.json</code> in the app's data folder. The runs are beside it in <code class="n">jobs-history.json</code>, and the next times in <code class="n">jobs-state.json</code>. See <a href="#configuration">where everything goes</a>.</p>
@@ -796,6 +796,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <h3>Workspacer tools (MCP)</h3>
 <p>Every agent Workspacer starts gets its tools over MCP, with nothing to set up. They are what lets it start other agents, read and message sessions, propose jobs and work on its pull request. The ones you will see most:</p>
 <ul>
+<li><code>list_hosts</code>: see how busy each linked machine is before starting work.</li>
 <li><code>spawn_agent</code>, <code>list_agents</code>, <code>get_conversation</code>, <code>send_message</code>: work with other sessions.</li>
 <li><code>approve</code>, <code>answer</code>, <code>signal</code>: settle a request or stop a session.</li>
 <li><code>notify_when</code>: hear when a session is done or stuck.</li>
@@ -843,7 +844,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <tr><td><code>projects</code></td><td>Your projects. For one of them, <code>worktreeSetup</code> lists commands to run in each new worktree.</td></tr>
 <tr><td><code>sessions.idleShutdownMinutes</code></td><td>When a quiet session pauses. Default 30, <code>0</code> for never.</td></tr>
 <tr><td><code>sessions.checkpoints</code></td><td>The <a href="#undo">undo</a> snapshots: <code>enabled</code>, <code>maxPerSession</code> and size limits.</td></tr>
-<tr><td><code>queue</code></td><td>How many agents and shell commands may run from the queue, and how busy the machine may be.</td></tr>
+<tr><td><code>queue</code></td><td>How busy the machine may be before queued work waits, and how many shell commands may run from the queue at once.</td></tr>
 <tr><td><code>tickets.jira</code></td><td>The Jira <code>site</code>, <code>email</code>, <code>tokenFile</code> and <code>projects</code>.</td></tr>
 <tr><td><code>facade.untokenedAccess</code></td><td>What an MCP client with no token may do: <code>deny</code> (default), <code>view</code> or <code>operator</code>. Anything but <code>deny</code> opens your sessions to every program on the machine.</td></tr>
 </tbody>

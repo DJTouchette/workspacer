@@ -503,7 +503,7 @@ impl Catalog {
             created: 0,
             queue: seed_queue(now),
             peer_queues: BTreeMap::from([(PEER_GPU.to_owned(), seed_peer_queue(now))]),
-            limits: json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
+            limits: json!({"maxShell": 2, "maxCpuUsage": 90, "maxCpuPressure": 60,
                 "maxMemoryPressure": 25, "minAvailableMemoryMb": 1024, "minFreeDiskMb": 2048}),
             queue_seq: 0,
             tickets: Default::default(),
@@ -522,6 +522,14 @@ impl Catalog {
         if let Some(answer) = self.tickets.call(method, params) {
             return Some(answer.unwrap_or_else(|error| json!({"ok": false, "error": error})));
         }
+        // A forwarded read: the linked peers answer for their own machine.
+        if let Some((peer, methods::HOSTS_RESOURCES)) = method
+            .strip_prefix("hub:")
+            .and_then(|rest| rest.split_once('/'))
+            && [PEER_GPU, PEER_MAC].contains(&peer)
+        {
+            return Some(self.resources(peer, params["history"] == true));
+        }
         let result = match method {
             methods::PROJECT_GROUPS_LIST => Ok(self.list_groups()),
             methods::PROJECT_GROUPS_SAVE => self.save_group(params),
@@ -531,7 +539,7 @@ impl Catalog {
             methods::JOBS_UPSERT => self.jobs_upsert(params),
             methods::JOBS_REMOVE => self.jobs_remove(params),
             methods::JOBS_RUN => self.jobs_run(params),
-            methods::HOSTS_RESOURCES => Ok(self.resources(LOCAL_HUB)),
+            methods::HOSTS_RESOURCES => Ok(self.resources(LOCAL_HUB, params["history"] == true)),
             methods::QUEUE_LIST => Ok(self.queue_list(params)),
             methods::QUEUE_TARGETS => Ok(self.queue_targets(params)),
             methods::QUEUE_CONFIG => Ok(self.limits.clone()),
@@ -551,62 +559,56 @@ impl Catalog {
 
     // ---- host work queue -------------------------------------------------
 
-    /// A sample: this hub is busy (one agent running, three queued) with its
-    /// gate open; the GPU peer's memory pressure has closed its gate. The
-    /// laptop has no PSI (macOS): those fields are null, never zero.
-    fn resources(&self, host: &str) -> Value {
-        let running = |items: &[Value], kind: &str| {
+    /// A sample: this workstation has room; the GPU box is flat out and
+    /// holds its work; the Mac has no PSI, and slept for part of the last
+    /// ten minutes. What a machine cannot measure is null, never zero.
+    fn resources(&self, host: &str, history: bool) -> Value {
+        let machine = machine(host);
+        let count = |state: &str, kind: &str| {
+            let items = if host == LOCAL_HUB {
+                &self.queue[..]
+            } else {
+                self.peer_queues.get(host).map_or(&[][..], Vec::as_slice)
+            };
             items
                 .iter()
-                .filter(|i| i["state"] == "running" && i["kind"] == kind)
+                .filter(|i| i["state"] == state && (kind.is_empty() || i["kind"] == kind))
                 .count()
         };
-        let queued = |items: &[Value]| items.iter().filter(|i| i["state"] == "queued").count();
-        let local = host == LOCAL_HUB;
-        let items = if local {
-            &self.queue
-        } else {
-            self.peer_queues.get(host).map_or(&[][..], Vec::as_slice)
+        let last = |column: &[Option<f64>]| column.last().copied().flatten();
+        let average = |column: &[Option<f64>]| {
+            let minute: Vec<f64> = column.iter().rev().take(12).flatten().copied().collect();
+            (minute.iter().sum::<f64>() / minute.len().max(1) as f64 * 10.).round() / 10.
         };
-        let limit = |key: &str, default: i64| self.limits[key].as_i64().unwrap_or(default);
-        let (cpu, memory, available, gate) = match host {
-            LOCAL_HUB => (
-                json!(4.2),
-                json!(1.3),
-                12_288,
-                json!({"open": true, "reasons": []}),
-            ),
-            PEER_GPU => (
-                json!(18.0),
-                json!(34.0),
-                5_900,
-                json!({"open": false, "reasons": ["memory pressure 34.0 >= 25.0"]}),
-            ),
-            _ => (
-                Value::Null,
-                Value::Null,
-                7_400,
-                json!({"open": true, "reasons": []}),
-            ),
-        };
-        json!({
+        let used = last(&machine.memory).unwrap_or_default();
+        let available = (machine.memory_mb as f64 * (1. - used / 100.)).round() as i64;
+        let [cpu_psi, memory_psi, io_psi] = machine.pressure;
+        let mut sample = json!({
             "host": host,
             "sampledAt": self.now - 3_000,
-            "cpu": {"cores": if local { 8 } else { 32 }, "load1": 1.4,
-                "usagePct": if local { 23.5 } else { 61.0 }, "pressureAvg10": cpu},
-            "memory": {"totalMb": if local { 31_800 } else { 128_000 }, "availableMb": available,
-                "pressureAvg10": memory},
-            "io": {"pressureAvg10": if host == PEER_LAPTOP { Value::Null } else { json!(0.4) }},
-            "disk": {"path": "/home/dev/.config/workspacer-hub", "freeMb": 80_000, "totalMb": 500_000},
+            "cpu": {"model": machine.cpu_model, "cores": machine.cores, "load1": machine.load1,
+                "usagePct": last(&machine.cpu), "usageAvgPct": average(&machine.cpu),
+                "pressureAvg10": cpu_psi},
+            "memory": {"totalMb": machine.memory_mb, "availableMb": available,
+                "swapTotalMb": machine.swap_mb.0, "swapFreeMb": machine.swap_mb.0 - machine.swap_mb.1,
+                "pressureAvg10": memory_psi},
+            "io": {"pressureAvg10": io_psi},
+            "disk": {"path": machine.disk.0, "freeMb": machine.disk.1, "totalMb": machine.disk.2},
+            "system": {"os": machine.os, "arch": machine.arch, "uptimeSec": machine.uptime_sec},
+            "sessions": {"live": machine.sessions.0, "working": machine.sessions.1},
             "queue": {
-                "agentSlots": if local { limit("maxAgents", 4) } else { 2 },
-                "agentsRunning": running(items, "spawn"),
-                "shellSlots": if local { limit("maxShell", 2) } else { 1 },
-                "shellRunning": running(items, "shell"),
-                "queued": queued(items),
-                "gate": gate,
+                "agentsRunning": count("running", "spawn"),
+                "shellSlots": if host == LOCAL_HUB { self.limits["maxShell"].clone() } else { json!(2) },
+                "shellRunning": count("running", "shell"),
+                "queued": count("queued", ""),
+                "gate": {"open": machine.holding.is_empty(), "reasons": machine.holding},
             },
-        })
+        });
+        if history {
+            sample["history"] = json!({"everyMs": 5_000, "cpuPct": machine.cpu,
+                "memoryPct": machine.memory});
+        }
+        sample
     }
 
     fn queue_list(&self, params: &Value) -> Value {
@@ -635,14 +637,14 @@ impl Catalog {
         let gpu_ok = provider != "codex";
         let mut targets = vec![
             json!({"host": "local", "local": true, "connected": true, "dispatch": true,
-             "resources": self.resources(LOCAL_HUB), "providers": providers(true),
+             "resources": self.resources(LOCAL_HUB, false), "providers": providers(true),
              "cwds": local_dirs(), "eligible": true, "score": 3.0, "reasons": []}),
             json!({"host": PEER_GPU, "local": false, "connected": true, "dispatch": true,
-             "resources": self.resources(PEER_GPU), "providers": providers(false),
+             "resources": self.resources(PEER_GPU, false), "providers": providers(false),
              "cwds": peer_dirs(PEER_GPU), "eligible": gpu_ok, "score": 1.0,
              "reasons": if gpu_ok { json!([]) } else { json!(["codex is not installed"]) }}),
             json!({"host": PEER_MAC, "local": false, "connected": true, "dispatch": true,
-             "resources": self.resources(PEER_MAC), "providers": providers(true),
+             "resources": self.resources(PEER_MAC, false), "providers": providers(true),
              "cwds": peer_dirs(PEER_MAC), "eligible": true, "score": 2.0, "reasons": []}),
             json!({"host": PEER_LAPTOP, "local": false, "connected": false, "dispatch": true,
              "resources": null, "providers": [], "cwds": [], "eligible": false, "score": 0,
@@ -827,7 +829,7 @@ impl Catalog {
                 "originCwd": origin_cwd},
             "spawn": spawn,
             "enqueuedAt": wall_now(), "startedAt": 0, "finishedAt": 0,
-            "exitCode": null, "detail": "", "waitReason": "no free agent slot",
+            "exitCode": null, "detail": "", "waitReason": "the last agent is still being measured",
         });
         if host == LOCAL_HUB {
             self.queue.push(item.clone());
@@ -1316,6 +1318,113 @@ fn no_match(cwd: &str, peer: &str, suggestions: &[Value]) -> String {
     }
 }
 
+/// A fixture machine as its hub measures it.
+struct Machine {
+    os: &'static str,
+    arch: &'static str,
+    uptime_sec: i64,
+    cpu_model: &'static str,
+    cores: u64,
+    load1: f64,
+    memory_mb: i64,
+    /// Total and used.
+    swap_mb: (i64, i64),
+    /// Path, free and total.
+    disk: (&'static str, i64, i64),
+    /// CPU, memory and disk PSI.
+    pressure: [Option<f64>; 3],
+    /// Live and working.
+    sessions: (u64, u64),
+    /// Why it holds work; empty accepts it.
+    holding: Vec<&'static str>,
+    /// The last ten minutes, one reading per 5 s.
+    cpu: Vec<Option<f64>>,
+    memory: Vec<Option<f64>>,
+}
+
+fn machine(host: &str) -> Machine {
+    // Repeatable jitter in ±1, and a smooth step from 0 to 1 at `from`.
+    let jitter = |i: usize| ((i * 7_919 + i * i * 31) % 201) as f64 / 100. - 1.;
+    let step = |i: usize, from: f64, over: f64| {
+        let t = ((i as f64 - from) / over).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let series = |f: &dyn Fn(usize) -> Option<f64>| -> Vec<Option<f64>> {
+        (0..120)
+            .map(|i| f(i).map(|v| (v.clamp(0., 100.) * 10.).round() / 10.))
+            .collect()
+    };
+    match host {
+        PEER_GPU => Machine {
+            os: "Ubuntu 24.04.1 LTS",
+            arch: "x86_64",
+            uptime_sec: 41 * 86_400 + 7 * 3_600,
+            cpu_model: "AMD Ryzen Threadripper PRO 5965WX 24-Cores",
+            cores: 48,
+            load1: 71.4,
+            memory_mb: 128_700,
+            swap_mb: (32_768, 6_300),
+            disk: ("/srv/workspacer-hub", 212_000, 1_906_000),
+            pressure: [Some(64.2), Some(8.1), Some(3.9)],
+            sessions: (9, 7),
+            holding: vec![
+                "cpu use 96% >= 90% over a minute",
+                "cpu pressure 64.2 >= 60.0",
+            ],
+            cpu: series(&|i| {
+                Some(34. + 62. * step(i, 26., 22.) + jitter(i) * (6. - 4.5 * step(i, 40., 20.)))
+            }),
+            memory: series(&|i| Some(52. + 35. * step(i, 30., 60.) + jitter(i) * 0.5)),
+        },
+        PEER_MAC => Machine {
+            os: "macOS 15.5",
+            arch: "arm64",
+            uptime_sec: 6 * 86_400 + 2 * 3_600,
+            cpu_model: "Apple M3 Max",
+            cores: 14,
+            load1: 2.1,
+            memory_mb: 36_864,
+            swap_mb: (0, 0),
+            disk: ("/Users/dev/.config/workspacer-hub", 391_000, 948_000),
+            pressure: [None; 3],
+            sessions: (2, 0),
+            holding: Vec::new(),
+            // Asleep for two minutes: no readings, which is not idle.
+            cpu: series(&|i| {
+                (!(52..76).contains(&i)).then(|| 9. + 5. * (i as f64 / 9.).sin() + jitter(i) * 2.5)
+            }),
+            memory: series(&|i| {
+                (!(52..76).contains(&i))
+                    .then(|| 47. + 3. * (i as f64 / 31.).sin() + jitter(i) * 0.3)
+            }),
+        },
+        _ => Machine {
+            os: "Arch Linux",
+            arch: "x86_64",
+            uptime_sec: 3 * 86_400 + 4 * 3_600,
+            cpu_model: "AMD Ryzen 7 7840U w/ Radeon 780M Graphics",
+            cores: 16,
+            load1: 3.4,
+            memory_mb: 31_800,
+            swap_mb: (8_192, 0),
+            disk: ("/home/dev/.config/workspacer-hub", 80_000, 500_000),
+            pressure: [Some(4.2), Some(0.0), Some(0.4)],
+            sessions: (5, 2),
+            holding: Vec::new(),
+            // A build, then the tests that followed it.
+            cpu: series(&|i| {
+                let build = step(i, 22., 6.) - step(i, 47., 9.);
+                let tests = step(i, 74., 4.) - step(i, 86., 8.);
+                Some(15. + 60. * build + 31. * tests + jitter(i) * (2.5 + 5. * build))
+            }),
+            memory: series(&|i| {
+                let build = step(i, 22., 18.) - step(i, 50., 12.);
+                Some(51. + 13. * build + 7. * step(i, 72., 20.) + jitter(i) * 0.4)
+            }),
+        },
+    }
+}
+
 /// This hub's queue: one agent running, two waiting (one at a higher
 /// priority, from the nightly job), a finished shell item and one whose
 /// outcome was lost to a restart.
@@ -1331,12 +1440,12 @@ fn seed_queue(now: i64) -> Vec<Value> {
             "priority": 2, "state": "queued", "source": {"kind": "job", "jobId": JOB_TESTS},
             "spawn": spawn(WORKSPACER, "The nightly test run failed. Triage the failures."),
             "enqueuedAt": now - 6 * MINUTE, "startedAt": 0, "finishedAt": 0,
-            "exitCode": null, "detail": "", "waitReason": "no free agent slot"}),
+            "exitCode": null, "detail": "", "waitReason": "the last agent is still being measured"}),
         json!({"id": "q_01JQUE0000000000000000003", "kind": "spawn", "label": "",
             "priority": 0, "state": "queued", "source": {"kind": "agent"},
             "spawn": spawn(NATIVE, "Tidy the Hosts view spacing at narrow widths."),
             "enqueuedAt": now - 2 * MINUTE, "startedAt": 0, "finishedAt": 0,
-            "exitCode": null, "detail": "", "waitReason": "no free agent slot"}),
+            "exitCode": null, "detail": "", "waitReason": "the last agent is still being measured"}),
         json!({"id": "q_01JDON0000000000000000004", "kind": "shell", "label": "cargo test",
             "priority": 0, "state": "failed", "source": {"kind": "job", "jobId": JOB_HEALTH},
             "shell": {"command": "cargo test --locked", "cwd": HUB, "timeoutSec": 3600},
@@ -1357,7 +1466,7 @@ fn seed_peer_queue(now: i64) -> Vec<Value> {
         "priority": 1, "state": "queued", "source": {"kind": "remote", "origin": LOCAL_HUB},
         "spawn": {"provider": "claude", "cwd": "/srv/dev/models", "prompt": "Run the eval suite."},
         "enqueuedAt": now - 9 * MINUTE, "startedAt": 0, "finishedAt": 0,
-        "exitCode": null, "detail": "", "waitReason": "memory pressure 34.0 >= 25.0"}),
+        "exitCode": null, "detail": "", "waitReason": "cpu use 96% >= 90% over a minute"}),
     ]
 }
 
@@ -1645,10 +1754,24 @@ mod tests {
         let names: Vec<_> = cards.iter().map(|c| c.host.as_str()).collect();
         assert_eq!(names, ["local", PEER_GPU, PEER_LAPTOP, PEER_MAC]);
         let local = cards[0].resources.as_ref().unwrap();
-        assert_eq!(local.agent_line(), "1/4 queue slots in use");
+        assert_eq!(local.agents_line(), "5 agents · 2 working");
+        assert!(!local.holding());
         assert_eq!(local.queued_line(), "2 queued");
         let gpu = cards[1].resources.as_ref().unwrap();
-        assert_eq!(gpu.gate_label(), "Gate closed");
+        assert_eq!(gpu.state_label(), "Holding work");
+        assert_eq!(gpu.gate_reasons().len(), 2);
+        assert!(gpu.history.is_empty(), "only when asked for");
+        let mac = cards[3].resources.as_ref().unwrap();
+        assert_eq!(mac.pressure_line(), None, "macOS has no PSI");
+        for method in [
+            "hosts.resources",
+            "hub:gpu-box/hosts.resources",
+            "hub:mac/hosts.resources",
+        ] {
+            let read = hosts::Resources::parse(&call(method, json!({"history": true}))).unwrap();
+            assert_eq!(read.history.len(), 120, "{method}");
+            assert_eq!(read.history.last().unwrap().cpu, read.cpu_pct);
+        }
         assert!(!cards[2].error.is_empty(), "the laptop timed out");
 
         // Submit to the peer, cancel it, and refuse to cancel running work.
@@ -1663,11 +1786,12 @@ mod tests {
         assert_eq!(cancelled["item"]["state"], "cancelled");
         let refused = call("queue.cancel", json!({"id": "q_01JRUN0000000000000000001"}));
         assert_eq!(refused["ok"], false);
-        let limits = call("queue.setConfig", json!({"maxAgents": 6}));
-        assert_eq!(limits["maxAgents"], 6);
-        assert_eq!(call("queue.setConfig", json!({"nope": 1}))["ok"], false);
-        let resources = hosts::Resources::parse(&call("hosts.resources", json!({}))).unwrap();
-        assert_eq!(resources.agent_line(), "1/6 queue slots in use");
+        let limits = call("queue.setConfig", json!({"maxCpuUsage": 75}));
+        assert_eq!(limits["maxCpuUsage"], 75);
+        assert_eq!(
+            call("queue.setConfig", json!({"maxAgents": 4}))["ok"],
+            false
+        );
         let targets = hosts::parse_targets(&call("queue.targets", json!({"provider": "codex"})));
         assert!(!targets.unwrap().find(PEER_GPU).unwrap().eligible);
     }

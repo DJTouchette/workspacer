@@ -10,12 +10,27 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Agents can see the load of every linked host before they start work: the
+  `list_hosts` tool gives each one's CPU, memory, disk and pressure, its live
+  agents, the project's folder there and the one the hub would pick.
+- The Hosts page shows each machine's CPU and memory over the last ten minutes,
+  disk, what it runs on and how many agents are live there.
 - Claude can suggest your next prompt. After a turn, the empty composer shows it
   as faint text: Tab puts it in the composer, typing dismisses it, and it is
   never sent by itself. Off until you turn on "Suggest the next prompt"
   (Settings, Chat), because each one is a short extra request that counts toward
   your usage. Needs Claude Code 2.1.321 or newer and a session started or
   resumed after you turn it on.
+
+### Removed
+- The limit on how many queued agents a host runs (`queue.maxAgents`, "session
+  slots"). A host now takes work while its measured load allows, starting
+  queued agents at least ten seconds apart so each one's load shows before the
+  next. "Best fit" picks the host with the most free CPU and memory instead of
+  the most free slots. A new limit, sustained CPU use (`queue.maxCpuUsage`,
+  90%), covers macOS and Windows, which report no pressure. A config file that
+  still has `maxAgents` loads; the value is ignored. The limit on scripts
+  running at once stays.
 
 ## [0.172.0] - 2026-12-25
 

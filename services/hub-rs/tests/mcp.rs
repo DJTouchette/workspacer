@@ -1943,3 +1943,67 @@ async fn agents_name_the_request_they_settle_and_are_woken_themselves() {
     );
     hub.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn an_agent_reads_the_load_of_every_host_and_a_viewer_cannot() {
+    let root = tempfile::tempdir().unwrap();
+    let tokens = root.path().join("tokens.json");
+    let agent = auth::mint(&tokens, Scope::Operator, "session:agent-1").unwrap();
+    let view = auth::mint(&tokens, Scope::View, "viewer").unwrap();
+    let mut options = Options::default().handler("sessions.snapshots", |_, _| async {
+        Ok(json!([
+            {"sessionId": "a", "status": "active", "ambientState": "streaming"},
+            {"sessionId": "b", "status": "active", "ambientState": "idle"},
+            {"sessionId": "c", "status": "ended"},
+        ]))
+    });
+    options.token = "host-owner".into();
+    options.scoped_tokens = Some(tokens);
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.work_queue_file = Some(root.path().join("queue.json"));
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("MCP unavailable"),
+    };
+    let http = reqwest::Client::new();
+    let ask = |token: String, arguments: Value| {
+        let (http, address) = (http.clone(), address.clone());
+        async move {
+            let call = json!({"name": "list_hosts", "arguments": arguments});
+            result(rpc(&http, &address, &token, "tools/call", call).await).await
+        }
+    };
+    let cwd = root.path().to_str().unwrap();
+    let here = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let answer = tool_value(&ask(agent.token.clone(), json!({"cwd": cwd})).await);
+            if answer["hosts"][0]["stats"]["liveAgents"].is_u64() {
+                return answer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the sessions are counted");
+    assert_eq!(here["suggested"], "local", "{here}");
+    let row = &here["hosts"][0];
+    assert_eq!(row["host"], "local");
+    assert!(row.get("hub").is_none());
+    assert_eq!(row["cwd"], cwd);
+    assert_eq!(row["canTakeAgent"], true);
+    assert_eq!(row["stats"]["liveAgents"], 2);
+    assert_eq!(row["stats"]["workingAgents"], 1);
+    assert!(row["stats"]["cores"].as_u64().unwrap() > 0);
+    assert!(row["stats"]["memoryAvailableMb"].is_u64());
+    let refused = ask(view.token, json!({})).await;
+    assert!(
+        refused.get("error").is_some() || refused["result"]["isError"] == true,
+        "{refused}"
+    );
+    hub.shutdown().unwrap();
+}

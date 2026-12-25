@@ -33,12 +33,12 @@ from it, not from memory.
 
 By default a spawn or shell job runs inline on this hub the moment it fires.
 Two optional top-level fields send it through the host work queue instead,
-which starts it only when that machine has a free slot and is not under
-memory, CPU or disk pressure:
+which starts it only when that machine is not under memory, CPU or disk
+pressure:
 
 - `host`: `"local"` (this machine, queued), a federation peer name (that
-  machine; it must be connected and dispatch-enabled), or `"any"` (the best
-  eligible host). Leave it out unless the user asked for queueing or for
+  machine; it must be connected and dispatch-enabled), or `"any"` (the
+  eligible host with the most room; `list_hosts` shows each one's load). Leave it out unless the user asked for queueing or for
   another machine, and ask which machine rather than guessing a peer name.
   A `call` action cannot take `host`.
 - `priority`: an integer, default 0, higher runs first. Only used with `host`.

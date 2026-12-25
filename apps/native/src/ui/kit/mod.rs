@@ -10,6 +10,7 @@ pub(super) mod memo;
 pub(super) mod motion;
 pub(super) mod scroll;
 pub(super) mod smooth_scroll;
+pub(super) mod sparkline;
 pub(super) mod states;
 pub(super) mod syntax;
 pub(super) mod tokens;
