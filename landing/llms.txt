@@ -1,6 +1,6 @@
 # Workspacer
 
-> An app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. Workspacer starts Claude Code, Codex, Antigravity and any agent that speaks the Agent Client Protocol, and lists every session by who needs you. An agent can start another one on a different provider and is woken when it finishes or gets stuck. You can approve and reply from your phone, link machines, and run agents from the command line with no window. Alpha, MIT license, for Windows, macOS and Linux. The earlier Electron app ended with v0.170.0; its docs are on a separate page.
+> An app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. Workspacer starts Claude Code, Codex, Antigravity and any agent that speaks the Agent Client Protocol, and lists every session in one place. An agent can start another one on a different provider and is woken when it finishes or gets stuck. You can approve and reply from your phone, link machines, and run agents from the command line with no window. Alpha, MIT license, for Windows, macOS and Linux. The earlier Electron app ended with v0.170.0; its docs are on a separate page.
 
 ## Docs
 

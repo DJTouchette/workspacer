@@ -295,8 +295,8 @@
   </div>
   <dl class="levels">
     <div><dt>Read-only</dt><dd>Watch, and touch nothing.</dd></div>
-    <div><dt>Triage <span>the default</span></dt><dd>Approve, deny and reply. It cannot message an agent that never asks for permission.</dd></div>
-    <div><dt>Full control</dt><dd>Also answer questions, start Claude or Codex, read the diff and run jobs.</dd></div>
+    <div><dt>Triage <span>the default</span></dt><dd>Approve, deny and reply. It cannot message an agent that never asks for permission, unless you allow that when you pair.</dd></div>
+    <div><dt>Full control</dt><dd>Also answer questions, start Claude or Codex and read the diff. Treat it like a login to your computer.</dd></div>
   </dl>
   <a class="next" href="#pr"><span>Next session</span><strong>Watch the pull request</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
 </section>
@@ -440,8 +440,8 @@ Approved for 3f2a91c0: Bash: make release</pre>
   <p class="ask">And what is it made of?</p>
   <h2 id="h-made">Rust, down to the window.</h2>
   <div class="cols">
-    <p>It is a native app with no Electron and no browser inside. If the app updates or crashes, your agents keep running. Quitting stops them, unless you turn on &ldquo;Keep running when closed&rdquo;. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
-    <p>There is no account, no telemetry and no server of ours. The agents talk to their own providers, and the app checks GitHub and npm for updates. It has eight themes, and Vim keys from the start. The license is MIT.</p>
+    <p>It is a native app with no Electron and no browser inside. If it updates or crashes, your agents keep running for up to 30 minutes while you open it again. Quitting stops them. To keep them going with no app open, use the background hub. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
+    <p>There is no account, no telemetry and no server of ours. The agents talk to their own providers. The app checks GitHub and npm for updates, and makes a few small calls to your providers, such as writing a title for a session. It has eight themes, and Vim keys from the start. The license is MIT.</p>
   </div>
   <a class="next" href="#get"><span>Next session</span><strong>Download it</strong><svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
 </section>

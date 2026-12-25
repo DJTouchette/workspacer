@@ -80,7 +80,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs, run jobs. No terminal, commit or push | Working |
+| Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs. No terminal, commit or push | Working |
 | Notifications | Web Push with the page closed: needs you, finished, ended, ticket changes. An iPhone needs the page on its Home Screen | Partial (recent fixes not yet checked on a real device) |
 | Sharing | Off by default. Settings → Remote shares the hub over Tailscale HTTPS. See [remote-sharing-security.md](remote-sharing-security.md) | Working |
 | Pairing | A link or QR code that works once, within ten minutes. Each device is listed and can be revoked | Working |

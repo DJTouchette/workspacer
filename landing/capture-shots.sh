@@ -16,6 +16,7 @@
 #   (cd apps/native && cargo build --locked --bin wks-native)
 #
 # LANDING_SHOTS_PORT picks the hub's port and WORKERS how many windows run at once.
+# Phone pictures come as phone-NAME-dark and phone-NAME-light.
 # Look at every picture before you commit it.
 set -euo pipefail
 

@@ -94,7 +94,8 @@ const answers = {
   'git.diff': (p) => ({ diff: story.DIFFS[p.path] || '', path: p.path }),
   'git.numstat': () => ({ files: story.BRANCH.files.filter((f) => f.uncommitted).map(({ path, added, deleted }) => ({ path, added, deleted })) }),
   'git.log': () => ({ commits: story.COMMITS }),
-  'jobs.list': () => ({ jobs: story.jobs() }),
+  // A real hub shows jobs to its owner only, never to a paired phone.
+  'jobs.list': (_params, ws) => ({ jobs: ws.data.phone ? [] : story.jobs() }),
   'jobs.history': ({ id }) => ({ runs: story.RUNS.filter((r) => !id || r.jobId === id) }),
   'tickets.providers': () => story.TICKET_PROVIDERS,
   'tickets.mine': () => ({ tickets: story.TICKETS, truncated: false }),

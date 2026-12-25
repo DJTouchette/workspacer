@@ -96,7 +96,7 @@
 <figure class="fig wide">
 <a class="d" href="shots/app-dark.webp" target="_blank"><img src="shots/app-dark.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window. On the left, sessions listed under Needs you and Working. On the right, the open chat, Fix uploads after sleep, ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
 <a class="l" href="shots/app-light.webp" target="_blank"><img src="shots/app-light.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window in its light theme. On the left, sessions listed under Needs you and Working. On the right, the open chat ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
-<figcaption>Several agents at once. The ones that need you are on top.</figcaption>
+<figcaption>Several agents at once. Claude fixed the uploads, and Codex reviewed the fix.</figcaption>
 </figure>
 <p>Four ideas explain most of it:</p>
 <ul>
@@ -148,7 +148,7 @@
 <ul>
 <li><strong>It is an alpha, made by one person.</strong> Things can break between releases.</li>
 <li><strong>The builds are not signed.</strong> Windows warns you, and macOS needs one command. <a href="#getting-started">Getting started</a> has the steps.</li>
-<li><strong>Quitting stops your agents.</strong> Turn on <strong>Keep running when closed</strong>, or use the background hub, if you want them to carry on.</li>
+<li><strong>Quitting stops your agents.</strong> With <strong>Keep running when closed</strong> on, closing the window only minimizes it. To keep agents going with no app open, use the <a href="#background">background hub</a>.</li>
 <li><strong>It is not a sandbox.</strong> A worktree separates branches. Agents still share your machine, your files and your sign-ins.</li>
 <li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise and Azure DevOps for pull requests, Jira for tickets.</li>
 <li><strong>The agents differ.</strong> Claude Code and Antigravity have five access levels and Codex has two. GitHub Copilot never asks for approval.</li>
@@ -402,7 +402,7 @@
 
 <section id="tickets" class="doc">
 <h2>Tickets</h2>
-<p>Workspacer reads Jira, both Cloud and Server or Data Center. Connect it in <strong>Settings → Integrations</strong> with your site and an API token, or sign in once with <code class="n">acli jira auth login</code>. The <code>acli</code> sign-in can read but not write.</p>
+<p>Workspacer reads Jira, both Cloud and Server or Data Center. Connect it in <strong>Settings → Integrations</strong> with your site, your email and a file that holds an API token, or sign in once with <code class="n">acli jira auth login</code>. The <code>acli</code> sign-in can read but not write.</p>
 <figure class="fig">
 <a href="shots/native-tickets.webp" target="_blank"><img src="shots/native-tickets.webp" width="1280" height="800" loading="lazy" alt="The Tickets view: one Jira ticket, Show the time left on large uploads, with its description, a comment, and the buttons Send to agent and Start work." /></a>
 <figcaption>The Tickets page, <code class="n">g i</code>.</figcaption>
@@ -513,8 +513,8 @@
 <thead><tr><th>Level</th><th>What the phone can do</th></tr></thead>
 <tbody>
 <tr><td>Read-only</td><td>See the sessions and read the chats. No notifications.</td></tr>
-<tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, stop a turn, attach photos, tidy the list, get notifications.</td></tr>
-<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, and manage jobs.</td></tr>
+<tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, stop a turn, end or archive a session, attach photos, tidy the list, get notifications.</td></tr>
+<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, and see the real diffs.</td></tr>
 </tbody>
 </table>
 </div>
@@ -526,7 +526,7 @@
 <a class="d" href="shots/phone-changes-dark.webp" target="_blank"><img src="shots/phone-changes-dark.webp" width="390" height="844" loading="lazy" alt="A diff of src/queue.rs on the phone." /></a>
 <a class="l" href="shots/phone-changes-light.webp" target="_blank"><img src="shots/phone-changes-light.webp" width="390" height="844" loading="lazy" alt="A diff of src/queue.rs on the phone." /></a>
 </div>
-<p>No phone has a terminal or a file editor, or can commit, push or restore files. Do those at the computer.</p>
+<p>The phone page has no terminal or file editor, and it cannot commit, push or restore files. Do those at the computer. Full control itself is wider than the page: treat it like a login to your computer.</p>
 <h3 id="phone-notifications">Phone notifications</h3>
 <p>Turn them on in the phone page's own settings. They need the HTTPS address from the steps above. Choose from: an agent needs you, a turn finished (any, or only after 1, 5 or 15 minutes), a session ended, one still working after 10 and 30 minutes, and ticket changes. You can hide the message text. Tap a notification to open the session. You approve there, not in the notification itself.</p>
 <p>Your hub sends them, encrypted, through the push service of your browser's maker, such as Apple or Google. <strong>Settings → Remote → Phone notifications</strong> on the computer can send a test.</p>
@@ -552,7 +552,7 @@ workspacer token create --scope triage --label "dana's laptop"
 workspacer token list
 workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
 <ul>
-<li>It listens on this machine only. Put <code class="n">tailscale serve</code> in front of it for HTTPS, or give it <code class="n">--host</code> with <code class="n">--tls-cert</code> and <code class="n">--tls-key</code>. Without a certificate it refuses any address outside your Tailscale network. Keep it off the open internet.</li>
+<li>It listens on this machine only. Put <code class="n">tailscale serve</code> in front of it for HTTPS, or give it <code class="n">--host</code> with <code class="n">--tls-cert</code> and <code class="n">--tls-key</code>. Without a certificate it refuses any address outside your Tailscale network, unless you pass <code class="n">--allow-insecure-remote</code> because a proxy handles HTTPS. Keep it off the open internet.</li>
 <li>For a hub that comes back after a reboot, run it as a <a href="https://github.com/DJTouchette/workspacer/blob/main/docs/background-agents-cli.md#the-background-hub">systemd service</a>.</li>
 <li><code class="n">--server-mode</code> lets a machine that sleeps when idle do so. The hub pauses its sessions when nothing runs and nobody is connected, and wakes for the next request. There is a <a href="https://github.com/DJTouchette/workspacer/tree/main/deploy/railway">recipe for Railway</a>.</li>
 <li>If the hub loses its <code class="n">remote-token</code> file, it refuses to start, because a new one would lock out every paired device. Put the file back, or accept a new identity with <code class="n">--allow-new-token</code>.</li>
@@ -790,7 +790,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 
 <h3 id="jobs-agents">Who can do what</h3>
 <p>An ordinary agent can read jobs, run or remove one, and propose. It cannot approve or switch one on. A job is a command that runs on a timer, and a hostile README or issue comment could talk an agent into one. Your approval is the check, so read what it runs and when.</p>
-<p><a href="#juno">Juno</a> is the exception. It can write a job that only runs on demand without asking you. Its schedules wait for approval, it can have 20 jobs, and they never start an agent with full access. <strong>Jobs start sessions with full access</strong>, under <strong>Settings → Providers</strong>, is off unless you turn it on. Read-only and Triage devices cannot see jobs at all.</p>
+<p><a href="#juno">Juno</a> is the exception. It can write a job that only runs on demand without asking you. Its schedules wait for approval, it can have 20 jobs, and they never start an agent with full access. <strong>Jobs start sessions with full access</strong>, under <strong>Settings → Providers</strong>, is off unless you turn it on. A paired phone cannot see or run jobs, so use the computer for those.</p>
 </section>
 
 <section id="extending" class="doc">
@@ -855,7 +855,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 </table>
 </div>
 <h3>Prices</h3>
-<p>Costs in the app are estimates from list prices, never your bill. A model with no known price, such as GPT-5 and GPT-6, shows no cost. Add or correct prices in <code>~/.workspacer/model-rates.json</code>, in dollars per million tokens. The key is the start of the model's name:</p>
+<p>Costs in the app are estimates from list prices, never your bill. A model with no known price, such as GPT-5.6 and GPT-6, shows no cost. Add or correct prices in <code>~/.workspacer/model-rates.json</code>, in dollars per million tokens. The key is the start of the model's name:</p>
 <pre><code>{
   "gpt-5.4": { "input": 1.25, "output": 10.0, "cached_input": 0.125 }
 }</code></pre>

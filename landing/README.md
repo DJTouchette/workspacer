@@ -94,11 +94,12 @@ Claims that are easy to get wrong:
 
 - The `workspacer` command is in the server download and the Windows installer.
   It is not in the macOS or Linux app downloads.
-- Agents survive a crash or an update of the **app**. The server download has
+- Agents survive a crash or an update of the **app**, for up to 30 minutes. The server download has
   no `wks-shim`, so a hub crash there ends them.
 - Juno, and the agents it starts, have full access by default. Say so next to
   any claim about Juno.
-- A Triage phone cannot message an agent that never asks for permission.
+- A Triage phone cannot message an agent that never asks for permission, unless
+  that was allowed when it was paired. No paired phone can see or run jobs.
 - The limits: `docs.html#limits` has all of them. The home page names the ones
   a person needs before installing (alpha, unsigned, not a sandbox) in one quiet
   paragraph under the download card. Keep both true.
