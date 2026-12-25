@@ -615,8 +615,28 @@ fn tabs_show_once_there_are_two(cx: &mut TestAppContext) {
         url: "about:blank".into(),
         ..Default::default()
     });
-    pane.browser(two);
     pane.sent();
+    pane.click("browser-new-tab");
+    assert!(matches!(
+        &pane.sent()[..],
+        [B::Navigate {
+            go: Go::NewTab(None),
+            ..
+        }]
+    ));
+    for tab in &mut two.tabs {
+        tab.active = tab.id == "t2";
+    }
+    pane.browser(two);
+    // A new tab's address is typed straight away.
+    pane.redraw();
+    pane.visual.simulate_input("example.com");
+    press(&mut pane.visual, "enter");
+    let sent = pane.sent();
+    assert!(
+        matches!(&sent[..], [B::Navigate { go: Go::Url(url), .. }] if url == "https://example.com/"),
+        "{sent:?}"
+    );
     pane.click("browser-tab-1");
     assert!(matches!(
         &pane.sent()[..],

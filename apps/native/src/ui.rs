@@ -150,7 +150,8 @@ bundled_icons!(
     "lucide/rotate-cw.svg",
     "lucide/play.svg",
     "lucide/pause.svg",
-    "lucide/scaling.svg",
+    "lucide/monitor-smartphone.svg",
+    "lucide/trash-2.svg",
     "lucide/mouse-pointer-2.svg",
     "lucide/ellipsis.svg",
 );

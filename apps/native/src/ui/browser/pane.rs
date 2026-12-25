@@ -20,7 +20,7 @@ use wks_native::browser::{
     input::{self, Button},
 };
 
-use super::{ELLIPSIS, RECORDINGS, ROTATE, SCALING, icon, recordings::Shelf};
+use super::{ELLIPSIS, PAGE_SIZE, RECORDINGS, ROTATE, icon, recordings::Shelf};
 use crate::ui::{Workspace, kit::chrome, *};
 
 /// Below this the toolbar's rarer buttons move into its menu.
@@ -114,6 +114,8 @@ pub(in crate::ui) struct BrowserPane {
     /// What the hub said the address is when it was last put in the field.
     address_shown: String,
     address_events: gpui::Subscription,
+    /// A new tab was asked for: its address is what comes next.
+    new_tab: bool,
     pub(super) focus: FocusHandle,
     focus_watch: Option<[gpui::Subscription; 2]>,
 
@@ -167,6 +169,7 @@ impl BrowserPane {
             address,
             address_shown: String::new(),
             address_events,
+            new_tab: false,
             focus: cx.focus_handle(),
             focus_watch: None,
             room: Default::default(),
@@ -239,6 +242,7 @@ impl BrowserPane {
     pub(super) fn go(&mut self, go: Go, cx: &mut Context<Self>) {
         self.shelf_away(cx);
         self.menu = false;
+        self.new_tab = matches!(go, Go::NewTab(None));
         self.command(browser::Command::Navigate {
             session: self.session.clone(),
             go,
@@ -564,6 +568,13 @@ impl BrowserPane {
             .and_then(|b| b.active_tab())
             .map(|tab| address::shown(&tab.url).to_owned())
             .unwrap_or_default();
+        if self.new_tab && url.is_empty() {
+            self.new_tab = false;
+            let field = self.address.clone();
+            window.defer(cx, move |window, cx| {
+                field.update(cx, |field, cx| field.focus(window, cx));
+            });
+        }
         if url == self.address_shown || self.address.focus_handle(cx).is_focused(window) {
             return;
         }
@@ -666,7 +677,7 @@ impl BrowserPane {
                 ws.icon_button(
                     "browser-menu",
                     if roomy { "Page size" } else { "More" },
-                    icon(if roomy { SCALING } else { ELLIPSIS }),
+                    icon(if roomy { PAGE_SIZE } else { ELLIPSIS }),
                     may,
                 )
                 .debug_selector(|| "browser-menu".into())

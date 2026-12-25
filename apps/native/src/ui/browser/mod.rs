@@ -26,7 +26,8 @@ use crate::ui::{
 pub(in crate::ui) const ROTATE: &str = "lucide/rotate-cw.svg";
 pub(in crate::ui) const PLAY: &str = "lucide/play.svg";
 pub(in crate::ui) const PAUSE: &str = "lucide/pause.svg";
-pub(in crate::ui) const SCALING: &str = "lucide/scaling.svg";
+pub(in crate::ui) const PAGE_SIZE: &str = "lucide/monitor-smartphone.svg";
+pub(in crate::ui) const TRASH: &str = "lucide/trash-2.svg";
 pub(in crate::ui) const ELLIPSIS: &str = "lucide/ellipsis.svg";
 pub(in crate::ui) const POINTER: &str = "lucide/mouse-pointer-2.svg";
 pub(in crate::ui) const RECORDINGS: &str = "lucide/history.svg";

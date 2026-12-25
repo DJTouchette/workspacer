@@ -1183,6 +1183,10 @@ impl Workspace {
                     ),
                     ("Ctrl/Cmd L", "Focus the editor"),
                     (
+                        "Ctrl/Cmd Shift B",
+                        "Show or hide the browser (g b in Normal mode)",
+                    ),
+                    (
                         "Ctrl/Cmd + / − / 0",
                         "Larger / smaller / default interface size",
                     ),

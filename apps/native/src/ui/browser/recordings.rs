@@ -11,7 +11,7 @@ use wks_native::browser::{
 };
 
 use super::{
-    PAUSE, PLAY, icon,
+    PAUSE, PLAY, TRASH, icon,
     page::{agent_pointer, paint_shot},
     pane::{BrowserPane, Shot},
 };
@@ -622,7 +622,7 @@ impl BrowserPane {
                 ws.icon_button(
                     SharedString::from(format!("recording-delete-{ix}")),
                     "Delete recording",
-                    IconName::Delete,
+                    icon(TRASH),
                     !deleting,
                 )
                 .debug_selector(move || format!("recording-delete-{ix}"))
@@ -748,6 +748,7 @@ impl BrowserPane {
             .debug_selector(|| "player-steps".into())
             .flex_shrink_0()
             .h(px(28. * (count.min(5) as f32) + 8.))
+            .px_2()
             .py_1()
             .border_t_1()
             .border_color(rgb(p.border))
@@ -827,7 +828,7 @@ impl BrowserPane {
                         ws.icon_button(
                             "player-delete",
                             "Delete recording",
-                            IconName::Delete,
+                            icon(TRASH),
                             !self.state.deleting,
                         )
                         .debug_selector(|| "player-delete".into())
@@ -1041,7 +1042,7 @@ impl BrowserPane {
                 .id(("player-step", ix))
                 .debug_selector(move || format!("player-step-{ix}"))
                 .h(px(28.))
-                .mx_2()
+                .w_full()
                 .px_2()
                 .flex()
                 .items_center()

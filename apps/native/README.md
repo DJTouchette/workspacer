@@ -1227,7 +1227,7 @@ be expanded, and attachment controls share the composer action row.
   see [`docs/architecture/browser.md`](../../docs/architecture/browser.md)); the
   pane shows the selected session's, and with no session selected your own.
   Open it with the title bar's action, `Ctrl/Cmd+Shift+B`, `g b`, or
-  **Your browser** in the palette. It never opens by itself: a session whose
+  **Open your own browser** in the palette. It never opens by itself: a session whose
   agent is using a browser gets a small **Browser** entry in its title bar and
   a globe on its row. The pane docks beside the chat, below it in a tall
   window, or in its place in a narrow one, and pops out into its own window.
