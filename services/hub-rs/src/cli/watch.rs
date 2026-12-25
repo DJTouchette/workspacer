@@ -245,13 +245,25 @@ fn reached(items: &[Value], text: &str) -> bool {
     })
 }
 
+/// Whether the agent has yet to finish with message `uuid`, by the receipts
+/// it reports: held, begun, or not reported by an agent that reports others.
+fn outstanding(row: &Value, uuid: &str) -> bool {
+    let receipts = row["messageReceipts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    match receipts.iter().find(|receipt| receipt["uuid"] == uuid) {
+        Some(ours) => matches!(ours["state"].as_str(), Some("queued" | "started")),
+        None => !receipts.is_empty(),
+    }
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
     /// Only what the transcript holds after this counts.
     pub since: Option<u64>,
-    /// The message whose answer is waited for.
-    message: Option<String>,
+    /// The message whose answer is waited for: its words and its uuid.
+    message: Option<(String, String)>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -269,9 +281,9 @@ impl Turn {
             asked: false,
         }
     }
-    /// Wait for the answer to `text`, not to a message that got there first.
-    pub fn to(mut self, text: &str) -> Self {
-        self.message = Some(text.to_owned());
+    /// Wait for the answer to this message, not to one that got there first.
+    pub fn to(mut self, text: &str, uuid: &str) -> Self {
+        self.message = Some((text.to_owned(), uuid.to_owned()));
         self
     }
     /// One look: how the turn ended, or `None` while it goes on.
@@ -313,8 +325,12 @@ impl Turn {
             .is_some_and(|last| last["state"] == "cancelled");
         // The agent may show a message in other words, so one it does not show
         // is only waited for as long as a turn that has not begun.
-        let ours = self.message.as_deref();
-        let answer = answered(items).filter(|_| ours.is_none_or(|text| reached(items, text)));
+        // One sent during another turn is shown before that turn's reply, so
+        // only its receipt tells whose reply that is.
+        let ours = self.message.as_ref();
+        let waiting = state == State::Idle && ours.is_some_and(|(_, uuid)| outstanding(&row, uuid));
+        let answer = answered(items)
+            .filter(|_| !waiting && ours.is_none_or(|(text, _)| reached(items, text)));
         match (state, answer) {
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
                 "it was interrupted before it finished".into(),
@@ -330,10 +346,9 @@ impl Turn {
             // that has not begun.
             (_, None) => {
                 let idle = self.idle_since.get_or_insert_with(Instant::now);
-                Ok(
-                    (self.worked && idle.elapsed() > LOOK || idle.elapsed() > BEGIN_BUDGET)
-                        .then_some(Outcome::Finished),
-                )
+                Ok((self.worked && !waiting && idle.elapsed() > LOOK
+                    || idle.elapsed() > BEGIN_BUDGET)
+                    .then_some(Outcome::Finished))
             }
         }
     }
@@ -400,6 +415,22 @@ mod tests {
         let user = json!({"kind":"user_message","text":"go"});
         assert!(reached(&[news, reply.clone(), user], " go\n"));
         assert!(!reached(&[reply], "noted"));
+    }
+    #[test]
+    fn a_message_is_outstanding_until_its_receipt_settles() {
+        let row = |receipts: Value| json!({"messageReceipts": receipts});
+        assert!(!outstanding(&json!({}), "a"), "an agent without receipts");
+        let news = json!({"uuid":"b","state":"completed"});
+        assert!(outstanding(&row(json!([news])), "a"));
+        for (state, waits) in [
+            ("queued", true),
+            ("started", true),
+            ("completed", false),
+            ("cancelled", false),
+        ] {
+            let ours = json!({"uuid":"a","state":state});
+            assert_eq!(outstanding(&row(json!([ours, news])), "a"), waits);
+        }
     }
     #[test]
     fn a_turn_is_answered_by_what_follows_the_last_message() {

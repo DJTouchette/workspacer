@@ -985,8 +985,8 @@ pub(super) async fn send(
     } else {
         None
     };
-    let mut params =
-        json!({"sessionId":id,"text":text,"messageUuid":uuid::Uuid::new_v4().to_string()});
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let mut params = json!({"sessionId":id,"text":text,"messageUuid":uuid});
     match &target.session {
         Some(session) => params["fromSessionId"] = session.as_str().into(),
         // The user typed it, so it also wakes an agent their hub paused.
@@ -1021,7 +1021,7 @@ pub(super) async fn send(
     }
     let about = json!({"sessionId":id,"shortId":short,"resumed":sent["resumed"] == true});
     if send.wait {
-        let turn = Turn::new(&id, before).to(&text);
+        let turn = Turn::new(&id, before).to(&text, &uuid);
         return finish(args, &target, turn, &short, deadline, about, out, err).await;
     }
     if args.json {
