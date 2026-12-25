@@ -63,6 +63,21 @@ const FIELD: &str = r#"<!doctype html><title>Field</title>
 <input id=f value=old style="position:fixed;left:0;top:0;width:300px;height:100px">
 <script>f.onkeydown = e => { if (e.key === 'Enter') document.title = 'submitted ' + f.value; }</script>"#;
 
+/// Has a frame of another Site (`127.0.0.1` in `localhost`), which Chromium
+/// runs in a process of its own.
+const OUTSIDE: &str = r#"<!doctype html><title>Outside</title><p id=said></p>
+<script>onmessage = e => { said.textContent += e.data + ' '; }</script>
+<iframe src="http://127.0.0.1:PORT/locked"></iframe>
+<iframe src="http://127.0.0.1:PORT/within?HUB"></iframe>
+<iframe src="http://169.254.169.254/latest"></iframe>"#;
+const WITHIN: &str = r#"<!doctype html><button>Within</button><script>
+const hub = location.search.slice(1);
+const say = text => parent.postMessage(text, '*');
+fetch(`http://127.0.0.1:${hub}/`, {mode: 'no-cors'}).then(() => say('reached'), () => say('fetch-blocked'));
+const s = new WebSocket(`ws://localhost:${hub}/bus`);
+s.onopen = () => say('reached'); s.onerror = () => say('socket-blocked');
+</script>"#;
+
 type Seen = Arc<Mutex<Vec<String>>>;
 
 /// The web server; what was asked of it, as `host path`.
@@ -75,6 +90,18 @@ async fn site() -> (u16, Seen) {
     let app = axum::Router::new()
         .route("/", get(page))
         .route("/field", get(|| async { Html(FIELD) }))
+        .route(
+            "/outside",
+            get(move |request: Request| async move {
+                let hub = request.uri().query().unwrap_or_default().to_owned();
+                Html(
+                    OUTSIDE
+                        .replace("PORT", &port.to_string())
+                        .replace("HUB", &hub),
+                )
+            }),
+        )
+        .route("/within", get(|| async { Html(WITHIN) }))
         .route("/moving", get(|| async { Html(MOVING) }))
         .route(
             "/plain",
@@ -197,25 +224,44 @@ fn options(dir: &std::path::Path, program: &std::path::Path) -> (Options, String
     (options, mark)
 }
 
-/// This hub's Chromium: its processes, and its profile.
+/// This hub's Chromium: its processes, helpers included, and its profile.
 fn running(mark: &str) -> (Vec<i32>, Option<PathBuf>) {
-    let mut found = (Vec::new(), None);
+    let (mut found, mut profile) = (Vec::new(), None);
+    let mut parents = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+        else {
             continue;
         };
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let after = stat.rsplit(") ").next().unwrap_or_default();
+        if let Some(parent) = after.split(' ').nth(1).and_then(|n| n.parse::<i32>().ok()) {
+            parents.push((pid, parent));
+        }
         let line = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
         let line = String::from_utf8_lossy(&line);
+        // Only the main one has a switch Chromium does not know.
         if line.split('\0').any(|part| part == mark) {
-            found.0.push(pid);
-            found.1 = line
+            found.push(pid);
+            profile = line
                 .split('\0')
                 .find_map(|part| part.strip_prefix("--user-data-dir="))
                 .map(PathBuf::from)
-                .or(found.1);
+                .or(profile);
         }
     }
-    found
+    let mut at = 0;
+    while let Some(parent) = found.get(at).copied() {
+        at += 1;
+        let children = parents.iter().filter(|(_, p)| *p == parent);
+        found.extend(children.map(|(pid, _)| *pid));
+    }
+    found.sort_unstable();
+    found.dedup();
+    (found, profile)
 }
 
 struct World {
@@ -232,9 +278,13 @@ struct World {
 
 impl World {
     async fn new() -> Option<Self> {
+        Self::with(|_| ()).await
+    }
+    async fn with(change: impl FnOnce(&mut Options)) -> Option<Self> {
         let program = chromium()?;
         let dir = tempfile::tempdir().unwrap();
-        let (options, mark) = options(dir.path(), &program);
+        let (mut options, mark) = options(dir.path(), &program);
+        change(&mut options);
         let tokens = options.scoped_tokens.clone().unwrap();
         let hub = Hub::start(options).unwrap();
         let address = hub.ready().await.unwrap().unwrap();
@@ -1083,6 +1133,7 @@ async fn browsers_are_apart_and_outlive_neither_a_crash_nor_the_hub() {
     let (pids, second) = running(&world.mark);
     let second = second.unwrap();
     assert!(second != profile && !profile.exists());
+    assert!(pids.len() > 2, "no helpers? {pids:?}");
 
     // The hub ends while a page loads and nothing of it is left.
     let late = async {
@@ -1175,4 +1226,80 @@ async fn a_browser_ends_with_its_session() {
     assert!(!running(&mark).0.is_empty(), "Chromium stays for the next");
     backend.shutdown().await.unwrap();
     assert_eq!(running(&mark).0, Vec::<i32>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_page_can_hang_an_agent_and_an_idle_chromium_ends() {
+    let idle = Duration::from_secs(2);
+    let Some(world) = World::with(|options| options.browser.idle_exit = idle).await else {
+        return;
+    };
+    let agent = world.agent("worker").await;
+    let quick = |from: Instant, limit: u64| {
+        let took = from.elapsed();
+        assert!(took < Duration::from_secs(limit), "{took:?}");
+    };
+
+    // Frames of another Site: one wants a password, one tries this hub.
+    let hub_port = world.bus.rsplit(':').next().unwrap().replace("/bus", "");
+    let from = Instant::now();
+    let page = agent.open(&format!("/outside?{hub_port}")).await.unwrap();
+    eprintln!("a page with frames of other sites: {:?}", from.elapsed());
+    assert_eq!(
+        (&page["title"], &page["loading"]),
+        (&json!("Outside"), &json!(false))
+    );
+    let wait = json!({"action": "wait", "text": "socket-blocked", "ms": 5000});
+    agent.call("act", wait).await.unwrap();
+    let said = agent.js("said.textContent").await.to_string();
+    assert!(
+        said.contains("fetch-blocked") && !said.contains("reached"),
+        "{said}"
+    );
+    quick(from, 8);
+
+    // One that does not want to be left, once someone has clicked in it.
+    agent.open("/").await.unwrap();
+    agent
+        .js("addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = 'x'; }); 0")
+        .await;
+    agent.act("click", "Newsletter", json!({})).await.unwrap();
+    let from = Instant::now();
+    assert_eq!(agent.open("/plain?t=Left").await.unwrap()["title"], "Left");
+    quick(from, 5);
+
+    // One that never answers again.
+    agent.js("setTimeout(() => { for (;;); }, 50), 0").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let from = Instant::now();
+    assert_eq!(agent.open("/").await.unwrap()["title"], "Form");
+    eprintln!("out of an endless loop: {:?}", from.elapsed());
+    quick(from, 10);
+
+    // One whose process dies.
+    for pid in running(&world.mark).0 {
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        if String::from_utf8_lossy(&line).contains("--type=renderer") {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+    let crashed = |s: &Value| s["error"].as_str().is_some_and(|e| e.contains("crashed"));
+    world.when("worker", crashed).await;
+    let error = agent.call("snapshot", json!({})).await.unwrap_err();
+    assert!(error.contains("crashed"), "{error}");
+    let again = agent.call("open", json!({"go": "reload"})).await.unwrap();
+    assert_eq!(again["title"], "Form");
+    assert!(agent.tree().await.contains("Save"));
+    assert!(world.state("worker").await["error"].is_null());
+
+    // A Session the hub does not list has no end to see, so idling is it;
+    // then Chromium ends too, and starts again when it is wanted.
+    let from = Instant::now();
+    while !running(&world.mark).0.is_empty() {
+        quick(from, 15);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("an idle Chromium ended after {:?}", from.elapsed());
+    assert_eq!(agent.open("/").await.unwrap()["title"], "Form");
+    world.hub.shutdown().unwrap();
 }

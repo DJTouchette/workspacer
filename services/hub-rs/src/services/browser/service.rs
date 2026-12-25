@@ -749,6 +749,7 @@ impl Browsers {
         let on = |method: &'static str, params: Value| cdp.call(session, method, params);
         tokio::try_join!(
             on("Page.enable", json!({})),
+            on("Inspector.enable", json!({})),
             on("Runtime.enable", json!({})),
             on("Log.enable", json!({})),
             on(
@@ -1375,7 +1376,7 @@ impl Browsers {
                     continue;
                 };
                 browser.leases.retain(|_, until| *until > now);
-                if browser.watched() {
+                if browser.watched() || browser.turn.try_lock().is_err() {
                     browser.used = Some(now);
                 }
                 if browser

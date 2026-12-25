@@ -111,7 +111,10 @@ pub(super) enum Loaded {
 impl Browsers {
     /// The active tab, to talk to.
     pub(super) fn page(&self, key: &str) -> Result<Page> {
-        let world = self.world();
+        let mut world = self.world();
+        if let Some(browser) = world.browsers.get_mut(key) {
+            browser.used = Some(Instant::now());
+        }
         let tab = world
             .browsers
             .get(key)
@@ -405,12 +408,20 @@ impl Browsers {
     /// says so; an error is one of the browser itself.
     pub(super) async fn load(&self, key: &str, go: Go) -> Result<Option<String>> {
         let cdp = self.cdp()?;
-        let session = {
+        let (session, crashed) = {
             let world = self.world();
             let tab = world.browsers.get(key).and_then(|browser| browser.active());
-            tab.map(|tab| tab.session.clone()).ok_or(cdp::Gone)?
+            tab.map(|tab| (tab.session.clone(), tab.crashed))
+                .ok_or(cdp::Gone)?
         };
         let page = Page { cdp, session };
+        // A script that never ends would keep its page here: the next one of
+        // the same Site needs its process. Nobody misses it in a page that is
+        // being left.
+        if !crashed && page.evaluate("0", Duration::from_secs(1)).await.is_err() {
+            page.cdp
+                .notify(&page.session, "Runtime.terminateExecution", json!({}));
+        }
         match go {
             Go::To(url) => {
                 // Answered when the page is shown, which may wait for the
