@@ -1,5 +1,10 @@
 # Configurable Fleet workflows (desktop v1)
 
+> Status: the settings pages and the manager described here were part of the
+> Electron app, which has been deleted. The hub still has the workflow store and
+> its MCP tools, but no current client starts a Fleet Manager. This is kept as a
+> record of that code.
+
 Settings → Fleet Manager → Workflows defines the ordered policy for **new** Fleet tasks. Choose a global default; Settings → Projects can override it or inherit. The selected no-review policy is explicitly labelled “Independent review omitted by selected policy”. Shipped starters are immutable: clone to customize, or reselect the starter to reset the policy. The default is conditional scout → implement → fresh independent review; Direct implementation is the explicit no-review starter. Read-only research definitions are valid.
 
 First-task guidance links to both policy editors. The workflow editor’s return link opens the existing Fleet Manager section (`supervisor`) containing Workflows. Links in an active editor are disabled until the draft is closed/applied.

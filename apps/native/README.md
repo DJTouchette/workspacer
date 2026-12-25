@@ -630,11 +630,10 @@ Either way the current `config`, `hub` and `state.db` are first moved to a
 import in place fails, they are moved back and the app starts with the data it
 had. The backup folder is never deleted by the app.
 
-### Browser and phone clients
+### Phone client
 
-The embedded hub serves the browser client at `/remote` and the phone client at
-`/m`; both are compiled into it. The full `/app` web client was deleted with
-the Electron app.
+The embedded hub serves the phone client at `/m-next/`; it is compiled into the
+app. The older `/remote` and `/m` pages are being retired.
 
 ## Remote access over Tailscale
 
@@ -648,9 +647,11 @@ the same tailnet; nothing is published to the internet.
    trusts the node's name immediately; no restart is needed. Turning it off
    runs `tailscale serve reset`, which removes **every** Serve handler on that
    machine, so the app asks first.
-2. **Pair a phone** creates (or reuses) a pairing link for one access level:
-   Read-only, Triage (approve, answer, chat, interrupt) or Full control. Scan
-   the QR code or copy the `https://<node>.ts.net/m?token=…` link.
+2. **Pair a phone** makes a pairing link for one access level: Read-only,
+   Triage (approve, deny, message agents that ask for permission, interrupt)
+   or Full control (also answer questions, start agents and run jobs). Scan
+   the QR code or copy the `https://<node>.ts.net/m-next/#pair=…` link. It
+   works once, within ten minutes.
 3. **Pairing links** lists every link created on that machine. Revoking one
    disconnects that phone immediately.
 4. **Phone notifications** lists every device that turned notifications on in
