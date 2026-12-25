@@ -31,6 +31,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   90%), covers macOS and Windows, which report no pressure. A config file that
   still has `maxAgents` loads; the value is ignored. The limit on scripts
   running at once stays.
+- The "Make a workspacer plugin" starter is hidden in the Library until plugins
+  work in the native app. A copy you edited stays.
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
   Worker nodes in a nodes file can still be woken through the Fly Machines API.

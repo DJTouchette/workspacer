@@ -239,6 +239,38 @@ fn restore(mut incoming: Value, stored: &Value) -> Value {
     }
     incoming
 }
+fn starters() -> Result<Vec<Value>> {
+    Ok(serde_json::from_str(include_str!(
+        "../../../assets/library-starters.json"
+    ))?)
+}
+/// Whether a Library item is a hidden starter exactly as some release wrote
+/// it. The body is the current text or one of `earlierBodies`, the SHA-256 of
+/// each older text. An item its owner changed in any way is theirs, and stays.
+fn is_hidden_starter(starters: &[Value], item: &Value) -> bool {
+    use sha2::{Digest, Sha256};
+    let Some(starter) = starters
+        .iter()
+        .find(|s| s["hidden"] == true && s["id"] == item["id"])
+    else {
+        return false;
+    };
+    let shipped = &starter["item"];
+    if ["title", "kind", "description", "tags", "action"]
+        .iter()
+        .any(|key| item[*key] != shipped[*key])
+    {
+        return false;
+    }
+    let body = string(item, "body").trim_end();
+    if body == string(shipped, "body").trim_end() {
+        return true;
+    }
+    let digest = format!("{:x}", Sha256::digest(body));
+    starter["earlierBodies"]
+        .as_array()
+        .is_some_and(|earlier| earlier.iter().any(|known| *known == digest))
+}
 impl Library {
     pub fn new(directory: PathBuf) -> Self {
         Self {
@@ -406,12 +438,12 @@ impl Library {
             );
         }
         let before = seeded.clone();
-        let starters: Vec<Value> =
-            serde_json::from_str(include_str!("../../../assets/library-starters.json"))?;
         std::fs::create_dir_all(self.global())?;
-        for starter in starters {
+        for starter in starters()? {
             let id = string(&starter, "id");
-            if seeded.contains(id) {
+            // A hidden starter is not recorded as seeded either, so it arrives
+            // once it is no longer hidden.
+            if starter["hidden"] == true || seeded.contains(id) {
                 continue;
             }
             let path = self.guard(&self.global().join(format!("{id}.md")), None, true)?;
@@ -456,7 +488,12 @@ impl Library {
             }
         }
         let mut items = BTreeMap::new();
+        let starters = starters()?;
         for item in self.read_dir(&self.global(), "global", cwd.as_deref()) {
+            // Only left out of the list: the file stays where it is.
+            if is_hidden_starter(&starters, &item) {
+                continue;
+            }
             items.insert(string(&item, "id").to_owned(), item);
         }
         if let Some(cwd) = &cwd {
