@@ -9,7 +9,7 @@ use std::{
     collections::BTreeMap,
     fmt::Write as _,
     path::PathBuf,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 
 pub(super) const BASE: &str = include_str!("../../../assets/boards/base.css");
@@ -194,10 +194,10 @@ impl Own {
     fn starter(self) -> &'static str {
         match self {
             Self::Css => {
-                "/* Your own design for boards. It comes after Workspacer's, so what you write\n   here wins, in every board there is. Reload a page to see a change.\n\n   The colors follow your Workspacer theme: use var(--accent), var(--surface),\n   var(--border), var(--muted) and so on, or set them here:\n\n:root { --accent: #ff7a59; --page: 1100px; }\n.page-head h1 { font-size: 40px; }\n*/\n"
+                "/* Your own design for boards. It comes after Workspacer's, so what you write\n   here wins, in every board there is. Reload a page to see a change.\n\n   The colors follow your Workspacer theme: use var(--accent), var(--surface),\n   var(--border), var(--muted) and so on, or set them here:\n\n:root { --accent: #ff7a59; --page: 1100px; }\n.page-head h1 { font-size: 40px; }\n\n   Write yours below this line. */\n"
             }
             Self::Rules => {
-                "<!-- Your own rules for the boards agents make. Every agent reads this file\n     before it makes one, and it wins over Workspacer's guidelines. For example:\n\n- Write in Canadian English.\n- In a report, put the risks first.\n- Screenshots: always a phone and a desktop picture of each screen.\n-->\n"
+                "<!-- Your own rules for the boards agents make. Every agent reads this file\n     before it makes one, and it wins over Workspacer's guidelines. For example:\n\n- Write in Canadian English.\n- In a report, put the risks first.\n- Screenshots: always a phone and a desktop picture of each screen.\n\nWrite yours below this line. -->\n"
             }
         }
     }
@@ -312,11 +312,13 @@ impl Designs {
     }
 
     pub(super) fn rules(&self) -> String {
-        // Without the starter's examples, which are no rules of the user's.
-        static COMMENT: LazyLock<regex::Regex> =
-            LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").unwrap());
+        // Without the starter's examples, which are no rules of the user's. Once
+        // they write among them, all of it counts.
         let rules = self.read(Own::Rules);
-        COMMENT.replace_all(&rules, "").trim().to_owned()
+        rules
+            .replace(Own::Rules.starter().trim(), "")
+            .trim()
+            .to_owned()
     }
 
     /// The three stylesheets of a page, in the order they apply.
@@ -391,6 +393,10 @@ mod tests {
         std::fs::write(&rules, text).unwrap();
         assert_eq!(designs.edit(Own::Rules).unwrap(), rules);
         assert_eq!(designs.rules(), "- Be brief.");
+        // Written among the examples, it is not lost.
+        let text = std::fs::read_to_string(&rules).unwrap();
+        std::fs::write(&rules, text.replace("Canadian English", "French")).unwrap();
+        assert!(designs.rules().contains("Write in French."));
         std::fs::write(designs.edit(Own::Css).unwrap(), "a{}</style><script>").unwrap();
         assert_eq!(designs.styles()[2], "a{}<\\/style><script>");
     }
