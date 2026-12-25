@@ -1,0 +1,628 @@
+<!doctype html>
+<!--
+  Concept: the page is one working day under one continuous sky, and scrolling is time passing.
+  You start agents before nine, leave for lunch, close the laptop at dusk, and the honest list and the downloads wait for the night and the next dawn.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspacer: run several coding agents, answer the ones that need you</title>
+<meta name="description" content="Workspacer is a desktop app for running Claude Code, Codex and other coding agents side by side. One list, sorted by who needs you. Answer from your desk, your phone or a terminal.">
+<meta name="color-scheme" content="only light">
+<meta name="theme-color" content="#D3E6EC">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;500;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap">
+<style>
+:root{color-scheme:only light;--ink:#10303A;--cream:#FBF4E4;--pad:clamp(22px,6vw,110px);--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;background:#0F2F33}
+body{font:400 18px/1.55 "Hanken Grotesk",system-ui,sans-serif;color:var(--ink);background:#D3E6EC;overflow-x:clip}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid currentColor;outline-offset:4px;border-radius:6px}
+img,svg{display:block}
+h1,h2,.clock{font-weight:300;letter-spacing:-.035em;text-wrap:balance}
+h1 span{display:block;text-wrap:balance}
+h1{font-size:clamp(46px,6.5vw,112px);line-height:.98}
+h2{font-size:clamp(38px,4.7vw,80px);line-height:1.02}
+p{text-wrap:pretty}
+p+p{margin-top:1em}
+.clock{display:block;font-size:clamp(116px,21vw,380px);line-height:.76;letter-spacing:-.06em;margin-left:-.045em;font-feature-settings:"tnum" 0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.skip{position:absolute;left:16px;top:-80px;z-index:60;background:var(--ink);color:var(--cream);padding:12px 18px;border-radius:0 0 12px 12px}
+.skip:focus{top:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:54px;padding:0 28px;border-radius:27px;background:var(--ink);color:var(--cream);font-weight:500;text-decoration:none}
+.btn:hover{background:#1B4854}
+.tlink{display:inline-flex;align-items:center;min-height:48px;font-weight:500}
+
+/* scenes */
+.scene{position:relative;padding:0 var(--pad);overflow:clip;isolation:isolate}
+.scene>*{position:relative}
+.scene>.sun,.scene>.cloud,.scene>.birds,.scene>.land,.scene>.stars,.scene>.moon,.scene>.rain,.scene>.tree,.scene>.bench,.sky>.bal{position:absolute;z-index:-1;pointer-events:none}
+.sun{border-radius:50%;aspect-ratio:1}
+.land{left:50%;bottom:0;width:max(100%,1100px);transform:translateX(-50%)}
+.cloud{height:auto}
+.crop{display:block;position:relative;overflow:hidden}
+.crop img{position:absolute;height:auto;max-width:none}
+.small{display:none}
+.shot{background:#FAFAFA;border-radius:22px;padding:clamp(10px,1.4vw,22px);box-shadow:var(--cast)}
+.also{list-style:none;padding:0;display:grid;gap:34px clamp(32px,6vw,100px)}
+.also time{display:block;font-size:34px;line-height:1.1;font-weight:300;letter-spacing:-.02em;margin-bottom:8px}
+
+/* nav: a bar in the colour of the sky it is passing, so copy slides under a solid edge */
+.nav{position:absolute;z-index:40;left:0;right:0;top:0;height:92px;padding:0 var(--pad);display:flex;align-items:center;gap:clamp(18px,2.3vw,34px)}
+.js .nav{position:fixed;transition:height .25s,background-color .3s,color .3s}
+.js .nav.stuck{height:62px}
+.logo{display:inline-flex;align-items:center;min-height:44px;font-size:24px;font-weight:500;letter-spacing:-.02em;text-decoration:none}
+.logo svg{width:33px;height:26px;margin-right:10px}
+.nav .now{display:none;align-items:center;gap:9px;font-size:18px;font-variant-numeric:tabular-nums;margin-right:auto}
+.js .nav .now{display:flex}
+.nav .logo{margin-right:0}
+html:not(.js) .nav .logo{margin-right:auto}
+.now svg{width:26px;height:16px;overflow:visible}
+.nav .l{display:inline-flex;align-items:center;min-height:44px;font-size:16px;text-decoration:none}
+.nav .l:hover{text-decoration:underline}
+.nav .btn,.nav summary{min-height:44px;height:44px;padding:0 20px;font-size:16px;font-weight:500;border-radius:22px;background:var(--bi,var(--ink));color:var(--bt,var(--cream));transition:background-color .3s,color .3s}
+.nav details{display:none;position:relative}
+.nav summary{list-style:none;cursor:pointer;display:flex;align-items:center}
+.nav summary::-webkit-details-marker{display:none}
+.menu{position:absolute;right:0;top:54px;width:min(280px,calc(100vw - 44px));background:var(--cream);color:var(--ink);border-radius:22px;padding:12px;box-shadow:0 24px 50px -16px rgba(12,34,48,.5);display:grid}
+.menu a{display:flex;align-items:center;min-height:48px;padding:0 14px;text-decoration:none;font-size:18px;border-radius:12px}
+.menu a:hover{background:#EFE4CB}
+
+/* 6:48 */
+.dawn{min-height:clamp(1010px,calc(100svh + 150px),max(1130px,63vw));padding-top:clamp(130px,16vh,168px);padding-bottom:330px;background:linear-gradient(#D8EDF3,#D8EDF3) bottom/100% 24px no-repeat,linear-gradient(#CFE4EB,#E9EFE6 34%,#FBE6CB 58%,#F8CBA3 80%)}
+.dawn .words{width:min(56%,860px);z-index:3}
+.scene>.bank{height:auto;z-index:2;overflow:visible}.scene>.b2k{bottom:46px;translate:-60px 0}
+.dawn .lead{margin-top:30px;max-width:31em;font-size:clamp(18px,1.45vw,22px)}
+.go{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center;margin-top:28px}
+.dawn .sun{width:clamp(380px,37vw,620px);background:#F28C5E;right:12.5%;top:200px}
+.dawn>.back{height:500px;bottom:180px}
+.dawn>.front{height:360px;bottom:40px;z-index:2}
+.dawn .b1{width:180px;left:49%;top:12%}
+.dawn .c3{width:250px;left:-40px;top:64%;opacity:.55}
+.scene>.slab{position:absolute;z-index:1;right:calc(var(--pad) + 1.5vw);top:150px;width:clamp(350px,28.5vw,470px);background:#F5F5F5;border-radius:26px;padding:12px 10px;box-shadow:34px 30px 60px -18px rgba(96,50,30,.42)}
+
+/* 8:52 */
+.start{background:linear-gradient(#D8EDF3,#B9E0F0);padding-top:60px;padding-bottom:130px;min-height:1080px}
+.start .sun{width:clamp(150px,15vw,240px);background:#FFCB57;left:46%;top:56px}
+.start h2{margin-top:clamp(44px,5vw,76px);width:min(100%,11.5em)}
+.start .txt{margin-top:28px;width:min(100%,29em)}
+.start .also{margin-top:84px;grid-template-columns:repeat(2,minmax(0,20em))}
+.bal{width:var(--w);left:var(--x);top:var(--y);text-align:center;line-height:1.25}
+.bal b{display:block;margin-top:12px;font-weight:500;font-size:21px;letter-spacing:-.01em}
+.bal.far b{font-size:16px;font-weight:400}
+.start .c1{width:320px;left:64%;top:640px;opacity:.9}
+.start .c2{width:430px;right:-120px;top:120px;opacity:.75}
+.start .c5{width:380px;left:-150px;bottom:20px;opacity:.7}
+
+/* 10:20 */
+.ask{background:linear-gradient(#B9E0F0,#8FCFEB);padding-top:70px;padding-bottom:140px}
+.ask .top{display:flex;align-items:flex-end;justify-content:space-between;gap:30px}
+.ask h2{max-width:8em;flex:1;min-width:0}
+.ask .clock{margin-right:-.03em;margin-left:0}
+.ask .row{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,310px);gap:clamp(36px,4.4vw,80px);margin:58px 0 0 calc(var(--pad)*-1);align-items:end}
+.ask .shot{border-radius:0 26px 26px 0;padding-left:clamp(22px,3vw,56px);--cast:-20px 46px 80px -26px rgba(16,66,98,.5)}
+.ask .top{position:relative}
+.ask .c4{position:absolute;width:min(33vw,560px);right:24%;bottom:-44px;z-index:1;pointer-events:none}
+.ask .also{margin-top:96px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.ask .c5{width:520px;left:30%;bottom:-26px;opacity:.45}
+
+/* 12:40 */
+.noon{background:linear-gradient(#F6EFD6,#F6EFD6) bottom/100% 24px no-repeat,linear-gradient(#8FCFEB,#74C6E9 62%,#A4DBEC 80%);padding-top:180px;padding-bottom:600px}
+.noon .sun{width:clamp(400px,41vw,760px);background:#FFF0A6;left:50%;top:90px;translate:-50% 0}
+.noon .grid{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,25vw,400px) minmax(0,1fr);column-gap:clamp(36px,4.6vw,84px);align-items:start;max-width:1560px;margin:0 auto}
+.noon .big{font-weight:300;font-size:clamp(200px,27.5vw,470px);line-height:.74;letter-spacing:-.065em}
+.noon .big.a{text-align:right;margin-right:.03em}
+.noon .big.b{margin-left:-.05em}
+.noon .phone{grid-column:2;grid-row:1/3;margin-top:70px}
+.noon .words{grid-column:1;grid-row:2;margin-top:clamp(56px,6vw,96px)}
+.noon .words h2{margin-bottom:24px}
+.noon .right{grid-column:3;grid-row:2;margin-top:clamp(64px,6.6vw,106px)}
+.levels{padding:0;list-style:none;margin-bottom:30px}
+.levels li+li{margin-top:18px}
+.levels b{display:block;font-weight:300;font-size:34px;line-height:1.15;letter-spacing:-.02em}
+.phone{position:relative}
+.phone .body{border-radius:15%/7%;background:#12262E;padding:3.1%;box-shadow:0 60px 70px -40px rgba(14,60,50,.75)}
+.phone .body img{width:100%;height:auto;border-radius:12.4%/5.8%}
+.push{position:absolute;left:-15%;right:-15%;top:-44px;background:#FFFDF6;border-radius:22px;padding:14px 18px;display:flex;gap:14px;align-items:center;font-size:16px;line-height:1.3;box-shadow:0 18px 40px -14px rgba(14,54,74,.55)}
+.push svg{width:42px;height:42px;flex:none}
+.push strong{display:block;font-weight:600}
+.noon>.land{height:540px;bottom:60px}
+.noon>.nf{height:250px;bottom:40px;z-index:0}
+.noon>.bank{height:auto;bottom:0}.noon>.b2k{bottom:46px}
+.noon .tree{width:clamp(230px,22vw,340px);left:3%;bottom:250px;z-index:-1}
+.noon .bench{width:clamp(150px,13vw,220px);left:29%;bottom:258px;z-index:-1}
+.noon .c2{width:460px;left:-140px;top:250px;opacity:.5}
+
+/* 15:05 */
+.check{background:linear-gradient(#F6EFD6,#F9DF9F);padding-top:40px;padding-bottom:150px}
+.swap{display:grid;justify-content:start;grid-template-columns:auto minmax(0,23em);gap:26px;align-items:baseline;margin-bottom:clamp(110px,11vw,190px);max-width:46em}
+.swap time{font-size:34px;font-weight:300;letter-spacing:-.02em}
+.check .head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(30px,5vw,90px);align-items:end}
+.check .shot{margin:clamp(60px,5vw,90px) 0 0 auto;width:min(100%,1080px);margin-right:calc(var(--pad)*-.35);--cast:-44px 40px 80px -30px rgba(120,80,20,.5)}
+.check .cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr);gap:clamp(30px,4.4vw,76px);margin-top:70px}
+.check .cols .also{display:contents}
+.check .cols .lead{font-size:20px}
+.check .sun{width:clamp(210px,21vw,350px);background:#FFC24A;right:19%;top:210px}
+.check .storm1{width:clamp(420px,46vw,760px);right:-70px;top:330px}
+.check .storm2{width:clamp(300px,30vw,480px);right:27%;top:410px}
+.check .rain{width:54%;right:-3%;top:440px;height:580px}
+.check .head{z-index:1}
+
+/* 17:40 */
+.juno{background:linear-gradient(#F9DF9F,#FAC27F 30%,#F28F5F 66%,#E96F50 84%);color:#2F0F14;padding-top:90px;padding-bottom:540px}
+.juno .sun{width:clamp(460px,72vw,1300px);background:#FFE9B4;left:-19%;bottom:310px}
+.juno .grid{display:grid;grid-template-columns:minmax(0,1fr) clamp(400px,37vw,600px);gap:0 clamp(36px,5vw,90px)}
+.juno .clock{grid-column:1/3;text-align:right;margin-right:-.03em}
+.juno figcaption{margin-top:20px;font-size:16px;color:#1C0609}
+.juno figure .shot{box-shadow:0 12px 26px -16px rgba(60,12,16,.5)}
+.juno .words{margin-top:64px;max-width:32em}
+.juno h2{margin-bottom:26px}
+.juno .shot{background:#0C0D0F;margin-top:64px;border-radius:30px;padding:20px;--cast:40px 50px 90px -30px rgba(90,20,24,.7);align-self:start}
+.juno .also{margin-top:44px}
+.juno .plain{margin-top:1em;padding-top:1em;border-top:1px solid rgba(47,15,20,.45)}
+.juno>.land{height:560px}
+.juno .b2{width:230px;left:30%;top:120px}
+.juno .dc1{width:440px;left:41%;top:640px}
+.juno .dc2{width:380px;right:-60px;top:560px}
+
+/* 20:05 */
+.eve{background:linear-gradient(#17304C,#1C3D5E 60%,#2A5474);color:#F3EAD6;padding-top:40px;padding-bottom:0}
+.eve .stars,.night .stars,.next .stars{left:0;width:100%;aspect-ratio:1440/900;height:auto;top:0}.next .stars{aspect-ratio:1440/460}
+.eve .head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(30px,5vw,90px);align-items:end}
+.three p+p,.job p+p{margin-top:0}
+.eve .three{display:grid;grid-template-columns:repeat(2,minmax(0,25em));gap:clamp(34px,6vw,110px);margin-top:54px}
+.eve>.cb{height:640px;bottom:60px}
+.eve>.cf{height:230px;z-index:1}
+.block{position:relative;width:min(100%,900px);margin:210px 0 0 auto;margin-right:4vw;padding-bottom:200px;background:#0A1828}
+.block:before{content:"";position:absolute;left:0;right:0;top:-14px;height:14px;background:#0A1828;margin:0 -14px}
+.block .roof{position:absolute;left:44px;bottom:calc(100% + 13px);width:300px}
+.term{padding:34px 38px 26px;font:400 14.5px/1.75 var(--mono);color:#E9E2CF;white-space:pre;overflow-x:auto;tab-size:4}
+.term b{font-weight:400;color:#F7C866}
+.term i{font-style:normal;color:#9FB4C6}
+.block .cap2{padding:0 38px 34px;max-width:44em;font-size:17px;color:#D5DCE0}
+.block code,.eve code{font-family:var(--mono);font-size:.88em}
+
+/* 23:30 */
+.night{background:linear-gradient(#0D2036,#091829);color:#F1E9D6;padding-top:120px;padding-bottom:120px}
+.night .moon{width:clamp(210px,25vw,420px);right:8%;top:70px}
+.night h2{margin-top:clamp(50px,5vw,80px);width:min(100%,10em)}
+.night .intro{margin-top:26px;max-width:28em;font-size:20px}
+.honest{list-style:none;padding:0;margin-top:76px;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:52px clamp(24px,3vw,48px)}
+.honest li{grid-column:span 4}
+.honest li:nth-child(1),.honest li:nth-child(2){grid-column:span 6;font-size:clamp(23px,2vw,30px);line-height:1.35;font-weight:300}
+.honest strong{font-weight:500;display:block;font-size:1.18em;line-height:1.3;margin-bottom:6px}
+.honest li:nth-child(-n+2) strong{font-weight:300;font-size:1.35em;letter-spacing:-.02em}
+
+/* 7:00 */
+.next{background:linear-gradient(#091829,#103349 200px,#2B6478 380px,#7FB1B5 530px,#D6E4D6 690px,#F7E9D0 960px,#FBD6AE);padding-top:480px;padding-bottom:0}
+.next .sun{width:clamp(320px,34vw,560px);background:#F28C5E;right:-13%;top:590px}
+.next .b1{width:210px;left:50%;top:560px}
+.next .open{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(30px,5vw,90px);align-items:end;padding-top:150px}
+.next .open h2{max-width:8em}
+.next .job{display:grid;grid-template-columns:repeat(2,minmax(0,25em));gap:clamp(34px,6vw,110px);margin-top:46px}
+#get{margin-top:clamp(120px,12vw,200px);scroll-margin-top:90px}
+#get h2{width:min(100%,12em)}
+.os{list-style:none;padding:0;margin-top:44px;}
+.os li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 40px;align-items:center;padding:20px 0;border-top:1px solid rgba(16,48,58,.45)}
+.os li:last-child{border-bottom:1px solid rgba(16,48,58,.45)}
+.os h3{font-weight:300;font-size:clamp(34px,4vw,60px);line-height:1.05;letter-spacing:-.03em}
+.os p{font-size:17px;margin-top:6px}
+.os .files{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;max-width:470px}
+.os .files a{display:inline-flex;align-items:center;min-height:48px;padding:0 20px;border-radius:24px;border:1.5px solid var(--ink);text-decoration:none;font-weight:500;font-size:17px}
+.os .files a:hover{background:rgba(16,48,58,.1)}
+.os .yours .files a{background:var(--ink);color:var(--cream)}
+.os .yours .files a:hover{background:#1B4854}
+.mine{display:none}
+.yours .mine{display:inline}
+.made{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(34px,6vw,110px);margin-top:80px;max-width:1240px}
+.made h3{font-weight:300;font-size:34px;line-height:1.15;letter-spacing:-.02em;margin-bottom:14px}
+.made pre{font:400 15px/1.9 var(--mono);overflow-x:auto;margin:14px 0 0}
+.next code{font-family:var(--mono);font-size:.88em;overflow-wrap:anywhere}
+.next>.land{height:520px;bottom:var(--foot,150px)}
+.ground{position:relative;z-index:1;margin:480px calc(var(--pad)*-1) 0;padding:34px var(--pad) 40px;color:#E6EEE4;display:flex;flex-wrap:wrap;gap:6px 30px;align-items:center;background:#0F2F33}
+.ground a{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
+.ground a:hover{text-decoration:underline}
+.ground .logo{margin-right:auto}
+
+@media (min-width:1600px){.noon{padding-bottom:720px}.block{padding-bottom:250px}}
+@media (max-width:1180px){.nav .opt{display:none}
+ .juno .sun{width:88vw;left:-30%;bottom:330px}
+ .dawn .words{width:53%}.dawn .lead{max-width:25em}
+ .dawn .sun{right:9%;top:96px}.dawn .b1{left:47%;width:130px}
+ .next .sun{width:22vw;right:var(--pad);top:400px}
+ .ask .row{grid-template-columns:1fr;margin-left:0;align-items:start}
+ .ask .shot{margin-left:calc(var(--pad)*-1);margin-right:4vw}
+ .ask .row .txt{columns:2;column-gap:48px}
+}
+@media (max-width:1023px){
+ .nav .l,.nav>.btn{display:none}.nav details{display:block}
+ .check .cols{grid-template-columns:1fr 1fr}.check .cols .lead{grid-column:1/3}
+ .honest li{grid-column:span 6}
+ .noon .grid{column-gap:32px;grid-template-columns:minmax(0,1fr) 290px minmax(0,1fr)}
+ .juno .grid{grid-template-columns:1fr}.juno .clock{grid-column:1}.juno .words{margin-top:40px;max-width:32em}.juno .shot{margin-left:8vw}
+ .block{margin-right:0}
+ .start .also{max-width:56%;grid-template-columns:1fr}
+}
+@media (max-width:920px){
+ .dawn{padding-top:112px;min-height:0;padding-bottom:0}
+ .dawn .words{width:auto}
+ .dawn h1{font-size:clamp(42px,12.6vw,62px)}
+ .dawn .lead{margin-top:20px}
+ .dawn .go{margin-top:20px}
+ .dawn>.slab{position:relative;right:auto;top:auto;margin:48px auto 0;width:min(88%,370px);max-height:540px;overflow:hidden;box-shadow:18px 22px 44px -16px rgba(96,50,30,.42);z-index:0}
+ .dawn .sun{width:330px;right:-110px;top:570px}
+ .scene>.b2k{bottom:16px!important}
+ .dawn>.back{height:420px;bottom:120px}
+ .dawn>.front{height:270px;bottom:30px}
+ .dawn{padding-bottom:180px}
+ .dawn .c3,.dawn .b1{display:none}
+}
+@media (max-width:860px){
+ .noon .big.a:after{content:":"}
+ .noon .grid{display:block;position:relative}
+ .noon .big{display:inline;font-size:37vw;line-height:.76;letter-spacing:-.06em;margin:0!important}
+ .noon .phone{width:min(74vw,340px);margin:96px auto 0}
+ .noon .sun{width:min(108vw,700px);left:62%;top:120px}
+ .noon .grid{line-height:0}.noon .grid>*{line-height:1.55}.noon .grid>.big{line-height:.76}
+ .noon .words,.noon .right{margin-top:56px;max-width:30em}
+ .os li{grid-template-columns:1fr}.os .files{justify-content:flex-start;margin-top:10px;max-width:none}
+}
+@media (max-width:700px){
+ body{font-size:17px}
+ .wide{display:none}.small{display:block}
+ .nav{height:84px}.js .nav.stuck{height:58px}
+ .logo{font-size:22px}
+ .nav .now{display:none!important}.nav.stuck .now{display:flex!important}.nav.stuck .logo span{display:none}.nav.stuck .logo svg{margin:0}.nav details{margin-left:auto}
+ .clock{font-size:37vw}
+ .start{padding-top:40px;padding-bottom:90px}
+ .start .sun{width:104px;left:69%;top:44px}
+ .sky{position:relative;height:640px;margin:34px calc(var(--pad)*-1) 0}
+ .sky>.bal:nth-child(1){--w:180px!important;--x:7%!important;--y:60px!important}
+ .sky>.bal:nth-child(2){--w:140px!important;--x:56%!important;--y:0px!important}
+ .sky>.bal:nth-child(3){--w:112px!important;--x:55%!important;--y:360px!important}
+ .sky>.bal:nth-child(4){--w:60px!important;--x:20%!important;--y:450px!important}
+ .start .also{max-width:none;margin-top:0}
+ .start .c1{left:56%;top:1000px;width:230px}.start .c2{width:300px;top:180px}
+ .ask{padding-top:30px;padding-bottom:90px}
+ .ask .top{flex-direction:column-reverse;align-items:flex-start;gap:44px}
+ .ask .clock{align-self:flex-end}
+ .ask h2{width:auto}
+ .ask .c4{width:270px;right:auto;left:-60px;bottom:auto;top:92px}
+ .ask .row{margin-top:36px}
+ .ask .row .txt{columns:auto}
+ .ask .shot{margin-right:8vw;padding:14px}
+ .ask .also{grid-template-columns:1fr;margin-top:60px}
+ .ask .shot,.juno .shot{max-width:480px}
+ .noon{padding-top:60px;padding-bottom:560px}
+ .noon>.land{height:450px;bottom:60px}.noon>.nf{height:220px;bottom:30px}.noon>.bank{height:auto;bottom:0}
+ .noon .tree{width:200px;left:-10px;bottom:218px}
+ .noon .bench{width:130px;left:55%;bottom:222px}
+ .noon .push{left:-10%;right:-10%;top:-40px;padding:12px 14px}
+ .noon .c2{top:420px}
+ .check{padding-bottom:90px}
+ .swap{grid-template-columns:1fr;gap:8px}
+ .check .head{grid-template-columns:1fr}
+ .check .sun{width:150px;right:7%;top:250px}
+ .check .storm1{width:330px;right:-150px;top:290px}
+ .check .storm2{display:none}
+ .check .rain{width:44%;right:-12%;top:365px;height:310px}
+ .swap{margin-bottom:130px}
+ .check .shot{margin:44px 0 0;margin-right:calc(var(--pad)*-1);border-radius:20px 0 0 20px;width:auto;padding-right:0}
+ .check .cols{grid-template-columns:1fr;margin-top:44px}.check .cols .lead{grid-column:1;font-size:18px}
+ .juno{padding-top:40px;padding-bottom:520px}
+ .juno .clock{text-align:left}
+ .juno .sun{width:250px;left:44%;bottom:215px}
+ .juno .shot{margin:44px 0 0;border-radius:26px;padding:12px}
+ .juno>.land{height:400px}
+ .juno .dc2,.juno .b2{display:none}
+ .eve .head,.eve .three{grid-template-columns:1fr}
+ .block{margin:150px calc(var(--pad)*-.55) 0;width:auto;padding-bottom:150px}
+ .block .roof{width:190px;left:20px}
+ .term{padding:26px 20px 18px;font-size:13px}
+ .block .cap2{padding:0 20px 20px}
+ .eve>.cb{height:520px}.eve>.cf{height:150px}
+ .night{padding-top:280px;padding-bottom:60px}
+ .night .moon{width:190px;right:26px;top:60px}
+ .eve .stars{height:420px;aspect-ratio:auto;top:auto;bottom:500px}.night .stars,.next .stars{height:520px;aspect-ratio:auto}
+ .honest{gap:34px;margin-top:50px;grid-template-columns:minmax(0,1fr)}
+ .honest li,.honest li:nth-child(1),.honest li:nth-child(2){grid-column:1/-1}
+ .next{padding-top:470px}
+ .next .open,.next .job,.made{grid-template-columns:minmax(0,1fr)}
+ .next .sun{width:168px;right:30px;top:400px}
+ .next .b1{left:7%;top:520px;width:130px}
+ .made{margin-top:56px}
+ .ground{margin-top:470px}
+ .ground .logo{width:100%}
+}
+@media (min-width:701px){.sky{position:static}}
+
+@media (prefers-reduced-motion:no-preference){
+ @keyframes drift{to{translate:46px 0}}
+ @keyframes bob{to{translate:0 -16px}}
+ @keyframes fall{to{transform:translate(-252px,900px)}}
+ @keyframes rise{from{transform:translateY(40px)}to{transform:translateY(-40px)}}
+ @keyframes sink{from{transform:translateY(-60px)}to{transform:translateY(60px)}}
+ .cloud{animation:drift 26s ease-in-out infinite alternate}
+ .c2,.c4,.storm2,.dc2{animation-duration:38s;animation-direction:alternate-reverse}
+ .bal{animation:bob 7s ease-in-out infinite alternate}
+ .bal:nth-of-type(2n){animation-duration:9s;animation-direction:alternate-reverse}
+ .rain g{animation:fall 3.4s linear infinite}
+ @supports (animation-timeline:view()){
+  .start .sun,.noon .sun,.night .moon,.next .sun{animation:rise linear both;animation-timeline:view()}
+  .juno .sun,.check .sun{animation:sink linear both;animation-timeline:view()}
+ }
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<script>document.documentElement.className='js'</script>
+<a class="skip" href="#main">Skip to the page</a>
+
+<header class="nav">
+  <a class="logo" href="#main" aria-label="Workspacer, home"><svg viewBox="0 0 33 26" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2C6 2 5.5 4 5.500 6.500S5.500 12 2 13c3.500 1 3.500 4 3.500 6.500S6 24 9.500 24M23.500 2c3.500 0 4 2 4 4.500S27.500 12 31 13c-3.500 1-3.500 4-3.500 6.500S27 24 23.500 24"/><path stroke-width="4" d="M16.500 6v14"/></svg><span aria-hidden="true">work{spacer}</span></a>
+  <span class="now" aria-hidden="true"><svg viewBox="0 0 26 16"><path d="M2 14a11 11 0 0 1 22 0" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-width="1.8"/><circle id="dot" cx="2" cy="14" r="4" fill="currentColor"/></svg><span id="t">6:48</span></span>
+  <nav aria-label="Main" style="display:contents">
+    <a class="l" href="https://www.workspacer.app/docs.html">Docs</a>
+    <a class="l opt" href="https://www.workspacer.app/build-plugin.html">Plugins</a>
+    <a class="l opt" href="https://www.workspacer.app/build-client.html">API</a>
+    <a class="l opt" href="https://www.workspacer.app/build.html">Internals</a>
+    <a class="l" href="https://www.workspacer.app/enterprise.html">Enterprise</a>
+    <a class="l" href="https://github.com/DJTouchette/workspacer">GitHub</a>
+  </nav>
+  <a class="btn" href="#get">Download</a>
+  <details><summary>Menu</summary><div class="menu">
+    <a href="#get">Download</a>
+    <a href="https://github.com/DJTouchette/workspacer">GitHub</a>
+    <a href="https://www.workspacer.app/docs.html">Docs</a>
+    <a href="https://www.workspacer.app/build-plugin.html">Plugins</a>
+    <a href="https://www.workspacer.app/build-client.html">API</a>
+    <a href="https://www.workspacer.app/build.html">Internals</a>
+    <a href="https://www.workspacer.app/enterprise.html">Enterprise</a>
+  </div></details>
+</header>
+
+<main id="main">
+
+<section class="scene dawn" data-t="408" data-end="230">
+  <div class="sun"></div><svg class="birds b1" viewBox="0 0 240 120" fill="none" stroke="#2F6466" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M26 54q8 -5 14 6q6 -11 14 -6"/><path d="M81 29q6 -4 11 5q5 -9 11 -5"/><path d="M130 62q6 -4 10 4q4 -8 10 -4"/><path d="M188 25q4 -3 8 3q3 -6 8 -3"/></svg><svg class="land back" viewBox="0 0 1440 560" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="94" y2="364"><stop stop-color="#EBC3AC"/><stop offset="1" stop-color="#F6DCC8"/></linearGradient><path fill="url(#g1)" d="M0 470C50 469 200 469 300 462C400 455 523 449 600 430C677 411 705 390 760 350C815 310 877 223 930 190C983 157 1027 170 1080 150C1133 130 1190 73 1250 70C1310 67 1408 120 1440 130V560H0Z"/><linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="223" y2="454"><stop stop-color="#C9B5A6"/><stop offset="1" stop-color="#E6D3C2"/></linearGradient><path fill="url(#g2)" d="M0 490C70 488 307 486 420 476C533 466 603 454 680 430C757 406 813 353 880 330C947 307 1015 311 1080 290C1145 269 1210 209 1270 205C1330 201 1412 255 1440 265V560H0Z"/></svg>
+  <div class="words">
+    <h1><span>Your agents had a busy day.</span> <span>You had a long lunch.</span></h1>
+    <p class="lead">Workspacer is a desktop app for running several coding agents at once. It keeps them all in one list, sorted by who needs you. You can answer from your desk, your phone or a terminal.</p>
+    <div class="go"><a class="btn" href="#get">Download</a><a class="tlink" href="https://github.com/DJTouchette/workspacer">Source on GitHub</a></div>
+  </div>
+  <div class="slab"><span class="crop " style="aspect-ratio:594/1076"><img src="../shots/app-light.webp" width="2560" height="1600" alt="The session list in the Workspacer app. Under Needs you: Billing export to CSV needs your input, Faster search on long lists is finished, Fix uploads after sleep needs approval, with two agents it started listed beneath it. Under Working: Dark mode for settings and Write the upload guide." style="width:430.976%;left:-3.535%;top:-18.587%"></span></div>
+  <svg class="land front" viewBox="0 0 1440 420" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="g3" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="59" y2="268"><stop stop-color="#7DA5A2"/><stop offset="1" stop-color="#A3C2BF"/></linearGradient><path fill="url(#g3)" d="M0 110C33 106 128 79 200 84C272 89 353 127 430 140C507 153 585 168 660 160C735 152 807 112 880 92C953 72 1032 41 1100 40C1168 39 1233 84 1290 85C1347 86 1415 52 1440 45V420H0Z"/><linearGradient id="g4" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="177" y2="366"><stop stop-color="#2F6466"/><stop offset="1" stop-color="#47797A"/></linearGradient><path fill="url(#g4)" d="M0 190C38 198 152 240 230 235C308 230 382 160 470 160C558 160 670 231 760 232C850 233 932 182 1010 168C1088 154 1158 144 1230 150C1302 156 1405 196 1440 205V420H0Z"/><linearGradient id="g5" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="294" y2="420"><stop stop-color="#143F43"/><stop offset="1" stop-color="#143F43"/></linearGradient><path fill="url(#g5)" d="M0 272C43 282 167 325 260 330C353 335 453 298 560 300C667 302 797 350 900 345C1003 340 1090 278 1180 272C1270 266 1397 304 1440 310V420H0Z"/></svg><svg class="land bank b2k" viewBox="0 0 1440 168" fill="#A9CBD3" aria-hidden="true"><rect x="-206" y="0" width="471" height="37" rx="18.0"/><rect x="685" y="0" width="515" height="37" rx="18.0"/><rect x="1619" y="0" width="424" height="37" rx="18.0"/><rect x="-193" y="36" width="327" height="37" rx="18.0"/><rect x="554" y="36" width="511" height="37" rx="18.0"/><rect x="1485" y="36" width="420" height="37" rx="18.0"/><rect x="-124" y="72" width="368" height="37" rx="18.0"/><rect x="362" y="72" width="684" height="37" rx="18.0"/><rect x="1291" y="72" width="492" height="37" rx="18.0"/><rect x="-200" y="108" width="1840" height="60"/></svg><svg class="land bank" viewBox="0 0 1440 168" fill="#D8EDF3" aria-hidden="true"><rect x="-133" y="0" width="278" height="37" rx="18.0"/><rect x="565" y="0" width="515" height="37" rx="18.0"/><rect x="1500" y="0" width="272" height="37" rx="18.0"/><rect x="-316" y="36" width="564" height="37" rx="18.0"/><rect x="667" y="36" width="586" height="37" rx="18.0"/><rect x="1674" y="36" width="471" height="37" rx="18.0"/><rect x="-214" y="72" width="671" height="37" rx="18.0"/><rect x="693" y="72" width="343" height="37" rx="18.0"/><rect x="1167" y="72" width="546" height="37" rx="18.0"/><rect x="-200" y="108" width="1840" height="60"/></svg>
+</section>
+
+<section class="scene start" data-t="532" aria-labelledby="h1">
+  <div class="sun"></div><svg class="cloud c2" style="" viewBox="0 0 520 104" fill="#FFFFFF" aria-hidden="true"><rect x="200" y="0" width="170" height="27" rx="13"/><rect x="60" y="26" width="380" height="27" rx="13"/><rect x="0" y="52" width="300" height="27" rx="13"/><rect x="130" y="78" width="250" height="26" rx="13"/></svg><svg class="cloud c1" style="" viewBox="0 0 420 78" fill="#FFFFFF" aria-hidden="true"><rect x="90" y="0" width="190" height="27" rx="13"/><rect x="20" y="26" width="330" height="27" rx="13"/><rect x="0" y="52" width="240" height="26" rx="13"/></svg><svg class="cloud c5" style="" viewBox="0 0 480 78" fill="#FFFFFF" aria-hidden="true"><rect x="110" y="0" width="240" height="27" rx="13"/><rect x="0" y="26" width="420" height="27" rx="13"/><rect x="90" y="52" width="330" height="26" rx="13"/></svg>
+  <time class="clock" datetime="08:52">8:52</time>
+  <h2 id="h1">Start a few agents before the coffee is ready.</h2>
+  <div class="txt">
+    <p>Start Claude Code, Codex or Antigravity in any folder that needs work. They are your own command line tools, signed in with your own accounts. Nothing is proxied through us.</p>
+    <p>One list holds all of them: needs you, working, inactive. A finished one stays under “Needs you” until you look at it. Ctrl or Cmd and J takes you to the next one waiting.</p>
+  </div>
+  <div class="sky">
+    <div class="bal" style="--w:clamp(150px,17vw,280px);--x:57%;--y:clamp(250px,24vw,390px)"><svg viewBox="0 0 200 290" aria-hidden="true"><path fill="#E9694A" d="M100 8C48 8 12 46 12 96c0 46 40 78 62 118h52c22-40 62-72 62-118C188 46 152 8 100 8Z"/><path fill="#F6B08E" d="M100 8C74 8 52 50 52 98c0 44 22 80 34 116h28c12-36 34-72 34-116C148 50 126 8 100 8Z"/><path fill="#E9694A" d="M100 8C90 8 82 50 82 98c0 44 8 80 12 116h12c4-36 12-72 12-116C118 50 110 8 100 8Z"/><path stroke="#7A3A22" stroke-width="2.5" fill="none" d="M76 214l8 38M124 214l-8 38"/><rect x="80" y="250" width="40" height="32" rx="5" fill="#7A3A22"/></svg><b>Claude Code</b></div>
+    <div class="bal" style="--w:clamp(130px,14.5vw,240px);--x:77%;--y:clamp(170px,14vw,230px)"><svg viewBox="0 0 200 290" aria-hidden="true"><path fill="#17606B" d="M100 8C48 8 12 46 12 96c0 46 40 78 62 118h52c22-40 62-72 62-118C188 46 152 8 100 8Z"/><path fill="#74B3B4" d="M100 8C74 8 52 50 52 98c0 44 22 80 34 116h28c12-36 34-72 34-116C148 50 126 8 100 8Z"/><path fill="#17606B" d="M100 8C90 8 82 50 82 98c0 44 8 80 12 116h12c4-36 12-72 12-116C118 50 110 8 100 8Z"/><path stroke="#7A4A22" stroke-width="2.5" fill="none" d="M76 214l8 38M124 214l-8 38"/><rect x="80" y="250" width="40" height="32" rx="5" fill="#7A4A22"/></svg><b>Codex</b></div>
+    <div class="bal" style="--w:clamp(105px,11.5vw,190px);--x:79%;--y:clamp(560px,46vw,760px)"><svg viewBox="0 0 200 290" aria-hidden="true"><path fill="#F2B33D" d="M100 8C48 8 12 46 12 96c0 46 40 78 62 118h52c22-40 62-72 62-118C188 46 152 8 100 8Z"/><path fill="#FBE2A0" d="M100 8C74 8 52 50 52 98c0 44 22 80 34 116h28c12-36 34-72 34-116C148 50 126 8 100 8Z"/><path fill="#F2B33D" d="M100 8C90 8 82 50 82 98c0 44 8 80 12 116h12c4-36 12-72 12-116C118 50 110 8 100 8Z"/><path stroke="#7A4A22" stroke-width="2.5" fill="none" d="M76 214l8 38M124 214l-8 38"/><rect x="80" y="250" width="40" height="32" rx="5" fill="#7A4A22"/></svg><b>Antigravity</b></div>
+    <div class="bal far" style="--w:clamp(70px,6vw,110px);--x:66%;--y:clamp(90px,6vw,110px)"><svg viewBox="0 0 200 290" aria-hidden="true"><path fill="#9CC9DA" d="M100 8C48 8 12 46 12 96c0 46 40 78 62 118h52c22-40 62-72 62-118C188 46 152 8 100 8Z"/><path fill="#C3E1EA" d="M100 8C74 8 52 50 52 98c0 44 22 80 34 116h28c12-36 34-72 34-116C148 50 126 8 100 8Z"/><path fill="#9CC9DA" d="M100 8C90 8 82 50 82 98c0 44 8 80 12 116h12c4-36 12-72 12-116C118 50 110 8 100 8Z"/><path stroke="#8FB9C9" stroke-width="2.5" fill="none" d="M76 214l8 38M124 214l-8 38"/><rect x="80" y="250" width="40" height="32" rx="5" fill="#8FB9C9"/></svg></div>
+  </div>
+  <ol class="also">
+    <li><time datetime="09:15">9:15</time>A Jira ticket comes in. “Start work” fills in the session, a worktree and a branch named after the ticket.</li>
+    <li><time datetime="09:40">9:40</time>Any other agent that speaks ACP can join too. You add it in the config file.</li>
+  </ol>
+</section>
+
+<section class="scene ask" data-t="620" aria-labelledby="h2">
+  <svg class="cloud c5" style="" viewBox="0 0 480 78" fill="#FFFFFF" aria-hidden="true"><rect x="110" y="0" width="240" height="27" rx="13"/><rect x="0" y="26" width="420" height="27" rx="13"/><rect x="90" y="52" width="330" height="26" rx="13"/></svg>
+  <div class="top"><svg class="cloud c4" style="" viewBox="0 0 600 104" fill="#FFFFFF" aria-hidden="true"><rect x="180" y="0" width="220" height="27" rx="13"/><rect x="50" y="26" width="460" height="27" rx="13"/><rect x="0" y="52" width="380" height="27" rx="13"/><rect x="200" y="78" width="300" height="26" rx="13"/></svg><h2 id="h2">Claude asks Codex for a second opinion.</h2><time class="clock" datetime="10:20">10:20</time></div>
+  <div class="row">
+    <div class="shot"><span class="crop wide" style="aspect-ratio:1836/1034"><img src="../shots/app-light.webp" width="2560" height="1600" alt="A Claude chat. A card says the Codex agent Review the upload queue has finished. Claude writes that Codex caught a chunk being sent twice, then asks permission to run cargo test on the whole workspace, with buttons Allow once, Deny and Deny with note." style="width:139.434%;left:-36.819%;top:-17.988%" loading="lazy"></span><span class="crop small" style="aspect-ratio:744/552"><img src="../shots/phone-approval-light.webp" width="780" height="1688" alt="A Claude chat. A card says the Codex agent Review the upload queue has finished. Claude writes that Codex caught a chunk being sent twice, and that it wants to run the full suite before it commits." style="width:104.839%;left:-2.419%;top:-23.551%" loading="lazy"></span></div>
+    <div class="txt">
+      <p>Any agent can start another, on a different provider, and hand it one clear task. Then it ends its turn. It is woken when the other one finishes or gets stuck.</p>
+      <p>Here Codex caught a bug in the upload fix. Claude has fixed it and wants to run the tests, so you see the command, and real buttons to answer with.</p>
+    </div>
+  </div>
+  <ol class="also">
+    <li><time datetime="10:45">10:45</time>The review is a full session, listed under the agent that asked for it. Open it, message it, approve for it. It can have its own git worktree and branch.</li>
+    <li><time datetime="11:10">11:10</time>You think of something while an agent is busy. Type it, and it reads your message at its next step. Or queue it for after the turn.</li>
+    <li><time datetime="11:30">11:30</time>A colleague wants a review. An agent reads the pull request in its own checkout, with none of that branch’s hooks or settings loaded. Nothing is posted for you.</li>
+  </ol>
+</section>
+
+<section class="scene noon" data-t="760" data-end="240" aria-labelledby="h3">
+  <div class="sun"></div><svg class="cloud c2" style="" viewBox="0 0 520 104" fill="#FFFFFF" aria-hidden="true"><rect x="200" y="0" width="170" height="27" rx="13"/><rect x="60" y="26" width="380" height="27" rx="13"/><rect x="0" y="52" width="300" height="27" rx="13"/><rect x="130" y="78" width="250" height="26" rx="13"/></svg><svg class="land" viewBox="0 0 1440 560" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="g6" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="76" y2="305"><stop stop-color="#A9D7C8"/><stop offset="1" stop-color="#C9E6D2"/></linearGradient><path fill="url(#g6)" d="M0 120C33 112 130 68 200 70C270 72 343 132 420 130C497 128 580 62 660 60C740 58 820 122 900 120C980 118 1050 52 1140 50C1230 48 1390 100 1440 110V560H0Z"/><linearGradient id="g7" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="170" y2="396"><stop stop-color="#7DBE92"/><stop offset="1" stop-color="#A5D3A0"/></linearGradient><path fill="url(#g7)" d="M0 190C43 197 167 237 260 230C353 223 457 152 560 150C663 148 777 215 880 215C983 215 1087 152 1180 150C1273 148 1397 192 1440 200V560H0Z"/><linearGradient id="g8" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="266" y2="498"><stop stop-color="#4F9F6D"/><stop offset="1" stop-color="#8CC48A"/></linearGradient><path fill="url(#g8)" d="M0 300C50 292 183 250 300 250C417 250 570 298 700 300C830 302 957 259 1080 262C1203 265 1380 310 1440 320V560H0Z"/></svg><svg class="tree" viewBox="0 0 360 420" aria-hidden="true"><path fill="#6B4A33" d="M170 410c6-60 4-120-2-190h26c-6 70-8 130-2 190Z"/><path fill="#6B4A33" d="M182 300l62-62 8 8-68 78Z"/>
+<circle cx="118" cy="180" r="88" fill="#2F8159"/><circle cx="238" cy="168" r="96" fill="#2F8159"/><circle cx="176" cy="104" r="92" fill="#3E9668"/><circle cx="268" cy="126" r="58" fill="#59AC79"/><circle cx="112" cy="116" r="46" fill="#59AC79"/></svg><svg class="bench" viewBox="0 0 260 120" aria-hidden="true"><g fill="#7A3A22"><rect x="6" y="20" width="248" height="14" rx="4"/><rect x="6" y="42" width="248" height="14" rx="4"/><rect x="0" y="68" width="260" height="12" rx="4"/><rect x="28" y="16" width="10" height="100" rx="3"/><rect x="222" y="16" width="10" height="100" rx="3"/></g><path fill="#FFF6DC" d="M168 40h26l-4 28h-18Z"/><rect x="165" y="35" width="32" height="7" rx="3" fill="#E9694A"/><path fill="#F2B33D" d="M88 68l30-22 30 22Z"/><path fill="#FFF6DC" d="M84 62h68v7H84Z"/></svg><svg class="land nf" viewBox="0 0 1440 260" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="g9" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="49" y2="260"><stop stop-color="#2E7F58"/><stop offset="1" stop-color="#2E7F58"/></linearGradient><path fill="url(#g9)" d="M0 60C53 54 200 25 320 22C440 19 590 46 720 44C850 42 980 10 1100 12C1220 14 1383 47 1440 54V260H0Z"/></svg><svg class="land bank b2k" viewBox="0 0 1440 168" fill="#C5DDB4" aria-hidden="true"><rect x="-249" y="0" width="414" height="37" rx="18.0"/><rect x="585" y="0" width="316" height="37" rx="18.0"/><rect x="1321" y="0" width="485" height="37" rx="18.0"/><rect x="-364" y="36" width="487" height="37" rx="18.0"/><rect x="543" y="36" width="440" height="37" rx="18.0"/><rect x="1403" y="36" width="448" height="37" rx="18.0"/><rect x="-137" y="72" width="563" height="37" rx="18.0"/><rect x="586" y="72" width="441" height="37" rx="18.0"/><rect x="1166" y="72" width="345" height="37" rx="18.0"/><rect x="1627" y="72" width="601" height="37" rx="18.0"/><rect x="-200" y="108" width="1840" height="60"/></svg><svg class="land bank" viewBox="0 0 1440 168" fill="#F6EFD6" aria-hidden="true"><rect x="-255" y="0" width="446" height="37" rx="18.0"/><rect x="611" y="0" width="478" height="37" rx="18.0"/><rect x="1509" y="0" width="506" height="37" rx="18.0"/><rect x="-196" y="36" width="521" height="37" rx="18.0"/><rect x="745" y="36" width="366" height="37" rx="18.0"/><rect x="1506" y="36" width="508" height="37" rx="18.0"/><rect x="-195" y="72" width="462" height="37" rx="18.0"/><rect x="448" y="72" width="329" height="37" rx="18.0"/><rect x="894" y="72" width="465" height="37" rx="18.0"/><rect x="1470" y="72" width="578" height="37" rx="18.0"/><rect x="-200" y="108" width="1840" height="60"/></svg>
+  <div class="grid">
+    <time class="sr" datetime="12:40">12:40</time>
+    <span class="big a" aria-hidden="true">12</span>
+    <span class="big b" aria-hidden="true">40</span>
+    <div class="phone">
+      <div class="body"><img src="../shots/phone-approval-light.webp" width="780" height="1688" loading="lazy" alt="The Workspacer phone page. Claude wants to run cargo test on the whole workspace, with large Deny and Allow once buttons and a link to deny with a note."></div>
+      <div class="push"><svg viewBox="0 0 42 42" aria-hidden="true"><rect width="42" height="42" rx="11" fill="#10303A"/><path fill="none" stroke="#FBF4E4" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" d="M15.500 12c-2.600 0-3 1.500-3 3.400S12.500 20 10 21c2.500 1 2.500 3.200 2.500 5.600s.4 3.400 3 3.400M26.500 12c2.600 0 3 1.500 3 3.400S29.500 20 32 21c-2.500 1-2.500 3.200-2.500 5.600s-.4 3.400-3 3.400M21 16v10"/></svg><span><strong>Fix uploads after sleep needs you</strong>Approve a tool use</span></div>
+    </div>
+    <div class="words">
+      <h2 id="h3">You are out. Your phone is enough.</h2>
+      <p>A notification tells you when an agent needs you, even with the page closed. Read the command, allow it once, or deny it with a note. Then finish your sandwich.</p>
+      <p>It is the same list as on your desk, in the same order and the same words. Your own computer serves the page, so there is no app store and no account. On an iPhone, add it to your Home Screen first.</p>
+    </div>
+    <div class="right">
+      <p style="margin-bottom:22px">You choose how much a phone may do.</p>
+      <ul class="levels">
+        <li><b>Read-only</b>Watch.</li>
+        <li><b>Triage, the default</b>Reply, approve and deny. It cannot message an agent that never asks for permission.</li>
+        <li><b>Full control</b>Also answer questions, start Claude or Codex, read the diff and run jobs.</li>
+      </ul>
+      <p>All of this is off until you turn it on, and then reachable only over your own Tailscale network. A phone pairs with a QR code that works once, within ten minutes. You can revoke it in Settings.</p>
+    </div>
+  </div>
+</section>
+
+<section class="scene check" data-t="905" aria-labelledby="h4">
+  <div class="sun"></div><svg class="rain" viewBox="0 0 1000 900" preserveAspectRatio="xMidYMin slice" fill="none" stroke="#5E8496" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><g><path d="M247 39l-11 38M480 26l-7 26M406 821l-7 26M233 455l-11 38M769 734l-11 38M226 830l-15 52M794 708l-7 26M178 218l-15 52M942 755l-11 38M103 522l-15 52M392 179l-7 26M475 26l-15 52M827 -53l-11 38M569 787l-15 52M207 347l-11 38M434 95l-11 38M269 705l-7 26M64 541l-11 38M518 562l-15 52M349 897l-7 26M84 817l-15 52M627 205l-11 38M438 505l-15 52M556 808l-7 26M826 620l-11 38M755 531l-7 26M137 837l-11 38M461 -19l-15 52M99 866l-11 38M725 861l-7 26M330 249l-7 26M764 334l-15 52M673 15l-15 52M204 366l-7 26M260 515l-7 26M338 -51l-7 26M457 291l-11 38M977 489l-11 38M962 347l-7 26M129 -0l-15 52M182 590l-7 26M602 464l-15 52M259 898l-7 26M821 221l-11 38M646 132l-7 26M252 334l-7 26M230 366l-15 52M874 738l-11 38M200 -25l-11 38M253 140l-7 26M420 191l-11 38M69 831l-15 52M132 487l-15 52M648 699l-15 52M59 312l-11 38M222 779l-7 26M343 571l-15 52M322 343l-7 26M649 599l-11 38M345 316l-11 38M91 872l-15 52M662 -17l-15 52M143 870l-15 52M842 775l-15 52M630 486l-15 52M408 315l-7 26M223 90l-15 52M861 51l-11 38M863 469l-7 26M175 524l-15 52M763 393l-15 52M442 16l-15 52M591 409l-11 38M604 73l-11 38M97 784l-7 26M305 273l-7 26M102 462l-11 38M217 878l-11 38M244 407l-11 38M111 50l-15 52M786 291l-11 38M419 623l-11 38M84 786l-7 26M631 833l-11 38"/><path transform="translate(252 -900)" d="M247 39l-11 38M480 26l-7 26M406 821l-7 26M233 455l-11 38M769 734l-11 38M226 830l-15 52M794 708l-7 26M178 218l-15 52M942 755l-11 38M103 522l-15 52M392 179l-7 26M475 26l-15 52M827 -53l-11 38M569 787l-15 52M207 347l-11 38M434 95l-11 38M269 705l-7 26M64 541l-11 38M518 562l-15 52M349 897l-7 26M84 817l-15 52M627 205l-11 38M438 505l-15 52M556 808l-7 26M826 620l-11 38M755 531l-7 26M137 837l-11 38M461 -19l-15 52M99 866l-11 38M725 861l-7 26M330 249l-7 26M764 334l-15 52M673 15l-15 52M204 366l-7 26M260 515l-7 26M338 -51l-7 26M457 291l-11 38M977 489l-11 38M962 347l-7 26M129 -0l-15 52M182 590l-7 26M602 464l-15 52M259 898l-7 26M821 221l-11 38M646 132l-7 26M252 334l-7 26M230 366l-15 52M874 738l-11 38M200 -25l-11 38M253 140l-7 26M420 191l-11 38M69 831l-15 52M132 487l-15 52M648 699l-15 52M59 312l-11 38M222 779l-7 26M343 571l-15 52M322 343l-7 26M649 599l-11 38M345 316l-11 38M91 872l-15 52M662 -17l-15 52M143 870l-15 52M842 775l-15 52M630 486l-15 52M408 315l-7 26M223 90l-15 52M861 51l-11 38M863 469l-7 26M175 524l-15 52M763 393l-15 52M442 16l-15 52M591 409l-11 38M604 73l-11 38M97 784l-7 26M305 273l-7 26M102 462l-11 38M217 878l-11 38M244 407l-11 38M111 50l-15 52M786 291l-11 38M419 623l-11 38M84 786l-7 26M631 833l-11 38"/></g></svg><svg class="cloud storm2" style="" viewBox="0 0 560 78" fill="#94ABB3" aria-hidden="true"><rect x="150" y="0" width="260" height="27" rx="13"/><rect x="20" y="26" width="480" height="27" rx="13"/><rect x="0" y="52" width="400" height="26" rx="13"/></svg><svg class="cloud storm1" style="" viewBox="0 0 760 130" fill="#6E8C99" aria-hidden="true"><rect x="260" y="0" width="260" height="27" rx="13"/><rect x="120" y="26" width="520" height="27" rx="13"/><rect x="30" y="52" width="690" height="27" rx="13"/><rect x="0" y="78" width="600" height="27" rx="13"/><rect x="150" y="104" width="520" height="26" rx="13"/></svg>
+  <p class="swap"><time datetime="13:55">13:55</time><span>You are out of Claude for the day. Continue with Codex in the same folder, from a written summary. Tomorrow you can go back the same way.</span></p>
+  <div class="head"><time class="clock" datetime="15:05">15:05</time></div>
+  <h2 id="h4" style="margin-top:clamp(44px,4.600vw,72px);max-width:9.500em">A check fails. The agent goes back and fixes it.</h2>
+  <div class="shot"><span class="crop wide" style="aspect-ratio:1836/842"><img src="../shots/app-pr-light.webp" width="2560" height="1600" alt="A pull request update in the chat: one of five checks failed, the Windows build, and Sam asks whether hidden rows can be skipped. The agent replies that both are done, the fix is pushed and Sam has an answer in the thread." style="width:139.434%;left:-36.819%;top:-46.081%" loading="lazy"></span><span class="crop small" style="aspect-ratio:710/430"><img src="../shots/app-pr-light.webp" width="2560" height="1600" alt="A pull request update in the chat: one of five checks failed, the Windows build, and Sam asks whether hidden rows can be skipped." style="width:360.563%;left:-97.183%;top:-93.023%" loading="lazy"></span></div>
+  <div class="cols">
+    <p class="lead">An agent hears about its own pull request: review comments, failed checks by name, requested changes, conflicts, the merge. It gets the news while it is idle, and it can answer the thread. Here it fixed a Windows build and replied to Sam.</p>
+    <ol class="also">
+      <li><time datetime="15:40">15:40</time>You look at everything the branch changed in one list, committed or not. Stage, commit, push and open the pull request from there, with the <code style="font-family:var(--mono);font-size:.88em">gh</code> or <code style="font-family:var(--mono);font-size:.88em">az</code> sign-in you already have.</li>
+      <li><time datetime="16:10">16:10</time>You see which files each turn changed. If Claude took a wrong turn, put its files back.</li>
+    </ol>
+  </div>
+</section>
+
+<section class="scene juno" data-t="1060" data-end="330" aria-labelledby="h5">
+  <div class="sun"></div><svg class="cloud dc1" style="" viewBox="0 0 520 52" fill="#F9C98E" aria-hidden="true"><rect x="160" y="0" width="200" height="27" rx="13"/><rect x="0" y="26" width="470" height="26" rx="13"/></svg><svg class="cloud dc2" style="" viewBox="0 0 420 52" fill="#F39A68" aria-hidden="true"><rect x="0" y="0" width="300" height="27" rx="13"/><rect x="80" y="26" width="340" height="26" rx="13"/></svg><svg class="birds b2" viewBox="0 0 240 120" fill="none" stroke="#7A2F35" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 65q7 -4 13 5q5 -10 13 -5"/><path d="M70 42q6 -4 10 4q4 -8 10 -4"/><path d="M110 76q5 -3 8 4q4 -7 8 -4"/><path d="M159 35q6 -4 11 5q5 -9 11 -5"/><path d="M207 63q4 -2 7 3q3 -6 7 -3"/></svg><svg class="land" viewBox="0 0 1440 620" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="g10" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="88" y2="340"><stop stop-color="#D9594A"/><stop offset="1" stop-color="#C94F47"/></linearGradient><path fill="url(#g10)" d="M0 150C35 140 138 88 210 90C282 92 350 163 430 160C510 157 607 72 690 70C773 68 848 152 930 150C1012 148 1095 62 1180 60C1265 58 1397 127 1440 140V620H0Z"/><linearGradient id="g11" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="202" y2="400"><stop stop-color="#A33C44"/><stop offset="1" stop-color="#8B3541"/></linearGradient><path fill="url(#g11)" d="M0 240C43 248 173 298 260 290C347 282 427 193 520 190C613 187 720 272 820 270C920 268 1017 183 1120 180C1223 177 1387 238 1440 250V620H0Z"/><linearGradient id="g12" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="292" y2="516"><stop stop-color="#642B3C"/><stop offset="1" stop-color="#46293F"/></linearGradient><path fill="url(#g12)" d="M0 330C53 322 210 277 320 280C430 283 547 351 660 350C773 349 870 277 1000 275C1130 273 1367 329 1440 340V620H0Z"/><linearGradient id="g13" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="411" y2="609"><stop stop-color="#33243A"/><stop offset="1" stop-color="#17304C"/></linearGradient><path fill="url(#g13)" d="M0 430C50 435 193 465 300 460C407 455 510 401 640 400C770 399 947 454 1080 455C1213 456 1380 413 1440 405V620H0Z"/></svg>
+  <div class="grid">
+    <time class="clock" datetime="17:40">17:40</time>
+    <div class="words">
+      <h2 id="h5">Ask Juno what is left.</h2>
+      <p>Juno is an assistant that watches your other agents. Ask what finished, what is stuck and what needs you. It can start work, and tell you when something is done.</p>
+      <p class="plain">Juno and the agents it starts have full access unless you change that. You find Juno in the Triage view of the list.</p>
+      <ol class="also"><li><time datetime="17:55">17:55</time>One agent can wait. In the same view, set it aside until this evening, tomorrow or next week. It comes back early if it needs you.</li></ol>
+    </div>
+    <figure><div class="shot"><span class="crop " style="aspect-ratio:772/1070"><img src="../shots/phone-juno-dark.webp" width="780" height="1688" alt="A chat with Juno. Asked what else needs you, Juno answers: one thing, Billing export to CSV asks how refunds should show. Three agents are still working. Nothing is stuck." style="width:101.036%;left:-1.036%;top:-12.150%" loading="lazy"></span></div><figcaption>Juno on a phone. Messaging it from there needs Full control.</figcaption></figure>
+  </div>
+</section>
+
+<section class="scene eve" data-t="1205" aria-labelledby="h6">
+  <svg class="stars" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMin slice" fill="#F4EBD2" aria-hidden="true"><circle cx="533" cy="544" r="2.6"/><circle cx="836" cy="545" r="1.3"/><circle cx="914" cy="781" r="2"/><circle cx="1123" cy="741" r="1.3"/><circle cx="681" cy="647" r="1.3"/><circle cx="1028" cy="829" r="1.3"/><circle cx="1049" cy="519" r="1"/><circle cx="505" cy="527" r="2"/><circle cx="403" cy="545" r="2.6"/><circle cx="235" cy="775" r="2"/><circle cx="1303" cy="512" r="2.6"/><circle cx="944" cy="570" r="2"/><circle cx="694" cy="575" r="1.3"/><circle cx="127" cy="721" r="1.3"/><circle cx="171" cy="544" r="1"/><circle cx="544" cy="528" r="2"/><circle cx="1269" cy="883" r="2"/><circle cx="771" cy="854" r="1.3"/><circle cx="993" cy="882" r="1.3"/><circle cx="452" cy="863" r="1.3"/><circle cx="543" cy="783" r="1.3"/><circle cx="927" cy="536" r="2"/><circle cx="148" cy="876" r="2"/><circle cx="391" cy="571" r="2.6"/><circle cx="598" cy="522" r="1"/><circle cx="542" cy="530" r="1"/><circle cx="87" cy="565" r="1.3"/><circle cx="508" cy="826" r="2"/><circle cx="1018" cy="664" r="1"/><circle cx="849" cy="859" r="1"/><circle cx="657" cy="533" r="1.3"/><circle cx="1092" cy="759" r="1.3"/><circle cx="820" cy="662" r="1.3"/><circle cx="720" cy="588" r="1.3"/><circle cx="627" cy="628" r="1"/><circle cx="865" cy="854" r="2.6"/><circle cx="485" cy="585" r="2"/><circle cx="275" cy="726" r="2"/><circle cx="1162" cy="578" r="2"/><circle cx="420" cy="714" r="1.3"/><circle cx="669" cy="571" r="1.3"/><circle cx="7" cy="849" r="2"/><circle cx="1368" cy="835" r="1"/><circle cx="1085" cy="673" r="1.3"/><circle cx="783" cy="801" r="1"/><circle cx="1235" cy="874" r="1"/></svg><svg class="land cb" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path fill="#24486A" d="M-20 520V189h65V520ZM54 520V192h90V520ZM72 193v-16h31v16ZM148 520V199h66V520ZM161 200v-16h23v16ZM225 520V177h75V520ZM300 520V207h105V520ZM352 208v-48h3v48ZM405 520V146h60V520ZM467 520V333h99V520ZM574 520V156h88V520ZM672 520V154h75V520ZM747 520V247h106V520ZM768 248v-16h37v16ZM859 520V274h63V520ZM924 520V211h76V520ZM1002 520V191h84V520ZM1088 520V333h93V520ZM1181 520V120h94V520ZM1228 121v-48h3v48ZM1275 520V173h95V520ZM1294 174v-16h33v16ZM1372 520V309h68V520ZM1386 310v-16h24v16Z"/><path fill="#24486A" d="M0 520h1440V520H0Z"/><path fill="#1A3856" d="M-20 520V267h117V520ZM97 520V296h84V520ZM181 520V370h84V520ZM265 520V342h68V520ZM335 520V392h77V520ZM350 393v-14h27v14ZM425 520V261h108V520ZM447 262v-14h38v14ZM546 520V391h101V520ZM647 520V353h82V520ZM688 354v-42h3v42ZM729 520V273h99V520ZM828 520V387h122V520ZM957 520V314h62V520ZM1029 520V230h129V520ZM1055 231v-14h45v14ZM1158 520V309h75V520ZM1233 520V284h114V520ZM1347 520V349h95V520ZM1366 350v-14h33v14Z"/><path fill="#1A3856" d="M0 520h1440V520H0Z"/><path fill="#D9B872" d="M43 303h7v9h-7ZM27 346h7v9h-7ZM43 346h7v9h-7ZM-7 389h7v9h-7ZM10 389h7v9h-7ZM-7 411h7v9h-7ZM60 411h7v9h-7ZM-7 433h7v9h-7ZM10 433h7v9h-7ZM43 433h7v9h-7ZM60 433h7v9h-7ZM27 455h7v9h-7ZM77 476h7v9h-7ZM27 498h7v9h-7ZM60 498h7v9h-7ZM144 332h7v9h-7ZM161 353h7v9h-7ZM110 397h7v9h-7ZM127 397h7v9h-7ZM161 397h7v9h-7ZM161 418h7v9h-7ZM144 440h7v9h-7ZM127 462h7v9h-7ZM110 484h7v9h-7ZM228 406h7v9h-7ZM245 406h7v9h-7ZM211 471h7v9h-7ZM296 356h7v9h-7ZM312 378h7v9h-7ZM279 399h7v9h-7ZM312 464h7v9h-7ZM296 486h7v9h-7ZM312 486h7v9h-7ZM442 275h7v9h-7ZM459 275h7v9h-7ZM476 275h7v9h-7ZM509 318h7v9h-7ZM442 340h7v9h-7ZM476 340h7v9h-7ZM492 362h7v9h-7ZM459 449h7v9h-7ZM509 449h7v9h-7ZM442 470h7v9h-7ZM492 470h7v9h-7ZM559 470h7v9h-7ZM576 470h7v9h-7ZM559 492h7v9h-7ZM659 410h7v9h-7ZM710 410h7v9h-7ZM792 287h7v9h-7ZM741 309h7v9h-7ZM792 330h7v9h-7ZM741 461h7v9h-7ZM741 482h7v9h-7ZM758 482h7v9h-7ZM809 482h7v9h-7ZM844 401h7v9h-7ZM860 423h7v9h-7ZM911 444h7v9h-7ZM844 466h7v9h-7ZM860 488h7v9h-7ZM894 488h7v9h-7ZM968 393h7v9h-7ZM984 458h7v9h-7ZM968 480h7v9h-7ZM984 480h7v9h-7ZM1073 244h7v9h-7ZM1040 266h7v9h-7ZM1140 266h7v9h-7ZM1040 287h7v9h-7ZM1056 287h7v9h-7ZM1124 287h7v9h-7ZM1107 309h7v9h-7ZM1124 309h7v9h-7ZM1040 352h7v9h-7ZM1090 374h7v9h-7ZM1140 439h7v9h-7ZM1073 461h7v9h-7ZM1175 323h7v9h-7ZM1209 345h7v9h-7ZM1209 366h7v9h-7ZM1175 453h7v9h-7ZM1175 475h7v9h-7ZM1209 475h7v9h-7ZM1295 320h7v9h-7ZM1328 320h7v9h-7ZM1244 341h7v9h-7ZM1328 341h7v9h-7ZM1278 363h7v9h-7ZM1295 406h7v9h-7ZM1261 428h7v9h-7ZM1295 428h7v9h-7ZM1312 472h7v9h-7ZM1366 385h7v9h-7ZM1383 385h7v9h-7ZM1383 406h7v9h-7ZM1416 406h7v9h-7ZM1366 428h7v9h-7ZM1399 471h7v9h-7ZM1416 471h7v9h-7Z"/></svg>
+  <div class="head"><time class="clock" datetime="20:05">20:05</time><h2 id="h6">Close the laptop. The server keeps going.</h2></div>
+  <div class="three">
+    <p>Put the Workspacer hub on a server and its agents work through the evening. It can sleep when nothing runs, and it wakes when you open it.</p>
+    <p>Link your machines and all their agents join the same list. Reply and approve across all of them. Files, terminal and git stay on the machine they belong to.</p>
+  </div>
+  <div class="block">
+    <svg class="roof" viewBox="0 0 300 130" fill="#0A1828" aria-hidden="true"><path d="M40 130V70h70v60ZM34 70 75 44l41 26ZM200 130V6h4v124ZM186 30h32v3h-32ZM190 48h24v3h-24Z"/><circle cx="202" cy="6" r="5" fill="#F06A4C"/></svg>
+    <div class="term" tabindex="0" role="region" aria-label="Example terminal session">$ <b>workspacer run "Fix the flaky login test"</b>
+3f2a91c0
+$ <b>workspacer ps</b>
+<i>ID        STATE           NAME     PROVIDER  PERMISSIONS   ACTIVE  DIRECTORY</i>
+3f2a91c0  needs approval  ship     claude    ask           12s     ~/code/api
+  Bash: make release
+  workspacer approve 3f2a91c0   or   workspacer deny 3f2a91c0 REASON
+77e01b4d  working         billing  codex     full-access   3s      ~/code/api
+b81c5e2f  idle            login    claude    accept-edits  4m      ~/code/web
+$ <b>workspacer approve ship</b>
+Approved for 3f2a91c0: Bash: make release</div>
+    <p class="cap2">No window needed. An agent that needs an approval waits for you, and being unattended never widens what it may do. The command comes with the server download, for Linux x64, Apple Silicon Macs and Windows.</p>
+  </div>
+  <svg class="land cf" viewBox="0 0 1440 300" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path fill="#0D2036" d="M-20 300V133h111V300ZM101 300V156h94V300ZM204 300V202h152V300ZM234 203v-18h53v18ZM356 300V119h105V300ZM461 300V159h163V300ZM624 300V115h134V300ZM758 300V131h137V300ZM895 300V126h172V300ZM1069 300V165h182V300ZM1251 300V127h177V300ZM1439 300V162h139V300Z"/><path fill="#0D2036" d="M0 274h1440V300H0Z"/><path fill="#F7C866" d="M42 151h9v12h-9ZM63 179h9v12h-9ZM-1 207h9v12h-9ZM63 207h9v12h-9ZM20 235h9v12h-9ZM42 235h9v12h-9ZM63 235h9v12h-9ZM122 202h9v12h-9ZM165 202h9v12h-9ZM144 230h9v12h-9ZM165 230h9v12h-9ZM222 220h9v12h-9ZM265 220h9v12h-9ZM308 220h9v12h-9ZM415 137h9v12h-9ZM372 165h9v12h-9ZM393 193h9v12h-9ZM436 193h9v12h-9ZM415 221h9v12h-9ZM436 221h9v12h-9ZM506 177h9v12h-9ZM527 177h9v12h-9ZM527 205h9v12h-9ZM549 205h9v12h-9ZM686 133h9v12h-9ZM686 161h9v12h-9ZM708 161h9v12h-9ZM665 189h9v12h-9ZM686 189h9v12h-9ZM665 217h9v12h-9ZM686 217h9v12h-9ZM730 217h9v12h-9ZM643 245h9v12h-9ZM822 149h9v12h-9ZM865 149h9v12h-9ZM822 177h9v12h-9ZM865 177h9v12h-9ZM800 205h9v12h-9ZM822 233h9v12h-9ZM844 233h9v12h-9ZM912 144h9v12h-9ZM933 144h9v12h-9ZM955 144h9v12h-9ZM933 172h9v12h-9ZM976 172h9v12h-9ZM955 200h9v12h-9ZM955 228h9v12h-9ZM1041 228h9v12h-9ZM1177 183h9v12h-9ZM1112 211h9v12h-9ZM1177 211h9v12h-9ZM1091 239h9v12h-9ZM1112 239h9v12h-9ZM1313 145h9v12h-9ZM1335 145h9v12h-9ZM1378 145h9v12h-9ZM1400 145h9v12h-9ZM1400 173h9v12h-9ZM1313 201h9v12h-9ZM1335 201h9v12h-9ZM1400 201h9v12h-9ZM1400 229h9v12h-9ZM1526 180h9v12h-9ZM1504 208h9v12h-9ZM1547 208h9v12h-9ZM1547 236h9v12h-9Z"/></svg>
+</section>
+
+<section class="scene night" data-t="1410" aria-labelledby="h7">
+  <svg class="stars" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMin slice" fill="#F4EBD2" aria-hidden="true"><circle cx="42" cy="419" r="1"/><circle cx="1255" cy="189" r="1"/><circle cx="1383" cy="149" r="1"/><circle cx="1287" cy="269" r="1.3"/><circle cx="1177" cy="528" r="2"/><circle cx="976" cy="304" r="1.3"/><circle cx="1003" cy="166" r="1.3"/><circle cx="1015" cy="51" r="1"/><circle cx="1367" cy="322" r="1.3"/><circle cx="13" cy="42" r="1"/><circle cx="1180" cy="416" r="2"/><circle cx="1117" cy="97" r="2.6"/><circle cx="1125" cy="331" r="1.3"/><circle cx="785" cy="281" r="1.3"/><circle cx="1037" cy="73" r="2"/><circle cx="1190" cy="410" r="1.3"/><circle cx="1413" cy="508" r="1"/><circle cx="1439" cy="767" r="2"/><circle cx="1050" cy="431" r="1.3"/><circle cx="724" cy="57" r="1.3"/><circle cx="1000" cy="598" r="1.3"/><circle cx="936" cy="523" r="1"/><circle cx="970" cy="321" r="1.3"/><circle cx="1193" cy="315" r="1"/><circle cx="1406" cy="861" r="2"/><circle cx="1230" cy="255" r="1"/><circle cx="836" cy="599" r="1.3"/><circle cx="1249" cy="244" r="1"/><circle cx="899" cy="163" r="2.6"/><circle cx="1421" cy="882" r="1"/><circle cx="881" cy="531" r="1"/><circle cx="1034" cy="337" r="1.3"/><circle cx="590" cy="104" r="2"/><circle cx="884" cy="85" r="2"/><circle cx="812" cy="485" r="1.3"/><circle cx="1394" cy="548" r="1.3"/><circle cx="1183" cy="595" r="1.3"/><circle cx="886" cy="127" r="2.6"/><circle cx="1262" cy="508" r="1.3"/><circle cx="1316" cy="536" r="1.3"/><circle cx="1067" cy="271" r="1.3"/><circle cx="1417" cy="443" r="1.3"/><circle cx="1429" cy="466" r="2"/><circle cx="23" cy="113" r="1.3"/><circle cx="1073" cy="532" r="1"/><circle cx="4" cy="498" r="2.6"/><circle cx="1121" cy="385" r="2"/><circle cx="1211" cy="428" r="2.6"/><circle cx="1227" cy="177" r="1.3"/><circle cx="1122" cy="524" r="2.6"/><circle cx="791" cy="448" r="1.3"/><circle cx="775" cy="383" r="2"/><circle cx="1169" cy="62" r="1"/><circle cx="385" cy="77" r="1"/><circle cx="1438" cy="631" r="1"/><circle cx="1431" cy="635" r="1.3"/><circle cx="104" cy="52" r="2"/><circle cx="792" cy="199" r="1"/><circle cx="794" cy="229" r="1.3"/><circle cx="1061" cy="161" r="2.6"/><circle cx="27" cy="307" r="2"/><circle cx="962" cy="82" r="1"/><circle cx="1387" cy="97" r="2"/><circle cx="321" cy="104" r="2.6"/><circle cx="1010" cy="338" r="1"/><circle cx="1430" cy="193" r="1"/><circle cx="570" cy="87" r="1"/><circle cx="952" cy="314" r="1.3"/><circle cx="892" cy="386" r="1.3"/><circle cx="941" cy="64" r="1.3"/><circle cx="1251" cy="423" r="2"/><circle cx="1050" cy="147" r="1"/><circle cx="1029" cy="517" r="2.6"/><circle cx="1402" cy="328" r="1.3"/></svg><svg class="moon" viewBox="0 0 400 400" aria-hidden="true"><circle cx="200" cy="200" r="200" fill="#F3EAD0"/><g fill="#E2D6B6"><circle cx="138" cy="126" r="44"/><circle cx="258" cy="236" r="62"/><circle cx="120" cy="272" r="24"/><circle cx="276" cy="104" r="18"/><circle cx="196" cy="330" r="16"/></g></svg>
+  <time class="clock" datetime="23:30">23:30</time>
+  <h2 id="h7">Things to know before you sleep on it.</h2>
+  <ul class="honest">
+    <li><strong>It is alpha, and one person makes it.</strong>Things break between releases.</li>
+    <li><strong>It is not a sandbox.</strong>Worktrees keep branches apart. Agents still run on your machine, as you.</li>
+    <li><strong>The builds are unsigned.</strong>Windows warns you, and macOS needs one command.</li>
+    <li><strong>Quitting stops your agents.</strong>Unless you turn on “Keep running when closed” or use the background hub.</li>
+    <li><strong>You bring the agents.</strong>Their command line tools need to be installed and signed in.</li>
+    <li><strong>The agents are not equal.</strong>Claude has five access levels and Codex has two. Other agents can call GitHub Copilot, and it never asks for approval.</li>
+    <li><strong>It knows a few services.</strong>GitHub, GitHub Enterprise and Azure DevOps for pull requests. Jira for tickets. Nothing else yet.</li>
+    <li><strong>The phone has limits.</strong>No terminal, no commit and no push.</li>
+  </ul>
+</section>
+
+<section class="scene next" data-t="1860" data-o="420" aria-labelledby="h8">
+  <svg class="stars" viewBox="0 0 1440 460" preserveAspectRatio="xMidYMin slice" fill="#F4EBD2" aria-hidden="true"><circle cx="667" cy="172" r="1"/><circle cx="268" cy="311" r="1.3"/><circle cx="116" cy="255" r="2"/><circle cx="1008" cy="335" r="1"/><circle cx="1013" cy="208" r="2.6"/><circle cx="609" cy="77" r="1"/><circle cx="160" cy="233" r="2"/><circle cx="91" cy="317" r="2.6"/><circle cx="295" cy="103" r="1.3"/><circle cx="1312" cy="182" r="1.3"/><circle cx="1166" cy="92" r="1"/><circle cx="1266" cy="25" r="1.3"/><circle cx="1218" cy="64" r="1"/><circle cx="161" cy="275" r="1"/><circle cx="1101" cy="91" r="1"/><circle cx="721" cy="264" r="2"/><circle cx="1326" cy="193" r="1.3"/><circle cx="277" cy="352" r="2.6"/><circle cx="835" cy="79" r="2"/><circle cx="1036" cy="19" r="1.3"/><circle cx="799" cy="279" r="1"/><circle cx="1073" cy="339" r="2"/><circle cx="1437" cy="56" r="2.6"/><circle cx="233" cy="232" r="2.6"/><circle cx="527" cy="310" r="2"/><circle cx="814" cy="316" r="1.3"/><circle cx="158" cy="406" r="1.3"/><circle cx="650" cy="185" r="2"/><circle cx="1074" cy="174" r="2"/><circle cx="473" cy="199" r="1"/><circle cx="319" cy="124" r="1"/><circle cx="442" cy="131" r="2"/><circle cx="1129" cy="12" r="2"/><circle cx="1163" cy="229" r="2.6"/><circle cx="1120" cy="260" r="1"/><circle cx="612" cy="106" r="1.3"/><circle cx="807" cy="64" r="1.3"/><circle cx="246" cy="388" r="1.3"/><circle cx="1166" cy="121" r="1"/><circle cx="1420" cy="279" r="1"/><circle cx="70" cy="207" r="1.3"/><circle cx="424" cy="7" r="1.3"/><circle cx="410" cy="221" r="1.3"/><circle cx="198" cy="40" r="2"/><circle cx="426" cy="54" r="1.3"/><circle cx="650" cy="324" r="1.3"/><circle cx="955" cy="126" r="2"/><circle cx="1268" cy="227" r="1"/><circle cx="1329" cy="127" r="1"/><circle cx="250" cy="290" r="1"/><circle cx="234" cy="363" r="1"/><circle cx="292" cy="218" r="2"/><circle cx="805" cy="179" r="1"/><circle cx="790" cy="273" r="1.3"/></svg><div class="sun"></div><svg class="birds b1" viewBox="0 0 240 120" fill="none" stroke="#2F6466" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M26 54q8 -5 14 6q6 -11 14 -6"/><path d="M81 29q6 -4 11 5q5 -9 11 -5"/><path d="M130 62q6 -4 10 4q4 -8 10 -4"/><path d="M188 25q4 -3 8 3q3 -6 8 -3"/></svg><svg class="land" viewBox="0 0 1440 520" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="g14" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="64" y2="280"><stop stop-color="#F0B795"/><stop offset="1" stop-color="#F0C5A6"/></linearGradient><path fill="url(#g14)" d="M0 120C33 110 133 58 200 60C267 62 327 133 400 130C473 127 563 42 640 40C717 38 783 115 860 120C937 125 1027 68 1100 70C1173 72 1243 127 1300 130C1357 133 1417 97 1440 90V520H0Z"/><linearGradient id="g15" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="168" y2="335"><stop stop-color="#C7A898"/><stop offset="1" stop-color="#CDB8A6"/></linearGradient><path fill="url(#g15)" d="M0 210C43 200 173 147 260 150C347 153 430 228 520 230C610 232 703 158 800 160C897 162 993 238 1100 240C1207 242 1383 182 1440 170V520H0Z"/><linearGradient id="g16" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="254" y2="408"><stop stop-color="#6F9A98"/><stop offset="1" stop-color="#8FB2AF"/></linearGradient><path fill="url(#g16)" d="M0 270C40 278 147 325 240 320C333 315 450 242 560 240C670 238 793 308 900 310C1007 312 1110 252 1200 250C1290 248 1400 292 1440 300V520H0Z"/><linearGradient id="g17" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="340" y2="482"><stop stop-color="#2F6466"/><stop offset="1" stop-color="#3F7576"/></linearGradient><path fill="url(#g17)" d="M0 390C53 382 203 338 320 340C437 342 577 402 700 400C823 398 937 331 1060 330C1183 329 1377 382 1440 392V520H0Z"/><linearGradient id="g18" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="444" y2="520"><stop stop-color="#0F2F33"/><stop offset="1" stop-color="#0F2F33"/></linearGradient><path fill="url(#g18)" d="M0 440C60 445 233 472 360 470C487 468 630 429 760 430C890 431 1027 473 1140 474C1253 475 1390 442 1440 436V520H0Z"/></svg>
+  <div class="open"><time class="clock" datetime="07:00">7:00</time><h2 id="h8">The tests ran while you slept.</h2></div>
+  <div class="job">
+    <p>Ask any agent for a job, such as “every weekday at 7, run the tests”. The schedule waits, switched off, until you approve it. After that it runs as long as Workspacer, or the hub on your server, is running. It survives a restart.</p>
+    <p>Agents can propose changes to a Jira ticket through Workspacer in the same way. Nothing is sent until you approve it.</p>
+  </div>
+
+  <div id="get">
+    <h2>Download work{spacer} and start your own day.</h2>
+    <ul class="os">
+      <li data-os="win"><div><h3>Windows</h3><p>An installer for x64. <span class="mine">This looks like your system.</span></p></div><div class="files"><a href="https://github.com/DJTouchette/workspacer/releases/latest">Installer<span class="sr"> for Windows x64</span></a></div></li>
+      <li data-os="mac"><div><h3>macOS</h3><p>A .dmg for each kind of Mac. <span class="mine">This looks like your system.</span></p></div><div class="files"><a href="https://github.com/DJTouchette/workspacer/releases/latest">Apple Silicon</a><a href="https://github.com/DJTouchette/workspacer/releases/latest">Intel</a></div></li>
+      <li data-os="linux"><div><h3>Linux</h3><p>An archive or an AppImage, for either chip. <span class="mine">This looks like your system.</span></p></div><div class="files"><a href="https://github.com/DJTouchette/workspacer/releases/latest">x64</a><a href="https://github.com/DJTouchette/workspacer/releases/latest">arm64</a></div></li>
+    </ul>
+    <div class="made">
+      <div>
+        <h3>A small native app</h3>
+        <p>Workspacer is written in Rust, with no Electron and no browser inside. The download is 32 to 37 MB (v0.171.0). It has eight themes, or you can make your own, and Vim keys that are on by default.</p>
+        <p>There is no account, no telemetry and no server of ours. The agents talk to their own providers, and the app checks GitHub and npm for updates. If the app updates or crashes, your agents keep running. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
+      </div>
+      <div>
+        <h3>Or build it yourself</h3>
+        <p>The source is MIT licensed.</p>
+<pre tabindex="0" aria-label="Commands to build from source">git clone https://github.com/DJTouchette/workspacer
+cd workspacer
+make run-native-local</pre>
+        <p style="margin-top:26px;font-size:16px">The app in the screenshots is real. The project in them, acme, is made up.</p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="ground">
+    <a class="logo" href="#main" aria-label="Workspacer, back to the top"><span aria-hidden="true">work{spacer}</span></a>
+    <a href="https://www.workspacer.app/docs.html">Docs</a>
+    <a href="https://www.workspacer.app/build-plugin.html">Plugins</a>
+    <a href="https://www.workspacer.app/build-client.html">API</a>
+    <a href="https://www.workspacer.app/build.html">Internals</a>
+    <a href="https://www.workspacer.app/enterprise.html">Enterprise</a>
+    <a href="https://github.com/DJTouchette/workspacer">GitHub</a>
+    <a href="https://github.com/DJTouchette/workspacer/releases">Releases</a>
+  </footer>
+</section>
+</main>
+
+<script>
+(function(){
+  var ua=navigator.userAgent,os=/Windows/.test(ua)?'win':/Macintosh/.test(ua)&&navigator.maxTouchPoints<2?'mac':/Linux|X11/.test(ua)&&!/Android|CrOS/.test(ua)?'linux':'';
+  var li=os&&document.querySelector('[data-os='+os+']');if(li)li.className='yours';
+  var menu=document.querySelector('.nav details');
+  menu.addEventListener('click',function(e){if(e.target.closest('a'))menu.open=false});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')menu.open=false});
+  document.addEventListener('click',function(e){if(!menu.contains(e.target))menu.open=false});
+  // The clock in the corner reads the scroll position. It never moves it.
+  var s=[].slice.call(document.querySelectorAll('[data-t]')),t=document.getElementById('t'),dot=document.getElementById('dot'),busy=0,foot=document.querySelector('.ground'),bar=document.querySelector('.nav'),skies;
+  function lay(){foot.parentNode.style.setProperty('--foot',foot.offsetHeight-2+'px')}
+  // Read each scene's own gradient, then paint the bar with the colour just below it.
+  skies=s.map(function(e){var g=getComputedStyle(e).backgroundImage.split('linear-gradient(').pop(),o=[],m,re=/rgb\((\d+), (\d+), (\d+)\)\s*([\d.]+)?(%|px)?/g;
+    while(m=re.exec(g))o.push([[+m[1],+m[2],+m[3]],m[4]===undefined?null:+m[4],m[5]]);return o});
+  function lum(c){return c.reduce(function(a,v,i){v/=255;v=v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4);return a+v*[.2126,.7152,.0722][i]},0)}
+  function paint(){
+    var y=scrollY+bar.offsetHeight,i=s.length-1;while(i&&s[i].offsetTop>y)i--;
+    var h=s[i].offsetHeight,d=Math.max(0,y-s[i].offsetTop),o=skies[i],p=o.map(function(q,k){return q[1]===null?(k?h:0):q[2]==='px'?q[1]:q[1]/100*h}),k=0,c;
+    while(k<o.length-1&&p[k+1]<=d)k++;
+    if(k===o.length-1)c=o[k][0];else c=o[k][0].map(function(v,j){return Math.round(v+(o[k+1][0][j]-v)*(d-p[k])/(p[k+1]-p[k]))});
+    // Near the clouds or hills that close a scene, the bar already takes the next sky.
+    if(i<s.length-1&&h-d<(+s[i].dataset.end||0))c=skies[i+1][0][0];
+    if(i===s.length-1&&foot.getBoundingClientRect().top<bar.offsetHeight)c=[15,47,51];
+    var dark=lum(c)<.2,on=scrollY>8,ink=dark?'#F6EEDC':'#10303A';
+    // Mid-tones suit neither ink, so nudge the bar until its text passes 4.5:1.
+    while(dark?.91/(lum(c)+.05)<4.6:(lum(c)+.05)/.0767<4.6)c=c.map(function(v){return dark?v*.96:v+(255-v)*.05});c=c.map(Math.round);
+    bar.classList.toggle('stuck',on);
+    bar.style.backgroundColor=on?'rgb('+c+')':'transparent';bar.style.color=ink;
+    bar.style.setProperty('--bi',ink);bar.style.setProperty('--bt',dark?'#10303A':'#FBF4E4');
+  }
+  function tick(){busy=0;paint();
+    var y=scrollY+innerHeight*.4,m=+s[0].dataset.t;
+    for(var i=0;i<s.length;i++){
+      var a=s[i].offsetTop+(+s[i].dataset.o||0),b=i+1<s.length?s[i+1].offsetTop+(+s[i+1].dataset.o||0):0,f=+s[i].dataset.t;
+      if(y>=a&&b){m=f+(+s[i+1].dataset.t-f)*Math.max(0,Math.min(1,(y-a)/(b-a)-.35)/.65)}else if(y>=a)m=f;
+    }
+    if(scrollY<40)m=408;
+    m=Math.round(m)%1440;t.textContent=Math.floor(m/60)+':'+('0'+m%60).slice(-2);
+    var day=m>=360&&m<1200,p=day?(m-360)/840:((m+240)%1440)/600,r=Math.PI*(1-p);
+    dot.setAttribute('cx',13+11*Math.cos(r));dot.setAttribute('cy',14-11*Math.sin(r));
+  }
+  function q(){if(!busy)busy=requestAnimationFrame(tick)}
+  addEventListener('scroll',q,{passive:true});addEventListener('resize',function(){lay();q()});addEventListener('load',function(){lay();q()});lay();tick();
+})();
+</script>
+</body>
+</html>
