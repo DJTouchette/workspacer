@@ -12,6 +12,7 @@
 //! data-flow order. Then [`install`] lets each context register its handlers
 //! against those services. No install publishes a service for a later one.
 pub mod accounts;
+pub mod browser;
 pub mod fleet;
 pub mod launch;
 #[cfg(test)]
@@ -492,6 +493,7 @@ pub(crate) async fn install(
     services: &Services,
 ) -> anyhow::Result<Running> {
     shell::install(registrar, services);
+    browser::install(registrar, services);
     accounts::install(registrar, services);
     let analytics_watcher = usage::install(registrar, services)?;
     let (file_watches, filewatch_task, library_watcher) = workspace::install(registrar, services);

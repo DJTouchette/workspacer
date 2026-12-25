@@ -168,7 +168,22 @@
     "sessions.unlinkPullRequest",
     "usage.refresh",
     "federation.addPeer",
-    "federation.removePeer"
+    "federation.removePeer",
+    "browser.open",
+    "browser.snapshot",
+    "browser.act",
+    "browser.screenshot",
+    "browser.logs",
+    "browser.evaluate",
+    "browser.close",
+    "browser.navigate",
+    "browser.watch",
+    "browser.unwatch",
+    "browser.input",
+    "browser.decideSite",
+    "browser.forgetSite",
+    "browser.end",
+    "browser.deleteRecordings"
   ],
   "inert": [
     "sessions.close",
@@ -254,7 +269,10 @@
     "sessions.terminalKeepalive",
     "sessions.terminalResize",
     "terminals.shells",
-    "usage.report"
+    "usage.report",
+    "browser.list",
+    "browser.recording",
+    "browser.recordings"
   ],
   "pairs": [
     {

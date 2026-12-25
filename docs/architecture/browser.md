@@ -1,0 +1,166 @@
+# Built-in browser
+
+The hub runs a Chromium of its own. An agent drives it with MCP tools to test
+what it builds; the user watches the same page in the native app, takes over
+with mouse and keyboard, opens pages of their own there, and plays back what
+an agent did. This file is the design and the wire contract.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| **Browser** | One Session's isolated browser: its own cookies and storage (a CDP browser context), and its tabs. Made on first use, gone when the Session ends or it is closed. |
+| **Own browser** | The user's browser that belongs to no Session, under the reserved id `_you`. |
+| **Tab** | One page in a Browser. One tab is active; actions, input and frames are about it. |
+| **Watcher** | A client showing a Browser's live frames, on a lease. |
+| **Site** | A `scheme://host[:port]` origin. What the user allows or refuses. |
+| **Recording** | The frames and steps of one agent run, kept on the hub's machine. |
+
+## Ownership
+
+`services/hub-rs/src/services/browser/` is a hub context of its own
+(`Context::Browser`, namespace `browser`). It starts one Chromium for the hub,
+lazily, with no window (`--headless=new`), so X11 and Wayland do not matter to
+it. The native app draws the JPEG frames it streams; nothing embeds a webview
+(wry's child webviews cannot work on Wayland).
+
+- **Control** is CDP over a pipe (`--remote-debugging-pipe`), never a port: any
+  local process could drive a port. Chromium exits when the pipe closes, so it
+  cannot outlive the hub.
+- **Profile** is a temporary folder removed with the process. The user's own
+  browser profile is never read.
+- **Binary**: `browser.path` in `config.yaml` (host-trusted), else the first of
+  the usual Chromium/Chrome/Brave/Edge names and install locations. None found
+  is an error that says what to install.
+- The process ends after 10 minutes with no Browser open.
+
+## Who may call what
+
+An agent acts on its own Session's Browser only: `admission::sanitize` stamps
+`callerSessionId` from the token, as it does for ticket proposals. Everything
+that shows or changes another's Browser, a Site or a Recording is the server
+owner's alone (`ownerMethods`), and `browser.decideSite` is the user's in
+person (`PERSONAL_METHODS`). Every `browser.*` topic reaches only the server
+owner's own connections: frames are what is on the page.
+
+## Agent methods (`callerSessionId` stamped)
+
+| Method | Params | Result |
+|---|---|---|
+| `browser.open` | `{url?, go?: "back"\|"forward"\|"reload", tab?, newTab?}`: exactly one of `url`, `go`, `tab` (switch to it) | `Page` |
+| `browser.snapshot` | `{}` | `{...Page, tree}`: indented text of roles, names, values and `[ref=e12]` |
+| `browser.act` | `{action, ref?, text?, key?, value?, x?, y?, ms?, submit?, clear?, width?, height?}` | `Page` |
+| `browser.screenshot` | `{fullPage?, ref?}` | `{...Page, mimeType, data, width, height}` (base64) |
+| `browser.logs` | `{kind: "console"\|"network", clear?}` | `{entries, dropped}` |
+| `browser.evaluate` | `{expression}` | `{value}`: JSON, at most 64 KiB |
+| `browser.close` | `{tab?}`: a tab, or the whole Browser | `{ok}` |
+
+`Page` is `{url, title, tab, tabs: [{id, url, title, active}], loading, note?}`.
+`note` says what happened besides (a dialog dismissed, a download refused).
+
+`action` is one of `click`, `doubleClick`, `hover` (`ref`), `type` (`ref`,
+`text`, `clear`, `submit`), `press` (`key`, such as `Enter` or `Control+a`),
+`select` (`ref`, `value`), `scroll` (`ref` into view, or `y` pixels), `wait`
+(`text` to appear, or `ms`, at most 30 s) and `resize` (`width`, `height`).
+
+Refs come from the latest snapshot and are backend DOM node ids, so they go on
+working while the element exists. A stale ref is an error that asks for a new
+snapshot. Text from a page is external information; the MCP tools say so.
+
+## Owner methods
+
+`sessionId` is a Session's id or `_you`.
+
+| Method | Params | Result |
+|---|---|---|
+| `browser.list` | `{}` | `{available, reason?, browsers: [State], sites: [{site, allowed}]}` |
+| `browser.navigate` | `{sessionId, url?, go?, tab?, newTab?, closeTab?}`: creates the Browser if there is none | `State` |
+| `browser.watch` | `{sessionId, width?, height?, scale?}`: takes or renews this connection's 20 s lease and asks for a frame now. `width`/`height` present: lay the page out to this size | `State` |
+| `browser.unwatch` | `{sessionId}` | `{ok}` |
+| `browser.input` | `{sessionId, events: [Input]}` | `{ok}` |
+| `browser.decideSite` | `{sessionId, id, allow, remember}` | `{ok}` |
+| `browser.forgetSite` | `{site}` | `{ok}` |
+| `browser.end` | `{sessionId}` | `{ok}` |
+| `browser.recordings` | `{sessionId?}` | `{recordings: [Recording], bytes, keepDays, on}` |
+| `browser.recording` | `{id, from?, maxBytes?}` | `{recording, frames, steps, next?}` |
+| `browser.deleteRecordings` | `{ids?, all?}` | `{deleted, bytes}` |
+
+`Input` is one of:
+
+- `{type: "mouse", kind: "move"|"down"|"up", x, y, button?: "left"|"middle"|"right", clicks?, modifiers?}`
+- `{type: "wheel", x, y, dx, dy, modifiers?}`
+- `{type: "key", key, text?, modifiers?}`: a press and release; `text` is what it types
+- `{type: "text", text}`: a paste or an input method's result
+
+`x` and `y` are CSS pixels of the page's viewport. `modifiers` is CDP's bit
+field: 1 Alt, 2 Control, 4 Meta, 8 Shift. `key` is the DOM key value.
+
+## State and events
+
+```
+State = {
+  sessionId, open,
+  tabs: [{id, url, title, active, loading}], canGoBack, canGoForward,
+  viewport: {width, height, scale},
+  driver: "agent" | "user" | "",
+  step?: {kind, label, x?, y?, at},
+  asks: [{id, site, url, at}],
+  recording?: id,
+  error?
+}
+```
+
+- `browser.changed`: a `State`, whenever it changes.
+- `browser.frame.<sessionId>`: `{seq, tab, width, height, data}`; `data` is a
+  base64 JPEG and `width`/`height` are the viewport's CSS size. Sent only while
+  someone watches. Lossy: a slow client skips frames. An idle page sends none.
+- `browser.recordingsChanged`: `{}`.
+
+`driver` is who acted in the last 3 seconds. `step` is the agent's latest
+action, with where on the page it was, for the client to draw a pointer.
+
+## Sites
+
+- Loopback pages (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`) are open.
+  A name that merely resolves to a loopback address is not one of these.
+- Any other Site asks once. The page load is held (`Fetch.requestPaused` on
+  documents, which also covers redirects and pop-ups) while an ask is in
+  `State.asks`. With `remember` the answer is kept in
+  `<config>/browser-sites.json`; without, it lasts as long as the Browser. An
+  agent's call waits up to 100 seconds, then says the user has not answered; the ask stays.
+- What the user does counts as their answer for that Browser: a URL they type,
+  or a load that starts within 1 second of their own click or Enter.
+- Only top-level documents are asked about. A page's own scripts, images and
+  frames load as they would in any browser.
+- Never loaded, whoever asks: any scheme but `http`, `https`, `about:blank`,
+  `data:` and `blob:` for a document (so no `file:` and no `chrome:`); this
+  hub's own listeners (bus, MCP and engine ports on loopback); and link-local
+  addresses (`169.254.0.0/16`, `fe80::/10`), where cloud metadata lives.
+- Downloads are refused and permissions are not granted.
+
+## Recordings
+
+A recording is one agent run: it starts at the agent's first action and ends
+60 seconds after its last, or when the Browser closes. It is off with
+`browser.record: false`; the default is on.
+
+- **Where**: `<data>/browser-recordings/<id>/`, on the hub's machine, folders
+  0700 and files 0600. Nothing is uploaded.
+- **What**: JPEG frames with their times, at most 10 a second and none while the
+  page is still, plus the agent's steps (action, label, URL; what it typed into
+  a password field is never kept).
+- **What not**: nothing is recorded while the user is driving (within 5 seconds
+  of their input) or in `_you`.
+- **How long**: 7 days (`browser.keepRecordingsDays`, 1 to 90), and at most
+  2 GiB in all and 256 MiB each; the oldest go first.
+- **Deleting**: one, or all, from the pane.
+
+`Recording` is `{id, sessionId, title, url, startedAt, endedAt?, frames, steps, bytes, width, height}`.
+In `browser.recording`, `frames` is `[{at, width, height, data}]` and `steps`
+is `[{at, kind, label, url, x?, y?}]`, with `at` in milliseconds from the start;
+`from` is a frame index and `next` the one to ask for next.
+
+## Settings
+
+`browser: {path: "", record: true, keepRecordingsDays: 7}` in `config.yaml`.
+`path` names a program the hub runs, so it is host-trusted.

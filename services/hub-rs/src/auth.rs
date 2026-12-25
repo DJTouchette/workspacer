@@ -916,6 +916,8 @@ pub const PERSONAL_METHODS: &[&str] = &[
     workspacer_kernel::vocabulary::methods::REMOTE_SET_TICKET_APPROVALS,
     // An agent hears of a ticket's changes only where the user wants it to.
     workspacer_kernel::vocabulary::methods::SESSIONS_SET_REFERENCE_NOTIFY,
+    // An agent's browser opens a new site only when the user says so.
+    workspacer_kernel::vocabulary::methods::BROWSER_DECIDE_SITE,
 ];
 /// Whether only the user in person may call `method` (see
 /// [`PERSONAL_METHODS`]), by the name it has today or an earlier one, here or
@@ -1167,6 +1169,11 @@ impl Identity {
         matches!(self.kind, Kind::Plugin { .. })
     }
     pub fn may_consume(&self, topic: &str) -> bool {
+        // What a built-in browser shows is the owner's to see, not every
+        // agent's (whose operator token is otherwise trusted).
+        if topic.starts_with("browser.") {
+            return self.authenticated_host();
+        }
         if topic.starts_with("agent.dispatch.") && topic != "agent.dispatch.update" {
             return self.authenticated_host();
         }
@@ -1194,6 +1201,29 @@ impl Identity {
 mod desktop_contract_tests {
     use super::*;
 
+    #[test]
+    fn only_the_owner_receives_what_a_browser_shows() {
+        let agent = Identity {
+            kind: Kind::Scoped(Record {
+                scope: "operator".into(),
+                label: "session:worker".into(),
+                facade_authority: true,
+                ..Record::default()
+            }),
+            token_id: String::new(),
+            federated: false,
+        };
+        assert!(agent.trusted());
+        for topic in [
+            "browser.changed",
+            "browser.frame.other",
+            "browser.frame.worker",
+        ] {
+            assert!(Identity::host("host").may_consume(topic));
+            assert!(!agent.may_consume(topic), "{topic}");
+        }
+    }
+
     /// Every owner-only method is either the user's alone or one the hub's
     /// services may call too. A new one has to be put on a side here.
     #[test]
@@ -1205,6 +1235,16 @@ mod desktop_contract_tests {
             "launch.providerReadiness",
             "ui.downloadProjectIcon",
             "tickets.proposals",
+            "browser.list",
+            "browser.navigate",
+            "browser.watch",
+            "browser.unwatch",
+            "browser.input",
+            "browser.forgetSite",
+            "browser.end",
+            "browser.recordings",
+            "browser.recording",
+            "browser.deleteRecordings",
         ];
         for method in owner_methods() {
             assert_ne!(
