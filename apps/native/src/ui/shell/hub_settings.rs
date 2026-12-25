@@ -1020,6 +1020,31 @@ impl Workspace {
             )
     }
 
+    /// Settings' "Share project notes between agents": `agents.sharedMemory`,
+    /// a switch with the hub's answer under it.
+    pub(in crate::ui) fn render_shared_memory(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "shared-memory-switch".into())
+                    .child(self.hub_switch(
+                        "settings-shared-memory",
+                        |s| s.shared_memory,
+                        "/agents/sharedMemory",
+                        "Share project notes between agents",
+                        cx,
+                    )),
+            )
+            .children(
+                self.hub_note(&["/agents/sharedMemory"], None)
+                    .map(|note| note.debug_selector(|| "shared-memory-status".into())),
+            )
+    }
+
     /// Follow the hub's Simplified chat. Where this client may not save the hub's
     /// config, or nobody has chosen yet, it keeps its own.
     pub(in crate::ui) fn adopt_simple_chat(&mut self, next: &View, cx: &mut Context<Self>) {

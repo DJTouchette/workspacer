@@ -157,6 +157,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - When an agent's process ends without anyone stopping it, the chat says how.
 - When Claude is signed out, its reply comes with a Sign in button.
 - Settings can tell whether any current Codex version is signed in.
+- Project memory: Claude and Codex agents can share what they learn about a
+  project, whichever of the two saved it. Off by default; turn it on in Settings,
+  Providers, Project memory (`agents.sharedMemory`), where the notes are listed
+  and can be deleted. While it is on, new sessions outside a terminal use these
+  notes instead of Claude's or Codex's own memory, which stays on disk. A note
+  that looks like it holds a password or key is refused. Not yet tried with a
+  real Codex model.
 
 ### Changed
 - The phone page shows the native app's sidebar: the same sections, order,
