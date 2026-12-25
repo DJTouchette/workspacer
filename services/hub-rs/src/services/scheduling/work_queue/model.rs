@@ -1,5 +1,5 @@
 //! The queue's data model and its pure rules: parsing a submission, ordering,
-//! admission against slots and the resource gate, restart recovery and
+//! admission against the resource gate, restart recovery and
 //! retention. Nothing here touches the bus, the clock or the disk.
 use crate::services::scheduling::host_resources::Thresholds;
 use anyhow::{Result, anyhow, bail};
@@ -113,8 +113,8 @@ impl Item {
 /// Effective `queue.*` limits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueueConfig {
-    pub max_agents: u64,
     pub max_shell: u64,
+    pub max_cpu_usage: f64,
     pub max_cpu_pressure: f64,
     pub max_memory_pressure: f64,
     pub min_available_memory_mb: u64,
@@ -123,8 +123,8 @@ pub struct QueueConfig {
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
-            max_agents: 4,
             max_shell: 2,
+            max_cpu_usage: 90.0,
             max_cpu_pressure: 60.0,
             max_memory_pressure: 25.0,
             min_available_memory_mb: 1024,
@@ -134,8 +134,8 @@ impl Default for QueueConfig {
 }
 /// (key, upper bound, integer?) for every `queue.*` key.
 const CONFIG_KEYS: &[(&str, f64, bool)] = &[
-    ("maxAgents", 64.0, true),
     ("maxShell", 64.0, true),
+    ("maxCpuUsage", 100.0, false),
     ("maxCpuPressure", 100.0, false),
     ("maxMemoryPressure", 100.0, false),
     ("minAvailableMemoryMb", 1_048_576.0, true),
@@ -158,8 +158,8 @@ impl QueueConfig {
             number(key, max, integer)
         };
         Self {
-            max_agents: get(0).map_or(defaults.max_agents, |v| v as u64),
-            max_shell: get(1).map_or(defaults.max_shell, |v| v as u64),
+            max_shell: get(0).map_or(defaults.max_shell, |v| v as u64),
+            max_cpu_usage: get(1).unwrap_or(defaults.max_cpu_usage),
             max_cpu_pressure: get(2).unwrap_or(defaults.max_cpu_pressure),
             max_memory_pressure: get(3).unwrap_or(defaults.max_memory_pressure),
             min_available_memory_mb: get(4).map_or(defaults.min_available_memory_mb, |v| v as u64),
@@ -204,8 +204,8 @@ impl QueueConfig {
     }
     pub fn wire(&self) -> Value {
         json!({
-            "maxAgents": self.max_agents,
             "maxShell": self.max_shell,
+            "maxCpuUsage": self.max_cpu_usage,
             "maxCpuPressure": self.max_cpu_pressure,
             "maxMemoryPressure": self.max_memory_pressure,
             "minAvailableMemoryMb": self.min_available_memory_mb,
@@ -214,17 +214,11 @@ impl QueueConfig {
     }
     pub fn thresholds(&self) -> Thresholds {
         Thresholds {
+            max_cpu_usage: self.max_cpu_usage,
             max_cpu_pressure: self.max_cpu_pressure,
             max_memory_pressure: self.max_memory_pressure,
             min_available_memory_mb: self.min_available_memory_mb,
             min_free_disk_mb: self.min_free_disk_mb,
-        }
-    }
-    fn slots(&self, kind: &str) -> u64 {
-        if kind == "spawn" {
-            self.max_agents
-        } else {
-            self.max_shell
         }
     }
 }
@@ -451,41 +445,35 @@ pub struct Plan {
     pub waits: BTreeMap<String, String>,
 }
 
-/// Decide which queued items start. The gate holds back everything; a kind
-/// without a free slot holds back only that kind, so a blocked shell head
-/// never stops an agent behind it (and vice versa).
-pub fn plan(items: &[Item], config: &QueueConfig, gate: &[String]) -> Plan {
-    let mut running: BTreeMap<&str, u64> = BTreeMap::new();
-    for item in items.iter().filter(|i| i.state == RUNNING) {
-        *running.entry(item.kind.as_str()).or_default() += 1;
-    }
+/// Decide which queued items start. The gate holds back everything. There is
+/// no limit on how many agents a machine runs: agents start one per pass, and
+/// only when `settled` says the last one's load shows in the readings, so a
+/// long queue cannot outrun the gate. Scripts have their own limit
+/// (`queue.maxShell`), and neither kind holds back the other.
+pub fn plan(items: &[Item], config: &QueueConfig, gate: &[String], settled: bool) -> Plan {
+    let running = |i: &&Item| i.state == RUNNING && i.kind != "spawn";
+    let mut scripts = items.iter().filter(running).count() as u64;
+    let mut may_spawn = settled;
     let mut queued: Vec<&Item> = items.iter().filter(|i| i.state == QUEUED).collect();
     queued.sort_by(|a, b| order(a, b));
     let mut plan = Plan::default();
     for item in queued {
-        if !gate.is_empty() {
-            plan.waits.insert(
-                item.id.clone(),
-                format!("resource gate closed: {}", gate.join("; ")),
-            );
-            continue;
-        }
-        let slots = config.slots(&item.kind);
-        let used = running.entry(item.kind.as_str()).or_default();
-        if *used < slots {
-            *used += 1;
+        let wait = if !gate.is_empty() {
+            format!("resource gate closed: {}", gate.join("; "))
+        } else if item.kind == "spawn" {
+            if std::mem::take(&mut may_spawn) {
+                plan.start.push(item.id.clone());
+                continue;
+            }
+            "agents start one at a time; measuring the last one's load".into()
+        } else if scripts < config.max_shell {
+            scripts += 1;
             plan.start.push(item.id.clone());
+            continue;
         } else {
-            let noun = if item.kind == "spawn" {
-                "agent"
-            } else {
-                "shell"
-            };
-            plan.waits.insert(
-                item.id.clone(),
-                format!("no free {noun} slot ({used}/{slots} running)"),
-            );
-        }
+            format!("{scripts} running, the limit for scripts (queue.maxShell)")
+        };
+        plan.waits.insert(item.id.clone(), wait);
     }
     plan
 }

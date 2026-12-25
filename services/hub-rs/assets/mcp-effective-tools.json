@@ -1056,6 +1056,24 @@
       "name": "list_dispatch_targets"
     },
     {
+      "description": "See every machine linked to this one before deciding where work goes: CPU, memory, disk and pressure now, live agents, whether it can take an agent and why, whether it is too busy for more (busy), and which one the hub would pick. Pass cwd to learn that project's folder on each machine, then give the row's hub and cwd to spawn_agent. No setting limits agents per machine: judge by its load.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "description": "a project folder on this machine; each row then carries the same project's folder there",
+            "type": "string"
+          },
+          "provider": {
+            "description": "the provider you mean to start (claude, codex, ...); a machine without it cannot take the agent",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_hosts"
+    },
+    {
       "description": "List files and directories at a host path (gitignore-aware), for an editor-style file tree.",
       "inputSchema": {
         "additionalProperties": false,
@@ -2601,7 +2619,7 @@
             ]
           },
           "hub": {
-            "description": "the peer hub to spawn on (a hub name from list_agents rows); omit for this machine",
+            "description": "the peer hub to spawn on (hub on a list_hosts or list_agents row); omit for this machine",
             "type": "string"
           },
           "label": {

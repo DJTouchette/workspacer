@@ -87,14 +87,19 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
-    assert_eq!(resources.agent_slots, Some(4), "the default maxAgents");
+    assert!(resources.cores.is_some_and(|n| n > 0), "{resources:?}");
+    assert!(!resources.arch.is_empty(), "{resources:?}");
+    // The graphs come with the snapshot and end at its own sample.
+    let last = resources.history.last().expect("history");
+    assert_eq!(Some(last.at), resources.sampled_at);
+    assert!(snapshot.peers.is_empty(), "no peers configured");
     let list = snapshot.list.clone().expect("queue.list");
     assert!(list.local.items.is_empty());
     // Placement across peers: this hub is always one of the targets.
     let targets = snapshot.targets.as_ref().expect("queue.targets");
     assert!(targets.targets.iter().any(|t| t.local), "{snapshot:?}");
     let limits = snapshot.limits.clone().expect("queue.config");
-    assert_eq!(limits.get("maxAgents"), Some(4.));
+    assert_eq!(limits.get("maxCpuUsage"), Some(90.));
     let cards = hosts::cards(&snapshot, &hosts::Live::default());
     assert_eq!(cards[0].host, "local");
 
@@ -166,7 +171,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
 
     // The owner (this embedded connection) changes a limit; the answer is
     // a fresh snapshot showing it.
-    let patch = hosts::config_patch(&limits, &[("maxAgents", "3".into())])
+    let patch = hosts::config_patch(&limits, &[("maxCpuUsage", "75".into())])
         .unwrap()
         .unwrap();
     let saved = run(
@@ -182,7 +187,14 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
         .as_deref()
         .cloned()
         .unwrap();
-    assert_eq!(saved.limits.unwrap().get("maxAgents"), Some(3.));
+    assert_eq!(saved.limits.unwrap().get("maxCpuUsage"), Some(75.));
+    // There is no agent limit to set.
+    let refused = run(
+        &controller,
+        TopologyRequest::HostAction(HostAction::SetConfig(serde_json::json!({"maxAgents": 4}))),
+    )
+    .await;
+    assert!(refused.topology.host_action.error.is_some());
 
     // A cancel of nothing is refused with the hub's reason.
     let refused = run(

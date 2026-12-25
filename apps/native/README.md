@@ -1671,8 +1671,8 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/ui/sessions/archive.rs` | Archive and restore, shared through the hub |
 | `src/fleet/jobs.rs` | Hub jobs as the Jobs view reads them, and the owner's approve/pause payloads |
 | `src/ui/fleet/jobs.rs` | Jobs screen: review, approve, pause, run and remove (agents author jobs) |
-| `src/topology/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `hosts.resources`, `queue.list`/`targets`/`config` replies and `hosts.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
-| `src/ui/topology/hosts.rs` | Hosts screen (`g o`, sidebar): a card per host (this hub, then peers) with pressure meters, memory/disk, slots, gate and reasons, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
+| `src/topology/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `hosts.resources`, `queue.list`/`targets`/`config` replies and `hosts.resources`/`queue.changed` events folded into a live overlay; ten-minute histories read with the snapshot and grown by events; unknown metrics render as "—", never 0; older hubs read as unsupported |
+| `src/ui/topology/hosts.rs` | Hosts screen (`g o`, sidebar): a fleet strip, then a card per host (this hub, then peers) with what the machine is, CPU and memory graphs (`src/ui/kit/sparkline.rs`), disk, live agents, whether it accepts or holds work and why, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
 | `src/workspace/project_groups.rs` | Projects as named groups of folders (`projectGroups.list`): membership by longest folder (worktrees and workers resolve to their repository's project), editor drafts |
 | `src/ui/workspace/project_groups.rs` | Project cards and editor on Projects, the `group:<id>` sidebar filter and its helpers, pending counts |
 | `src/ui/tests.rs`, `src/ui/tests/` | Workspace UI tests, one file per area, with shared fixtures |
