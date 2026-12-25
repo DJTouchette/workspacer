@@ -1965,6 +1965,8 @@ async fn browser_tools_act_for_the_calling_session_and_frame_what_a_page_says() 
     let view = auth::mint(&tokens, Scope::View, "viewer").unwrap();
     let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
     let mut options = Options::default();
+    // This test answers for the browser itself.
+    options.browser.off = true;
     for method in [
         "browser.open",
         "browser.snapshot",
