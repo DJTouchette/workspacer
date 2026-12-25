@@ -666,7 +666,7 @@ mod tests {
     fn waiting_pictures_and_leftovers_never_cost_a_board() {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path().join("boards")).unwrap();
-        let id = store.publish(new(None, vec![])).unwrap().id;
+        store.publish(new(None, vec![])).unwrap();
         for session in ["../one", "two"] {
             store.add(session, &svg(1), "", "").unwrap();
         }
