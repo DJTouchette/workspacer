@@ -433,7 +433,7 @@ impl Services {
         );
 
         // Boards: pages agents make, on a port of their own.
-        let boards = boards::open(&host, session_snapshots.clone());
+        let boards = boards::open(&host, owner_lookup.clone());
 
         // Scheduling: the work queue, then jobs, which submit through it.
         let work_queue = scheduling::work_queue::open(

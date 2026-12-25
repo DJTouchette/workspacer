@@ -9,8 +9,17 @@ use std::{fmt::Write as _, sync::LazyLock};
 const SCRIPT: &str = include_str!("../../../assets/boards/page.js");
 const SAMPLE: &str = include_str!("../../../assets/boards/sample.html");
 
-/// A picture of at most this width is a phone's.
-const PHONE: u32 = 600;
+/// A phone's screen: narrow, or as tall as one where each point is several
+/// pixels (a picture taken as a phone is 780 or 1170 wide).
+fn is_phone(shot: &Shot) -> bool {
+    let shape = f64::from(shot.height) / f64::from(shot.width.max(1));
+    match shot.width {
+        0 => false,
+        1..=600 => true,
+        601..=1320 => (1.7..=2.4).contains(&shape),
+        _ => false,
+    }
+}
 
 pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -101,10 +110,19 @@ pub(super) fn pictures(shots: &[Shot]) -> String {
         if !name.is_empty() {
             let _ = writeln!(out, "<h2>{}</h2>", escape(name));
         }
-        let (phones, wide): (Vec<_>, Vec<_>) = shots
-            .into_iter()
-            .partition(|shot| (1..=PHONE).contains(&shot.width));
-        for (class, shots) in [
+        // The agent's order says which kind comes first.
+        let phones_first = is_phone(shots[0]);
+        let (phones, wide): (Vec<_>, Vec<_>) = shots.into_iter().partition(|shot| is_phone(shot));
+        if let ([phone], [wide]) = (&phones[..], &wide[..]) {
+            let (class, pair) = match phones_first {
+                true => ("shots phone-first", [*phone, *wide]),
+                false => ("shots phone-last", [*wide, *phone]),
+            };
+            figures(&mut out, class, &pair);
+            out.push_str("</section>\n");
+            continue;
+        }
+        let mut groups = [
             (
                 if wide.len() == 1 {
                     "shots one"
@@ -114,32 +132,39 @@ pub(super) fn pictures(shots: &[Shot]) -> String {
                 wide,
             ),
             ("shots phones", phones),
-        ] {
-            if shots.is_empty() {
-                continue;
+        ];
+        if phones_first {
+            groups.reverse();
+        }
+        for (class, shots) in groups {
+            if !shots.is_empty() {
+                figures(&mut out, class, &shots);
             }
-            let _ = writeln!(out, "<div class=\"{class}\">");
-            for shot in shots {
-                let size = match shot.width {
-                    0 => String::new(),
-                    width => format!(" width=\"{width}\" height=\"{}\"", shot.height),
-                };
-                let caption = escape(&shot.caption);
-                let _ = write!(
-                    out,
-                    "<figure><img src=\"{}\" alt=\"{caption}\"{size}>",
-                    shot.name
-                );
-                if !caption.is_empty() {
-                    let _ = write!(out, "<figcaption>{caption}</figcaption>");
-                }
-                out.push_str("</figure>\n");
-            }
-            out.push_str("</div>\n");
         }
         out.push_str("</section>\n");
     }
     out
+}
+
+fn figures(out: &mut String, class: &str, shots: &[&Shot]) {
+    let _ = writeln!(out, "<div class=\"{class}\">");
+    for shot in shots {
+        let size = match shot.width {
+            0 => String::new(),
+            width => format!(" width=\"{width}\" height=\"{}\"", shot.height),
+        };
+        let caption = escape(&shot.caption);
+        let _ = write!(
+            out,
+            "<figure><img src=\"{}\" alt=\"{caption}\"{size}>",
+            shot.name
+        );
+        if !caption.is_empty() {
+            let _ = write!(out, "<figcaption>{caption}</figcaption>");
+        }
+        out.push_str("</figure>\n");
+    }
+    out.push_str("</div>\n");
 }
 
 pub(super) fn sample(styles: &[String; 3]) -> String {
@@ -273,10 +298,21 @@ mod tests {
             html.find(text)
                 .unwrap_or_else(|| panic!("{text} in {html}"))
         };
-        assert!(at("<h2>Checkout") < at("img-a.png") && at("img-a.png") < at("shots phones"));
-        assert!(at("shots phones") < at("img-c.png") && at("img-c.png") < at("<h2>Profile"));
+        assert!(at("<h2>Checkout") < at("img-a.png") && at("shots phone-last") < at("img-a.png"));
+        assert!(at("img-a.png") < at("img-c.png") && at("img-c.png") < at("<h2>Profile"));
         assert!(html.contains("&lt;img-a.png&gt;") && !html.contains("<img-a"));
-        assert_eq!(html.matches("shots one").count(), 1);
+        assert!(html.contains("<div class=\"shots\">"));
+
+        // As a phone's browser takes it, and the phone first when it comes first.
+        let phone = Shot {
+            height: 1688,
+            ..shot("img-p.png", "", 780)
+        };
+        let wide = shot("img-w.png", "", 1280);
+        let html = pictures(&[phone.clone(), wide.clone()]);
+        assert!(html.contains("shots phone-first"), "{html}");
+        let html = pictures(&[phone.clone(), wide, phone]);
+        assert!(html.find("shots phones") < html.find("shots one"), "{html}");
     }
 
     #[test]

@@ -3,7 +3,8 @@
 For "show me the screens", and after UI work.
 
 You write no HTML. Add each picture, then publish without `html`: Workspacer
-lays them out, two beside each other and phones in a row.
+lays them out: two beside each other, phones in a row of their own, and one phone
+beside one desktop picture. The kind you add first in a section comes first.
 
 1. For each screen: `browser_open` it, bring it to the state worth showing, then
    `board_image({caption, section})`. With no `path` it takes the picture of

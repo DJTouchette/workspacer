@@ -21,3 +21,9 @@ Serving boards from the hub's listener, or changing those reply lines, breaks op
 
 ## Recommendation
 Keep the separate listener. Change `mcp/boards.rs` and `conversation/boards.rs` together.
+
+Found only by running real agents: a hub row (`session_snapshots`) has no
+`label`; the name a Session goes by comes from `snapshots::local_lookup` plus
+`with_auto_title`. Phone screenshots are usually 780 or 1170 px wide, so tell a
+phone by its shape. The app's browser pane is about 620 px wide by default:
+check page layouts at that width, not only at 1000 and 390.

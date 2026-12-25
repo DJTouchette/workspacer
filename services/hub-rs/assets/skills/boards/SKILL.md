@@ -119,8 +119,9 @@ A prototype draws its own page: where its guide differs, the guide wins.
 - `callout`: at most two on a page. `card`: only for things of equal rank, never
   around a whole section.
 - `--v` is a bar's length in percent of the longest one.
-- `shots` puts two pictures beside each other; add `phones` for phone screens
-  and `one` for a single wide picture. A click shows a picture whole.
+- `shots` puts two pictures beside each other; add `phones` for phone screens,
+  `one` for a single wide picture, and `phone-first` or `phone-last` for one phone
+  and one desktop picture. A click shows a picture whole.
 - In `<pre>`, write `&lt;`, `&gt;` and `&amp;`. In a diff, start a removed line with
   `- ` in `<del>`, an added one with `+ ` in `<ins>`, and the others with two spaces.
   No other tags in a diff.

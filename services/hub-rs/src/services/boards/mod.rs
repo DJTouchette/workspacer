@@ -18,7 +18,11 @@ mod store;
 
 use crate::{
     Options, Registrar,
-    services::{Rows, Services, namespaces::Context},
+    services::{
+        Services,
+        namespaces::Context,
+        sessions::snapshots::{RowLookup, with_auto_title},
+    },
 };
 use anyhow::Result;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, sync::OnceLock};
@@ -27,14 +31,15 @@ pub struct Boards {
     store: store::Store,
     design: design::Designs,
     /// The sessions, for the name and project of who makes a board.
-    rows: Rows,
+    /// A Session's row, with the name it goes by.
+    session: RowLookup,
     /// Where pages are served; unset when no port could be had.
     address: OnceLock<SocketAddr>,
     tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// The boards of a hub that runs Sessions and keeps data.
-pub(crate) fn open(host: &Options, rows: Rows) -> Option<Arc<Boards>> {
+pub(crate) fn open(host: &Options, session: RowLookup) -> Option<Arc<Boards>> {
     if host.control_plane_only {
         return None;
     }
@@ -46,7 +51,7 @@ pub(crate) fn open(host: &Options, rows: Rows) -> Option<Arc<Boards>> {
     Some(Arc::new(Boards {
         store,
         design: design::Designs::open(config),
-        rows,
+        session,
         address: OnceLock::new(),
         tasks: Default::default(),
     }))
@@ -70,25 +75,26 @@ impl Boards {
 
     /// The name of a Session and of the project it works in, as far as known.
     fn maker(&self, session: &str) -> (String, String) {
-        let rows = self
-            .rows
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(row) = rows.get(session) else {
+        let Some(row) = (self.session)(session) else {
             return Default::default();
         };
+        let row = with_auto_title(row);
         let first = |keys: &[&str]| {
             keys.iter()
                 .find_map(|key| row[*key].as_str().filter(|text| !text.trim().is_empty()))
                 .unwrap_or_default()
         };
+        let name = store::line(first(&["label"]), 80);
+        // The assistant works in a folder of its own, which is no project.
+        if row["lookout"] == true {
+            return (name, String::new());
+        }
         let project = first(&["projectCwd", "cwd"])
             .trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or_default();
-        let name = first(&["label", "customName", "name", "title"]);
-        (store::line(name, 80), store::line(project, 80))
+        (name, store::line(project, 80))
     }
 
     /// Delete what expired, now and every hour.
@@ -115,4 +121,32 @@ pub(crate) async fn install(registrar: &mut Registrar, services: &Services) {
         handlers::install(registrar, boards);
     }
     registrar.leave();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_board_says_who_made_it_and_where() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = Options::default();
+        host.data_dir = Some(folder.path().into());
+        let session: RowLookup = Arc::new(|id| match id {
+            "named" => Some(json!({"label": "Cart fixes", "cwd": "/home/me/shop"})),
+            "titled" => Some(json!({"autoTitle": {"title": "Fix carts"}, "cwd": "C:\\shop\\"})),
+            "assistant" => Some(json!({"label": "Juno", "lookout": true, "cwd": "/x/lookout"})),
+            _ => None,
+        });
+        let boards = open(&host, session).unwrap();
+        for (id, name, project) in [
+            ("named", "Cart fixes", "shop"),
+            ("titled", "Fix carts", "shop"),
+            ("assistant", "Juno", ""),
+            ("gone", "", ""),
+        ] {
+            assert_eq!(boards.maker(id), (name.into(), project.into()), "{id}");
+        }
+    }
 }
