@@ -89,6 +89,8 @@ tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .steps > li:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 32px; bottom: 6px; border-left: 1px solid var(--border); }
 .steps > li > :first-child { margin-top: 0; }
+.steps > li > :last-child { margin-bottom: 0; }
+.steps > li:last-child { min-height: 26px; padding-bottom: 0; }
 .steps > li.done::before { content: "\2713"; border-color: var(--success); color: var(--success); }
 main > .flow { max-width: none; }
 .flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px 36px; margin: 0 0 var(--gap); padding: 0; list-style: none; }

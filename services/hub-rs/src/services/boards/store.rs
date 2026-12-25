@@ -241,10 +241,11 @@ impl Store {
         }
         shots.push(shot.clone());
         let more = bytes.len() as u64;
-        self.clear_waiting(&folder, ALL_WAITING.saturating_sub(more));
+        // Others' make way only when that is enough.
         if size(&folder) + more > ALL_WAITING {
             bail!("Too many pictures are waiting. Publish them first.");
         }
+        self.clear_waiting(&folder, ALL_WAITING - more);
         atomic_bytes(&folder.join(&shot.name), bytes, true)?;
         atomic_json(
             &folder.join("pictures.json"),
@@ -534,20 +535,23 @@ impl Store {
                 let _ = std::fs::remove_file(folder.join(&old.name));
             }
         }
-        let mut left = self.waiting(&new.session_id);
-        left.retain(|shot| {
-            let keep = !used.contains(shot.name.as_str());
-            if !keep {
-                let _ = std::fs::remove_file(waiting.join(&shot.name));
+        // It is published: what goes wrong from here on does not undo it.
+        let (gone, left): (Vec<_>, Vec<_>) = self
+            .waiting(&new.session_id)
+            .into_iter()
+            .partition(|shot| used.contains(shot.name.as_str()));
+        if !gone.is_empty() {
+            let listed = serde_json::to_value(&left)
+                .map_err(Into::into)
+                .and_then(|left| atomic_json(&waiting.join("pictures.json"), &left, true));
+            match listed {
+                Ok(()) => {
+                    for shot in gone {
+                        let _ = std::fs::remove_file(waiting.join(&shot.name));
+                    }
+                }
+                Err(error) => eprintln!("published pictures go on waiting: {error:#}"),
             }
-            keep
-        });
-        if waiting.exists() {
-            atomic_json(
-                &waiting.join("pictures.json"),
-                &serde_json::to_value(&left)?,
-                true,
-            )?;
         }
         Ok(board)
     }

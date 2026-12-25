@@ -2566,6 +2566,13 @@ impl Workspace {
                     chrome::Tone::Error,
                     p,
                 ))
+            })
+            .when(!self.extras.notice.is_empty(), |d| {
+                let tone = chrome::notice_tone(&self.extras.notice);
+                d.child(
+                    chrome::notice_line(self.extras.notice.clone(), tone, p)
+                        .debug_selector(|| "settings-notice".into()),
+                )
             });
         // Each page scrolls on its own id, so opening one starts at its top.
         let page: SharedString = if searching {

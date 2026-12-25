@@ -50,6 +50,8 @@ work that a paragraph covers.
 
 ## Rules for every page
 
+A prototype draws its own page: where its guide differs, the guide wins.
+
 - Start with the answer. The title says what it is about in at most 8 words;
   `summary` is the answer in one sentence. Both are on the page already: no
   `<h1>`, and let the first paragraph go on from the summary with the reason or

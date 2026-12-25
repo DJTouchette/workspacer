@@ -198,8 +198,7 @@ impl ToolPreview {
 
 pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
     let input: Value = serde_json::from_str(raw).unwrap_or(Value::String(raw.into()));
-    let short = name.rsplit("__").next().unwrap_or(name);
-    let short = short.rsplit('.').next().unwrap_or(short);
+    let short = super::presentation::tool_name(name);
     let normalized = short.to_ascii_lowercase();
     let path = field(
         &input,

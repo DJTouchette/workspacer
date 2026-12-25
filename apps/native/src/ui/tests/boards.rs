@@ -239,6 +239,19 @@ fn pages_follow_the_theme_once_one_was_opened(cx: &mut TestAppContext) {
         panic!("{asked:?}");
     };
     assert_eq!(theme.0["dark"], false);
+
+    // Changed while the hub was away: it hears of it when it is back.
+    let mut away = chat("a");
+    away.shell.connected = false;
+    shown.show(away);
+    shown.update(|ws, window, cx| ws.set_appearance(Appearance::Nord, window, cx));
+    assert!(shown.sent().0.is_empty());
+    shown.show(chat("a"));
+    let (asked, _) = shown.sent();
+    let themes = asked
+        .iter()
+        .filter(|r| matches!(r, ShellRequest::BoardDesign(Change::Theme(_))));
+    assert_eq!(themes.count(), 1, "{asked:?}");
 }
 
 #[gpui::test]
@@ -295,6 +308,7 @@ fn settings_change_the_design_and_open_your_own_files(cx: &mut TestAppContext) {
     let font = ShellRequest::BoardDesign(Change::Font("serif".into()));
     shown.answer(7, font, Err("disk full"));
     assert!(shown.notice().contains("disk full"));
+    assert!(shown.visual.debug_bounds("settings-notice").is_some());
     let (asked, _) = shown.sent();
     assert!(
         matches!(&asked[..], [ShellRequest::BoardDesign(Change::None)]),

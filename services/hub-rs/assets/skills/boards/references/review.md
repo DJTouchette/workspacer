@@ -2,9 +2,11 @@
 
 For going through a code change: yours, or a pull request.
 
-1. What the change does for a user, in one paragraph, and whether it is ready.
+1. The `summary` says what the change does and whether it is ready. Then one
+   paragraph: what makes it ready or not.
 2. **Look here first**: 1 to 3 places where a mistake would hurt, as a numbered
-   list: the place (`file:line`) and what could go wrong there.
+   list: the place (`file:line`) and what could go wrong there. Only what
+   the reader should check: a fault you are sure of goes in **Findings**.
 3. **The change**: one `<h3>` for each idea, not for each file, in the order that makes
    them easiest to follow. For each: why, then the part of the diff that shows it, in
    a `file` figure of at most 25 lines.
@@ -16,7 +18,8 @@ Leave out renames, formatting and generated files; name them in one line. Before
 and after pictures of UI go in `shots`.
 
 ```html
-<p>Carts are now saved with the account. Ready, but look at the lock.</p>
+<!-- summary: Carts are now saved with the account. Ready, once you agree on the lock. -->
+<p>Every path that changes a cart now saves it, and the old carts still open.</p>
 <h2>Look here first</h2>
 <ol><li><code>src/cart.ts:12</code>: two saves at once may cross.</li></ol>
 <h2>The change</h2>

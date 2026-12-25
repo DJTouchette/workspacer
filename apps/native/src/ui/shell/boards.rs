@@ -305,6 +305,10 @@ impl Workspace {
             let (text, tone) = match (slot.failure(), self.boards_reachable()) {
                 (Some(error), _) => (error.to_owned(), chrome::Tone::Error),
                 (None, true) => ("Reading the design…".to_owned(), chrome::Tone::Loading),
+                (None, false) if !self.view.shell.connected => (
+                    "Connect to a hub to change this.".to_owned(),
+                    chrome::Tone::Info,
+                ),
                 (None, false) => (
                     "This hub does not offer boards to this app.".to_owned(),
                     chrome::Tone::Info,

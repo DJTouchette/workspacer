@@ -204,7 +204,7 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
             Some(days) => format!(
                 "Pages agents made for you. One that nobody opened or updated for {days} days expires, unless you keep it."
             ),
-            None => "Pages agents made for you. They stay until you delete them.".to_owned(),
+            None => "Pages agents made for you. They do not expire. Past 2 GB in all, the ones unused longest go first, unless you keep them.".to_owned(),
         },
         &match boards.len() {
             0 => "None yet".to_owned(),

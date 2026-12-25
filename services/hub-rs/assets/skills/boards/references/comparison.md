@@ -2,7 +2,7 @@
 
 For choosing between 2 to 4 options.
 
-1. Your recommendation and its main reason, in one paragraph.
+1. The `summary` names your choice. Then one paragraph: the main reasons for it.
 2. A `grid` of `card`s, one for each option, the recommended one first with
    `pick` and a badge. In each: what it is, then **Best at** and **Costs**.
 3. **Side by side**: a table with options as columns and at most 8 rows. Only
@@ -15,7 +15,8 @@ Pictures of the options go in `shots` above the table. Give every option its rea
 drawback, the recommended one too.
 
 ```html
-<p>Take Postgres. You run it already, and the queue stays under 50 jobs a second.</p>
+<!-- summary: Take Postgres. -->
+<p>You run it already, and the queue stays under 50 jobs a second.</p>
 <div class="grid">
   <div class="card pick"><h3>Postgres <span class="badge info">Recommended</span></h3>
     <p>A table of jobs in the database you have.</p>

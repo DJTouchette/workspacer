@@ -66,13 +66,14 @@ as it is now), `publish_board` and `read_board`.
 ## Serving
 
 The hub listens on `127.0.0.1` on a port of its own, kept in `server.json` so
-addresses in old chats go on working. It is apart from the hub's other ports,
+addresses in old chats go on working. When another program has that port, it
+uses a different one until the next start. It is apart from the hub's other ports,
 which the built-in browser never opens.
 
 - `/<id>/` is a page. The id is random, and knowing it is the access.
 - `/<key>/` lists every board, with forms to keep, rename and delete them; `/<key>/design/` is the
   sample. Only `boards.open` tells the key.
-- Pages run in an opaque origin and can load nothing from the network (`sandbox`,
+- Boards run in an opaque origin and can load nothing from the network (`sandbox`,
   `default-src 'none'`). For what a script can still send out, see [the threat model](../native-threat-model.md#boards).
 
 ## How long they stay
@@ -96,7 +97,7 @@ expires. Agents can publish and update, not delete, rename or keep.
 `publish_board`'s reply is read into a card (`conversation::boards`)
 that stands on its own, also in Simplified chat. **Open** asks for the address
 and shows it in the user's own browser, so the agent's page is not disturbed. It
-takes over a tab that shows a board or nothing, else opens a new one. With
+takes over the tab in front if that shows a board or nothing, else opens a new one. With
 no Chromium on the hub's machine it opens in the system browser, when that
 machine is this one.
 

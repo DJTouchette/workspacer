@@ -285,7 +285,7 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
             .get(sample["url"].as_str().unwrap())
             .await
             .2
-            .contains("every block")
+            .contains("the blocks agents use")
     );
 
     // The address holds after a restart, for links in old chats.

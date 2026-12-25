@@ -38,9 +38,13 @@ pub(super) async fn start(boards: &Arc<Boards>) {
             return;
         }
     };
-    server.port = address.port();
-    if let Err(error) = boards.store.keep_server(&server) {
-        eprintln!("the boards' port was not kept: {error:#}");
+    // Another program may have the port today: next time it is tried again,
+    // for the addresses that are out there.
+    if server.port == 0 {
+        server.port = address.port();
+        if let Err(error) = boards.store.keep_server(&server) {
+            eprintln!("the boards' port was not kept: {error:#}");
+        }
     }
     let _ = boards.address.set(address);
     let app = axum::Router::new()

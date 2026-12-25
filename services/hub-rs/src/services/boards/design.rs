@@ -9,7 +9,7 @@ use std::{
     collections::BTreeMap,
     fmt::Write as _,
     path::PathBuf,
-    sync::{Mutex, PoisonError},
+    sync::{LazyLock, Mutex, PoisonError},
 };
 
 pub(super) const BASE: &str = include_str!("../../../assets/boards/base.css");
@@ -234,6 +234,7 @@ impl Designs {
         let value = read
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(serde_json::Value::is_object)
             .unwrap_or_else(|| {
                 eprintln!("{} cannot be read; boards do not expire", path.display());
                 serde_json::json!({"keepFor": "forever"})
@@ -311,7 +312,11 @@ impl Designs {
     }
 
     pub(super) fn rules(&self) -> String {
-        self.read(Own::Rules).trim().to_owned()
+        // Without the starter's examples, which are no rules of the user's.
+        static COMMENT: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").unwrap());
+        let rules = self.read(Own::Rules);
+        COMMENT.replace_all(&rules, "").trim().to_owned()
     }
 
     /// The three stylesheets of a page, in the order they apply.
@@ -364,6 +369,7 @@ mod tests {
         };
         for (text, keep) in [
             ("{", KeepFor::Forever),
+            ("null", KeepFor::Forever),
             (r#"{"keepFor":"decade"}"#, KeepFor::Forever),
             (r#"{"keepFor":"week","font":"comic"}"#, KeepFor::Week),
             (r#"{"font":"serif"}"#, KeepFor::Month),
@@ -380,7 +386,9 @@ mod tests {
         assert_eq!(designs.rules(), "");
         let rules = designs.edit(Own::Rules).unwrap();
         assert_eq!(designs.rules(), "", "the starter is no rule");
-        std::fs::write(&rules, "- Be brief.\n").unwrap();
+        let mut text = std::fs::read_to_string(&rules).unwrap();
+        text.push_str("- Be brief.\n");
+        std::fs::write(&rules, text).unwrap();
         assert_eq!(designs.edit(Own::Rules).unwrap(), rules);
         assert_eq!(designs.rules(), "- Be brief.");
         std::fs::write(designs.edit(Own::Css).unwrap(), "a{}</style><script>").unwrap();

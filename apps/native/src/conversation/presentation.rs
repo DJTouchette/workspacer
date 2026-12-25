@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-fn tool_name(name: &str) -> &str {
+pub fn tool_name(name: &str) -> &str {
     // Antigravity, Copilot and OpenCode, in that order.
     let name = ["mcp_workspacer_", "workspacer-", "workspacer_"]
         .iter()

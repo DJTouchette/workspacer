@@ -2142,6 +2142,7 @@ impl Workspace {
         if reconnected {
             self.seen_sent = None;
             self.seen_failed.1 = None;
+            self.sync_board_theme(cx);
         }
         self.retry_failed_seen();
         // First: a turn of the session looked at is seen before anything

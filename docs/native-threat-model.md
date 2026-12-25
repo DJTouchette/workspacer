@@ -193,18 +193,20 @@ Agents publish HTML pages that the hub serves
 [`architecture/boards.md`](architecture/boards.md)). The content is not
 trusted: an agent wrote it, and may have copied it from anywhere.
 
-- **What a page can do.** Every page is sent with a `default-src 'none'`
+- **What a page can do.** Every board is sent with a `default-src 'none'`
   policy and a `sandbox` without `allow-same-origin`. Its script runs in an
   opaque origin: it cannot load or fetch anything from the network, use
   storage, send a form or read another board. It can still send out what is on
-  its own page, without a click: by going to an address or opening a tab,
-  which the built-in browser holds for the user's answer and the system browser
-  does not, and by WebRTC, which no policy stops.
+  its own page, without a click: by going to an address or opening a tab, and by
+  WebRTC, name lookups and preconnects, which its policy does not stop. The
+  built-in browser asks the user before it goes to another site, but not for an
+  address on this machine; the system browser never asks.
 - **Who can reach it.** The hub serves boards on a loopback port of their
   own, never the bus's and never a remote one. An address holds a random
   128-bit id, which is the access: any process on this machine that learns an
   id can read that page. The list that can keep, rename and delete is behind a
-  separate random key that only the server owner's `boards.open` answers.
+  separate random key that only the server owner's `boards.open` answers. It has no
+  script, and no `sandbox`, since its forms must work.
 - **Who can publish.** `admission::sanitize` stamps the session from its
   token. Any of the user's own agents can list, read and replace
   boards, those of other projects too; none can delete, rename or keep one, change the design, or edit the user's

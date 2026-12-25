@@ -1,4 +1,4 @@
-<div class="callout"><p>This page shows every block an agent can use. Change the font, width and spacing in Settings, or anything else in your own stylesheet, then reload.</p></div>
+<div class="callout"><p>This page shows the blocks agents use. Change the font, width and spacing in Settings, or anything else in your own stylesheet, then reload.</p></div>
 <h2>Text</h2>
 <p>Agents write plain paragraphs with <strong>key words</strong>, <code>code</code>, <a href="#text">links</a> and keys such as <kbd>Ctrl</kbd>. <small>Small print looks like this.</small></p>
 <blockquote>Something a person or a page said.</blockquote>
@@ -35,8 +35,8 @@
 </ol>
 <ol class="flow"><li>Agent publishes</li><li>Hub adds the design</li><li>You open it</li></ol>
 <h2>Code</h2>
-<figure class="file"><figcaption>src/cart.ts</figcaption><pre>function total(items) {
-<del>  return items.reduce((sum, i) =&gt; sum + i.price)</del><ins>  return items.reduce((sum, i) =&gt; sum + i.price, 0)</ins>}</pre></figure>
+<figure class="file"><figcaption>src/cart.ts</figcaption><pre>  function total(items) {
+<del>-   return items.reduce((sum, i) =&gt; sum + i.price)</del><ins>+   return items.reduce((sum, i) =&gt; sum + i.price, 0)</ins>  }</pre></figure>
 <details><summary>More detail</summary><p>What most readers can skip.</p></details>
 <h2>Controls</h2>
 <p><button class="primary">Main action</button> <button>Another</button> <button disabled>Not now</button></p>
