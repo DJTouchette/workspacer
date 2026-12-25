@@ -507,7 +507,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     let read_until = async |screen: &mut terminal::Emulator,
                             views: &mut tokio::sync::watch::Receiver<Arc<View>>,
                             needle: &str| {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        let shown = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 while let Some(op) = feed.next(&shell) {
                     screen.apply(op);
@@ -518,8 +518,14 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
                 let _ = tokio::time::timeout(Duration::from_millis(200), views.changed()).await;
             }
         })
-        .await
-        .unwrap_or_else(|_| panic!("terminal never showed {needle:?}:\n{}", screen.text()))
+        .await;
+        if shown.is_err() {
+            let why = why_blank(&controller, &agent, &project_str).await;
+            panic!(
+                "terminal never showed {needle:?}:\n{}\n{why}",
+                screen.text()
+            );
+        }
     };
     let input = |text: &str| {
         controller
@@ -657,7 +663,6 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
 /// What the terminal of `agent` came to, for a test that never saw its
 /// output: what the window was told, the programs this process started, and
 /// whether attaching again replays what the shell wrote.
-#[cfg(unix)]
 async fn why_blank(
     controller: &wks_native::controller::Controller,
     agent: &str,
