@@ -1306,3 +1306,89 @@ async fn no_page_can_hang_an_agent_and_an_idle_chromium_ends() {
     assert_eq!(agent.open("/").await.unwrap()["title"], "Form");
     world.hub.shutdown().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_run_is_recorded_without_what_the_user_does() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let agent = world.agent("worker").await;
+    let own = json!({"sessionId": "_you", "url": format!("{}/", agent.base)});
+    world.own("navigate", own).await.unwrap();
+    agent.open("/").await.unwrap();
+    let password = json!({"text": "hunter2"});
+    agent
+        .act("type", "textbox Password", password)
+        .await
+        .unwrap();
+    agent.act("click", "button Save", json!({})).await.unwrap();
+    let id = world.state("worker").await["recording"].clone();
+    assert!(id.is_string());
+
+    // While the user drives, neither their page nor the agent's steps.
+    let drive = json!({"sessionId": "worker", "events": [
+        {"type": "wheel", "x": 50, "y": 50, "dx": 0, "dy": 300}]});
+    world.own("input", drive).await.unwrap();
+    agent
+        .act("click", "checkbox Newsletter", json!({}))
+        .await
+        .unwrap();
+
+    let mut listed = Value::Null;
+    for _ in 0..50 {
+        listed = world.own("recordings", json!({})).await.unwrap();
+        if listed["recordings"][0]["steps"] == 3 && listed["recordings"][0]["frames"] != 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let rows = listed["recordings"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the user's own browser is not recorded: {listed}"
+    );
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["sessionId"]),
+        (&id, &json!("worker"))
+    );
+    let run = world.own("recording", json!({"id": id})).await.unwrap();
+    let labels: Vec<&str> = run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["label"].as_str().unwrap())
+        .collect();
+    eprintln!(
+        "{labels:?}, {} frames",
+        run["frames"].as_array().unwrap().len()
+    );
+    assert!(labels[0].starts_with("Open "));
+    assert_eq!(labels[1..], ["Type into \"Password\"", "Click \"Save\""]);
+    assert!(run["steps"][2]["x"].is_number());
+    for frame in run["frames"].as_array().unwrap() {
+        assert_eq!(picture(&frame["data"]), (1280, 800));
+    }
+    // Deleted while it goes on: it is no longer said to be recorded.
+    let deleted = world.own("deleteRecordings", json!({"ids": [id]})).await;
+    assert_eq!(deleted.unwrap()["deleted"], 1);
+    world.when("worker", |s| s["recording"].is_null()).await;
+
+    // One that is going on when the hub ends is whole on the disk.
+    let other = world.agent("other").await;
+    other.open("/").await.unwrap();
+    let id = world.state("other").await["recording"].clone();
+    world.hub.shutdown().unwrap();
+    let folder = world.dir.path().join("hub/browser-recordings");
+    let meta = folder.join(id.as_str().unwrap()).join("meta.json");
+    let from = Instant::now();
+    let ended = || {
+        let text = std::fs::read_to_string(&meta).unwrap_or_default();
+        serde_json::from_str::<Value>(&text).is_ok_and(|meta| meta["endedAt"].is_number())
+    };
+    while !ended() {
+        assert!(from.elapsed() < Duration::from_secs(5), "never ended");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eprintln!("its end was written {:?} after the hub's", from.elapsed());
+}

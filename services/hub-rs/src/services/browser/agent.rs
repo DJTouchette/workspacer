@@ -171,8 +171,13 @@ impl Browsers {
                 .active()
                 .map(|tab| tab.shown_url())
                 .unwrap_or_default();
-            if browser.recorder.is_none() && browser.is_open() && key != YOU {
-                browser.recorder = self.host.recordings.begin(key, &title, &url);
+            if browser.recorder.as_ref().is_none_or(|run| run.ended())
+                && browser.is_open()
+                && key != YOU
+            {
+                browser.recorder = self
+                    .recordings()
+                    .and_then(|store| store.begin(key, &title, &url));
             }
             if let Some(recorder) = browser.recording(now) {
                 recorder.step(super::recordings::Step {

@@ -45,6 +45,12 @@ pub(crate) fn open(
     if host.control_plane_only {
         return None;
     }
+    let recordings = match (&host.data_dir, &config) {
+        (Some(data), Some(config)) => {
+            Some(recordings::Store::open(data, config.clone(), hub.clone()))
+        }
+        _ => None,
+    };
     Some(Browsers::new(service::Host {
         hub,
         rows,
@@ -55,7 +61,7 @@ pub(crate) fn open(
             .into_iter()
             .flatten()
             .collect(),
-        recordings: Arc::new(recordings::Store),
+        recordings,
         tuning: host.browser.clone(),
     }))
 }
@@ -65,6 +71,9 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     if let Some(browsers) = &services.browsers {
         browsers.start();
         handlers::install(registrar, browsers);
+        if let Some(store) = browsers.recordings() {
+            recordings::install(registrar, store);
+        }
     }
     registrar.leave();
 }

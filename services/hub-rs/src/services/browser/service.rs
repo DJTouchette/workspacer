@@ -69,7 +69,8 @@ pub(super) struct Host {
     pub config_dir: Option<PathBuf>,
     pub engine: Option<EmbeddedClient>,
     pub listeners: Vec<SocketAddr>,
-    pub recordings: Arc<recordings::Store>,
+    /// None: this hub keeps no files, so no recordings.
+    pub recordings: Option<Arc<recordings::Store>>,
     pub tuning: Tuning,
 }
 
@@ -192,6 +193,8 @@ impl Browsers {
         }
         // One still starting sees `closing` and ends what it started.
         let _starting = self.starting.lock().await;
+        // Runs being recorded end first: their last frames are written while
+        // Chromium is stopped.
         let running = {
             let mut world = self.world();
             for browser in world.browsers.values_mut() {
@@ -202,6 +205,10 @@ impl Browsers {
         };
         self.bump();
         let _ = tokio::task::spawn_blocking(move || drop(running)).await;
+    }
+
+    pub(super) fn recordings(&self) -> Option<&Arc<recordings::Store>> {
+        self.host.recordings.as_ref()
     }
 
     pub(super) fn world(&self) -> MutexGuard<'_, World> {
