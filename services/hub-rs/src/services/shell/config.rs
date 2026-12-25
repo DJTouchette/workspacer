@@ -396,6 +396,13 @@ pub fn prewarm_resume(config: &Value) -> bool {
     config["sessions"]["prewarmResume"] == true
 }
 
+/// Whether Claude suggests the next prompt after a turn in the sessions the
+/// user starts (`sessions.promptSuggestions`, default off: each one is a paid
+/// request). Anything but `true` is off.
+pub fn prompt_suggestions(config: &Value) -> bool {
+    config["sessions"]["promptSuggestions"] == true
+}
+
 /// Whether the hub writes running lineage summaries with the summary model
 /// (`agents.lookout.summaries`, default true). Off, no summary-model call is
 /// made at all: catch-ups are mechanical and digests list event facts.

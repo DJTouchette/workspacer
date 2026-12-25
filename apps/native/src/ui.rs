@@ -989,7 +989,7 @@ impl Workspace {
         let composer = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(1, 4)
-                .placeholder("Ask anything, or describe a task…")
+                .placeholder(sessions::suggestions::COMPOSER_PLACEHOLDER)
         });
         let project_query = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search projects or paste a folder path")
@@ -1033,6 +1033,7 @@ impl Workspace {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
                         this.follow_sent_draft(cx);
+                        this.dismiss_suggestion_on_typing(cx);
                         // Typing into a paused session's composer that
                         // stayed focused through the pause asks too.
                         this.prewarm_on_typing(window, cx);
@@ -2440,8 +2441,9 @@ impl Workspace {
         self.submit(Submit::Now, window, cx);
     }
 
-    /// Tab with a draft while the agent works puts it on the hub's queue;
-    /// otherwise Tab keeps its usual job in the composer.
+    /// Tab in the empty composer takes the suggested prompt. With a draft
+    /// while the agent works it puts the draft on the hub's queue; otherwise
+    /// Tab keeps its usual job in the composer.
     fn queue_message(&mut self, _: &QueueMessage, window: &mut Window, cx: &mut Context<Self>) {
         // An open IME composition keeps its Tab, as it keeps its Enter.
         let composing = self
@@ -2450,6 +2452,9 @@ impl Workspace {
                 gpui::EntityInputHandler::marked_text_range(input, window, cx)
             })
             .is_some_and(|range| !range.is_empty());
+        if !composing && self.accept_suggestion(window, cx) {
+            return;
+        }
         if composing || !self.composer_busy() || self.composer.read(cx).value().trim().is_empty() {
             cx.propagate();
             return;
@@ -3026,6 +3031,7 @@ impl Workspace {
         self.track_orientation(window);
         self.settle_peek(window, cx);
         self.fit_composer_rows(window, cx);
+        self.sync_suggestion(window, cx);
         self.settle_model_menu();
         let portrait = self.portrait(window);
         // A tall window's conversation is about as wide as the window (the

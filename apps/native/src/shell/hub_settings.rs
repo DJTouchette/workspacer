@@ -128,6 +128,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
         // Off unless exactly true, like the hub's `prewarm_resume`.
         "prewarmResume": config["sessions"]["prewarmResume"] == true,
+        // Likewise, like the hub's `prompt_suggestions`.
+        "promptSuggestions": config["sessions"]["promptSuggestions"] == true,
         // On unless it is exactly false, like the hub's `lookout_summaries`.
         "lookoutSummaries": config["agents"]["lookout"]["summaries"] != false,
         // Null until someone has chosen: each device then keeps its own.
@@ -193,6 +195,9 @@ pub struct HubSettings {
     /// `sessions.prewarmResume`: opening a paused Claude session starts its
     /// CLI ahead of the message that resumes it.
     pub prewarm_resume: bool,
+    /// `sessions.promptSuggestions`: Claude suggests the next prompt after a
+    /// turn, in the sessions the user starts.
+    pub prompt_suggestions: bool,
     /// `agents.lookout.summaries`: the hub keeps running lineage summaries
     /// with the summary model.
     pub lookout_summaries: bool,
@@ -314,6 +319,7 @@ mod tests {
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "prewarmResume": false,
+                "promptSuggestions": false,
                 "lookoutSummaries": true,
                 "simpleChat": null,
                 "pullRequestAutoLink": true,
