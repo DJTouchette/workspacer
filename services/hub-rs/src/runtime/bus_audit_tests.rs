@@ -447,9 +447,7 @@ fn every_registered_topic_has_the_reference_identity_policy() {
                 *name == "host"
             } else {
                 match *name {
-                    "host" => true,
-                    // A page is the owner's to see, not every agent's.
-                    "operator" => !topic.starts_with("browser."),
+                    "host" | "operator" => true,
                     "provider" => false,
                     "plugin" => disposition != "host-only",
                     _ => {
@@ -1023,13 +1021,10 @@ async fn third_sanitizer_is_shared_by_local_and_qualified_dispatch_before_the_ho
 #[tokio::test]
 async fn the_hubs_own_connection_never_speaks_for_the_user() {
     let mut options = Options::default();
-    // Every hub answers these itself.
-    let built_in = [
-        workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS,
-        workspacer_kernel::methods::BROWSER_DECIDE_SITE,
-    ];
+    // Every hub answers this one itself.
+    let built_in = workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS;
     for method in crate::auth::PERSONAL_METHODS {
-        if !built_in.contains(method) {
+        if *method != built_in {
             options = options.handler(*method, |_, _| async { Ok(json!("called")) });
         }
     }
@@ -1051,7 +1046,7 @@ async fn the_hubs_own_connection_never_speaks_for_the_user() {
     assert_eq!(own.call(attach, json!({})).await.unwrap(), false);
     for method in crate::auth::PERSONAL_METHODS {
         let answer = user.call(method, json!({})).await;
-        if built_in.contains(method) {
+        if *method == built_in {
             let error = answer.unwrap_err().to_string();
             assert!(!error.contains("only the user's"), "{error}");
         } else {

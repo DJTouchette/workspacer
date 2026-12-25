@@ -87,6 +87,8 @@ pub(super) struct Tab {
     pub parsed: bool,
     /// Counts the pages it has shown.
     pub pages: u64,
+    /// Counts the looks at its history, of which the last one asked counts.
+    pub looks: u64,
     pub back: bool,
     pub forward: bool,
     pub crashed: bool,
@@ -117,6 +119,7 @@ impl Tab {
             expected: false,
             parsed: false,
             pages: 0,
+            looks: 0,
             back: false,
             forward: false,
             crashed: false,
@@ -198,6 +201,8 @@ pub(super) struct Browser {
     pub misfits: u32,
     /// The latest frame, for a watcher who joins an idle page.
     pub frame: Option<Value>,
+    /// When it came, until it was sent once more for whoever missed it.
+    pub frame_at: Option<Instant>,
     pub seq: u64,
     /// When it was last of use to anyone.
     pub used: Option<Instant>,
@@ -244,7 +249,7 @@ impl Browser {
     pub(super) fn recording(&self, now: Instant) -> Option<&recordings::Recorder> {
         self.recorder
             .as_ref()
-            .filter(|_| !within(self.user_at, USER_PAUSES, now))
+            .filter(|recorder| !recorder.ended() && !within(self.user_at, USER_PAUSES, now))
     }
     /// The user clicked, or pressed Enter, or typed an address.
     pub(super) fn gesture(&mut self, now: Instant) {
@@ -417,6 +422,7 @@ impl Browser {
             leases: std::mem::take(&mut self.leases),
             viewport: self.viewport,
             watched_size: self.watched_size,
+            used: self.used,
             seq: self.seq,
             told: std::mem::take(&mut self.told),
             turn: self.turn.clone(),

@@ -356,6 +356,7 @@ impl Browsers {
                     "height": height,
                     "data": shot.data,
                 }));
+                browser.frame_at = Some(Instant::now());
                 browser.watched().then(|| frame_event(key, browser))?
             })
         };
@@ -950,6 +951,24 @@ impl Browsers {
         }
     }
 
+    /// A client that was busy skips frames. Of a page at rest no other comes,
+    /// so its last one is sent once more.
+    fn at_rest(&self, key: &str, now: Instant) {
+        let due = self
+            .world()
+            .browsers
+            .get_mut(key)
+            .filter(|browser| browser.watched())
+            .and_then(|browser| {
+                browser
+                    .frame_at
+                    .take_if(|at| now.saturating_duration_since(*at) >= TICK / 2)
+            });
+        if due.is_some() {
+            self.repeat_frame(key);
+        }
+    }
+
     /// Start the frames over, unless a good one came meanwhile.
     fn recast(&self, key: &str) {
         {
@@ -1017,6 +1036,7 @@ impl Browsers {
         };
         let key = key.clone();
         let mut note = None;
+        let mut look = false;
         let Some(tab) = browser.tab(&session) else {
             return;
         };
@@ -1032,6 +1052,8 @@ impl Browsers {
                 tab.loading = false;
                 tab.parsed = true;
                 self.look_at_titles();
+                // Chromium's history can be a step behind as the page shows.
+                look = true;
             }
             "Page.domContentEventFired" => {
                 tab.parsed = true;
@@ -1044,7 +1066,7 @@ impl Browsers {
                     tab.loading = false;
                     tab.parsed = true;
                 }
-                self.look_at_history(cdp, &key, &session);
+                look = true;
             }
             "Page.frameNavigated" if params["frame"].get("parentId").is_none() => {
                 let frame = &params["frame"];
@@ -1067,7 +1089,7 @@ impl Browsers {
                     self.check_shown(cdp, browser, &session, &shown);
                 }
                 browser.drop_idle_asks("");
-                self.look_at_history(cdp, &key, &session);
+                look = true;
             }
             "Page.javascriptDialogOpening" => {
                 // A page that asks and waits would hang whoever drives it.
@@ -1119,6 +1141,10 @@ impl Browsers {
         if let Some(note) = note {
             browser.note(note);
         }
+        if look && let Some(tab) = browser.tab(&session) {
+            tab.looks += 1;
+            self.look_at_history(cdp, &key, &session, tab.looks);
+        }
         self.tell(&mut world, &key);
         drop(world);
         self.bump();
@@ -1147,7 +1173,7 @@ impl Browsers {
         browser.note(why);
     }
 
-    fn look_at_history(self: &Arc<Self>, cdp: &Arc<Cdp>, key: &str, session: &str) {
+    fn look_at_history(self: &Arc<Self>, cdp: &Arc<Cdp>, key: &str, session: &str, asked: u64) {
         let (service, cdp) = (self.clone(), cdp.clone());
         let (key, session) = (key.to_owned(), session.to_owned());
         tokio::spawn(async move {
@@ -1168,6 +1194,7 @@ impl Browsers {
                 .browsers
                 .get_mut(&key)
                 .and_then(|browser| browser.tab(&session))
+                .filter(|tab| tab.looks == asked)
             {
                 (tab.back, tab.forward) = (back, forward);
             }
@@ -1386,6 +1413,10 @@ impl Browsers {
                 {
                     recorder.finish();
                 }
+                // The user deleted it, or switched recording off.
+                if browser.recorder.as_ref().is_some_and(|run| run.ended()) {
+                    browser.recorder = None;
+                }
                 if listed == Listed::Running {
                     browser.listed = true;
                     browser.missing = 0;
@@ -1411,7 +1442,11 @@ impl Browsers {
                 tokio::spawn(async move { service.end(&key).await });
                 continue;
             }
+            // Chromium can lose the request for frames as a page changes
+            // process.
+            self.recast(&key);
             self.cast(&key);
+            self.at_rest(&key, now);
             self.changed(&key);
         }
         let mut world = self.world();

@@ -83,7 +83,7 @@ pub(super) struct Pending {
     pub(super) launch_prepared: bool,
 }
 /// Events a client may have waiting and still be sent a browser's picture.
-const FRAMES_WAITING: usize = 4;
+const FRAMES_WAITING: usize = 8;
 
 pub(super) struct Core {
     pub(super) federation: crate::federation::Routes,

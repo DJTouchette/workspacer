@@ -1126,6 +1126,9 @@ async fn browsers_are_apart_and_outlive_neither_a_crash_nor_the_hub() {
         state["error"].as_str().unwrap().contains("stopped"),
         "{state}"
     );
+    // It is still said when someone looks later.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(world.state("one").await["error"], state["error"]);
     let error = one.call("snapshot", json!({})).await.unwrap_err();
     assert!(error.contains("No page is open"), "{error}");
     assert_eq!(one.open("/").await.unwrap()["title"], "Form");

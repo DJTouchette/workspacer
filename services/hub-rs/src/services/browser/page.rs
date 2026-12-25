@@ -16,10 +16,14 @@ use std::{
 
 /// Characters of one console entry.
 const SAID: usize = 1_000;
-/// The largest side of a screenshot, in CSS pixels.
-const TALLEST: f64 = 12_000.0;
-/// A PNG larger than this is sent as a JPEG instead.
-const PNG_LIMIT: usize = 3 * 1024 * 1024;
+/// How much of a page one picture shows, in CSS pixels.
+pub(super) const TALLEST: f64 = 12_000.0;
+/// The longest side of a picture: more is scaled down by whoever looks at it.
+const LONGEST: f64 = 1_568.0;
+const LONGEST_WHOLE: f64 = 8_000.0;
+/// Base64 of a PNG that is sent as a JPEG instead, and the most of any.
+const PNG_LIMIT: usize = 1_500_000;
+const LIMIT: usize = 5_000_000;
 
 const SCRIPT: &str = "workspacer";
 
@@ -562,41 +566,52 @@ impl Page {
         if !(width >= 1.0 && height >= 1.0) {
             bail!("There is nothing to take a picture of there.");
         }
-        let (full, height) = (height, height.min(TALLEST));
+        let full = height;
+        let (width, height) = (width.min(TALLEST), height.min(TALLEST));
+        let longest = if whole { LONGEST_WHOLE } else { LONGEST };
+        let shrink = (longest / width.max(height)).min(1.0);
         let density = window[2]
             .as_f64()
             .filter(|ratio| *ratio > 0.0)
             .unwrap_or(1.0);
-        let take = |format: &'static str| {
+        let take = |format: &'static str, quality: u32, shrink: f64| {
             let mut params = json!({
                 "format": format,
                 "captureBeyondViewport": whole || node.is_some(),
-                "clip": {"x": x, "y": y, "width": width.min(TALLEST), "height": height, "scale": 1.0 / density},
+                "clip": {"x": x, "y": y, "width": width, "height": height, "scale": shrink / density},
             });
             if format == "jpeg" {
-                params["quality"] = json!(80);
+                params["quality"] = json!(quality);
             }
             async move {
                 let mut taken = self.call("Page.captureScreenshot", params).await?;
                 match taken["data"].take() {
-                    Value::String(data) => Ok(data),
+                    Value::String(data) => Ok(Picture {
+                        mime: if format == "png" {
+                            "image/png"
+                        } else {
+                            "image/jpeg"
+                        },
+                        data,
+                        width: (width * shrink).round() as u32,
+                        height: (height * shrink).round() as u32,
+                        cut: full > TALLEST,
+                    }),
                     _ => Err(anyhow!("The browser gave no picture. Try again.")),
                 }
             }
         };
-        let mut mime = "image/png";
-        let mut data = take("png").await?;
-        if data.len() > PNG_LIMIT / 3 * 4 {
-            mime = "image/jpeg";
-            data = take("jpeg").await?;
+        let picture = take("png", 0, shrink).await?;
+        if picture.data.len() <= PNG_LIMIT {
+            return Ok(picture);
         }
-        Ok(Picture {
-            mime,
-            data,
-            width: width.min(TALLEST).round() as u32,
-            height: height.round() as u32,
-            cut: full > TALLEST,
-        })
+        for (quality, shrink) in [(80, shrink), (60, shrink), (60, shrink / 2.0)] {
+            let picture = take("jpeg", quality, shrink).await?;
+            if picture.data.len() <= LIMIT {
+                return Ok(picture);
+            }
+        }
+        bail!("The picture is too large. Take one of the viewport, or of one element with `ref`.")
     }
 }
 
@@ -724,10 +739,10 @@ pub(super) fn console_entry(method: &str, params: &Value) -> Option<Value> {
     let mut entry = json!({"at": now_ms(), "level": level, "text": cut(&text, SAID)});
     if let Some(url) = source["url"].as_str().filter(|url| !url.is_empty()) {
         // Chromium counts lines from nothing.
-        entry["source"] = json!(match source["lineNumber"].as_u64() {
-            Some(line) => format!("{}:{}", cut(&sites::shown(url), 300), line + 1),
-            None => cut(&sites::shown(url), 300),
-        });
+        entry["url"] = json!(cut(&sites::shown(url), 300));
+        if let Some(line) = source["lineNumber"].as_u64() {
+            entry["line"] = json!(line + 1);
+        }
     }
     Some(entry)
 }
@@ -826,7 +841,8 @@ mod tests {
         .unwrap();
         assert_eq!(entry["level"], "warn");
         assert_eq!(entry["text"], "count 3 {a: 1, …} [x, y] undefined null");
-        assert_eq!(entry["source"], "http://localhost/a.js:5");
+        assert_eq!(entry["url"], "http://localhost/a.js");
+        assert_eq!(entry["line"], 5);
         let entry = console_entry(
             "Runtime.exceptionThrown",
             &json!({"exceptionDetails": {"text": "Uncaught", "url": "http://localhost/a.js",
@@ -834,7 +850,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entry["text"], "TypeError: no\n    at a.js:1");
-        assert_eq!(entry["source"], "http://localhost/a.js:1");
+        assert_eq!(entry["line"], 1);
     }
 
     #[test]

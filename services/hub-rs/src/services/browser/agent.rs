@@ -869,8 +869,8 @@ impl Browsers {
             self.note(
                 key,
                 format!(
-                    "The page is longer than one picture; this is its first {} pixels.",
-                    picture.height
+                    "The page is longer than one picture; this shows its first {} pixels.",
+                    super::page::TALLEST
                 ),
             );
         }
