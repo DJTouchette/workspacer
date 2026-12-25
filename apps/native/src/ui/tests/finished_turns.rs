@@ -153,6 +153,7 @@ fn a_refused_or_lost_seen_mark_is_sent_again(cx: &mut TestAppContext) {
     // of times.
     for number in 1..=5 {
         view.sessions.mark_seen = wks_native::requests::Slot {
+            answered: 0,
             number,
             request: Some(SessionsRequest::MarkSeen {
                 session: "a".into(),

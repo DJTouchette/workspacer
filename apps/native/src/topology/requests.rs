@@ -103,10 +103,10 @@ impl Policy for Request {
         }
     }
 
-    /// Hosts' launch targets stay on screen while a re-read (another
-    /// folder, a refresh) is running.
+    /// The Hosts page and a launch's targets stay on screen while a re-read
+    /// (the page's own, another folder, a refresh) is running.
     fn keeps(&self, _before: &Self, before_failed: bool) -> bool {
-        matches!(self, Self::QueueTargets { .. }) && !before_failed
+        matches!(self, Self::Hosts | Self::QueueTargets { .. }) && !before_failed
     }
 }
 

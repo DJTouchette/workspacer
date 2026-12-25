@@ -130,6 +130,7 @@ then regenerate.
 | Where an agent acted | `ui::browser::page::agent_pointer` | Pointer in `accent` with one ring that grows and fades; no ring with reduced motion. Live page and player draw the same one |
 | What was decided | `conversation::decisions` | A question set or plan: a receipt that opens. A permission: `decision_chip` on its tool row, `muted`; a denial: the chip in `error` with its note, in view even in closed work (`decision_line`). Never says who decided |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |
+| A 0–100% metric over time | `sparkline::sparkline` | Fixed scale, so graphs compare; gaps where unknown. `accent` while normal, `warning`/`error` for its state, with the state also in words beside the name |
 | Page | `page_view` + `page_header` | Back action, overline, title, description, trailing actions |
 | Page with parts that stay put | `page_fixed` | Settings: the title, search and category rail stay while the cards scroll |
 | Settings row | `Entry` in `settings.rs` | `Layout::Row` or `Layout::Block`. List its id in `SettingsSection::groups`, which sets its card, order and where it is saved (this device or the hub); a test fails for one left out |

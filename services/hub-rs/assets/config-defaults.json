@@ -278,8 +278,8 @@
     }
   ],
   "queue": {
-    "maxAgents": 4,
     "maxShell": 2,
+    "maxCpuUsage": 90,
     "maxCpuPressure": 60,
     "maxMemoryPressure": 25,
     "minAvailableMemoryMb": 1024,

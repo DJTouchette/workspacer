@@ -1346,7 +1346,7 @@
       "Pattern": "hosts.resources",
       "Disposition": "guarded-by-capability",
       "Method": "hosts.resources",
-      "Reason": "the same object hosts.resources returns: this host's name, CPU, memory and IO pressure, available memory, free space on the hub state disk, work-queue slot usage and the admission gate's reasons. Guarding it by that method discloses exactly what the call plane already does. Only the hub publishes it (every 15 s and when the gate opens or closes; the topic has no provider publisher), so a forged sample cannot steer a client's placement view",
+      "Reason": "the same object hosts.resources returns: this host's name, CPU, memory and IO pressure, available memory, free space on the hub state disk, its processor, operating system, uptime and session counts, how much work is queued and the admission gate's reasons. Guarding it by that method discloses exactly what the call plane already does. Only the hub publishes it (every 15 s and when the gate opens or closes; the topic has no provider publisher), so a forged sample cannot steer a client's placement view",
       "Publisher": ""
     },
     {

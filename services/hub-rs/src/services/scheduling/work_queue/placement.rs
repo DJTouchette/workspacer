@@ -103,6 +103,98 @@ pub fn wire(targets: &[Target], best: Option<String>) -> Value {
     })
 }
 
+/// Memory (MiB) placement sets against one free core: an agent running a build
+/// or a test suite needs both.
+const MB_PER_CORE: f64 = 2048.0;
+
+/// How much a machine has left, from its `hosts.resources`. A metric it did
+/// not report is `None` and never counts as free.
+#[derive(Clone, Debug, PartialEq)]
+struct Room {
+    accepting: bool,
+    /// Why it is not accepting this kind of work.
+    closed: Vec<String>,
+    free_cores: Option<f64>,
+    free_memory_mb: Option<f64>,
+    memory_pressure: Option<f64>,
+    queued: u64,
+}
+impl Room {
+    fn read(resources: &Value, kind: &str) -> Self {
+        let number = |value: &Value| value.as_f64().filter(|v| v.is_finite() && *v >= 0.0);
+        let (cpu, memory, queue) = (&resources["cpu"], &resources["memory"], &resources["queue"]);
+        // Older hubs report only the last reading.
+        let usage = number(&cpu["usageAvgPct"]).or_else(|| number(&cpu["usagePct"]));
+        let mut accepting = queue["gate"]["open"] == true;
+        let mut closed: Vec<String> = queue["gate"]["reasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if kind == "shell"
+            && let (Some(running), Some(limit)) =
+                (queue["shellRunning"].as_u64(), queue["shellSlots"].as_u64())
+            && running >= limit
+        {
+            accepting = false;
+            closed.push(format!("{running} of {limit} scripts running"));
+        }
+        Self {
+            accepting,
+            closed,
+            free_cores: number(&cpu["cores"])
+                .zip(usage)
+                .map(|(cores, usage)| cores * (1.0 - usage.min(100.0) / 100.0)),
+            free_memory_mb: number(&memory["availableMb"]),
+            memory_pressure: number(&memory["pressureAvg10"]).map(|p| p.min(100.0)),
+            queued: queue["queued"].as_u64().unwrap_or(0),
+        }
+    }
+    /// Free capacity in cores, held down by memory: a machine with idle cores
+    /// and no memory has no room. Work already waiting there comes off it.
+    fn headroom(&self) -> f64 {
+        let memory = self.free_memory_mb.map(|mb| mb / MB_PER_CORE);
+        let free = match (self.free_cores, memory) {
+            (Some(cores), Some(memory)) => cores.min(memory),
+            (cores, memory) => cores.or(memory).unwrap_or(0.0),
+        };
+        // Whole cores, so two equally idle machines tie (and this one wins)
+        // instead of trading places on measurement noise.
+        (free - self.queued as f64).round().clamp(0.0, 999.0)
+    }
+    /// Accepting work, then headroom, then a shorter queue, then lower memory
+    /// pressure, as one number: each tier's span is smaller than one step of
+    /// the tier above.
+    fn score(&self) -> f64 {
+        (if self.accepting { 10_000_000.0 } else { 0.0 })
+            + self.headroom() * 10_000.0
+            + (99 - self.queued.min(99)) as f64 * 100.0
+            + (100.0 - self.memory_pressure.unwrap_or(0.0)) * 0.99
+    }
+    fn reasons(&self) -> Vec<String> {
+        let mut reasons = vec![if self.accepting {
+            "accepting work".to_owned()
+        } else if self.closed.is_empty() {
+            "not accepting work".to_owned()
+        } else {
+            format!("not accepting work: {}", self.closed.join("; "))
+        }];
+        if let Some(cores) = self.free_cores {
+            reasons.push(format!("{cores:.1} cores free"));
+        }
+        if let Some(mb) = self.free_memory_mb {
+            reasons.push(format!("{:.1} GB memory free", mb / 1024.0));
+        }
+        reasons.push(format!("{} queued", self.queued));
+        if let Some(pressure) = self.memory_pressure {
+            reasons.push(format!("memory pressure {pressure:.1}"));
+        }
+        reasons
+    }
+}
+
 fn ready(provider: &ProviderReady, local: bool) -> bool {
     // A peer must confirm its login (the same bar remote dispatch admission
     // sets); locally an unconfirmed login is still worth trying.
@@ -172,59 +264,14 @@ fn target(request: &Request, c: &Candidate) -> Target {
     let resolved = resolution(request, c);
     let mut reasons = ineligibility(request, c, resolved.as_ref());
     let eligible = reasons.is_empty();
-    let queue = c.resources.as_ref().map(|r| &r["queue"]);
-    let gate_open = queue.is_some_and(|q| q["gate"]["open"] == true);
-    let (slots, running) = if request.kind == "shell" {
-        ("shellSlots", "shellRunning")
-    } else {
-        ("agentSlots", "agentsRunning")
-    };
-    let number = |key: &str| queue.and_then(|q| q[key].as_u64()).unwrap_or(0);
-    let free = number(slots).saturating_sub(number(running));
-    let queued = number("queued");
-    let memory = c
-        .resources
-        .as_ref()
-        .and_then(|r| r["memory"]["pressureAvg10"].as_f64())
-        .filter(|p| p.is_finite())
-        .map(|p| p.clamp(0.0, 100.0));
+    let room = c.resources.as_ref().map(|r| Room::read(r, &request.kind));
     let mut score = 0.0;
     if eligible {
-        // Lexicographic tiers folded into one number: gate, free slots,
-        // queue length, memory pressure. Each tier's span is smaller than one
-        // step of the tier above, so the number orders exactly like the tuple.
-        score = 1.0
-            + if gate_open { 1_000_000.0 } else { 0.0 }
-            + free.min(99) as f64 * 10_000.0
-            + (99 - queued.min(99)) as f64 * 100.0
-            + (100.0 - memory.unwrap_or(0.0)) * 0.99;
+        score = 1.0 + room.as_ref().map_or(0.0, Room::score);
         score = (score * 100.0).round() / 100.0;
-        let noun = if request.kind == "shell" {
-            "shell"
-        } else {
-            "agent"
-        };
-        match (&c.resources, gate_open) {
-            (None, _) => reasons.push("resources unavailable".to_owned()),
-            (Some(_), true) => reasons.push("gate open".to_owned()),
-            (Some(resources), false) => {
-                let why: Vec<&str> = resources["queue"]["gate"]["reasons"]
-                    .as_array()
-                    .map(|r| r.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                reasons.push(if why.is_empty() {
-                    "gate closed".to_owned()
-                } else {
-                    format!("gate closed: {}", why.join("; "))
-                });
-            }
-        }
-        if c.resources.is_some() {
-            reasons.push(format!("{free} free {noun} slots"));
-            reasons.push(format!("{queued} queued"));
-            if let Some(memory) = memory {
-                reasons.push(format!("memory pressure {memory:.1}"));
-            }
+        match &room {
+            None => reasons.push("resources unavailable".to_owned()),
+            Some(room) => reasons.extend(room.reasons()),
         }
         if c.local && request.kind == "spawn" && c.providers.is_none() {
             reasons.push("provider readiness not probed on this host".to_owned());
@@ -294,12 +341,13 @@ fn target(request: &Request, c: &Candidate) -> Target {
 mod tests {
     use super::*;
 
-    fn resources(open: bool, agents: (u64, u64), queued: u64, memory: Option<f64>) -> Value {
+    /// A machine with `free` of 16 cores idle and plenty of memory.
+    fn resources(open: bool, free: f64, queued: u64, memory: Option<f64>) -> Value {
         json!({
-            "memory": {"pressureAvg10": memory},
+            "cpu": {"cores": 16, "usageAvgPct": (16.0 - free) / 16.0 * 100.0},
+            "memory": {"availableMb": 65536, "pressureAvg10": memory},
             "queue": {
-                "agentSlots": agents.0, "agentsRunning": agents.1,
-                "shellSlots": 2, "shellRunning": 0, "queued": queued,
+                "agentsRunning": 0, "shellSlots": 2, "shellRunning": 0, "queued": queued,
                 "gate": {"open": open, "reasons": if open { json!([]) } else { json!(["memory pressure 30.0 >= 25.0"]) }},
             },
         })
@@ -357,20 +405,20 @@ mod tests {
 
     #[test]
     fn ineligible_hosts_say_why_and_are_never_best() {
-        let mut offline = peer("offline", resources(true, (4, 0), 0, None));
+        let mut offline = peer("offline", resources(true, 4.0, 0, None));
         offline.connected = false;
-        let mut closed = peer("closed", resources(true, (4, 0), 0, None));
+        let mut closed = peer("closed", resources(true, 4.0, 0, None));
         closed.dispatch = false;
-        let mut no_login = peer("no-login", resources(true, (4, 0), 0, None));
+        let mut no_login = peer("no-login", resources(true, 4.0, 0, None));
         no_login.providers = claude(true, None);
-        let mut missing = peer("missing", resources(true, (4, 0), 0, None));
+        let mut missing = peer("missing", resources(true, 4.0, 0, None));
         missing.providers = claude(false, Some(false));
-        let mut elsewhere = peer("elsewhere", resources(true, (4, 0), 0, None));
+        let mut elsewhere = peer("elsewhere", resources(true, 4.0, 0, None));
         elsewhere.cwds = vec![dir("/other", None)];
-        let mut unknown = peer("unknown", resources(true, (4, 0), 0, None));
+        let mut unknown = peer("unknown", resources(true, 4.0, 0, None));
         unknown.providers = None;
         unknown.notes = vec!["capabilities: not authorized".into()];
-        let mut here = local(resources(true, (4, 0), 0, None));
+        let mut here = local(resources(true, 4.0, 0, None));
         here.cwd_exists = false;
         let candidates = [offline, closed, no_login, missing, elsewhere, unknown, here];
         let (targets, best) = evaluate(&spawn("/work/repo"), &candidates);
@@ -400,17 +448,17 @@ mod tests {
         let gh = Some("github.com/dj/app");
         let mut request = spawn("/home/dj/app");
         request.cwd_remote = gh.map(Into::into);
-        let mut mac = peer("mac", resources(true, (4, 0), 0, None));
+        let mut mac = peer("mac", resources(true, 4.0, 0, None));
         mac.cwds = vec![dir("/Users/dj/code/app", gh), dir("/Users/dj/x", None)];
-        let mut named = peer("named", resources(true, (4, 0), 0, None));
+        let mut named = peer("named", resources(true, 4.0, 0, None));
         named.cwds = vec![dir("/srv/app", Some("github.com/other/app"))];
-        let mut linked = peer("linked", resources(true, (4, 0), 0, None));
+        let mut linked = peer("linked", resources(true, 4.0, 0, None));
         linked.cwds = vec![dir("/srv/app", None)];
         linked.link = Some("/srv/app".into());
-        let mut stale = peer("stale", resources(true, (4, 0), 0, None));
+        let mut stale = peer("stale", resources(true, 4.0, 0, None));
         stale.cwds = vec![dir("/home/dj/app", None)];
         stale.link = Some("/gone".into());
-        let mut here = local(resources(false, (4, 0), 0, None));
+        let mut here = local(resources(false, 4.0, 0, None));
         here.cwds = vec![dir("/Users/dj/code/app", gh)];
         here.cwd_exists = false;
         let (targets, best) = evaluate(&request, &[here, mac, named, linked, stale]);
@@ -458,95 +506,121 @@ mod tests {
         );
         assert!(best.is_some_and(|b| b != "local" && b != "named"));
         // An existing local cwd is reported as itself.
-        let mut here = local(resources(true, (4, 0), 0, None));
+        let mut here = local(resources(true, 4.0, 0, None));
         here.cwd_exists = true;
         let (targets, _) = evaluate(&request, &[here]);
         assert_eq!(targets[0].resolved_cwd.as_deref(), Some("/home/dj/app"));
         assert_eq!(targets[0].row["resolvedVia"], "exact");
         // Without a cwd nothing resolves anywhere.
-        let (targets, _) = evaluate(&spawn(""), &[peer("p", resources(true, (4, 0), 0, None))]);
+        let (targets, _) = evaluate(&spawn(""), &[peer("p", resources(true, 4.0, 0, None))]);
         assert_eq!(targets[0].resolved_cwd, None);
         assert_eq!(targets[0].row["suggestions"], json!([]));
     }
 
     #[test]
-    fn gate_then_free_slots_then_queue_then_memory_then_local() {
+    fn accepting_then_headroom_then_queue_then_memory_then_local() {
         let request = spawn("");
         let pick = |candidates: &[Candidate]| evaluate(&request, candidates).1.unwrap();
-        // An open gate beats any number of free slots behind a closed one.
+        // A machine taking work beats an idler one that is not.
         assert_eq!(
             pick(&[
-                local(resources(false, (64, 0), 0, Some(0.0))),
-                peer("open", resources(true, (1, 0), 50, Some(20.0))),
+                local(resources(false, 16.0, 0, Some(0.0))),
+                peer("open", resources(true, 1.0, 50, Some(20.0))),
             ]),
             "open"
         );
-        // More free slots of the item's kind.
+        // More free cores, even with more agents on it already.
+        let mut roomy = resources(true, 12.0, 0, None);
+        roomy["queue"]["agentsRunning"] = json!(40);
         assert_eq!(
             pick(&[
-                local(resources(true, (4, 3), 0, None)),
-                peer("roomy", resources(true, (4, 1), 9, None)),
+                local(resources(true, 3.0, 0, None)),
+                peer("roomy", roomy.clone())
             ]),
             "roomy"
         );
-        // Then a shorter queue.
+        // Idle cores without memory are not room.
+        roomy["memory"]["availableMb"] = json!(2048);
+        assert_eq!(
+            pick(&[local(resources(true, 3.0, 0, None)), peer("roomy", roomy)]),
+            "local"
+        );
+        // Work already waiting there takes its share.
         assert_eq!(
             pick(&[
-                local(resources(true, (4, 0), 3, None)),
-                peer("idle", resources(true, (4, 0), 0, Some(24.0))),
+                local(resources(true, 6.0, 0, None)),
+                peer("busy", resources(true, 8.0, 5, None)),
+            ]),
+            "local"
+        );
+        // Then a shorter queue, once neither has room to spare.
+        assert_eq!(
+            pick(&[
+                local(resources(true, 0.0, 3, None)),
+                peer("idle", resources(true, 0.0, 0, Some(24.0))),
             ]),
             "idle"
         );
         // Then lower memory pressure.
         assert_eq!(
             pick(&[
-                local(resources(true, (4, 0), 0, Some(10.0))),
-                peer("calm", resources(true, (4, 0), 0, Some(2.5))),
+                local(resources(true, 4.0, 0, Some(10.0))),
+                peer("calm", resources(true, 4.0, 0, Some(2.5))),
             ]),
             "calm"
         );
-        // A full tie goes to this machine; between peers, to the first name.
+        // A tie goes to this machine, a fraction of a core included; between
+        // peers, to the first name.
         assert_eq!(
             pick(&[
-                peer("b", resources(true, (4, 0), 0, None)),
-                local(resources(true, (4, 0), 0, None)),
+                peer("b", resources(true, 4.4, 0, None)),
+                local(resources(true, 4.0, 0, None)),
             ]),
             "local"
         );
         assert_eq!(
             pick(&[
-                peer("b", resources(true, (4, 0), 0, None)),
-                peer("a", resources(true, (4, 0), 0, None)),
+                peer("b", resources(true, 4.0, 0, None)),
+                peer("a", resources(true, 4.0, 0, None)),
             ]),
             "a"
         );
     }
 
     #[test]
-    fn shell_items_count_shell_slots_and_skip_provider_checks() {
+    fn shell_items_respect_the_script_limit_and_skip_provider_checks() {
         let request = Request {
             kind: "shell".into(),
             ..Default::default()
         };
-        let mut busy = local(resources(true, (4, 0), 0, None));
-        busy.resources.as_mut().unwrap()["queue"]["shellRunning"] = json!(2);
-        busy.providers = Some(vec![]);
-        let mut free = peer("free", resources(true, (4, 4), 0, None));
+        let mut full = local(resources(true, 16.0, 0, None));
+        full.resources.as_mut().unwrap()["queue"]["shellRunning"] = json!(2);
+        full.providers = Some(vec![]);
+        let mut free = peer("free", resources(true, 2.0, 0, None));
         free.providers = None;
-        let (targets, best) = evaluate(&request, &[busy, free]);
+        let (targets, best) = evaluate(&request, &[full, free]);
         assert_eq!(best.as_deref(), Some("free"));
         assert_eq!(
+            reasons(&targets[0])[0],
+            "not accepting work: 2 of 2 scripts running"
+        );
+        assert_eq!(
             reasons(&targets[1]),
-            ["gate open", "2 free shell slots", "0 queued"]
+            [
+                "accepting work",
+                "2.0 cores free",
+                "64.0 GB memory free",
+                "0 queued"
+            ]
         );
         assert_eq!(targets[0].row["providers"], json!([]));
     }
 
     #[test]
-    fn unknown_resources_and_an_unprobed_local_host_stay_eligible_but_rank_low() {
+    fn unknown_readings_never_count_as_room() {
         let mut blind = peer("blind", Value::Null);
         blind.resources = None;
-        let mut unprobed = local(resources(false, (4, 0), 0, None));
+        let mut unprobed = local(resources(false, 4.0, 0, None));
         unprobed.providers = None;
         let (targets, best) = evaluate(&spawn(""), &[blind, unprobed]);
         assert!(targets.iter().all(|t| t.eligible));
@@ -554,8 +628,9 @@ mod tests {
         assert_eq!(
             reasons(&targets[1]),
             [
-                "gate closed: memory pressure 30.0 >= 25.0",
-                "4 free agent slots",
+                "not accepting work: memory pressure 30.0 >= 25.0",
+                "4.0 cores free",
+                "64.0 GB memory free",
                 "0 queued",
                 "provider readiness not probed on this host"
             ]
@@ -565,20 +640,26 @@ mod tests {
         assert_eq!(row["dispatch"], true);
         assert_eq!(row["local"], true);
         assert!(row["score"].as_f64().unwrap() > 0.0);
+
+        // An older hub: no mean, and the slot counts it still sends are ignored.
+        let room = Room::read(
+            &json!({"cpu": {"cores": 8, "usagePct": 50.0},
+                "queue": {"agentSlots": 1, "agentsRunning": 1, "gate": {"open": true}}}),
+            "spawn",
+        );
+        assert!(room.accepting);
+        assert_eq!(room.headroom(), 4.0);
+        let nothing = Room::read(&json!({}), "spawn");
+        assert!(!nothing.accepting);
+        assert_eq!(nothing.headroom(), 0.0);
+        assert_eq!(nothing.reasons(), ["not accepting work", "0 queued"]);
     }
 
     #[test]
     fn scores_are_deterministic_and_order_like_the_tuple() {
-        let a = evaluate(
-            &spawn(""),
-            &[local(resources(true, (4, 1), 2, Some(12.345)))],
-        );
-        let b = evaluate(
-            &spawn(""),
-            &[local(resources(true, (4, 1), 2, Some(12.345)))],
-        );
-        assert_eq!(a, b);
-        // 1 + gate + 3 free + 97 queue-room + 87.655 * 0.99
-        assert_eq!(a.0[0].score, 1_039_787.78);
+        let one = || evaluate(&spawn(""), &[local(resources(true, 5.0, 2, Some(12.345)))]);
+        assert_eq!(one(), one());
+        // 1 + accepting + 3 cores left + 97 queue-room + 87.655 * 0.99
+        assert_eq!(one().0[0].score, 10_039_787.78);
     }
 }

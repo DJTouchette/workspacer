@@ -2961,6 +2961,22 @@
           }
         }
       }
+    },
+    "list_hosts": {
+      "type": "listHostsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "cwd": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "provider": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
     }
   }
 }
