@@ -1,90 +1,74 @@
 #!/usr/bin/env bash
-# Restage every native-app capture on the landing page (shots/native-*.webp).
+# Retake the website's pictures in landing/shots: app-*, native-*, phone-* and social.png.
 #
-# The window is the real wks-native binary, drawn into a private Xvfb display
-# at 2x and driven by apps/native/scripts/smoke.py. What it shows is the
-# fixture hub from `native-harness serve`: the same fixture `wks-native --demo`
-# runs in-process, plus --catalog and --rich-transcript so the sessions have
-# believable names and the transcript has a spawn card and its wakes in it.
-# No agent is launched, no credentials are read and no model is called.
+#   landing/capture-shots.sh                 all of them
+#   landing/capture-shots.sh native-jobs     only these
 #
-# Needs: Xvfb, openbox, xdotool, cwebp, python3, and a Vulkan driver the
-# virtual display can use (Mesa's lavapipe: mesa-vulkan-drivers on Debian,
-# vulkan-swrast on Arch). Build the two binaries first:
+# Every picture is the real wks-native window or the real phone page (/m-next),
+# at 2x. What they show comes from a scripted hub on a private port: one made-up
+# project, told in scripts/landing-shots/story.mjs. No agent is started, no
+# credentials are read and no model is called.
 #
-#   (cd apps/native && cargo build --locked --bin wks-native --bin native-harness)
+# Needs: Xvfb, xdotool, cwebp, bun, python3 with Pillow, node with this repo's
+# Playwright and its Chromium, and a Vulkan driver the virtual display can use
+# (Mesa's lavapipe). Build the app first, or name one in WKS_NATIVE_BIN:
 #
-# A capture's size is the app window in logical pixels; the file is twice
-# that. Keep the sizes in step with the width/height attributes in index.html.
+#   (cd apps/native && cargo build --locked --bin wks-native)
+#
+# LANDING_SHOTS_PORT picks the hub's port and WORKERS how many windows run at once.
+# Phone pictures come as phone-NAME-dark and phone-NAME-light.
+# Look at every picture before you commit it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-native=$root/apps/native
-bin=${WKS_NATIVE_BIN:-$native/target/debug/wks-native}
-harness=${WKS_HARNESS_BIN:-$native/target/debug/native-harness}
+scripts=$root/scripts/landing-shots
+bin=${WKS_NATIVE_BIN:-$root/apps/native/target/debug/wks-native}
 out=$root/landing/shots
-display=:${LANDING_SHOTS_DISPLAY:-97}
 
-for tool in Xvfb openbox xdotool cwebp python3; do
-  command -v "$tool" >/dev/null || { echo "capture-shots: missing $tool" >&2; exit 1; }
+fail() { echo "capture-shots: $*" >&2; exit 1; }
+for tool in Xvfb xdotool cwebp bun python3 node; do
+  command -v "$tool" >/dev/null || fail "missing $tool"
 done
-if [ ! -x "$bin" ] || [ ! -x "$harness" ]; then
-  echo "capture-shots: build wks-native and native-harness first (see the header of this script)" >&2
-  exit 1
-fi
+python3 -c 'import PIL' 2>/dev/null || fail "missing Pillow (python3-pil)"
+(cd "$scripts" && node -e 'require.resolve("playwright")') 2>/dev/null || fail "missing playwright (npm install)"
+
+native=() phone=()
+for name in "$@"; do
+  case $name in phone-*) phone+=("$name") ;; *) native+=("$name") ;; esac
+done
+want_native=$(( $# == 0 || ${#native[@]} > 0 ))
+want_phone=$(( $# == 0 || ${#phone[@]} > 0 ))
+[ "$want_native" = 0 ] || [ -x "$bin" ] || fail "build wks-native first, or set WKS_NATIVE_BIN"
+
+# Clocks in the pictures read a little after ten in the morning at any hour.
+offset=$(( $(date -u +%-H) - 10 ))
+[ "$offset" -le 12 ] || offset=$(( offset - 24 ))
+export TZ
+TZ=Etc/GMT$(printf '%+d' "$offset")
+
+export PORT=${LANDING_SHOTS_PORT:-7820}
+lavapipe=/usr/share/vulkan/icd.d/lvp_icd.json
+if [ -z "${VK_ICD_FILENAMES:-}" ] && [ -f "$lavapipe" ]; then export VK_ICD_FILENAMES=$lavapipe; fi
 
 work=$(mktemp -d)
-pids=()
-cleanup() {
-  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-  rm -rf "$work"
-}
-trap cleanup EXIT
+hub=
+trap '[ -z "$hub" ] || kill "$hub" 2>/dev/null || true; rm -rf "$work"' EXIT
+bun "$scripts/hub.mjs" >"$work/hub.log" 2>&1 & hub=$!
+for _ in $(seq 50); do
+  grep -q 'landing-shots hub on' "$work/hub.log" && break
+  kill -0 "$hub" 2>/dev/null || { cat "$work/hub.log" >&2; hub=; fail "the scripted hub did not start"; }
+  sleep 0.1
+done
 
-Xvfb "$display" -screen 0 2800x1700x24 >/dev/null 2>&1 & pids+=($!)
-sleep 2
-export DISPLAY=$display GPUI_X11_SCALE_FACTOR=2
-lavapipe=/usr/share/vulkan/icd.d/lvp_icd.json
-[ -n "${VK_ICD_FILENAMES:-}" ] || { [ -f "$lavapipe" ] && export VK_ICD_FILENAMES=$lavapipe; }
-openbox >/dev/null 2>&1 & pids+=($!)
+[ "$want_phone" = 0 ] || node "$scripts/phone.mjs" "$work" "${phone[@]}"
+[ "$want_native" = 0 ] || python3 "$scripts/native.py" "$bin" "$work" "${native[@]}"
 
-# Two fixtures: the second one has an unanswered question set on the first
-# session, which replaces the approval card every other capture relies on.
-fixture="--rich-transcript --catalog --sidebar-mix --sessions 9 --turns 4"
-"$harness" serve --bind 127.0.0.1:7906 $fixture >/dev/null 2>&1 & pids+=($!)
-"$harness" serve --bind 127.0.0.1:7907 $fixture --pending-questions >/dev/null 2>&1 & pids+=($!)
-sleep 2
-plain=ws://127.0.0.1:7906/bus
-asking=ws://127.0.0.1:7907/bus
-
-# shot <name> <bus> <logical width> <logical height> [smoke.py options...]
-shot() {
-  local name=$1 bus=$2 width=$3 height=$4
-  shift 4
-  # smoke.py fails on a blank window; its report and the app's own startup
-  # chatter are only worth reading when it does.
-  python3 "$native/scripts/smoke.py" --binary "$bin" --bus "$bus" --no-input \
-    --width $((width * 2)) --height $((height * 2)) \
-    --settle-seconds 6 --sample-seconds 1 --output "$work/$name.png" "$@" \
-    >"$work/$name.log" 2>&1 || { cat "$work/$name.log" >&2; exit 1; }
-  cwebp -quiet -q 86 -m 6 "$work/$name.png" -o "$out/$name.webp"
-  echo "captured $name.webp (${width}x${height} at 2x)"
-}
-
-# The two wide frames. --scroll-pages is in half-windows from the bottom, so
-# these counts only land on the spawn card and the wake at this window height.
-shot native-spawn       "$plain"  1280 760 --scroll-pages 5
-shot native-wake        "$plain"  1280 760 --scroll-pages 3
-# The feature rows.
-shot native-questions   "$asking"  900 600
-shot native-new-agent   "$plain"   900 600 --new-session
-shot native-changes     "$plain"   900 600 --screen changes
-# The three-up gallery.
-shot native-terminal    "$plain"   820 550 --keys ctrl+grave
-shot native-jobs        "$plain"   820 550 --screen jobs
-shot native-everforest  "$plain"   820 550 --theme everforest
-# The docs pages.
-shot native-history     "$plain"   900 600 --screen history
-shot native-projects    "$plain"   900 600 --screen projects
-shot native-settings    "$plain"   900 600 --screen settings
-shot native-light       "$plain"   900 600 --theme light
+for png in "$work"/*.png; do
+  webp=$work/$(basename "$png" .png).webp
+  cwebp -quiet -q 84 -m 6 "$png" -o "$webp"
+  size=$(stat -c %s "$webp")
+  [ "$size" -lt 200000 ] || fail "$(basename "$webp") is $size bytes; the page wants less than 200 KB"
+done
+cp "$work"/*.webp "$out/"
+[ ! -f "$work/app-dark.webp" ] || node "$scripts/social.mjs"
+echo "capture-shots: wrote $(ls "$work"/*.webp | wc -l) pictures to landing/shots"
