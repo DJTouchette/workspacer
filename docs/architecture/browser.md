@@ -63,6 +63,11 @@ owner's own connections: frames are what is on the page.
 `select` (`ref`, `value`), `scroll` (`ref` into view, or `y` pixels), `wait`
 (`text` to appear, or `ms`, at most 30 s) and `resize` (`width`, `height`).
 
+A screenshot's `width` and `height` are the picture's own: CSS pixels, scaled
+down to a longest side of 1568 (8000 with `fullPage`); a large one is a JPEG.
+Log entries are `{at, level, text, url?, line?}` and `{at, method, url, type,
+status?, mimeType?, error?, ms?}`, oldest first.
+
 Refs come from the latest snapshot and are backend DOM node ids, so they go on
 working while the element exists. A stale ref is an error that asks for a new
 snapshot. Text from a page is external information; the MCP tools say so.
@@ -113,7 +118,8 @@ State = {
 - `browser.changed`: a `State`, whenever it changes.
 - `browser.frame.<sessionId>`: `{seq, tab, width, height, data}`; `data` is a
   base64 JPEG and `width`/`height` are the viewport's CSS size. Sent only while
-  someone watches. Lossy: a slow client skips frames. An idle page sends none.
+  someone watches. Lossy: a slow client skips frames. A page that comes to rest sends its
+  last frame once more, then none.
 - `browser.recordingsChanged`: `{}`.
 
 `driver` is who acted in the last 3 seconds. `step` is the agent's latest

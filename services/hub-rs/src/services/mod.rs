@@ -117,6 +117,9 @@ pub struct Services {
     pub(crate) roster: sessions::roster::Sources,
     pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
 
+    // Browser
+    pub(crate) browsers: Option<Arc<browser::Browsers>>,
+
     // Scheduling
     pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
     pub(crate) jobs: Option<scheduling::Jobs>,
@@ -403,6 +406,15 @@ impl Services {
             )
         });
 
+        // Browser: the sessions' rows say whose browsers may stay open.
+        let browsers = browser::open(
+            &host,
+            handle.clone(),
+            &endpoints,
+            session_snapshots.clone(),
+            config.clone(),
+        );
+
         // Scheduling: the work queue, then jobs, which submit through it.
         let work_queue = scheduling::work_queue::open(
             &host,
@@ -441,6 +453,7 @@ impl Services {
             terminals,
             roster,
             live_streams,
+            browsers,
             work_queue,
             jobs,
         })
