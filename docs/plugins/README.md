@@ -1,5 +1,9 @@
 # Public plugin documentation
 
+Plugins do not work in the native app yet, so the website does not mention them.
+
+- [Build a plugin](build-a-plugin.md): the manifest, the bus, tools, settings and
+  installing, for the hub side. It was a page on the website.
 - [Plugin theming](plugin-theming.md): retained theme tokens and webview hooks.
 - [Workflow events](workflow-events.md): retained event envelopes and examples.
 - [Rules engine build spec](rules-engine-plugin.md): an optional plugin design,

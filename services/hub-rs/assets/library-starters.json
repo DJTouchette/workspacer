@@ -49,6 +49,12 @@
   },
   {
     "id": "make-workspacer-plugin",
+    "hidden": true,
+    "earlierBodies": [
+      "9bf5eed784e85c7bd577b95bcf50968173cdf3e2e7733f93215505def7aa9f81",
+      "18e343b7c166b741e496b90450f4389e0a758d5b738b306a14a57e9517fe484c",
+      "299aed44839146961ba0283a9fc0a4687d446177e081a936857a2c63326f2e20"
+    ],
     "item": {
       "title": "Make a workspacer plugin (skill)",
       "kind": "skill",

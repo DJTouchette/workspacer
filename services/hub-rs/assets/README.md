@@ -12,7 +12,10 @@ Manager doctrine). Edit those sources, then rerun the script.
 exported from the retired Electron app's TypeScript sources and are now
 maintained here directly. `library-starters.json` is seeded into a new user's
 Library (`services/workspace/library.rs`), so its prompts are live text that
-agents act on: keep the method names and paths they cite current.
+agents act on: keep the method names and paths they cite current. A starter with
+`"hidden": true` is not seeded, and an unchanged copy of it is left out of the
+Library; `earlierBodies` has the SHA-256 of each older text, trailing whitespace
+removed, so older copies are recognised. Delete both fields to bring it back.
 
 `persisted-ts/` holds files written by the retired Electron app's TypeScript
 stores, kept so the Rust stores keep importing what those installs left on disk.
