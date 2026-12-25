@@ -1,5 +1,5 @@
 // PostHog web analytics for the landing pages. Loaded from every page's <head>
-// (index / docs / build / build-plugin) as ONE shared file so the project key
+// (index / docs / build / enterprise) as ONE shared file so the project key
 // and config live in a single place instead of four inlined copies.
 // The key below is a PostHog *project* API key — public by design, safe to ship
 // in client-side source.

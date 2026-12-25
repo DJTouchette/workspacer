@@ -26,8 +26,8 @@ by default**:
   displays untrusted agent output. Its threat model is
   [`docs/native-threat-model.md`](docs/native-threat-model.md).
 - `services/hub-rs` (Rust) — the event bus and capability broker, the desktop
-  services behind it, the MCP facade over the bus, the web clients (`/m`,
-  `/remote`, `/app`) and the `workspacer` / `workspacer-rust` CLI. The same
+  services behind it, the MCP facade over the bus, the web clients
+  (`/m-next`, and the older `/m` and `/remote`) and the `workspacer` / `workspacer-rust` CLI. The same
   library is embedded in the native app and runs standalone as
   `workspacer serve`.
 - `services/claudemon` (Rust) — the agent session engine; REST + SSE when run

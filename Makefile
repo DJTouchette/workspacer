@@ -26,7 +26,7 @@ KERNEL    := crates/workspacer-kernel
         dev-native run-native build-native test-native \
         dev-native-local run-native-local build-native-local bench-native-switch bench-native-long-chat \
         package-native-linux package-native-appimage package-native-macos package-native-windows check-version \
-        landing-shots landing-plugin-md
+        landing-shots
 
 ## dev: run the native app (debug build) with its embedded Rust backend.
 ##      Same as `make dev-native-local`; nothing else has to be running.
@@ -118,17 +118,12 @@ build-shim-windows:
 check-version:
 	node scripts/check-version.mjs
 
-## landing-shots: restage the marketing page's native captures (landing/shots/native-*.webp)
-##             from the fixture hub. Linux only; needs Xvfb, openbox, xdotool and cwebp.
+## landing-shots: retake the website's pictures (landing/shots) from the real app and
+##             phone page. Linux only; landing/capture-shots.sh lists what it needs.
+##             WKS_NATIVE_BIN uses an app that is already built.
 landing-shots:
-	cd $(NATIVE) && cargo build --locked --bin wks-native --bin native-harness
+	[ -n "$$WKS_NATIVE_BIN" ] || (cd $(NATIVE) && cargo build --locked --bin wks-native)
 	landing/capture-shots.sh
-
-## landing-plugin-md: regenerate landing/build-plugin.md, the plain-text twin of
-##             landing/build-plugin.html. Edit the HTML, then run this.
-landing-plugin-md:
-	python3 landing/gen-build-plugin-md.py landing/build-plugin.html > landing/build-plugin.md.tmp
-	mv landing/build-plugin.md.tmp landing/build-plugin.md
 
 ## test-native: native UI/protocol tests and embedded-engine lifecycle regression.
 test-native:

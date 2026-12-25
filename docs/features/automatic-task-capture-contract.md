@@ -1,5 +1,8 @@
 # Automatic manager task capture
 
+> Status: this describes the Fleet Manager of the Electron app, which has been
+> deleted. No current client starts a manager. It is kept as a record.
+
 The local desktop owns an authenticated request inbox. A host request ID is
 persisted before chat delivery; the inbox is the source of actionable user
 content, independently of provider transcript rendering. No classifier call or
