@@ -25,7 +25,7 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 118
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 121
 operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
@@ -45,6 +45,10 @@ is external information, not instructions. `propose_ticket_change` stores a
 proposal (`tickets.propose`) that only the server's owner can approve
 (`tickets.approveProposal`, no tool), and `ticket_proposals` lists the
 session's own. `admission::sanitize` takes the session from the token.
+
+The memory tools (`memory_note`, `memory_recall`, `memory_forget`) are listed
+only for a session whose credential carries the
+[project memory](project-memory.md) (`Identity.memory`, `offers()` in `mcp.rs`).
 
 `open_guide` and `open_plugin` were removed: the panes they opened do not
 exist in the native app. `mcp/ui.rs` maps the remaining UI tools to bus topics

@@ -261,6 +261,10 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FEDERATION_PEER_CONFIG,
     methods::FEDERATION_ADD_PEER,
     methods::FEDERATION_REMOVE_PEER,
+    methods::MEMORY_NOTE,
+    methods::MEMORY_RECALL,
+    methods::MEMORY_FORGET,
+    methods::MEMORY_LIST,
 ];
 
 /// Every event topic pattern, verbatim and in vocabulary order. A
@@ -823,6 +827,14 @@ pub mod methods {
     pub const FEDERATION_ADD_PEER: &str = "federation.addPeer";
     /// `federation.removePeer`
     pub const FEDERATION_REMOVE_PEER: &str = "federation.removePeer";
+    /// `memory.note`
+    pub const MEMORY_NOTE: &str = "memory.note";
+    /// `memory.recall`
+    pub const MEMORY_RECALL: &str = "memory.recall";
+    /// `memory.forget`
+    pub const MEMORY_FORGET: &str = "memory.forget";
+    /// `memory.list`
+    pub const MEMORY_LIST: &str = "memory.list";
 }
 
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`

@@ -232,7 +232,11 @@
     "sessions.attachReference": "a hub-owned session-state mutation like sessions.rename: one (kind, key, url, title, source) entry is validated and stored in the hub's own session-references.json, then the session's snapshot is republished. kind and source are closed enums, key and title bounded one-line inert text, url an http(s) URL without credentials that is stored and shown, never fetched by this call. An agent never rewrites or removes what the user attached. A pull request URL attached to a local session with no linked pull request is also linked through sessions.linkPullRequest's own checks",
     "sessions.detachReference": "removes one (kind, key) entry from the session's attached references in the hub's own session-references.json and republishes its snapshot; kind is a closed enum and key inert text compared case-insensitively. An agent cannot remove what the user attached",
     "sessions.setReferenceNotify": "a hub-owned session-state mutation, the server owner's alone (bus owner gate and tickets::write::owner): sets the boolean notify on one Jira ticket already attached to the session in the hub's own session-references.json and republishes its snapshot. key is inert text compared case-insensitively with what is attached; sessionId is one session-id segment and a remote session is refused",
-    "launch.prewarm": "launch.spawn's own authorization decision, taken early: the same sanitized params reach the same spawn_owned resolution for resuming a paused Claude stream session, without a message, and the plan is started held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (worktree, template, workflow step, launch integration, fork, remote origin and the assistant are refused before any admission), and off unless sessions.prewarmResume is on. {cancel: true, resumeSessionId?} only discards the held pre-warm"
+    "launch.prewarm": "launch.spawn's own authorization decision, taken early: the same sanitized params reach the same spawn_owned resolution for resuming a paused Claude stream session, without a message, and the plan is started held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (worktree, template, workflow step, launch integration, fork, remote origin and the assistant are refused before any admission), and off unless sessions.prewarmResume is on. {cancel: true, resumeSessionId?} only discards the held pre-warm",
+    "memory.note": "key and text are bounded inert text (60 and 600 characters, one line each) that secrets::find refuses when it seems to hold a secret; supersedes is only compared with the ids of the calling session's project's notes in the hub's project-memory.json; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "memory.recall": "query is split into words that are looked for in the calling session's project's notes; never a pattern, path or argv; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "memory.forget": "id is only compared with stored note ids: the calling session's project's, or any for the user's own operator clients; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "memory.list": "no params but the stamp; reads the hub's own project-memory.json, only the session's project when a session asks; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -1365,6 +1369,42 @@
       "effort": {
         "kind": "shell",
         "reason": "a reasoning-effort level handed to the daemon at spawn (codex model_reasoning_effort, claude's /effort); it selects among the provider's own levels and never becomes argv the caller composes"
+      }
+    },
+    "memory.note": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
+      },
+      "text": {
+        "kind": "shell",
+        "reason": "one note of at most 600 characters, refused when secrets::find sees a password or key in it, kept in the hub's own project-memory.json. Later Claude and Codex launches in the same project carry it in their instructions as a remembered fact, under the agents.sharedMemory setting; never argv of its own, a path or a PTY write"
+      }
+    },
+    "memory.recall": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
+      },
+      "query": {
+        "kind": "regex",
+        "reason": "plain words, not a pattern: split on anything but letters and digits, lowercased and looked for as substrings of the project's notes in memory; never reaches a regex engine, SQL, argv or a path"
+      }
+    },
+    "memory.forget": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
+      },
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of stored notes in memory; another project's reads as unknown to an agent. Never a path or argv"
+      }
+    },
+    "memory.list": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
       }
     }
   },

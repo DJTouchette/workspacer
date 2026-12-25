@@ -11,6 +11,7 @@ pub(super) mod launch_profiles;
 pub(super) mod navigation;
 pub(super) mod palette;
 pub(super) mod portrait;
+pub(super) mod project_memory;
 pub(super) mod settings;
 pub(super) mod theme_editor;
 pub(super) mod updater;
