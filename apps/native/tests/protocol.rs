@@ -6297,6 +6297,7 @@ mod browser {
 
     async fn start(hub: &mut Hub) -> Controller {
         let controller = Controller::start(hub.config.clone());
+        subscribed(hub, "subscribe", "browser.changed").await;
         let fleet = hub.frame("call", Some("sessions.snapshots")).await;
         fleet.result(json!([])).await;
         view(&controller, |v| v.shell.connected).await;
@@ -6315,13 +6316,13 @@ mod browser {
         }
     }
 
-    /// The subscription that has `topic`, or the one that no longer has it.
-    async fn subscribed(hub: &mut Hub, topic: &str, on: bool) -> Frame {
+    /// Wait until `topic` is subscribed to, or no longer is.
+    async fn subscribed(hub: &mut Hub, op: &str, topic: &str) {
         loop {
-            let frame = hub.frame("subscribe", None).await;
+            let frame = hub.frame(op, None).await;
             let topics = frame.value["topics"].as_array().unwrap();
-            if topics.iter().any(|t| t == topic) == on {
-                return frame;
+            if topics.iter().any(|t| t == topic) {
+                return;
             }
         }
     }
@@ -6331,14 +6332,7 @@ mod browser {
         let mut hub = Hub::new().await;
         let controller = start(&mut hub).await;
         send(&controller, watch("a", Some((800, 600))));
-        let topics = subscribed(&mut hub, "browser.frame.a", true).await;
-        assert!(
-            topics.value["topics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t == "browser.changed")
-        );
+        subscribed(&mut hub, "subscribe", "browser.frame.a").await;
         let asked = call(&mut hub, "browser.watch").await;
         assert_eq!(
             asked.value["params"],
@@ -6403,7 +6397,7 @@ mod browser {
         asked.result(state(OWN, json!({}))).await;
         view(&controller, |v| v.browser.browser(OWN).is_some()).await;
         asked.send.send(Message::Close(None)).await.unwrap();
-        subscribed(&mut hub, "browser.frame._you", true).await;
+        subscribed(&mut hub, "subscribe", "browser.frame._you").await;
         let again = call(&mut hub, "browser.watch").await;
         assert_eq!(again.value["params"]["width"], 700);
         assert_eq!(again.value["params"]["sessionId"], OWN);
