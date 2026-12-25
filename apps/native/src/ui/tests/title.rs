@@ -906,6 +906,34 @@ fn title_capsule_carries_the_context_hairline_once_the_runtime_reports(cx: &mut 
     });
 }
 
+/// Where the revealed actions squeeze the title, the figures stay: they once
+/// came and went with the room they took, and the window never came to rest.
+#[gpui::test]
+fn a_narrow_chat_keeps_the_figures_beside_a_squeezed_title(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    let mut view = with_context("a", Some(30.));
+    Arc::make_mut(&mut view.sessions.roster)[0].label = "Rewrite the checkout".into();
+    show_view(&workspace, &mut visual, view);
+    let mut squeezed = false;
+    for width in (700..1300).step_by(10) {
+        visual.simulate_resize(size(px(width as f32), px(800.)));
+        visual.simulate_mouse_move(
+            gpui::point(px(5.), px(600.)),
+            None,
+            gpui::Modifiers::default(),
+        );
+        visual.run_until_parked();
+        settle_title(&workspace, &mut visual);
+        let carried = workspace.read_with(&visual, |this, _| this.title_carries_context());
+        reveal_title(&workspace, &mut visual);
+        workspace.read_with(&visual, |this, _| {
+            assert_eq!(this.title_carries_context(), carried, "{width}");
+            squeezed |= this.title_base_width + px(1.) < this.title_rest_width.0;
+        });
+    }
+    assert!(squeezed, "no width was too narrow for the title");
+}
+
 /// A window with no usage yet shows an empty, muted track.
 #[gpui::test]
 fn waiting_context_shows_an_empty_track(cx: &mut TestAppContext) {

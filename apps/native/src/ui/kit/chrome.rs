@@ -778,7 +778,18 @@ impl Workspace {
             cx.entity().downgrade(),
             move |this: &mut Self, bounds, _| {
                 let base = bounds.size.width - extra;
-                let changed = (this.title_base_width - base).abs() > gpui::px(0.01);
+                let mut changed = (this.title_base_width - base).abs() > gpui::px(0.01);
+                // Beside its actions, a capsule as wide as its column (less
+                // the padding and its border) has squeezed the title. That
+                // counts once for each width of the column.
+                let column = this.header_bounds.size.width;
+                let whole = extra <= gpui::px(0.) || bounds.size.width < column - gpui::px(43.);
+                let (rest, at) = this.title_rest_width;
+                if (whole || at != column) && ((rest - base).abs() > gpui::px(0.01) || at != column)
+                {
+                    this.title_rest_width = (base, column);
+                    changed = true;
+                }
                 if changed {
                     this.title_base_width = base;
                 }

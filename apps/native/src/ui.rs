@@ -852,6 +852,9 @@ pub struct Workspace {
     /// The title capsule's measured width inside its border, without what
     /// its actions add: its notice island wraps inside it.
     title_base_width: gpui::Pixels,
+    /// The same when last drawn with all the room it wants, and how wide its
+    /// column was then.
+    title_rest_width: (gpui::Pixels, gpui::Pixels),
     /// The title island's drawn width last frame (notices included), so its
     /// centring nudge never carries it under the caption buttons.
     title_island_width: gpui::Pixels,
@@ -1347,6 +1350,7 @@ impl Workspace {
             composer_layer_height: Default::default(),
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
+            title_rest_width: Default::default(),
             title_island_width: Default::default(),
             title_reveal: island::TitleReveal::new(cx),
             island_motion: Default::default(),
