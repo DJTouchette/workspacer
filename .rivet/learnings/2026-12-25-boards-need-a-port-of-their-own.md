@@ -27,3 +27,8 @@ Found only by running real agents: a hub row (`session_snapshots`) has no
 `with_auto_title`. Phone screenshots are usually 780 or 1170 px wide, so tell a
 phone by its shape. The app's browser pane is about 620 px wide by default:
 check page layouts at that width, not only at 1000 and 390.
+
+An agent follows what a guide shows more than what it says: charts landed one
+under the other until the dashboard guide's example had two in a `grid`. Let
+`page.js` draw what depends on width (charts), and refuse a table it cannot
+read exactly: a wrong line is worse than a plain table.

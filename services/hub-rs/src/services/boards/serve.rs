@@ -173,16 +173,15 @@ fn route(boards: &Boards, method: &Method, path: &str, preview: bool, form: &[u8
     if rest.is_empty() {
         return match (store.get(first), store.content(first)) {
             (Ok(board), Ok(content)) => {
-                let body = page::board(&boards.design.styles(), &board, &content);
+                let styles = boards.design.styles();
                 // A look at the list is no look at every board in it.
                 if preview {
                     let nonce = uuid::Uuid::new_v4().simple().to_string();
-                    // The first is the design's: it is in the head.
-                    let body = body.replacen(page::NONCE, &nonce, 1);
-                    return html(&PREVIEW.replace(page::NONCE, &nonce), body);
+                    let body = page::preview(&styles, &board, &content, &nonce);
+                    return html(&PREVIEW.replace("{nonce}", &nonce), body);
                 }
                 store.used(&board);
-                html(PAGE, body)
+                html(PAGE, page::board(&styles, &board, &content))
             }
             _ => match store.gone(first) {
                 Some(gone) => {

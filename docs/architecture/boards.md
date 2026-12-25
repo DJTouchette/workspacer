@@ -113,8 +113,8 @@ machine is this one.
 The app sends its theme with each opening, and when the theme changes after
 one was opened. An open page shows the new theme when reloaded.
 
-The pane's address field shows a board's title, and its address while the
-field is in use.
+The pane's address field shows `Board: ` and the title of a page from where the
+last one was opened, and its address while the field is in use.
 
 ## Limits
 

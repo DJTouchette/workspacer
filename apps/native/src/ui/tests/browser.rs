@@ -258,7 +258,17 @@ fn a_board_goes_by_its_title(cx: &mut TestAppContext) {
     pane.browser(board);
     pane.toggle();
     pane.redraw();
-    assert_eq!(pane.address(), "Why the cart total is wrong");
+    // Like a board, but nothing the hub gave out.
+    assert_eq!(pane.address(), url);
+    let workspace = pane.workspace.clone();
+    pane.visual.update(|_, cx| {
+        workspace.update(cx, |ws, _| {
+            ws.boards.shown = Some("http://127.0.0.1:4000/another/".into())
+        })
+    });
+    pane.redraw();
+    pane.redraw();
+    assert_eq!(pane.address(), "Board: Why the cart total is wrong");
     pane.click("browser-address");
     pane.redraw();
     pane.redraw();
@@ -272,7 +282,7 @@ fn a_board_goes_by_its_title(cx: &mut TestAppContext) {
     );
     pane.redraw();
     pane.redraw();
-    assert_eq!(pane.address(), "Why the cart total is wrong");
+    assert_eq!(pane.address(), "Board: Why the cart total is wrong");
 }
 
 #[gpui::test]

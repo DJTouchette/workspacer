@@ -17,8 +17,8 @@ Which one:
   something, such as months.
 - A change over time: a `chart`. You write a table, the page draws the lines and keeps
   the numbers behind a click. The first column is the time, each other one a line of
-  plain numbers; an empty cell is a gap. `data-unit` is the unit, with its space;
-  `data-mark` a time in the first column where something happened. At most 3 lines, the
+  plain numbers (`1.8` or `1,204`; not `1m 20s`), or it stays a table. An empty cell is a gap. `data-unit` is the unit, with its space;
+  `data-mark` a time in the first column where something happened. At most 3 lines with short names, the
   ones the heading is about; tone the header cell when a line is good or bad. The other
   series go in a table.
 - Exact values, or more than 10 rows: a table with `num` columns.

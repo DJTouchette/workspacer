@@ -7,8 +7,12 @@ use regex::Regex;
 use std::{fmt::Write as _, sync::LazyLock};
 
 const SCRIPT: &str = include_str!("../../../assets/boards/page.js");
-/// Where a preview puts the word that lets this script run, and no other.
-pub(super) const NONCE: &str = "{nonce}";
+/// The design's own script: none, beside the page's, or the only one that runs.
+enum Script<'a> {
+    None,
+    Any,
+    Nonce(&'a str),
+}
 const SAMPLE: &str = include_str!("../../../assets/boards/sample.html");
 
 /// A phone's screen: narrow, or as tall as one where each point is several
@@ -50,13 +54,13 @@ fn date(at: i64) -> String {
 
 /// `styles` are the design's, in order. The script is in the head, so that an
 /// element the content leaves open cannot swallow it.
-fn document(styles: &[String; 3], kind: &str, title: &str, script: bool, main: &str) -> String {
+fn document(styles: &[String; 3], kind: &str, title: &str, script: Script, main: &str) -> String {
     let title = escape(title);
     let [base, theme, own] = styles;
-    let script = if script {
-        format!("<script nonce=\"{NONCE}\">{SCRIPT}</script>")
-    } else {
-        String::new()
+    let script = match script {
+        Script::None => String::new(),
+        Script::Any => format!("<script>{SCRIPT}</script>"),
+        Script::Nonce(nonce) => format!("<script nonce=\"{nonce}\">{SCRIPT}</script>"),
     };
     format!(
         "<!doctype html>\n<html lang=\"en\" data-kind=\"{kind}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>{base}</style>\n<style>{theme}</style>\n<style>{own}</style>\n{script}\n</head>\n<body>\n<main>\n{main}\n</main>\n</body>\n</html>\n"
@@ -72,7 +76,19 @@ fn heading(title: &str, summary: &str, meta: &str) -> String {
     out
 }
 
+/// The board as a small picture in the list: only the script with this nonce
+/// runs, and it cannot load itself again.
+pub(super) fn preview(styles: &[String; 3], board: &Board, content: &str, nonce: &str) -> String {
+    static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<meta\b").unwrap());
+    let content = META.replace_all(content, "<x-meta");
+    whole(styles, board, &content, Script::Nonce(nonce))
+}
+
 pub(super) fn board(styles: &[String; 3], board: &Board, content: &str) -> String {
+    whole(styles, board, content, Script::Any)
+}
+
+fn whole(styles: &[String; 3], board: &Board, content: &str, script: Script) -> String {
     let kind = check::label(&board.kind).map_or("report", |_| board.kind.as_str());
     let main = if kind == "prototype" {
         content.to_owned()
@@ -87,7 +103,7 @@ pub(super) fn board(styles: &[String; 3], board: &Board, content: &str) -> Strin
         }
         heading(&board.title, &board.summary, &meta) + content
     };
-    document(styles, kind, &board.title, true, &tidy(&main))
+    document(styles, kind, &board.title, script, &tidy(&main))
 }
 
 /// In a diff, a changed line is a block and so ends itself: a line break after
@@ -179,7 +195,13 @@ pub(super) fn sample(styles: &[String; 3]) -> String {
         "Pages agents make for you wear your Workspacer theme.",
         "A sample",
     );
-    document(styles, "report", "How boards look", true, &(head + SAMPLE))
+    document(
+        styles,
+        "report",
+        "How boards look",
+        Script::Any,
+        &(head + SAMPLE),
+    )
 }
 
 /// In place of a board that went.
@@ -198,7 +220,7 @@ pub(super) fn gone(styles: &[String; 3], gone: &Gone) -> String {
     let title = format!("\u{201c}{}\u{201d} {what}", gone.title);
     let main = heading(&title, "", &date(gone.at))
         + &format!("<p>{more}</p><p>Ask the agent to publish it again if you need it.</p>");
-    document(styles, "report", &title, false, &main)
+    document(styles, "report", &title, Script::None, &main)
 }
 
 fn amount(bytes: u64) -> String {
@@ -245,7 +267,7 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
     );
     if boards.is_empty() {
         main.push_str("<p>Ask any agent for one: \u{201c}show me the screens you changed as a board\u{201d}.</p>");
-        return document(styles, "list", "Boards", false, &main);
+        return document(styles, "list", "Boards", Script::None, &main);
     }
     main.push_str("<form id=\"many\" class=\"bulk\" method=\"post\" action=\"delete/\"><details><summary>Delete selected</summary><button>Delete the ticked boards for good</button></details><span>Tick boards to delete several at once.</span></form>\n<ul class=\"list\">\n");
     for (bytes, one) in boards {
@@ -276,7 +298,7 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
         );
     }
     main.push_str("</ul>");
-    document(styles, "list", "Boards", false, &main)
+    document(styles, "list", "Boards", Script::None, &main)
 }
 
 #[cfg(test)]

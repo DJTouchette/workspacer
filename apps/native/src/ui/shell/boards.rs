@@ -22,6 +22,8 @@ pub(in crate::ui) struct BoardsUi {
     /// The theme the hub was last given, once a page was opened: a page on
     /// screen follows the theme when it is reloaded.
     theme: Option<boards::Theme>,
+    /// The last page opened: the hub serves them all from one place.
+    pub(in crate::ui) shown: Option<String>,
 }
 
 /// Pages one hub serves share the start of their address.
@@ -36,6 +38,12 @@ impl Workspace {
         self.view.shell.connected
             && self.view.may_call(methods::BOARDS_OPEN)
             && self.view.may_call(methods::BOARDS_DESIGN)
+    }
+
+    /// One of the hub's own pages, not something else on this machine.
+    pub(in crate::ui) fn is_board(&self, url: &str) -> bool {
+        let shown = self.boards.shown.as_deref();
+        shown.is_some_and(|shown| same_place(shown, url)) && browser::address::is_board(url)
     }
 
     pub(in crate::ui) fn open_board(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -115,6 +123,7 @@ impl Workspace {
     /// the page it is on. One tab serves them all.
     fn show_board(&mut self, page: boards::Opened, window: &mut Window, cx: &mut Context<Self>) {
         let url = page.url;
+        self.boards.shown = Some(url.clone());
         // No Chromium for the pane: the system's browser shows it too, unless
         // the address is another machine's.
         if !page.chromium {

@@ -77,6 +77,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.num { white-space: nowrap; }
 tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
 :is(.card, .chart, details) > .scroll th:first-child, :is(.card, .chart, details) > .scroll td:first-child { padding-left: 0; }
+:is(.card, .chart, details) > .scroll caption { padding-inline: 0; }
 :is(.card, .chart, details) > .scroll th:last-child, :is(.card, .chart, details) > .scroll td:last-child { padding-right: 0; }
 
 /* Blocks */
@@ -126,7 +127,7 @@ main > :is(.flow, .bars), section > :is(.flow, .bars) { max-width: none; }
 details { margin: 0 0 var(--gap); }
 summary { padding: 10px 16px; color: var(--text); font-weight: 600; cursor: pointer; }
 details[open] > summary { border-bottom: 1px solid var(--border); }
-details > :not(summary) { margin: var(--gap) 16px; }
+details > :not(summary), details > .scroll { margin: var(--gap) 16px; }
 
 /* A chart: its statement, the lines or bars, what to notice, the numbers. */
 .chart { margin: 0 0 var(--gap); padding: var(--pad); }
@@ -182,6 +183,14 @@ input, select, textarea { min-height: 36px; padding: 6px 12px; border: 1px solid
 input[type=checkbox], input[type=radio], input[type=range] { min-height: 0; padding: 0; accent-color: var(--primary); }
 label { color: var(--text); font-size: 14px; }
 
+/* On paper nothing scrolls. */
+@media print {
+  [data-more] { mask-image: none; }
+  .scroll, pre { overflow: visible; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .stats, .card, .chart, tr { break-inside: avoid; }
+}
+
 /* A prototype draws its own page. */
 html[data-kind=prototype] main { max-width: none; padding: 0; }
 
@@ -215,6 +224,7 @@ summary::-webkit-details-marker { display: none; }
 .bulk details > button { margin: 0; box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
 
 @media (max-width: 760px) {
+  .acts details:last-child form { left: auto; right: 0; max-width: none; }
   .stat b { font-size: 24px; }
   .list > li { grid-template-columns: auto 125px minmax(0, 1fr); gap: 4px 14px; }
   .thumb { height: 78px; }
