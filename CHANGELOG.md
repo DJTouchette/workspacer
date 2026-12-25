@@ -21,6 +21,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   a worker's finish notice that reached the agent first.
 - On a slow machine, several writers of one project brief wait for each other
   instead of the last giving up after three seconds.
+- A session deleted from History just after it stopped no longer comes back.
 
 ## [0.172.0] - 2026-12-25
 
