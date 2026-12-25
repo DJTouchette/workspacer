@@ -123,6 +123,7 @@ h3{font-family:Anybody,"Arial Black",sans-serif;font-weight:800;font-stretch:92%
 .who b{display:block;font-weight:700;font-size:17px;white-space:nowrap}
 .who span{font-size:15px}
 .who .you span{color:var(--pink);font-weight:600}
+.who .wsub b::before{content:"\21B3\00A0";color:var(--pink)}
 .hint{font-size:15px;margin-top:2px;display:flex;align-items:center;gap:10px}
 .hint[hidden]{display:none}
 .hint svg{width:26px;height:14px;flex:none}
@@ -315,6 +316,7 @@ h3{font-family:Anybody,"Arial Black",sans-serif;font-weight:800;font-stretch:92%
   .who{display:block;height:calc(var(--rows,3)*50px);transition:height .25s}
   .who li{height:50px;padding:3px 0 0;display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:2px solid}
   .who b{font-size:17px}
+  .who .wsub{padding-left:18px;border-left:0}
   .who span{white-space:nowrap}
   .hint{margin:10px 0 0}
   .hint svg{rotate:90deg}
@@ -394,12 +396,12 @@ h3{font-family:Anybody,"Arial Black",sans-serif;font-weight:800;font-stretch:92%
     <div class="go"><a class="btn" href="#get">Download</a><a class="btn ghost" href="https://github.com/DJTouchette/workspacer"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></div>
     <ul class="who" aria-label="Agents in a made-up project, sorted by who needs you">
       <li class="you"><b>Fix uploads after sleep</b><span>Needs approval</span></li>
+      <li class="wsub"><b>Review the upload queue</b><span>Idle</span></li>
+      <li class="wsub"><b>Check it on Windows</b><span>Working</span></li>
       <li class="you"><b>Billing export to CSV</b><span>Needs your input</span></li>
       <li class="you"><b>Faster search on long lists</b><span>Finished</span></li>
-      <li><b>Check it on Windows</b><span>Working</span></li>
       <li><b>Dark mode for settings</b><span>Working</span></li>
       <li><b>Write the upload guide</b><span>Working</span></li>
-      <li><b>Review the upload queue</b><span>Idle</span></li>
       <li><b>Update dependencies</b><span>Idle</span></li>
     </ul>
     <p class="hint" id="hint" hidden><svg viewBox="0 0 26 14" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M7 1 1 7l6 6M19 1l6 6-6 6M2 7h22"/></svg><span></span></p>
@@ -500,7 +502,7 @@ h3{font-family:Anybody,"Arial Black",sans-serif;font-weight:800;font-stretch:92%
     <dl>
       <div><dt>Everything the branch changed</dt><dd>One list, committed or not. Stage, commit, push and open the pull request there.</dd></div>
       <div><dt>Turn by turn</dt><dd>See which files each turn changed. On Claude, you can put them back.</dd></div>
-      <div><dt>Someone else’s pull request</dt><dd>An agent reviews it in its own checkout, with none of that branch’s hooks or config loaded. Nothing is posted for you.</dd></div>
+      <div><dt>Someone else’s pull request</dt><dd>An agent reviews it in its own checkout, with none of that branch’s hooks or settings loaded. Nothing is posted for you.</dd></div>
       <div><dt>The sign-in you already have</dt><dd><code>gh</code> or <code>az</code>, for GitHub, GitHub Enterprise and Azure DevOps.</dd></div>
     </dl>
   </div>
@@ -574,7 +576,7 @@ Approved for 3f2a91c0: Bash: make release</pre></div>
       <h3>What you are getting</h3>
       <p>A native app written in Rust. No Electron, no browser inside. MIT licensed.</p>
       <p>No account, no telemetry, no server of ours. The agents talk to their own providers. The app checks GitHub and npm for updates.</p>
-      <p>Updating the app, or a crash, does not stop your agents. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
+      <p>If the app updates or crashes, your agents keep running. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
       <p>Eight themes, or make your own. Vim keys, on by default.</p>
     </div>
   </div>

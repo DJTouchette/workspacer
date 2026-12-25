@@ -504,7 +504,7 @@ table.tt{margin-top:clamp(36px,4.2vw,60px)}
   </div>
   <div class="side">
     <dl class="keys">
-      <div><dt class="n">Needs you</dt><dd>It wants a yes, an answer, or a look at its plan. A finished agent waits here too, until you open it.</dd></div>
+      <div><dt class="n">Needs you</dt><dd>It wants a yes, an answer, or a look at its plan. A finished agent also stays in this group until you open it, but it is not asking for anything.</dd></div>
       <div><dt>Working</dt><dd>Leave it alone. Agents started by another agent sit under the one that started them.</dd></div>
       <div><dt>Inactive</dt><dd>Idle for now. Send a message and it carries on.</dd></div>
       <div><dt>Later</dt><dd>Put one away until this evening, tomorrow or next week. It comes back early if it needs you. This one is in the Triage view.</dd></div>
@@ -608,7 +608,7 @@ table.tt{margin-top:clamp(36px,4.2vw,60px)}
   <div class="grid notes">
     <p>The new agent is a full session. You can open it, message it and approve for it.</p>
     <p>It can work in its own git worktree, on its own branch, so its edits stay out of yours.</p>
-    <p>It asks for permission like any other, unless you switch that off for agents started by agents.</p>
+    <p>It can ask for permission like any other. The agent that starts it can also give it full access.</p>
   </div>
   </div>
 </section>
@@ -623,8 +623,8 @@ table.tt{margin-top:clamp(36px,4.2vw,60px)}
         <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#claude"/></svg>Claude Code</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Five</td></tr>
         <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#codex"/></svg>Codex</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Two</td></tr>
         <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#antigravity"/></svg>Antigravity</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Five</td></tr>
-        <tr><th scope="row"><svg class="none" aria-hidden="true"></svg>Any ACP agent</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Five. You add it in the config file</td></tr>
-        <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#copilot"/></svg>GitHub Copilot</th><td><span class="dot no"></span><span class="vh">No</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>It never asks for approval</td></tr>
+        <tr><th scope="row"><svg class="none" aria-hidden="true"></svg>Any ACP agent</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Depends on the agent. You add it in the config file</td></tr>
+        <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#copilot"/></svg>GitHub Copilot</th><td>From a terminal</td><td><span class="dot"></span><span class="vh">Yes</span></td><td>It never asks for approval</td></tr>
       </tbody>
     </table>
   </div>
@@ -668,7 +668,7 @@ table.tt{margin-top:clamp(36px,4.2vw,60px)}
     <div class="cols">
       <div>
         <p class="lead">Juno is an assistant that watches the other agents. Ask what finished, what is stuck and what needs you. Juno can start work for you, and tell you when something is done.</p>
-        <div class="warn"><p><b>Good to know:</b> Juno and the agents it starts have full access unless you change that. Its row is in the Triage view.</p></div>
+        <div class="warn"><p><b>Good to know:</b> Juno and the agents it starts have full access unless you change that. Its row is in the Triage view. Messaging it from a phone needs Full control.</p></div>
       </div>
       <div class="crop c-juno"><img loading="lazy" src="../shots/phone-juno-light.webp" width="780" height="1688" alt="A chat with Juno. Asked What else needs me, it answers: One thing, Billing export to CSV asks how refunds should show. Three agents are still working. Nothing is stuck."></div>
     </div>
@@ -688,7 +688,7 @@ table.tt{margin-top:clamp(36px,4.2vw,60px)}
       <h3>Your phone</h3>
       <div class="lv">
         <table class="tbl"><thead><tr><th scope="col">You choose</th><th scope="col">What that phone may do</th></tr></thead><tbody>
-          <tr><th scope="row">Read-only</th><td>Look at everything, touch nothing.</td></tr>
+          <tr><th scope="row">Read-only</th><td>Watch the sessions, touch nothing.</td></tr>
           <tr><th scope="row">Triage</th><td>Reply, approve, and deny with a note. This is the default. It cannot message an agent that never asks for permission.</td></tr>
           <tr><th scope="row">Full control</th><td>Also answer questions, start Claude or Codex, read the diff and run jobs.</td></tr>
         </tbody></table>
@@ -712,7 +712,7 @@ table.tt{margin-top:clamp(36px,4.2vw,60px)}
     <div class="grid sign">
       <div class="pic" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor"><path d="M40 52h20l40 44-40 44h-20l40-44zM104 134h60v16h-60z"/></svg></div>
       <h3>A terminal</h3>
-      <div class="txt"><p>Start an agent with one command and close the terminal. It keeps working with no window open. If it needs an approval, it waits. Being unattended never widens what it may do.</p><p>The command comes with the server download, for Linux x64, Apple Silicon Macs and Windows.</p></div>
+      <div class="txt"><p>Start an agent with one command and close the terminal. It keeps working with no window open. If the app is already open, the agent runs there and pauses when you quit it. If it needs an approval, it waits. Being unattended never widens what it may do.</p><p>The command comes with the server download, for Linux x64, Apple Silicon Macs and Windows.</p></div>
     </div>
 <pre tabindex="0" role="region" aria-label="Example terminal session"><b>$ workspacer run "Fix the flaky login test"</b>
 3f2a91c0
@@ -751,12 +751,12 @@ Approved for 3f2a91c0: Bash: make release</pre>
 <section class="grid sec made">
   <h2>Small, native and yours.</h2>
   <div class="r">
-    <p class="lead">Updating the app does not stop your agents, and neither does a crash. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
+    <p class="lead">If the app updates or crashes, your agents keep running. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
   </div>
     <dl class="panel">
       <div><dt>Written in</dt><dd>Rust</dd></div>
       <div><dt>Browser inside</dt><dd>None, and no Electron</dd></div>
-      <div><dt>Download</dt><dd>32 to 37 MB</dd></div>
+      <div><dt>Download</dt><dd>32 to 37 MB (v0.171.0)</dd></div>
       <div><dt>Licence</dt><dd>MIT</dd></div>
       <div><dt>Account</dt><dd>None, and no server of ours</dd></div>
       <div><dt>Telemetry</dt><dd>None in the app</dd></div>

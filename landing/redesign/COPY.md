@@ -84,7 +84,7 @@ Approved for 3f2a91c0: Bash: make release
 **What it is made of**
 - A native app written in Rust. No Electron, no browser inside. MIT.
 - No account, no telemetry, no server of ours. (The agents talk to their own providers. The app checks GitHub and npm for updates.)
-- Updating the app, or a crash, does not stop your agents. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.
+- If the app updates or crashes, your agents keep running. (App only: the server download has no `wks-shim`, so a hub crash there ends them.) Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.
 - Eight themes, or make your own. Vim keys, on by default.
 - Downloads are 32 to 37 MB (v0.171.0). Do not print a size per platform.
 

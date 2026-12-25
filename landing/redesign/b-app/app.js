@@ -292,7 +292,7 @@
     $('#limit').hidden = true;
     var d = $('#switched');
     d.hidden = false;
-    d.firstChild.innerHTML = 'Switched to Codex. The sidebar shows it too. <button type="button">Go back to Claude</button>';
+    d.firstChild.innerHTML = 'Codex has taken over, from a summary. The sidebar shows it too. <button type="button">Go back to Claude</button>';
     $('button', d).addEventListener('click', function () {
       prov.className = 'prov claude'; prov.innerHTML = was;
       d.hidden = true; $('#limit').hidden = false; pill(); $('#handoff').focus();
@@ -310,7 +310,7 @@
       var t = new Date();
       if (t.getHours() >= 7) t.setDate(t.getDate() + 1);
       while (t.getDay() === 0 || t.getDay() === 6) t.setDate(t.getDate() + 1);
-      receipt($('#job-receipt'), yes ? 'It would run next on ' + t.toLocaleDateString('en', { weekday: 'long' }) + ' at 7:00. This page will not.' : 'It stays off, and the agent is told.');
+      receipt($('#job-receipt'), yes ? 'It would run next on ' + t.toLocaleDateString('en', { weekday: 'long' }) + ' at 7:00. This page will not.' : 'The proposal is removed. It will not run.');
     });
   });
 
@@ -358,15 +358,15 @@
   /* ---------- the composer ---------- */
   var A = [
     [/free|price|pric|cost|pay|money|license|licence|open.?source|mit\b/, 'The code is open under the MIT license, and there is no account to make. The agents run on your own accounts, so you pay their providers what you pay them now.', 'get'],
-    [/quit|clos|shut|crash|updat|restart|surviv|keep running|\bstop/, 'Quitting stops your agents, unless you turn on \u201cKeep running when closed\u201d or use the background hub. An update or a crash does not stop them.', 'honest'],
+    [/quit|clos|shut|crash|updat|restart|surviv|keep running|\bstop/, 'Quitting stops your agents, unless you turn on \u201cKeep running when closed\u201d or use the background hub. If the app updates or crashes, they keep running.', 'honest'],
     [/leave|privacy|private|telemetr|track|upload|cloud|account|\bdata\b|\bserver of/, 'It goes where your agents send it. Claude Code talks to its provider and Codex to its own, the same as without Workspacer. There is no account, no telemetry and no server of ours in between.', 'honest'],
-    [/safe|sandbox|secur|danger|trust|approv|permission|deny|allow/, 'You decide what each agent may do without asking, and see the command or the diff before you say yes. But it is not a sandbox. Agents run as you, on your files.', 'answer'],
+    [/safe|sandbox|secur|danger|trust|approv|permission|deny|allow/, 'Agents that ask for permission show you the command or the diff first. But it is not a sandbox. Agents run as you, on your files.', 'answer'],
     [/phone|iphone|android|mobile|couch|notif|tailscale|\bapp store/, 'Yes. Your own computer serves a page with the same list on it. It is off until you turn it on, and then only your own Tailscale network can reach it.', 'phone'],
-    [/window|\bmac|linux|install|download|appimage|\bdmg|intel|silicon|\barm|sign|xattr|get it/, 'There is a Windows x64 installer, a macOS .dmg for Apple Silicon and one for Intel, and Linux builds for x64 and arm64. They are not signed yet, so your computer will grumble once.', 'get'],
+    [/window|\bmac|linux|install|download|appimage|\bdmg|intel|silicon|\barm|sign|xattr|get it/, 'There is a Windows x64 installer, a macOS .dmg for Apple Silicon and one for Intel, and Linux builds for x64 and arm64. They are not signed yet, so Windows warns you and macOS needs one command.', 'get'],
     [/limit|run out|runs out|switch|hand.?off|continue|quota/, 'Continue with Codex in the same folder. It starts from a written summary, and you can go back to Claude the same way.', 'switch'],
     [/pull|\bpr\b|\bprs\b|github|azure|\bgit\b|commit|review|branch|diff/, 'Workspacer tells the agent about comments, failed checks and conflicts on its own pull request. It works with GitHub, GitHub Enterprise and Azure DevOps.', 'pr'],
-    [/ticket|jira|issue|\bjob|schedul|cron|every day|weekday/, 'Start work from a Jira ticket, or ask any agent for a scheduled job. Neither a ticket change nor a schedule goes ahead until you approve it. Jira is the only ticket system for now.', 'tickets'],
-    [/terminal|command line|\bcli\b|headless|ssh|server|remote|machine|background/, 'Run \u201cworkspacer run\u201d with a task and it prints an id and returns. You can also link your machines, so their agents join the same list.', 'terminal'],
+    [/ticket|jira|issue|\bjob|schedul|cron|every day|weekday/, 'Start work from a Jira ticket, or ask any agent for a scheduled job. A schedule, or a ticket change proposed through Workspacer, waits until you approve it. Jira is the only ticket system for now.', 'tickets'],
+    [/terminal|command line|\bcli\b|headless|ssh|server|remote|machine|background/, 'Run \u201cworkspacer run\u201d with a task and it prints an id and returns. The command comes with the server download, for Linux x64, Apple Silicon Mac and Windows. You can also link your machines, so their agents join the same list.', 'terminal'],
     [/juno|assistant|summar/, 'Juno watches your other agents and tells you what finished and what needs you. Juno and the agents it starts have full access unless you change that.', 'juno'],
     [/rust|electron|built|made of|tech|theme|colou?r|vim|key|shortcut|native|who made|who built|\bdark/, 'It is a native app written in Rust by one person. No Electron and no browser inside. It has eight themes and Vim keys.', 'honest'],
     [/together|each other|parallel|several|\bmany|spawn|child|worktree|sub.?agent|team/, 'Any agent can start another one, on a different provider, and is woken when it finishes. A child can work in its own git worktree, on its own branch.', 'agents'],
