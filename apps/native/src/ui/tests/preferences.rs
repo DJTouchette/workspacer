@@ -228,6 +228,122 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     });
 }
 
+/// Settings → Providers → "Project memory": the hub's `agents.sharedMemory`,
+/// off until switched on, and the notes agents saved, each deleted on a second
+/// click that answers with the refreshed list.
+#[gpui::test]
+fn project_memory_is_switched_on_read_and_deleted_from_settings(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, RequestState, ShellRequest, WorkspaceRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(3000.)));
+    let show = |visual: &mut VisualTestContext, view: View| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+    };
+    let click = |visual: &mut VisualTestContext, id: &'static str| {
+        let at = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("no {id}"))
+            .center();
+        visual.simulate_click(at, gpui::Modifiers::none());
+        visual.run_until_parked();
+    };
+    let mut sent = || {
+        std::iter::from_fn(|| commands.try_effect().ok())
+            .filter_map(|c| match c {
+                Command::Request(request) => Some(request),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Providers;
+        })
+    });
+    assert!(
+        sent().iter().any(|request| matches!(
+            request,
+            ContextRequest::Workspace(WorkspaceRequest::ProjectMemory)
+        )),
+        "opening Settings reads the notes"
+    );
+    let answer = |view: &mut View, number, request: ContextRequest, value| {
+        view.put_request(RequestState {
+            number,
+            request,
+            loading: false,
+            value: Arc::new(value),
+            error: None,
+        })
+    };
+    let notes = |ids: &[&str]| {
+        let notes: Vec<_> = ids
+            .iter()
+            .map(|id| serde_json::json!({"id":id,"key":"tests","text":"Run make.","at":0,"provider":"codex"}))
+            .collect();
+        serde_json::json!({"projects":[{"project":"/srv/one","notes":notes}]})
+    };
+    let mut view = state("a");
+    answer(
+        &mut view,
+        1,
+        ShellRequest::HubSettings { set: None }.into(),
+        wks_native::shell::hub_settings::hub_settings(&serde_json::json!({})),
+    );
+    answer(
+        &mut view,
+        2,
+        WorkspaceRequest::ProjectMemory.into(),
+        notes(&["n1", "n2"]),
+    );
+    show(&mut visual, view.clone());
+    // Off by default; switching it on writes the hub's setting.
+    let switch = visual.debug_bounds("shared-memory-switch").unwrap();
+    visual.simulate_click(
+        gpui::point(switch.left() + px(12.), switch.center().y),
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert!(sent().iter().any(|request| matches!(
+        request,
+        ContextRequest::Shell(ShellRequest::HubSettings { set: Some(change) })
+            if change.pointer == "/agents/sharedMemory" && change.value == true
+    )));
+    // A project's notes open on a click.
+    assert!(visual.debug_bounds("note-row-0").is_none());
+    click(&mut visual, "notes-project-0");
+    assert!(visual.debug_bounds("note-row-1").is_some());
+    let forgets = |requests: Vec<ContextRequest>| {
+        requests
+            .into_iter()
+            .filter_map(|request| match request {
+                ContextRequest::Workspace(WorkspaceRequest::ForgetNote { id }) => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    click(&mut visual, "note-forget-1");
+    assert!(forgets(sent()).is_empty(), "the first click only arms it");
+    click(&mut visual, "note-forget-1");
+    assert_eq!(forgets(sent()), ["n2"]);
+    let forgot = WorkspaceRequest::ForgetNote { id: "n2".into() };
+    answer(&mut view, 3, forgot.into(), notes(&["n1"]));
+    // Positions outlive their frame, so only a new one can bring row 0 back.
+    visual.update(|window, _| window.clear_debug_bounds());
+    show(&mut visual, view);
+    assert!(visual.debug_bounds("note-row-0").is_some());
+    assert!(
+        visual.debug_bounds("note-row-1").is_none(),
+        "the refreshed list is on screen"
+    );
+}
+
 /// Settings → General offers the hub host's shells for new terminals,
 /// marks the hub's configured one, saves a pick to the hub, and keeps the
 /// last confirmed choice when the hub refuses.
