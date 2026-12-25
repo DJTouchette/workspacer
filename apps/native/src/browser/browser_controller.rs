@@ -550,6 +550,6 @@ pub fn send_input(
             true
         }
         Ok(false) => true,
-        Err(()) => false,
+        Err(super::feed::Behind) => false,
     }
 }

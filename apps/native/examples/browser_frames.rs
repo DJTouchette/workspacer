@@ -144,7 +144,7 @@ fn main() {
                         this.paints.len()
                     })
                     .unwrap();
-                if count % 60 == 0 {
+                if count.is_multiple_of(60) {
                     memory.push(resident_mb());
                 }
             }

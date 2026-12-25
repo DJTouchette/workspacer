@@ -95,21 +95,21 @@ impl Player {
 
     /// The frames known around the position: the last at or before it and
     /// the first after it.
-    fn around(&self) -> (Option<(usize, u64)>, Option<(usize, u64)>) {
+    fn around(&self) -> [Option<(usize, u64)>; 2] {
         let at = self.position();
         let mut before = None;
         for (index, time) in &self.times {
             if *time > at && before.is_some() {
-                return (before, Some((*index, *time)));
+                return [before, Some((*index, *time))];
             }
             before = Some((*index, *time));
         }
-        (before, None)
+        [before, None]
     }
 
     /// The frame at the position, when it is known which that is.
     pub fn index(&self) -> Option<usize> {
-        let (before, after) = self.around();
+        let [before, after] = self.around();
         let (before, _) = before?;
         match after {
             Some((after, _)) => (after == before + 1).then_some(before),
@@ -142,7 +142,7 @@ impl Player {
 
     fn missing(&self) -> Option<usize> {
         let Some(index) = self.index() else {
-            let (before, after) = self.around();
+            let [before, after] = self.around();
             let Some((low, low_at)) = before else {
                 return Some(0);
             };

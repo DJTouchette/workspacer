@@ -11,6 +11,10 @@ use super::{
     input::{Input, Queue},
 };
 
+/// The hub takes input slower than it is made: this event was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Behind;
+
 #[derive(Debug, Default)]
 pub struct Feed {
     inner: Mutex<HashMap<String, Channel>>,
@@ -59,15 +63,15 @@ impl Feed {
     }
 
     /// Queue input. `Ok(true)` when the controller has to be told, because
-    /// nothing was waiting before; `Err` when the hub is too far behind.
-    pub fn push_input(&self, session: &str, event: Input) -> Result<bool, ()> {
+    /// nothing was waiting before; [`Behind`] when the hub is.
+    pub fn push_input(&self, session: &str, event: Input) -> Result<bool, Behind> {
         let mut inner = self.lock();
         let input = &mut inner.entry(session.to_owned()).or_default().input;
         let first = input.is_empty();
         if input.push(event) {
             Ok(first)
         } else {
-            Err(())
+            Err(Behind)
         }
     }
 
