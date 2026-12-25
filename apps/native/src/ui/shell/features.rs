@@ -196,7 +196,13 @@ pub(in crate::ui) struct Extras {
     pub quotes: HashMap<String, Vec<String>>,
     pub quote_pick: Option<quotes::QuotePick>,
     pub history_page: usize,
-    pub history_scroll: gpui::ScrollHandle,
+    /// The History page's messages, and what `history_list` holds: the read
+    /// and the page of it.
+    pub history_list: ListState,
+    pub history_listed: (
+        std::sync::Weak<wks_native::conversation::state::HistoryRows>,
+        usize,
+    ),
     pub question_signature: String,
     pub answers: Vec<Entity<InputState>>,
     /// The hub accepted answers for the current question set; the picker
@@ -480,7 +486,8 @@ impl Extras {
             quotes: HashMap::new(),
             quote_pick: None,
             history_page: 0,
-            history_scroll: gpui::ScrollHandle::new(),
+            history_list: ListState::new(0, ListAlignment::Top, px(200.)),
+            history_listed: Default::default(),
             question_signature: String::new(),
             answers: Vec::new(),
             answers_sent: false,
@@ -846,6 +853,8 @@ impl Workspace {
             Screen::History => {
                 if let Some(s) = self.selected_session().cloned() {
                     self.extras.history_page = 0;
+                    self.extras.history_list.reset(0);
+                    self.extras.history_listed = Default::default();
                     self.request(
                         ConversationRequest::History {
                             session: s.id.to_string(),
@@ -1300,7 +1309,7 @@ impl Workspace {
         let body = match self.screen {
             Screen::Jobs => self.render_jobs(cx),
             Screen::Hosts => self.render_hosts(cx),
-            Screen::History => self.render_history(window, cx),
+            Screen::History => self.render_history(cx),
             Screen::Session => self.render_session(window.viewport_size().width < px(900.), cx),
             Screen::Setup => self.render_setup(cx),
             Screen::Model => self.render_model(cx),
@@ -1944,15 +1953,40 @@ impl Workspace {
             .children(codex)
             .children(mcp)
     }
-    fn render_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Point the History page's list at `rows` of `history`. A new read of
+    /// the same page stays where it was scrolled to.
+    fn sync_history_list(
+        &mut self,
+        history: Option<&Arc<wks_native::conversation::state::HistoryRows>>,
+        page: usize,
+        rows: usize,
+    ) {
+        let read = history.map(Arc::downgrade).unwrap_or_default();
+        let (held, held_page) = &self.extras.history_listed;
+        if held.ptr_eq(&read) && *held_page == page {
+            return;
+        }
+        let list = &self.extras.history_list;
+        let top = (*held_page == page).then(|| list.logical_scroll_top());
+        list.reset(rows);
+        if let Some(top) = top {
+            list.scroll_to(top);
+        }
+        self.extras.history_listed = (read, page);
+    }
+
+    fn render_history(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let history = self.view.conversation.history.value.clone();
         let state = history.as_deref();
-        let items = state.map(|s| &s.rows);
-        let count = items.map(Vec::len).unwrap_or(0);
+        let count = state.map_or(0, |s| s.rows.len());
         let pages = count.div_ceil(50).max(1);
         let page = self.extras.history_page.min(pages - 1);
         let start = page * 50;
+        let shown = start..count.min(start + 50);
+        self.sync_history_list(history.as_ref(), page, shown.len());
+        let trimmed = state.is_some_and(|s| s.first_seq > 1);
+        let entity = cx.entity().downgrade();
         div()
             .flex()
             .flex_col()
@@ -1974,9 +2008,6 @@ impl Workspace {
                             d.on_click(cx.listener(|this, _, _, cx| {
                                 this.extras.history_page =
                                     this.extras.history_page.saturating_sub(1);
-                                this.extras
-                                    .history_scroll
-                                    .set_offset(gpui::point(px(0.), px(0.)));
                                 cx.notify();
                             }))
                         }),
@@ -1997,15 +2028,12 @@ impl Workspace {
                         .when(page + 1 < pages, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
                                 this.extras.history_page += 1;
-                                this.extras
-                                    .history_scroll
-                                    .set_offset(gpui::point(px(0.), px(0.)));
                                 cx.notify();
                             }))
                         }),
                     ),
             )
-            .when(state.is_some_and(|s| s.first_seq > 1), |d| {
+            .when(trimmed, |d| {
                 d.child(chrome::notice_line(HISTORY_TRIMMED, chrome::Tone::Info, p))
             })
             .when(
@@ -2023,37 +2051,42 @@ impl Workspace {
                     ))
                 },
             )
-            .child(
-                div()
-                    .id("history-content")
-                    .max_h(px(600.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.extras.history_scroll)
-                    .children(
-                        items
-                            .into_iter()
-                            .flatten()
-                            .skip(start)
-                            .take(50)
-                            .map(|part| {
-                                let row = &part.row;
-                                div()
-                                    .when_some(part.part, |d, number| {
-                                        d.child(overline(
-                                            format!("Long message · part {number} · literal text"),
-                                            p,
-                                        ))
-                                    })
-                                    .child(self.render_message(
-                                        row,
-                                        "history",
-                                        part.part.is_some(),
-                                        window,
-                                        cx,
+            .when(!shown.is_empty(), |d| {
+                d.child(
+                    // It draws only the messages that show, so it needs a
+                    // height of its own; this page scrolls around it.
+                    list(self.extras.history_list.clone(), move |ix, window, cx| {
+                        let (Some(this), Some(history)) = (entity.upgrade(), history.as_deref())
+                        else {
+                            return div().into_any_element();
+                        };
+                        let Some(part) = history.rows.get(start + ix) else {
+                            return div().into_any_element();
+                        };
+                        this.update(cx, |this, cx| {
+                            div()
+                                .debug_selector(|| format!("history-row-{}", start + ix))
+                                .w_full()
+                                .when_some(part.part, |d, number| {
+                                    d.child(overline(
+                                        format!("Long message · part {number} · literal text"),
+                                        p,
                                     ))
-                            }),
-                    ),
-            )
+                                })
+                                .child(this.render_message(
+                                    &part.row,
+                                    "history",
+                                    part.part.is_some(),
+                                    window,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        })
+                    })
+                    .w_full()
+                    .h(px(600.)),
+                )
+            })
     }
     fn render_setup(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();

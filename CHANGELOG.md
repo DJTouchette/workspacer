@@ -160,6 +160,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   is laid out, so a long reply no longer slows down as it streams in, a chat
   continued in another provider no longer redraws everything said before the
   switch on every frame, and scrolling back does not format messages again.
+- Native app: the open file diffs under a finished turn, the Conversation history
+  page and an open subagent transcript draw only what is on screen, so a large
+  one no longer makes the whole window stutter while it is open. A reply that
+  follows hundreds of edits streams in more smoothly. On Linux, new text is laid
+  out about twice as fast, which shows most when resizing.
 - Native app: a chat continued in another provider opens, and follows a window
   resize, without a pause of about half a second.
 - Native app: selecting text in a long code block no longer lags behind the

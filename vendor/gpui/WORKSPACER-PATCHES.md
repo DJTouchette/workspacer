@@ -213,3 +213,12 @@ Emoji may be asked for by name. Upstream skips any family without the letter
 "m" and removes it from the font database, so naming the emoji font took colour
 emoji from the whole app. Reactions name it, because fallback finds ❤️ and 😄
 in a text font first (`apps/native/src/ui/conversation/reactions.rs`).
+
+`src/platform/linux/text_system.rs` and `Cargo.toml`, shaped words
+(2026-12-25): `cosmic-text` is built with its `shape-run-cache`, which keeps
+the shape of every word it has shaped. Without it each word made a new shape
+plan for its font, two thirds of the cost of new text on Linux (the first
+frame of a long message, a resize, each publish of a reply). The shapes hold at
+any text size. They are trimmed every 128 KiB of shaped text and dropped when
+the fonts change. The cache does not know a word's direction, so a line that
+may run right to left goes without it.
