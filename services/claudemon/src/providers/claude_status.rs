@@ -36,9 +36,9 @@ use tokio::sync::{mpsc, oneshot};
 use super::claude_stream::CliProtocol;
 use crate::session::conversation::ConversationItem;
 use crate::session::provider_status::{
-    clip, ActiveHook, InterruptReceipt, McpServer, ProviderStatus, StatusControl,
+    clip, ActiveHook, ApiRetry, InterruptReceipt, McpServer, ProviderStatus, StatusControl,
 };
-use crate::session::{ConversationStore, SessionStore};
+use crate::session::{ConversationStore, ScheduledWake, SessionStore};
 
 /// Request-id prefix of the status requests this module sends.
 const ID_PREFIX: &str = "wks-status-";
@@ -65,6 +65,8 @@ enum Waiting {
 pub(super) struct ClaudeStatus {
     next: u64,
     waiting: HashMap<String, Waiting>,
+    /// The row says the CLI is waiting to retry an API request.
+    retrying: bool,
 }
 
 impl ClaudeStatus {
@@ -132,7 +134,18 @@ impl ClaudeStatus {
         out_tx: &mpsc::UnboundedSender<Value>,
     ) -> bool {
         let now = now_ms();
+        if self.retrying && answered_by_api(value) {
+            self.retrying = false;
+            store.update_provider_status(session_id, |s| s.set_api_retry(None));
+        }
+        if let Some(call) = scheduled_wake(value) {
+            store.note_scheduled_wake(session_id, call, now);
+        }
         match frame_status(value, protocol) {
+            Some(StatusFrame::ApiRetry(retry)) => {
+                self.retrying = true;
+                store.update_provider_status(session_id, |s| s.set_api_retry(Some(retry)));
+            }
             Some(StatusFrame::Receipt {
                 uuid,
                 state,
@@ -299,6 +312,45 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Whether this frame shows that the API answered (or the turn gave up):
+/// nothing is being retried any more.
+fn answered_by_api(value: &Value) -> bool {
+    matches!(
+        text(value, "type"),
+        Some("stream_event" | "assistant" | "result")
+    )
+}
+
+/// A call by which the agent arranges to be woken later. The CLI keeps the
+/// timer in its own process, so stopping an idle one would lose the wake.
+fn scheduled_wake(value: &Value) -> Option<ScheduledWake> {
+    if text(value, "type") != Some("assistant") {
+        return None;
+    }
+    let blocks = value.pointer("/message/content")?.as_array()?;
+    blocks.iter().rev().find_map(|block| {
+        if text(block, "type") != Some("tool_use") {
+            return None;
+        }
+        let input = block.get("input");
+        let field = |key: &str| input.and_then(|i| i.get(key));
+        Some(match text(block, "name")? {
+            "ScheduleWakeup" if field("stop").and_then(Value::as_bool) == Some(true) => {
+                ScheduledWake::Once(0)
+            }
+            "ScheduleWakeup" => ScheduledWake::Once(
+                field("delaySeconds")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(3600.)
+                    .clamp(60., 3600.) as u64,
+            ),
+            "CronCreate" => ScheduledWake::JobAdded,
+            "CronDelete" => ScheduledWake::JobRemoved,
+            _ => return None,
+        })
+    })
+}
+
 /// What one frame reports, if anything.
 #[derive(Debug, PartialEq)]
 enum StatusFrame {
@@ -325,6 +377,8 @@ enum StatusFrame {
         id: String,
         failure: Option<String>,
     },
+    /// The API failed a request of this turn; the CLI waits to try again.
+    ApiRetry(ApiRetry),
     /// A `control_response` to one of our status requests.
     Response {
         request_id: String,
@@ -370,6 +424,20 @@ fn frame_status(value: &Value, protocol: &CliProtocol) -> Option<StatusFrame> {
                     servers: value.get("mcp_servers").map(mcp_servers_from),
                     fast_mode: fast_mode_of(value),
                 })
+            }
+            // `{"attempt":1,"max_retries":10,"retry_delay_ms":533,
+            // "error_status":529,"error":"overloaded"}` (CLI 2.1.358).
+            "api_retry" if value.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+                let number = |key: &str| value.get(key).and_then(Value::as_u64);
+                Some(StatusFrame::ApiRetry(ApiRetry {
+                    attempt: number("attempt").unwrap_or(1).min(u32::MAX as u64) as u32,
+                    max_retries: number("max_retries").unwrap_or(0).min(u32::MAX as u64) as u32,
+                    retry_at: now_ms().saturating_add(
+                        number("retry_delay_ms").unwrap_or(0).min(i64::MAX as u64) as i64,
+                    ),
+                    status: number("error_status").and_then(|s| u16::try_from(s).ok()),
+                    error: text(value, "error").map(clip),
+                }))
             }
             "hook_started" => Some(StatusFrame::HookStarted(ActiveHook {
                 id: clip(text(value, "hook_id")?),
@@ -568,6 +636,61 @@ mod tests {
             })
         );
         assert_eq!(frame_status(&frame("cli-own", "queued"), &protocol), None);
+    }
+
+    #[test]
+    fn an_api_retry_shows_until_the_api_answers() {
+        let store = SessionStore::new();
+        store.register_managed("s", "/w", "claude");
+        let conv = ConversationStore::new();
+        let protocol = CliProtocol::default();
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let mut status = ClaudeStatus::default();
+        let mut retry = |frame: Value| {
+            status.observe(&frame, &store, &conv, "s", &protocol, &out_tx);
+            store.get("s").unwrap().provider_status.api_retry
+        };
+        let failed = json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,
+            "retry_delay_ms":533,"error_status":529,"error":"overloaded"});
+        let shown = retry(failed.clone()).unwrap();
+        assert_eq!(
+            (shown.attempt, shown.max_retries, shown.status),
+            (2, 10, Some(529))
+        );
+        assert!(retry(json!({"type":"system","subtype":"status"})).is_some());
+        assert_eq!(
+            retry(json!({"type":"stream_event","event":{"type":"message_start"}})),
+            None
+        );
+        // A subagent's retry is not the session's.
+        let mut nested = failed;
+        nested["parent_tool_use_id"] = json!("tu");
+        assert_eq!(retry(nested), None);
+    }
+
+    #[test]
+    fn arranged_wakes_are_read_off_the_tool_calls() {
+        let call = |name: &str, input: Value| {
+            scheduled_wake(&json!({"type":"assistant","message":{"content":[
+                {"type":"text","text":"ok"},{"type":"tool_use","name":name,"input":input}]}}))
+        };
+        assert_eq!(
+            call("ScheduleWakeup", json!({"delaySeconds":600})),
+            Some(ScheduledWake::Once(600))
+        );
+        assert_eq!(
+            call("ScheduleWakeup", json!({"stop":true})),
+            Some(ScheduledWake::Once(0))
+        );
+        assert_eq!(
+            call("CronCreate", json!({"cron":"0 * * * *"})),
+            Some(ScheduledWake::JobAdded)
+        );
+        assert_eq!(
+            call("CronDelete", json!({"id":"j"})),
+            Some(ScheduledWake::JobRemoved)
+        );
+        assert_eq!(call("Bash", json!({"command":"ls"})), None);
     }
 
     #[test]

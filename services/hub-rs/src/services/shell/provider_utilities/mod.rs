@@ -32,12 +32,20 @@ struct Context {
     local: bool,
     enabled: bool,
 }
+/// What a connection check proved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checked {
+    /// The agent answered a request.
+    Responding,
+    /// Its CLI says an account is signed in; no request was made.
+    SignedIn,
+}
 trait Ping: Send + Sync {
     fn ping<'a>(
         &'a self,
         context: Context,
         home: PathBuf,
-    ) -> Operation<'a, completion::Outcome<()>>;
+    ) -> Operation<'a, completion::Outcome<Checked>>;
 }
 struct NativePing;
 impl Ping for NativePing {
@@ -45,15 +53,19 @@ impl Ping for NativePing {
         &'a self,
         context: Context,
         home: PathBuf,
-    ) -> Operation<'a, completion::Outcome<()>> {
+    ) -> Operation<'a, completion::Outcome<Checked>> {
         Box::pin(async move {
             let Some(binary) = context.binary else {
                 return Ok(Err(text::Failure::Missing));
             };
             Ok(match context.provider.as_str() {
-                "claude" => completion::claude_ping(&binary).await,
-                "codex" => codex::ping(&binary, &home).await,
-                "antigravity" => completion::antigravity_ping(&binary, &home).await,
+                "claude" => completion::claude_ping(&binary)
+                    .await
+                    .map(|()| Checked::Responding),
+                "codex" => codex::check(&binary, &home).await,
+                "antigravity" => completion::antigravity_ping(&binary, &home)
+                    .await
+                    .map(|()| Checked::Responding),
                 _ => Err(text::Failure::Unsupported),
             })
         })
@@ -415,7 +427,8 @@ impl Service {
             )
             .await
             {
-                Ok(Ok(Ok(()))) => "responding",
+                Ok(Ok(Ok(Checked::Responding))) => "responding",
+                Ok(Ok(Ok(Checked::SignedIn))) => "signed-in",
                 Ok(Ok(Err(reason))) => reason.state(),
                 Ok(Err(_)) => "error",
                 Err(_) => "timeout",

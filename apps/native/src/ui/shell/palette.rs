@@ -32,10 +32,11 @@ enum OmniSection {
     PullRequests,
     Projects,
     GoTo,
+    Settings,
 }
 
 impl OmniSection {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Actions,
         Self::Sessions,
         Self::Messages,
@@ -43,6 +44,7 @@ impl OmniSection {
         Self::PullRequests,
         Self::Projects,
         Self::GoTo,
+        Self::Settings,
     ];
 
     fn heading(self) -> &'static str {
@@ -54,6 +56,7 @@ impl OmniSection {
             Self::PullRequests => "PULL REQUESTS",
             Self::Projects => "PROJECTS — NEW AGENT",
             Self::GoTo => "GO TO",
+            Self::Settings => "SETTINGS",
         }
     }
 }
@@ -81,6 +84,10 @@ enum OmniAction {
     OpenUrl(String),
     ToggleTerminal,
     ToggleSidebar,
+    /// One setting, found by name.
+    OpenSetting(SettingsSection, &'static str),
+    /// A command with a shortcut of its own.
+    Run(fn(&mut Workspace, &mut Window, &mut Context<Workspace>)),
 }
 
 #[derive(Clone)]
@@ -107,6 +114,8 @@ pub(in crate::ui) struct OmniUi {
     scroll: gpui::ScrollHandle,
     pending: Option<Task<()>>,
     searched: Option<(String, String)>,
+    /// The settings there are to find, as of when the palette opened.
+    settings: Vec<super::settings::SettingHit>,
 }
 
 impl OmniUi {
@@ -144,6 +153,7 @@ impl OmniUi {
             scroll: gpui::ScrollHandle::new(),
             pending: None,
             searched: None,
+            settings: Vec::new(),
         }
     }
 }
@@ -198,6 +208,7 @@ impl Workspace {
         self.session_menu = None;
         self.lookout.menu = None;
         self.omni.open = true;
+        self.omni.settings = self.setting_hits(cx);
         self.omni.cursor = 0;
         self.omni.pending = None;
         self.omni.searched = None;
@@ -450,6 +461,39 @@ impl Workspace {
                 action: OmniAction::OpenSettings(SettingsSection::Integrations),
                 rank,
             });
+        }
+
+        let waiting = self
+            .view
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.approval.is_some() || s.questions.is_some());
+        // Listed unasked only while there is somewhere to jump.
+        if (waiting || searching)
+            && let Some(rank) = match_rank(
+                query,
+                "Next session waiting on you",
+                &[
+                    "Next session waiting on you",
+                    "jump attention needs me approval permission question decide",
+                ],
+            )
+        {
+            items.push(OmniItem {
+                id: "action-next-waiting".into(),
+                section: OmniSection::Actions,
+                title: "Next session waiting on you".into(),
+                subtitle: "Open the next permission request, question or plan".into(),
+                badge: "Ctrl+J".into(),
+                key_prefix: String::new(),
+                icon: OmniIcon::Name(IconName::Bell),
+                action: OmniAction::Run(Workspace::next_waiting),
+                rank,
+            });
+        }
+        if searching {
+            items.extend(self.omni_commands(query));
         }
 
         // 2. Live sessions
@@ -839,6 +883,40 @@ impl Workspace {
         page_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
         items.extend(page_hits.into_iter().take(FILTERED_CAP));
 
+        // 7. Settings, by the words their own page searches
+        if searching {
+            let mut hits: Vec<_> = self
+                .omni
+                .settings
+                .iter()
+                .filter_map(|setting| {
+                    let rank = match_rank(
+                        query,
+                        setting.title,
+                        &[
+                            setting.title,
+                            setting.description,
+                            setting.keywords,
+                            setting.section.label(),
+                        ],
+                    )?;
+                    Some(OmniItem {
+                        id: format!("setting-{}", setting.id),
+                        section: OmniSection::Settings,
+                        title: setting.title.into(),
+                        subtitle: format!("Settings → {}", setting.section.label()),
+                        badge: String::new(),
+                        key_prefix: String::new(),
+                        icon: OmniIcon::Name(IconName::Settings),
+                        action: OmniAction::OpenSetting(setting.section, setting.title),
+                        rank,
+                    })
+                })
+                .collect();
+            hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
+            items.extend(hits.into_iter().take(FILTERED_CAP));
+        }
+
         // Sort into canonical section order while preserving intra-section ranking.
         items.sort_by_key(|item| {
             OmniSection::ALL
@@ -847,6 +925,139 @@ impl Workspace {
                 .unwrap_or(usize::MAX)
         });
         items
+    }
+
+    /// Commands that otherwise only have a shortcut or a place of their own.
+    fn omni_commands(&self, query: &str) -> Vec<OmniItem> {
+        type Command = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+        let zoom: [Command; 3] = [
+            |this, window, cx| {
+                let next = wks_native::shell::navigation::step_interface_scale(
+                    this.settings.interface_scale,
+                    1,
+                );
+                this.set_interface_scale(next, window, cx)
+            },
+            |this, window, cx| {
+                let next = wks_native::shell::navigation::step_interface_scale(
+                    this.settings.interface_scale,
+                    -1,
+                );
+                this.set_interface_scale(next, window, cx)
+            },
+            |this, window, cx| this.set_interface_scale(100, window, cx),
+        ];
+        let [larger, smaller, reset] = zoom;
+        let vim = if self.settings.vim_navigation {
+            "Turn off Vim navigation"
+        } else {
+            "Turn on Vim navigation"
+        };
+        let has_session = self.selected_session().is_some();
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 9] = [
+            (
+                "open-editor",
+                "Open the editor",
+                "files folder browse code",
+                "Ctrl+Shift+E",
+                IconName::FolderOpen,
+                has_session,
+                Workspace::open_selected_editor,
+            ),
+            (
+                "focus-composer",
+                "Write a message",
+                "focus composer editor type reply",
+                "Ctrl+L",
+                IconName::SquareTerminal,
+                has_session,
+                |this, window, cx| this.focus_editor(window, cx),
+            ),
+            (
+                "zoom-in",
+                "Larger interface",
+                "zoom in bigger scale size",
+                "Ctrl++",
+                IconName::Plus,
+                true,
+                larger,
+            ),
+            (
+                "zoom-out",
+                "Smaller interface",
+                "zoom out scale size",
+                "Ctrl+−",
+                IconName::Minus,
+                true,
+                smaller,
+            ),
+            (
+                "zoom-reset",
+                "Default interface size",
+                "zoom reset scale 100%",
+                "Ctrl+0",
+                IconName::Undo,
+                true,
+                reset,
+            ),
+            (
+                "toggle-vim",
+                vim,
+                "toggle vim keys normal mode shortcuts",
+                "",
+                IconName::Settings2,
+                true,
+                |this, _, cx| {
+                    this.settings.vim_navigation = !this.settings.vim_navigation;
+                    this.save_settings(cx);
+                },
+            ),
+            (
+                "usage",
+                "Usage",
+                "limits accounts quota plan window",
+                "",
+                IconName::Info,
+                true,
+                |this, _, cx| this.open_usage(cx),
+            ),
+            (
+                "refresh",
+                "Refresh sessions",
+                "reload update hub",
+                "Ctrl+R",
+                IconName::Redo,
+                true,
+                |this, _, cx| this.command(crate::ui::Command::Refresh, cx),
+            ),
+            (
+                "quit",
+                "Quit Workspacer",
+                "exit close app",
+                "Ctrl+Shift+Q",
+                IconName::Close,
+                true,
+                |_, window, cx| window.dispatch_action(Box::new(Quit), cx),
+            ),
+        ];
+        commands
+            .into_iter()
+            .filter(|command| command.5)
+            .filter_map(|(id, title, words, shortcut, icon, _, run)| {
+                let rank = match_rank(query, title, &[title, words])?;
+                Some(OmniItem {
+                    id: format!("action-{id}"),
+                    section: OmniSection::Actions,
+                    title: title.into(),
+                    subtitle: String::new(),
+                    badge: shortcut.into(),
+                    key_prefix: String::new(),
+                    icon: OmniIcon::Name(icon),
+                    action: OmniAction::Run(run),
+                    rank,
+                })
+            })
+            .collect()
     }
 
     fn move_omni_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -941,6 +1152,13 @@ impl Workspace {
                 window.focus(&self.focus);
             }
             OmniAction::ToggleTerminal => self.toggle_terminal(window, cx),
+            OmniAction::OpenSetting(section, title) => {
+                self.open_setting(section, title, window, cx)
+            }
+            OmniAction::Run(command) => {
+                window.focus(&self.focus);
+                command(self, window, cx)
+            }
             OmniAction::ToggleSidebar => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
                 self.save_settings(cx);

@@ -41,18 +41,7 @@ pub(in crate::ui) struct FileLine<'a> {
     pub open: Option<bool>,
 }
 
-/// The card surface, as the tool activity cards have it.
-pub(in crate::ui) fn card(p: Palette) -> Div {
-    div()
-        .w_full()
-        .rounded(px(p.panel_radius))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-}
+pub(in crate::ui) use chrome::chat_card as card;
 
 /// What an open card holds, below its head.
 pub(in crate::ui) fn body(p: Palette) -> Div {

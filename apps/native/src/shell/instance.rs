@@ -12,6 +12,11 @@ use std::{
 };
 
 const FILE: &str = "instance.json";
+/// Where this run's hub and engine listen, beside its token in the data
+/// folder's config directory. Written at every start: the saved `hub-port` is
+/// only the port this install would like. The TUI reads it too
+/// (`apps/tui/src/running_app.rs`).
+const PORTS_FILE: &str = "running-ports.json";
 const TIMEOUT: Duration = Duration::from_millis(750);
 
 pub enum Claim {
@@ -101,6 +106,43 @@ fn answer(
     Ok(())
 }
 
+/// How another client on this machine reaches a running copy of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub bus_url: String,
+    pub token: Option<String>,
+}
+
+/// Record where this run listens (see [`running`]).
+pub fn record_ports(config: &Path, hub: u16, engine_api: u16) -> std::io::Result<()> {
+    let record = serde_json::json!({"hub": hub, "engineApi": engine_api});
+    let staged = config.join(format!("{PORTS_FILE}.{}", std::process::id()));
+    std::fs::write(&staged, record.to_string())?;
+    std::fs::rename(&staged, config.join(PORTS_FILE))
+}
+
+/// The app running from `directory`, if one is. Both its window port and its
+/// hub must answer, so a crashed run's record never sends this install's
+/// token to whatever took the hub port since.
+pub fn running(directory: &Path) -> Option<Endpoint> {
+    let read = |path: std::path::PathBuf| -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let config = directory.join("config");
+    let window = u16::try_from(read(directory.join(FILE))?["port"].as_u64()?).ok()?;
+    let hub = u16::try_from(read(config.join(PORTS_FILE))?["hub"].as_u64()?).ok()?;
+    for port in [window, hub] {
+        TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), TIMEOUT).ok()?;
+    }
+    Some(Endpoint {
+        bus_url: format!("ws://127.0.0.1:{hub}/bus"),
+        token: std::fs::read_to_string(config.join("remote-token"))
+            .ok()
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +152,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_running_app_is_found_by_its_own_token_and_port_and_a_dead_one_is_not() {
+        let dir = directory("running");
+        let config = dir.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("remote-token"), "secret\n").unwrap();
+        assert_eq!(running(&dir), None, "nothing was ever started");
+        let hub = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = hub.local_addr().unwrap().port();
+        record_ports(&config, port, 1).unwrap();
+        assert_eq!(running(&dir), None, "no window owns the folder");
+        let Claim::Owner(requests) = claim(&dir) else {
+            panic!("owns the folder")
+        };
+        assert_eq!(
+            running(&dir),
+            Some(Endpoint {
+                bus_url: format!("ws://127.0.0.1:{port}/bus"),
+                token: Some("secret".into()),
+            })
+        );
+        assert!(requests.try_recv().is_err(), "looking raises no window");
+        drop(hub);
+        assert_eq!(running(&dir), None, "its hub is gone");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

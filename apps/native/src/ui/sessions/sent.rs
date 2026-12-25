@@ -120,7 +120,7 @@ impl Workspace {
         }
     }
 
-    fn set_draft_of(
+    pub(in crate::ui) fn set_draft_of(
         &mut self,
         session: &str,
         text: String,

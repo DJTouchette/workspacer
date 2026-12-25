@@ -19,8 +19,25 @@ fn provider(value: &str) -> String {
     value.trim().to_lowercase()
 }
 fn ended(row: &Value) -> bool {
-    SessionRow::new(row).ended()
+    SessionRow::new(row).over()
 }
+fn working(row: &Value) -> bool {
+    matches!(
+        text(row, "ambientState"),
+        "thinking" | "streaming" | "background"
+    )
+}
+/// What a blocked session is waiting for, when it is.
+fn waiting_for(row: &Value) -> Option<&'static str> {
+    match text(row, "ambientState") {
+        "waiting_approval" => Some("an approval"),
+        "waiting_input" => Some("an answer to its question"),
+        _ => None,
+    }
+}
+/// How long a block must last before it is reported, as for a parent's wake:
+/// one answered at once is not worth a turn.
+const BLOCK_SURVIVES_MS: i64 = 20_000;
 fn unsupported(provider: &str) -> bool {
     matches!(provider, "opencode" | "pi")
 }
@@ -141,6 +158,19 @@ pub struct Watch {
     context_epoch: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     state: String,
+    /// Moments to report (`finished`, `blocked`, `ended`), next to or instead
+    /// of a threshold.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    on: Vec<String>,
+    /// Sent messages when the watch was armed.
+    #[serde(skip)]
+    prompts: u64,
+    /// The session has worked since the watch was armed, so going idle is a
+    /// finish and not just a session that has not started.
+    #[serde(skip)]
+    worked: bool,
+    #[serde(skip)]
+    blocked_since: Option<i64>,
 }
 fn pick(row: &Value, raw: &str, camel: &str) -> f64 {
     row["status_line"][raw]
@@ -149,6 +179,40 @@ fn pick(row: &Value, raw: &str, camel: &str) -> f64 {
         .unwrap_or(0.)
 }
 impl Watch {
+    fn wants(&self, moment: &str) -> bool {
+        self.on.iter().any(|on| on == moment)
+    }
+    /// The moment (`on`) the session has reached, if it is one asked for.
+    fn moment(&mut self, row: &Value, now: i64) -> Option<String> {
+        if self.on.is_empty() {
+            return None;
+        }
+        self.worked |= working(row) || row["user_prompts"].as_u64().unwrap_or(0) > self.prompts;
+        let Some(waiting) = waiting_for(row) else {
+            self.blocked_since = None;
+            // A session that is still starting has no state yet, and is not idle.
+            let idle = text(row, "ambientState") == "idle";
+            return (self.wants("finished") && self.worked && idle)
+                .then(|| "finished its turn".to_owned());
+        };
+        // It got as far as asking, so what follows is a finish.
+        self.worked = true;
+        let since = *self.blocked_since.get_or_insert(now);
+        (self.wants("blocked") && now.saturating_sub(since) >= BLOCK_SURVIVES_MS)
+            .then(|| format!("waiting for {waiting}; arm another watch to hear when it finishes"))
+    }
+    /// What to say when the session is over and nothing is left to watch. Its
+    /// parent already gets the finish wake, unless it asked for this moment.
+    fn over(&self, row: Option<&Value>) -> Option<String> {
+        let parent = row.map_or("", |row| text(row, "parentSessionId"));
+        (!self.on.is_empty() || self.watcher_session_id != parent).then(|| {
+            if row.is_some() {
+                "ended; this watch is over".to_owned()
+            } else {
+                "gone from the hub; this watch is over".to_owned()
+            }
+        })
+    }
     fn crossing(&mut self, row: &Value, now: i64) -> Option<String> {
         if let Some(threshold) = self.context_used_pct {
             let owner = provider(text(row, "provider"));
@@ -227,6 +291,25 @@ impl Watch {
         None
     }
 }
+/// `on`: which moments to report. Refused rather than guessed when unknown.
+fn moments(value: &Value) -> Result<Vec<String>> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let refuse =
+        || anyhow!("fleet.notifyWhen: on must be a list of \"finished\", \"blocked\" or \"ended\"");
+    let mut on = Vec::new();
+    for moment in value.as_array().ok_or_else(refuse)? {
+        let moment = moment
+            .as_str()
+            .filter(|moment| matches!(*moment, "finished" | "blocked" | "ended"))
+            .ok_or_else(refuse)?;
+        if !on.iter().any(|known| known == moment) {
+            on.push(moment.to_owned());
+        }
+    }
+    Ok(on)
+}
 #[derive(Default)]
 struct State {
     sequence: u64,
@@ -278,10 +361,20 @@ impl Thresholds {
                 );
             }
         }
-        if tokens.is_none() && usd.is_none() && idle_seconds.is_none() && context_used_pct.is_none()
+        let on = moments(&params["on"])?;
+        if context_used_pct.is_some() && !on.is_empty() {
+            bail!(
+                "fleet.notifyWhen: contextUsedPct is a single-purpose health predicate and cannot be combined with on; arm two watches"
+            );
+        }
+        if tokens.is_none()
+            && usd.is_none()
+            && idle_seconds.is_none()
+            && context_used_pct.is_none()
+            && on.is_empty()
         {
             bail!(
-                "fleet.notifyWhen requires at least one threshold: tokens, usd, idleSeconds, or contextUsedPct"
+                "fleet.notifyWhen requires on (finished, blocked, ended) or at least one threshold: tokens, usd, idleSeconds, or contextUsedPct"
             );
         }
         let target =
@@ -347,7 +440,23 @@ impl Thresholds {
             context_provider: String::new(),
             context_epoch: None,
             state: String::new(),
+            prompts: target["user_prompts"].as_u64().unwrap_or(0),
+            worked: working(&target),
+            blocked_since: None,
+            on,
         };
+        if !watch.on.is_empty() {
+            // An idle session may have finished already: the caller has to
+            // look, since this only reports the next finish.
+            watch.state = if watch.worked {
+                "working"
+            } else if waiting_for(&target).is_some() {
+                "blocked"
+            } else {
+                "idle"
+            }
+            .into();
+        }
         if let Some(threshold) = context_used_pct {
             watch.context_provider = owner;
             if let Some(h) = h {
@@ -372,11 +481,15 @@ impl Thresholds {
         {
             let mut state = self.state.lock().unwrap();
             state.watches.retain(|_,watch|{
-            let Some(target)=(self.lookup)(&watch.session_id)else{return false};
-            if ended(&target)||(self.lookup)(&watch.watcher_session_id).is_none_or(|row|ended(&row)){return false;}
-            let Some(crossed)=watch.crossing(&target,now)else{return true};
-            let label=crate::services::fleet::progress::label(&target);
-            fired.entry(watch.watcher_session_id.clone()).or_default().push(json!({"label":label,"sessionId":watch.session_id,"cwd":target["cwd"],"crossed":crossed}));false
+            if (self.lookup)(&watch.watcher_session_id).is_none_or(|row|ended(&row)){return false;}
+            let target=(self.lookup)(&watch.session_id);
+            let crossed=match target.as_ref().filter(|row|!ended(row)){
+                Some(row)=>{let Some(crossed)=watch.moment(row,now).or_else(||watch.crossing(row,now))else{return true};crossed}
+                None=>{let Some(over)=watch.over(target.as_ref())else{return false};over}
+            };
+            let label=target.as_ref().map_or_else(||"Agent".to_owned(),crate::services::fleet::progress::label);
+            let cwd=target.as_ref().map_or(Value::Null,|row|row["cwd"].clone());
+            fired.entry(watch.watcher_session_id.clone()).or_default().push(json!({"label":label,"sessionId":watch.session_id,"cwd":cwd,"crossed":crossed}));false
         });
         }
         for (parent, mut entries) in fired {
@@ -413,6 +526,11 @@ impl Thresholds {
             }
         }
     }
+    /// Whether any watch waits for a moment rather than a threshold.
+    fn watching_moments(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.watches.values().any(|watch| !watch.on.is_empty())
+    }
     pub fn close(&self) {
         self.stopped.send_replace(true);
     }
@@ -422,11 +540,17 @@ impl Thresholds {
             return Ok(());
         }
         tokio::select! {r=hub.ready()=>{r?;},_=stop.changed()=>return Ok(())};
-        let mut timer = tokio::time::interval(Duration::from_secs(15));
+        // Thresholds are read every 15 seconds. A turn can start and end in
+        // that time, so moments are read every 3 while one is awaited.
+        let mut timer = tokio::time::interval(Duration::from_secs(3));
+        let mut ticks = 0_u8;
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         timer.tick().await;
         loop {
-            tokio::select! {_=stop.changed()=>return Ok(()),_=timer.tick()=>{tokio::select!{_=stop.changed()=>return Ok(()),_=self.sweep(chrono::Utc::now().timestamp_millis())=>()}}}
+            tokio::select! {_=stop.changed()=>return Ok(()),_=timer.tick()=>{
+            ticks=(ticks+1)%5;
+            if ticks!=0&&!self.watching_moments(){continue;}
+            tokio::select!{_=stop.changed()=>return Ok(()),_=self.sweep(chrono::Utc::now().timestamp_millis())=>()}}}
         }
     }
 }
@@ -688,6 +812,142 @@ mod tests {
         service.sweep(now()).await;
         assert!(sent.lock().unwrap().is_empty());
         assert!(service.state.lock().unwrap().watches.is_empty());
+    }
+    /// Arm `on`, put the worker through `states` (ambient state, status,
+    /// milliseconds since arming) and return what was sent.
+    async fn moments_of(on: Value, start: &str, states: &[(&str, &str, i64)]) -> Vec<String> {
+        let (service, rows, sent) = fixture(false);
+        let set = |state: &str, status: &str| {
+            let mut rows = rows.lock().unwrap();
+            let row = rows.get_mut("worker").unwrap();
+            row["ambientState"] = json!(state);
+            row["status"] = json!(status);
+        };
+        set(start, "active");
+        service
+            .arm(&json!({"sessionId":"worker","on":on}), now())
+            .unwrap();
+        for (state, status, at) in states {
+            set(state, status);
+            service.sweep(now() + at).await;
+        }
+        let sent = sent.lock().unwrap();
+        sent.iter().map(|(_, text)| text.clone()).collect()
+    }
+    #[tokio::test]
+    async fn moments_fire_once_for_a_finish_a_lasting_block_or_the_end() {
+        let all = || json!(["finished", "blocked", "ended"]);
+        let (idle, work) = (("idle", "active", 1000), ("streaming", "active", 2000));
+        let one = |sent: Vec<String>, what: &str| {
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains(what), "{sent:?}");
+        };
+        // Idle before it has worked is not a finish, and a finish is told once.
+        assert!(moments_of(all(), "idle", &[idle]).await.is_empty());
+        one(
+            moments_of(all(), "idle", &[idle, work, idle, work, idle]).await,
+            "finished its turn",
+        );
+        one(
+            moments_of(all(), "streaming", &[idle]).await,
+            "finished its turn",
+        );
+        assert!(
+            moments_of(all(), "streaming", &[("", "active", 1000)])
+                .await
+                .is_empty()
+        );
+        // A block answered within 20 seconds is not told; a lasting one is.
+        let ask = |at| ("waiting_approval", "active", at);
+        assert!(
+            moments_of(all(), "streaming", &[ask(0), work, ask(21_000)])
+                .await
+                .is_empty()
+        );
+        one(
+            moments_of(all(), "streaming", &[ask(0), ask(20_000)]).await,
+            "waiting for an approval",
+        );
+        // Only what was asked for, but the end always.
+        assert!(
+            moments_of(json!(["blocked"]), "streaming", &[idle])
+                .await
+                .is_empty()
+        );
+        one(
+            moments_of(json!(["blocked"]), "streaming", &[("idle", "ended", 1000)]).await,
+            "ended",
+        );
+    }
+    #[tokio::test]
+    async fn a_session_paused_for_idleness_is_neither_over_nor_deaf() {
+        for paused in ["worker", "parent"] {
+            let (service, rows, sent) = fixture(false);
+            service
+                .arm(&json!({"sessionId":"worker","on":["finished"]}), now())
+                .unwrap();
+            {
+                let mut rows = rows.lock().unwrap();
+                rows.get_mut("worker").unwrap()["ambientState"] = json!("idle");
+                let row = rows.get_mut(paused).unwrap();
+                row["status"] = json!("ended");
+                row["mode"] = json!("stopped");
+                row["stop_reason"] = json!("idle");
+            }
+            service.sweep(now()).await;
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1, "{paused}");
+            assert!(sent[0].1.contains("finished its turn"), "{paused}");
+        }
+    }
+    #[tokio::test]
+    async fn a_short_turn_between_two_sweeps_is_a_finish() {
+        let (service, rows, sent) = fixture(false);
+        rows.lock().unwrap().get_mut("worker").unwrap()["ambientState"] = json!("idle");
+        let armed = service.arm(&json!({"sessionId":"worker","on":["finished"]}), now());
+        assert_eq!(armed.unwrap()["state"], "idle");
+        rows.lock().unwrap().get_mut("worker").unwrap()["user_prompts"] = json!(1);
+        service.sweep(now()).await;
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn a_watch_on_a_session_that_ends_is_reported_unless_its_parent_is_told_anyway() {
+        for (watcher, gone, told) in [
+            ("parent", false, 0),
+            ("other", false, 1),
+            ("other", true, 1),
+        ] {
+            let (service, rows, sent) = fixture(false);
+            rows.lock()
+                .unwrap()
+                .insert("other".into(), json!({"sessionId":"other","status":"idle"}));
+            service
+                .arm(
+                    &json!({"sessionId":"worker","tokens":9,"notifySessionId":watcher}),
+                    now(),
+                )
+                .unwrap();
+            if gone {
+                rows.lock().unwrap().remove("worker");
+            } else {
+                rows.lock().unwrap().get_mut("worker").unwrap()["status"] = json!("ended");
+            }
+            service.sweep(now()).await;
+            assert_eq!(sent.lock().unwrap().len(), told, "{watcher} gone={gone}");
+            assert!(service.state.lock().unwrap().watches.is_empty());
+        }
+    }
+    #[test]
+    fn unknown_moments_and_a_mix_with_context_health_are_refused() {
+        let (service, _, _) = fixture(false);
+        for bad in [
+            json!({"sessionId":"worker","on":["done"]}),
+            json!({"sessionId":"worker","on":"finished"}),
+            json!({"sessionId":"worker","on":[]}),
+            json!({"sessionId":"worker","on":["finished"],"contextUsedPct":80}),
+        ] {
+            assert!(service.arm(&bad, now()).is_err(), "{bad}");
+        }
     }
     #[tokio::test]
     async fn epoch_transition_invalidates_instead_of_silently_rebinding() {

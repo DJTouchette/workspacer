@@ -512,7 +512,7 @@ pub(super) fn slash_command_send_item(text: &str, acc: &UsageAcc) -> Option<Conv
     known.then(|| ConversationItem::SlashCommand {
         name: name.to_string(),
         args: (!args.is_empty()).then(|| args.to_string()),
-        timestamp: None,
+        timestamp: crate::providers::updates::now_rfc3339(),
     })
 }
 

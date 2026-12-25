@@ -420,7 +420,7 @@ fn say(err: &mut dyn Write, outcome: &Outcome, short: &str) -> Result<()> {
 /// The agent's last reply after `since`, if it has said anything.
 async fn reply(watch: &mut Watch<'_>, id: &str, since: Option<u64>) -> Result<Option<String>> {
     let read = watch.conversation(id, since).await?;
-    let mut last = crate::mcp::conversation::reduce(read, true, true);
+    let mut last = crate::mcp::conversation::reduce(read, true, true, None);
     Ok(match last["lastMessage"].take() {
         Value::String(text) => Some(text),
         _ => None,

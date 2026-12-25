@@ -61,6 +61,19 @@ def main():
     finally:
         os.unlink(recoloured)
 
+    tokens_path = os.path.join(ROOT, "apps/native/src/ui/kit/tokens.rs")
+    with open(tokens_path, encoding="utf-8") as f:
+        tokens = f.read()
+    assert "PAD_X: f32 = 14.;" in tokens, "the bubble's padding moved; update this test"
+    for text, status in [(tokens.replace("PAD_X: f32 = 14.;", "PAD_X: f32 = 15.;", 1), 1),
+                         (tokens.replace("PAD_X: f32 = 14.;", "PAD_X: f32 = pad();", 1), 1)]:
+        moved = with_source(text)
+        try:
+            drift = subprocess.run([sys.executable, GEN, "--check", "--tokens", moved], capture_output=True, text=True)
+            assert drift.returncode == status, "a changed native measure must fail the check"
+        finally:
+            os.unlink(moved)
+
     holed = with_source(original.replace("                busy: 0xc084fc,\n", "", 1))
     try:
         broken = check(holed)

@@ -10,6 +10,39 @@ use wks_native::conversation::presentation::{
 };
 use wks_native::kernel::Provider;
 
+/// The moment a watch was asked for (`notify_when` with `on`), said as the
+/// hub words it. None when a number was crossed.
+fn watched_moment(entry: &FleetEntry, p: Palette) -> Option<(&'static str, u32)> {
+    let crossed = entry.crossed.as_deref()?;
+    if crossed.starts_with("finished its turn") {
+        Some(("Finished", p.success))
+    } else if crossed.starts_with("waiting for ") {
+        Some(("Waiting", p.warning))
+    } else if crossed.starts_with("ended;") || crossed.starts_with("gone from the hub;") {
+        Some(("Ended", p.muted))
+    } else {
+        None
+    }
+}
+
+/// The card's face: a watch that reports a moment is no crossed threshold.
+fn card_face(fleet: &Fleet, p: Palette) -> (&'static str, Icon, u32) {
+    let moments = || fleet.entries.iter().map(|e| watched_moment(e, p));
+    if fleet.kind != FleetKind::Threshold
+        || fleet.entries.is_empty()
+        || moments().any(|moment| moment.is_none())
+    {
+        return kind_face(fleet.kind, p);
+    }
+    let waiting = moments().flatten().any(|(_, tone)| tone == p.warning);
+    let (icon, tone) = if waiting {
+        (IconName::TriangleAlert, p.warning)
+    } else {
+        (IconName::CircleCheck, p.success)
+    };
+    ("Fleet · watched agent", Icon::new(icon), tone)
+}
+
 /// How the card reads at a glance: overline, icon and tone.
 fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {
     let lucide = |path: &'static str| Icon::empty().path(path);
@@ -88,7 +121,9 @@ pub(in crate::ui) fn entry_status(
         FleetKind::Failed => ("Failed", p.error),
         FleetKind::Escalated => ("Escalated", p.warning),
         FleetKind::Blocked => ("Blocked", p.warning),
-        FleetKind::Threshold => ("Threshold crossed", p.warning),
+        FleetKind::Threshold => {
+            watched_moment(entry, p).unwrap_or(("Threshold crossed", p.warning))
+        }
         FleetKind::Progress => ("Still running", p.accent),
     }
 }
@@ -136,17 +171,9 @@ fn short_id(id: &str) -> String {
 /// The frame of a card for something that is not the user or the agent
 /// speaking: a wake, a link update, a usage limit.
 pub(super) fn event_shell(selector: &'static str, tone: u32, p: Palette) -> Div {
-    div()
+    chrome::chat_card(p)
         .debug_selector(move || selector.into())
         .relative()
-        .w_full()
-        .overflow_hidden()
-        .rounded(px(p.panel_radius))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-        .flex()
-        .flex_col()
         // Tone rail, as the desktop Surface's: the kind before any words.
         // Inset and rounded, because clipping is rectangular and a flush
         // bar would poke past the card's rounded corners.
@@ -188,7 +215,7 @@ impl Workspace {
         div()
             .debug_selector(move || format!("{selector}-header"))
             .pl_4()
-            .pr_2()
+            .pr_3()
             .pt_2()
             .pb_1()
             .flex()
@@ -224,26 +251,23 @@ impl Workspace {
                             .child(header.title),
                     ),
             )
+            // Before the badge: hidden, it must not hold the badge off the edge.
+            .child(
+                self.message_icon_button(
+                    SharedString::from(format!("copy-{}", header.key)),
+                    header.copy_label,
+                    IconName::Copy,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+            )
             .when_some(header.badge, |d, (label, tone)| {
                 d.child(
                     status_badge(label, tone).debug_selector(move || format!("{selector}-status")),
                 )
             })
             .children(action)
-            .child(
-                self.icon_button(
-                    SharedString::from(format!("copy-{}", header.key)),
-                    header.copy_label,
-                    IconName::Copy,
-                    true,
-                )
-                .size(px(24.))
-                .opacity(0.)
-                .group_hover("message", |style| style.opacity(1.))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                }),
-            )
     }
 
     /// The card title: the worker's own name, or how many there are. The
@@ -282,7 +306,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let owner = self.view.sessions.selected.clone().unwrap_or_default();
-        let (overline, icon, tone) = kind_face(fleet.kind, p);
+        let (overline, icon, tone) = card_face(&fleet, p);
         let single = fleet.entries.len() == 1;
         let lookup = |id: &str| {
             self.view
@@ -461,10 +485,11 @@ impl Workspace {
                 );
             }
             if let Some(crossed) = &entry.crossed {
+                let tone = watched_moment(entry, p).map_or(p.warning, |_| p.muted);
                 details = details.child(
                     div()
                         .text_size(px(scale::META))
-                        .text_color(rgb(p.warning))
+                        .text_color(rgb(tone))
                         .child(crossed.clone()),
                 );
             }
@@ -623,6 +648,66 @@ fn interactive_reply(
 }
 
 impl Workspace {
+    /// Claude saying it has no login, with a button that opens the session's
+    /// own profile's sign-in window (the one Settings uses).
+    pub(in crate::ui) fn render_signed_out_card(
+        &self,
+        key: &str,
+        copy: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let session = self.selected_session();
+        let id = session
+            .and_then(|s| s.status.profile_id.clone())
+            .unwrap_or_else(|| "default".into());
+        let name = self
+            .extras
+            .profiles
+            .profiles
+            .as_ref()
+            .and_then(|list| list.get(&id))
+            .map_or_else(|| "Claude".to_owned(), |profile| profile.name.clone());
+        // The sign-in terminal runs on the connected server only.
+        let here = session
+            .is_some_and(|s| wks_native::topology::federation::host_of(s.id.as_str()).is_none());
+        let action = (here && self.sign_in_available()).then(|| {
+            self.button(
+                SharedString::from(format!("sign-in-{key}")),
+                "Sign in",
+                true,
+            )
+            .debug_selector(|| "signed-out-sign-in".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_sign_in_terminal(&id, &name, window, cx)
+            }))
+        });
+        event_shell("signed-out-card", p.warning, p)
+            .child(self.event_header(
+                EventHeader {
+                    key,
+                    selector: "signed-out-card",
+                    icon: Icon::empty().path("lucide/user-round.svg"),
+                    tone: p.warning,
+                    overline: "Claude",
+                    title: "Signed out".into(),
+                    badge: None,
+                    copy_label: "Copy message",
+                    copy,
+                },
+                action,
+            ))
+            .child(
+                div()
+                    .pl(px(LIMIT_TEXT_INSET))
+                    .pr_3()
+                    .pb_2()
+                    .text_size(px(scale::META))
+                    .text_color(rgb(p.muted))
+                    .child("Sign in, then send your message again."),
+            )
+    }
+
     /// A provider's "you've hit your limit" reply as a card in the fleet
     /// cards' shape: warning rail, what ran out, and when it comes back.
     pub(in crate::ui) fn render_usage_limit_card(
@@ -662,7 +747,7 @@ impl Workspace {
         let mut card = event_shell("usage-limit-card", tone, p).child(
             div()
                 .pl_4()
-                .pr_2()
+                .pr_3()
                 .pt_2()
                 .pb_2()
                 .flex()
@@ -698,21 +783,17 @@ impl Workspace {
                                 .child(limit.title()),
                         ),
                 )
-                .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into()))
                 .child(
-                    self.icon_button(
+                    self.message_icon_button(
                         SharedString::from(format!("copy-{key}")),
                         "Copy message",
                         IconName::Copy,
-                        true,
                     )
-                    .size(px(24.))
-                    .opacity(0.)
-                    .group_hover("message", |style| style.opacity(1.))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                     }),
-                ),
+                )
+                .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into())),
         );
         let lines: Vec<(String, u32)> = reset_line
             .map(|r| (r, p.text))

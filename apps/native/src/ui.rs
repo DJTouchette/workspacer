@@ -25,7 +25,7 @@ use kit::{
     chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
     typography, window_destroy,
 };
-use tokens::{alpha, control, icon_size, radius, scale};
+use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.
 use conversation::{island, plan, tools, transcript};
 use sessions::{
@@ -441,6 +441,9 @@ actions!(
         CreateSession,
         NextSession,
         PreviousSession,
+        NextWaiting,
+        AllowPending,
+        DenyPending,
         FocusComposer,
         QuoteSelection,
         Refresh,
@@ -625,6 +628,11 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("alt-down", NextSession, Some("Workspace")),
         KeyBinding::new("alt-up", PreviousSession, Some("Workspace")),
+        KeyBinding::new("ctrl-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("cmd-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("g n", NextWaiting, Some("VimNormal")),
+        KeyBinding::new("y", AllowPending, Some("Deciding")),
+        KeyBinding::new("x", DenyPending, Some("Deciding")),
         KeyBinding::new("ctrl-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("cmd-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("ctrl-r", Refresh, Some("Workspace")),
@@ -1485,6 +1493,66 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value(prompt, window, cx));
     }
 
+    /// This window's launches that went on in the background and have now
+    /// ended. A message the hub did not take is the session's draft again;
+    /// one whose session never started is back on the New session form with
+    /// what was typed to it since, beside anything typed there meanwhile.
+    fn settle_late_launches(&mut self, view: &View, window: &mut Window, cx: &mut Context<Self>) {
+        for late in &view.launch.late {
+            if !self.extras.background.remove(&late.number) {
+                continue;
+            }
+            if late.unsent_message.is_none() && late.error.is_none() {
+                continue;
+            }
+            self.extras.resumed.remove(&late.number);
+            let id = late.session.as_str();
+            let open = self.view.is_selected(id);
+            let typed = if open {
+                self.composer.read(cx).value().to_string()
+            } else {
+                self.drafts.remove(id).unwrap_or_default()
+            };
+            let mut words = late.unsent_message.clone().unwrap_or_default();
+            if !typed.trim().is_empty() {
+                if !words.is_empty() {
+                    words.push('\n');
+                }
+                words.push_str(&typed);
+            }
+            let Some(error) = &late.error else {
+                if open {
+                    self.composer
+                        .update(cx, |input, cx| input.set_value(words.clone(), window, cx));
+                }
+                self.drafts.insert(id.to_owned(), words);
+                continue;
+            };
+            if open {
+                // Its row is gone: nothing is saved under the id it had.
+                Arc::make_mut(&mut self.view).sessions.selected = None;
+            }
+            // The form as it was sent, unless it is being filled in again.
+            let idle = !self.new_session
+                && !self.spawn_pending
+                && self.prompt.read(cx).value().trim().is_empty();
+            self.return_launch_draft(&words, window, cx);
+            if idle {
+                self.seed_project(&late.cwd, cx);
+                let label = late.label.clone();
+                self.label
+                    .update(cx, |input, cx| input.set_value(label, window, cx));
+                self.spawn_error = error.clone();
+                if open && self.screen == Screen::Conversation {
+                    self.new_session = true;
+                }
+            }
+            self.extras.notice = format!(
+                "The new session could not start: {error}. Its task is back in New session."
+            );
+        }
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
@@ -1597,7 +1665,9 @@ impl Workspace {
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
+        self.note_pending(&view);
         self.sync_message_action(&view, cx);
+        self.sync_message_fork(&view, window, cx);
         self.sync_turn_changes(&view, cx);
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);
@@ -1669,6 +1739,13 @@ impl Workspace {
             // ride along on another window's success.
             let launched = std::mem::take(&mut self.launched_cwd);
             let own_launch = std::mem::replace(&mut self.spawn_pending, false);
+            if own_launch
+                && let Some(id) = &receipt.session
+                && (view.launch.setting_up.contains_key(id)
+                    || view.launch.late.iter().any(|l| l.number == receipt.number))
+            {
+                self.extras.background.insert(receipt.number);
+            }
             // Only the window that asked was waiting.
             self.spawn_wait.finish(&wks_native::shell::perf::SPAWN);
             self.spawn_error = receipt.error.clone().unwrap_or_default();
@@ -1738,6 +1815,7 @@ impl Workspace {
                     .update(cx, |input, cx| input.focus(window, cx));
             }
         }
+        self.settle_late_launches(&view, window, cx);
         if let Some(id) = &self.requested_session {
             if view.is_selected(id) {
                 self.selection_requested = false;
@@ -2060,6 +2138,7 @@ impl Workspace {
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
         self.sync_review(window, cx);
+        self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
         self.land_on_latest();
         if self.open_wait.1.pending() {
@@ -2567,6 +2646,7 @@ impl Workspace {
         let fresh = !self.new_session;
         if fresh {
             self.launch_details_open = false;
+            self.extras.profiles.launch = None;
             if self.view.shell.connected && !self.view.loading("hub-settings") {
                 self.command(
                     Command::Request(wks_native::requests::ContextRequest::Shell(
@@ -2687,7 +2767,8 @@ impl Workspace {
             resume_session_id: self.extras.resume.clone(),
             acp_agent: self.acp_agent.clone(),
             worktree: self.worktree_requested(),
-            profile_id: self.extras.profiles.launch_profile_id(),
+            profile_id: self.launch_profile_id(),
+            account_from: None,
             continues_from: None,
             references: self.launch_references(),
             review: self.launch_review(),

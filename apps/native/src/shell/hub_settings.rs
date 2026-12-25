@@ -66,12 +66,11 @@ impl HubChange {
 /// Providers keep-warm can warm (the hub's `WARMABLE_PROVIDERS`).
 pub const KEEP_WARM_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 /// Providers the hub accepts as `agents.managerProvider` for a Fleet Manager.
-pub const MANAGER_PROVIDERS: [Provider; 5] = [
+pub const MANAGER_PROVIDERS: [Provider; 4] = [
     Provider::Claude,
     Provider::Codex,
     Provider::Antigravity,
     Provider::Copilot,
-    Provider::OpenCode,
 ];
 
 /// The hub settings native shows in Settings → Background and Agents, with

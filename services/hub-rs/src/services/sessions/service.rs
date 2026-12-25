@@ -176,6 +176,13 @@ pub(crate) async fn install(
     if let Some(pull_requests) = &service.pull_requests {
         let weak = Arc::downgrade(&service);
         let refreshed = weak.clone();
+        let tickets = weak.clone();
+        pull_requests.set_ticket_lookup(Arc::new(move |cwd| {
+            tickets
+                .upgrade()
+                .map(|service| service.tickets_in(cwd))
+                .unwrap_or_default()
+        }));
         pull_requests.set_refreshed(Arc::new(move |session| {
             if let Some(service) = refreshed.upgrade() {
                 tokio::spawn(async move { service.pull_request_changed(&session).await });

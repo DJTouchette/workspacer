@@ -249,7 +249,7 @@
     "agents.orphans": "no caller params at all. It returns the DEAD parents that still have live children — the `fromSessionId` agents.reparent needs when the manager it replaces crashed and wrote no handoff file. What it discloses about each is a label, a cwd, a time of death and the ids of its live children, and every one of those is on the caller's own agents.list already for a session that is still running: the tombstone only makes them outlive the row by as long as something it dispatched is still alive. It performs no move and names no destination — an id it hands back is an ARGUMENT for a separate, refusable call, which is precisely why the discovery is a read rather than a no-argument mode on agents.reparent (the host would have to guess which dead manager the caller is replacing, and a wrong guess re-points a live worker's wakes silently)",
     "agents.dispatchReplay": "one opaque dispatch id, minted by the hub that DISPATCHED the work and known only to the two machines. It selects a record this node already holds and RE-PUBLISHES the terminal update this node itself composed, with its original sequence number — a re-send, never a re-derivation, so an origin whose federation link was down reconciles instead of polling and a replay of an update that already arrived is deduped into a no-op. Nothing in the answer comes from the caller: the update body is host-composed from the worker's own output (the same finishEntry the local wake path uses), and the three states it discloses are 'running', 'replayed' and 'unknown' about an id the caller already had. It starts nothing, moves nothing and names no recipient — a peer cannot address a callback at a dispatch it was not given the id for, and an unknown id is answered rather than guessed at",
     "fleet.dispatchCapabilities": "no caller params at all. It is the READINESS answer a machine reads before dispatching work here: the remote-dispatch protocol number, whether this node can execute dispatched work at all, its registration scope, each managed provider's installed/signed-in state on THIS machine, and the absolute directories on THIS filesystem a dispatched worker may be pointed at (the projects this node has configured plus the cwds its live agents already hold). Every field is measured locally, which is the entire point — the alternative is a dispatching machine inferring a peer's Claude login from its own and sending work to a harness that is installed but not authenticated. It reads credential files for PRESENCE only and returns no token, no account, no address and no path outside the two committed sources; each cwd it names is already on that node's own agents.list rows",
-    "agents.notifyWhen": "two session ids selecting existing rows plus four NUMBERS (tokens, usd, idleSeconds, contextUsedPct), each finite/range-checked before it is stored. Nothing composes a path, an argv or a query, and the call starts nothing: it records an intention to send a message LATER, and the message body is composed entirely by the host (buildFleetMessage over the provider's own snapshot fields) with no caller text in it. Everything it can ever report — cumulative throughput, cost, idle time, runtime-confirmed active context occupancy — is already in the sessions.snapshot the VIEW tier reads, so it discloses nothing new; what it removes is the caller's need to poll for it",
+    "agents.notifyWhen": "two session ids selecting existing rows, four NUMBERS (tokens, usd, idleSeconds, contextUsedPct), each finite/range-checked before it is stored, and `on`, a list of three fixed words (finished, blocked, ended). Nothing composes a path, an argv or a query, and the call starts nothing: it records an intention to send a message LATER, and the message body is composed entirely by the host (buildFleetMessage over the provider's own snapshot fields) with no caller text in it. Everything it can ever report — cumulative throughput, cost, idle time, runtime-confirmed active context occupancy, whether it finished, waits or ended — is already in the sessions.snapshot the VIEW tier reads, so it discloses nothing new; what it removes is the caller's need to poll for it",
     "analytics.recent": "the only params are a row limit and a time window, both coerced to numbers before they reach the store; nothing composes a path, an argv or a query the host runs",
     "analytics.summary": "same as analytics.recent — numeric window only",
     "app.getCwd": "no params; returns the provider's own working directory",
@@ -550,6 +550,10 @@
       "path": {
         "kind": "path",
         "reason": "an optional pathspec contained to the work-tree root git will actually resolve it in (workRoot via anchorGitPathspec), not the raw cwd spelling"
+      },
+      "oldPath": {
+        "kind": "path",
+        "reason": "a staged rename's former name: contained by operand within the selected work-tree root exactly as path is, and passed beside it after --; never opened by name, because the untracked --no-index form does not use it"
       }
     },
     "git.numstat": {
@@ -1299,6 +1303,12 @@
         "reason": "plain words of at most 100 characters, never a pattern: one URL-encoded query value to Jira Cloud's project search, or a lowercase substring compared with Jira Server's own project list; never a path, argv or JQL"
       }
     },
+    "launch.models": {
+      "profileId": {
+        "kind": "id",
+        "reason": "names a stored launch profile whose account's model list to read. An unknown id lists the default login's models; the reply carries model ids and names, never the profile's folder, arguments or environment"
+      }
+    },
     "launch.prewarm": {
       "launchIntegrationId": {
         "kind": "id",
@@ -1438,6 +1448,9 @@
     "brief."
   ],
   "opaqueDecisions": {
+    "fleet.notifyWhen": {
+      "on": "A list read whole by thresholds::moments, which accepts only the strings finished, blocked and ended, drops repeats and refuses the call on anything else. The words are stored in memory and compared; none becomes a path, URL, argv, file or message text"
+    },
     "pr.inbox": {
       "projects": "A list of strings, at most 300 with config.yaml's own projects. Entries that are not absolute are dropped; each other one is only the working directory of pr.detect's fixed read-only git commands, whose remotes choose the repositories asked about. Never an executable, argument or policy value."
     },
@@ -1506,6 +1519,12 @@
     }
   },
   "sourceParameterDecisions": {
+    "fleet.notifyWhen": {
+      "on": {
+        "kind": "inert",
+        "reason": "which moments of the watched session to report (finished, blocked, ended), a closed list checked by thresholds::moments. It is not a switch and grants nothing: it only chooses when the host sends its own one-line notice, about states the session rows already show the VIEW tier"
+      }
+    },
     "fs.compareWrite": {
       "contents": {
         "kind": "inert",

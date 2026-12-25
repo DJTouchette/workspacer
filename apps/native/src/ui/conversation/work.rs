@@ -307,16 +307,7 @@ impl Workspace {
             span.len().saturating_sub(VISIBLE_STEPS)
         };
         let radius = px((p.panel_radius - 1.).max(0.));
-        let mut card = div()
-            .debug_selector(|| "tool-activity-group".into())
-            .w_full()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-            .overflow_hidden()
-            .flex()
-            .flex_col();
+        let mut card = chrome::chat_card(p).debug_selector(|| "tool-activity-group".into());
         // A single call needs no header: its step row is the whole overview.
         if steps > 1 {
             let status = if summary.running > 0 {
@@ -620,35 +611,29 @@ impl Workspace {
                 self.chat_owner()
             )))
             .debug_selector(|| "work-line".into())
-            .px_3()
             .py_1()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap_1()
             .text_size(px(scale::META))
             .text_color(rgb(p.muted))
-            .children((working || turn.opens).then(|| {
-                // As wide as the spinner, so the label stays put when the
-                // work ends.
-                div()
-                    .w(px(22.))
-                    .flex()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(if working {
-                        brand_spinner(10., p).debug_selector(|| "work-line-working".into())
-                    } else {
-                        div().debug_selector(|| "work-line-arrow".into()).child(
-                            Icon::new(if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(icon_size::XS)),
-                        )
-                    })
-            }))
+            // The words first, so they line up with the replies and stay put
+            // when the work ends.
             .child(div().debug_selector(move || selector).child(label))
+            .children((working || turn.opens).then(|| {
+                if working {
+                    brand_spinner(10., p).debug_selector(|| "work-line-working".into())
+                } else {
+                    div().debug_selector(|| "work-line-arrow".into()).child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(icon_size::XS)),
+                    )
+                }
+            }))
             .when(turn.opens, |line| {
                 line.cursor_pointer()
                     .hover(move |s| s.text_color(rgb(p.text)))
@@ -668,8 +653,13 @@ impl Workspace {
         if let Some(decision) = row.decision.as_deref().filter(|d| d.denied()) {
             let call = tool_preview::parse(&tool.name, &tool.input, None);
             let what = Some((call.title, call.target));
-            let line = decisions::decision_line(decision, what, None, self.palette(), cx);
-            return Some(line.pl(px(40.)));
+            return Some(decisions::decision_line(
+                decision,
+                what,
+                None,
+                self.palette(),
+                cx,
+            ));
         }
         self.child_ui
             .agents

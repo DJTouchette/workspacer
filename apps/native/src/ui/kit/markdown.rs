@@ -183,8 +183,11 @@ impl Workspace {
             .id(SharedString::from(format!("result-{key}")))
             .debug_selector(|| "structured-result-card".into())
             .p_3()
-            .rounded_md()
+            .rounded(px(p.control_radius))
+            .border_1()
+            .border_color(rgb(p.border))
             .bg(rgb(p.surface))
+            .text_size(px(scale::BODY))
             .min_w_0()
             .flex()
             .flex_col()
@@ -194,7 +197,13 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(title.to_owned()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_owned()),
+                    )
                     .child(
                         self.icon_button(
                             SharedString::from(format!("copy-result-{key}")),

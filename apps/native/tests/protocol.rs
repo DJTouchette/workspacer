@@ -1969,6 +1969,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         "tickets.providers" => json!([]),
                         // What agents propose to change there: nothing.
                         "tickets.proposals" => json!({"proposals":[]}),
+                        // The jobs, read for the menu's count: none.
+                        "jobs.list" => json!({"jobs":[]}),
                         // The linked machines, read with the fleet: none.
                         "federation.peers" => json!([]),
                         other => panic!("unexpected live harness method {other}"),
@@ -2505,6 +2507,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
             WorkspaceRequest::Diff {
                 cwd: "/test".into(),
                 path: "old.rs".into(),
+                old_path: None,
                 staged: false,
                 untracked: false,
             },
@@ -2516,6 +2519,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
             WorkspaceRequest::Diff {
                 cwd: "/test".into(),
                 path: "new.rs".into(),
+                old_path: None,
                 staged: true,
                 untracked: false,
             },
@@ -2529,7 +2533,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
         v.workspace
             .diff
             .ready()
-            .is_some_and(|diff| diff.0 == "+new")
+            .is_some_and(|diff| diff.text == "+new")
     })
     .await;
     controller.command(Command::Select("b".into())).unwrap();

@@ -885,9 +885,9 @@ fn the_empty_pending_section_adds_no_gap(cx: &mut TestAppContext) {
         visual.run_until_parked();
         let section = visual.debug_bounds("dock-pending").unwrap();
         let close = visual.debug_bounds("close-card-diff").unwrap();
-        assert_eq!(
-            close.top(),
-            section.bottom(),
+        // To the pixel: a bubble's height follows its text's line height.
+        assert!(
+            (close.top() - section.bottom()).abs() < px(1.),
             "docked={docked}: nothing between the section and the preview"
         );
         let room = workspace.read_with(&visual, |this, _| this.dock_pending_room);

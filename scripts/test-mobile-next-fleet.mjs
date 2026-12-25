@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { parseFleetMessage, buildResultView } = await import(
+const { parseFleetMessage, buildResultView, fleetCardHtml } = await import(
   pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/fleet.js')).href
 );
 const { cases } = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts/fleet-message-cases.json'), 'utf8'));
@@ -32,6 +32,11 @@ for (const c of cases) {
   });
 }
 if (parseFleetMessage('[fleet] Worker finished:\n- not an entry')) failures.push('a malformed bullet parsed');
+// A watch for a moment is no crossed threshold; a number is.
+const watch = (what) => fleetCardHtml(parseFleetMessage(`[fleet] A threshold you asked to be told about has been crossed:\n- Worker (session:worker-1, cwd /project) — crossed: ${what}`));
+if (!/badge success">Finished/.test(watch('finished its turn')) || /threshold/i.test(watch('finished its turn'))) failures.push('a watched finish reads as a threshold');
+if (!/badge warning">Waiting/.test(watch('waiting for approval; arm another watch to hear when it finishes'))) failures.push('a watched wait');
+if (!/threshold crossed/i.test(watch('tokens 1,000 ≥ 900'))) failures.push('a crossed number');
 if (!buildResultView('{"merged":true}').fields[0] || buildResultView('{bad').fallback == null) failures.push('result view');
 if (failures.length) { console.error('test-mobile-next-fleet:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log(`test-mobile-next-fleet: ${cases.length} contract wakes parse`);

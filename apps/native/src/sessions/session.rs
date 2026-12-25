@@ -57,6 +57,12 @@ pub struct Session {
     /// a provider switch): the two read as one conversation, this one last.
     /// Empty when it continues none.
     pub continues_from: SessionId,
+    /// The project the session is about, where it runs in a worktree made
+    /// from it (`projectCwd`); empty otherwise.
+    pub project_cwd: String,
+    /// The hub launch profile (account) it runs on; empty when the hub
+    /// recorded none.
+    pub profile_id: String,
     /// The hub job that launched this session (`jobId`).
     pub job_id: Option<JobId>,
     /// Shared, not copied: the session list is rebuilt whenever any session
@@ -464,6 +470,9 @@ impl Session {
     }
 }
 
+/// A turn that ended, as an alert names it.
+pub const WORK_COMPLETED: &str = "Work completed";
+
 /// Notification transitions, never historical state inferred on initial connection.
 pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str> {
     if new.approval.is_some() && new.approval != old.approval {
@@ -471,7 +480,7 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
     } else if new.questions.is_some() && new.questions != old.questions {
         Some("Your answer is needed")
     } else if old.mid_turn() && new.at_prompt() {
-        Some("Work completed")
+        Some(WORK_COMPLETED)
     } else {
         crate::workspace::pull_requests::attention_transition(
             old.pull_request.as_ref()?,
@@ -480,8 +489,52 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
     }
 }
 
+/// What a session is waiting to be told, in one line: the tool and what it
+/// would do, the question, or that a plan is ready.
+pub fn wanted(session: &Session) -> Option<String> {
+    /// Notification centers cut long text; so does this, at a sane length.
+    const LONGEST: usize = 180;
+    let text = if let Some(approval) = &session.approval {
+        if approval.plan.is_some() {
+            "A plan is ready to review".to_owned()
+        } else if approval.summary.is_empty() {
+            approval.label.clone()
+        } else {
+            format!("{}: {}", approval.label, approval.summary)
+        }
+    } else {
+        let questions = &session.questions.as_ref()?.questions;
+        let first = questions.first()?;
+        let asked = first.question.as_ref().or(first.header.as_ref())?;
+        match questions.len() - 1 {
+            0 => asked.clone(),
+            more => format!("{asked} (+{more} more)"),
+        }
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_alert_says_what_is_wanted_in_one_short_line() {
+        let asking = |document: serde_json::Value| Session {
+            approval: Some(crate::wire::dto::session::approval(&document)),
+            ..Default::default()
+        };
+        assert_eq!(wanted(&Session::default()), None);
+        let bash = asking(json!({"toolName":"Bash","toolInput":{"command":"npm  test"}}));
+        assert_eq!(wanted(&bash).unwrap(), "Bash: npm test");
+        let plan = asking(json!({"toolName":"ExitPlanMode","toolInput":{"plan":"# Do it"}}));
+        assert_eq!(wanted(&plan).unwrap(), "A plan is ready to review");
+        let long = asking(json!({"toolName":"Bash","toolInput":{"command":"é".repeat(400)}}));
+        assert_eq!(wanted(&long).unwrap().chars().count(), 181);
+    }
+
     #[test]
     fn attention_only_notifies_new_decisions_and_completed_work() {
         let old = Session {

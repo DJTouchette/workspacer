@@ -46,6 +46,14 @@ an unknown model (3/15 USD per million input/output tokens). Managed generic
 context-window size. Copilot’s token-based session dollar estimate is not the
 same measurement as its recorded GitHub AI-credit charge.
 
+Claude's own `total_cost_usd` raises a session's cost over the transcript fold
+and never lowers it: it includes calls the transcript never shows (background
+Haiku calls), survives a clean resume, and restarts at zero when the process was
+killed (checked on CLI 2.1.358). `pricing.rs::builtin_match` is the one built-in
+lookup for engine and hub. A `gpt-5` row does not price `gpt-5.x`; models whose
+price could not be read from the vendor's page stay unpriced. Haiku 5.5 costs five
+times more for a request whose prompt is over 100K tokens.
+
 Claude cache-write cost uses the reported 5-minute/1-hour token split, at 1.25×
 and 2× input rate respectively. Unitemized writes use the 1-hour rate. Cache reads
 use the explicit cached-input rate where supplied, otherwise the read multiplier.

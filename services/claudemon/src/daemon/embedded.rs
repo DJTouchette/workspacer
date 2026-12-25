@@ -200,6 +200,17 @@ impl EmbeddedClient {
         *super::PROVIDER_BINARIES.write().unwrap() = resolver;
         Ok(())
     }
+    /// Install the host's trusted lookup of a launch profile's config folder,
+    /// which `/providers/claude/models?profile=<id>` asks. Host-only, as
+    /// [`Self::set_provider_binaries`].
+    pub fn set_profile_roots(&self, resolver: Option<super::ProfileRootResolver>) -> Result<()> {
+        anyhow::ensure!(
+            matches!(*self.status.borrow(), Status::Ready(_)),
+            "embedded daemon is not ready"
+        );
+        *super::PROFILE_ROOTS.write().unwrap() = resolver;
+        Ok(())
+    }
     /// Install the host's trusted lookup of configured ACP agents (the hub
     /// owner's `acp.agents`), which `/providers/acp/models?agent=<id>` runs:
     /// that route is a plain `GET`, so it takes an agent id and never a
@@ -799,10 +810,13 @@ async fn dispatch_request(
     let status = response.status();
     let body = to_bytes(response.into_body(), 32 * 1024 * 1024).await?;
     if !status.is_success() {
-        let message = format!(
-            "daemon returned {status}: {}",
-            String::from_utf8_lossy(&body)
-        );
+        let said = String::from_utf8_lossy(&body);
+        // A 422 is worded for the person who asked; the rest are for a log.
+        let message = if status.as_u16() == 422 {
+            said.into_owned()
+        } else {
+            format!("daemon returned {status}: {said}")
+        };
         // A completed HTTP exchange is not necessarily a rejected operation:
         // a server error can follow an accepted write or provider dispatch.
         // Keep the same definitive-refusal boundary as the existing delivery

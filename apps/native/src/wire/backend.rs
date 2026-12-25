@@ -31,8 +31,21 @@ const LAUNCH_ANSWER_WITHIN: Duration = Duration::from_secs(425);
 /// came of it would be lost.
 const TICKET_ANSWER_WITHIN: Duration = Duration::from_secs(155);
 
+/// A commit runs the repository's hooks (the hub gives it 600 s).
+const COMMIT_ANSWER_WITHIN: Duration = Duration::from_secs(605);
+/// A push or a pull, with its hooks (300 s).
+const TRANSFER_ANSWER_WITHIN: Duration = Duration::from_secs(305);
+/// `pr.create`: it may publish the branch and then asks the provider (420 s).
+const CREATE_ANSWER_WITHIN: Duration = Duration::from_secs(425);
+/// `pr.draft`: the model may be asked to write it (90 s).
+const DRAFT_ANSWER_WITHIN: Duration = Duration::from_secs(95);
+
 fn answer_within(method: &str) -> Duration {
     match method {
+        methods::GIT_COMMIT => COMMIT_ANSWER_WITHIN,
+        methods::GIT_PUSH | methods::GIT_PULL => TRANSFER_ANSWER_WITHIN,
+        methods::PR_CREATE => CREATE_ANSWER_WITHIN,
+        methods::PR_DRAFT => DRAFT_ANSWER_WITHIN,
         methods::TICKETS_COMMENT
         | methods::TICKETS_TRANSITION
         | methods::TICKETS_CREATE
@@ -537,7 +550,10 @@ impl Backend {
         // Claude's catalog is the hub's alias object; any other provider's
         // is its Provider CLI's model rows for `cwd`.
         let params = if key.provider.is_claude() {
-            json!({})
+            match key.agent.as_str() {
+                "" => json!({}),
+                profile => json!({"profileId": profile}),
+            }
         } else {
             let mut params = json!({"provider":key.provider,"cwd":key.cwd,
                 "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity | Provider::Acp) && key.cwd.is_empty()});
@@ -635,7 +651,7 @@ impl Backend {
     pub async fn create_pull_request(&self, params: Value) -> Result<Value> {
         let value = self
             .hub
-            .call_with_timeout(methods::PR_CREATE, params, Duration::from_secs(200))
+            .call_with_timeout(methods::PR_CREATE, params, CREATE_ANSWER_WITHIN)
             .await?;
         anyhow::ensure!(
             value.get("ok") != Some(&Value::Bool(false)),
@@ -889,5 +905,21 @@ mod answer_tests {
             );
         }
         assert_eq!(answer_within(methods::HOSTS_RESOURCES), ANSWER_WITHIN);
+    }
+
+    #[cfg(feature = "rust-hub")]
+    #[test]
+    fn a_git_write_waits_longer_than_the_hub_gives_it() {
+        use workspacer_hub::protocol::{CALL_BUDGET, provider_timeout};
+        for method in [
+            methods::GIT_COMMIT,
+            methods::GIT_PUSH,
+            methods::GIT_PULL,
+            methods::PR_CREATE,
+            methods::PR_DRAFT,
+        ] {
+            let hub = provider_timeout(method, CALL_BUDGET);
+            assert!(hub > CALL_BUDGET && answer_within(method) > hub, "{method}");
+        }
     }
 }

@@ -1,4 +1,4 @@
-// A conversation as native's transcript draws it: "You" bubbles, assistant
+// A conversation as native's transcript draws it: your messages in bubbles, assistant
 // prose (markdown, response cards, worker results), a work row per run of
 // tool calls (expandable), spawn-agent cards with their live child, the
 // files a turn changed, and "Took 1m 12s" under each finished turn.
@@ -80,6 +80,8 @@ function patchLines(diff) {
 }
 export function editedFiles(calls) {
   const out = new Map();
+  // A newline ends the last line; it does not start another.
+  const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
   const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
     if (!EDIT.has(lower(tc.name))) continue;
@@ -91,10 +93,10 @@ export function editedFiles(calls) {
     let added = 0, removed = 0;
     const edits = Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string, new_string: i.new_string }];
     for (const e of edits) {
-      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += e.old_string.split('\n').length;
-      if (typeof (e && e.new_string) === 'string' && e.new_string) added += e.new_string.split('\n').length;
+      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += lineCount(e.old_string);
+      if (typeof (e && e.new_string) === 'string' && e.new_string) added += lineCount(e.new_string);
     }
-    if (typeof i.content === 'string' && i.content) added += i.content.split('\n').length;
+    if (typeof i.content === 'string' && i.content) added += lineCount(i.content);
     bump(p, added, removed);
   }
   return out;
@@ -113,15 +115,54 @@ export function askText(t) {
   return text || files.map((f) => f.name).join(', ');
 }
 
+/** The quotes a message opens with, and the rest of it (native
+ *  conversation/quotes.rs `split`). */
+function splitQuotes(text) {
+  const quotes = [];
+  let rest = text;
+  for (let m; (m = /^(?:>[^\n]*(?:\n|$))+/.exec(rest)) && m[0];) {
+    quotes.push(m[0].trimEnd().split('\n').map((l) => l.replace(/^> ?/, '')).join('\n'));
+    rest = rest.slice(m[0].length).replace(/^[\r\n]+/, '');
+  }
+  return { quotes, own: rest };
+}
+/** Your words as typed, with each closed code fence set apart. Nothing else in
+ *  them is read as Markdown (native presentation.rs `sent_parts`). */
+function sentParts(text) {
+  const parts = [], words = (lines) => { const t = lines.join('\n').replace(/^\n+|\n+$/g, ''); if (t.trim()) parts.push({ text: t }); };
+  const lines = text.split('\n');
+  let from = 0, open = -1;
+  lines.forEach((l, i) => {
+    if (!l.trimStart().startsWith('```')) return;
+    if (open < 0) open = i;
+    else if (/^`+$/.test(l.trim())) {
+      words(lines.slice(from, open));
+      parts.push({ code: lines.slice(open + 1, i).join('\n').replace(/\n+$/, '') });
+      from = i + 1; open = -1;
+    }
+  });
+  if (!from) return [{ text }];
+  words(lines.slice(from));
+  return parts;
+}
+/** Your message: a bubble as wide as its words, and a quiet line under it.
+ *  `under`: what that line says, as markup. */
+export function sentHtml(content, under = '', pending = false) {
+  const { text, files } = splitAttachments(content);
+  const { quotes, own } = splitQuotes(text);
+  const chips = files.map((f) => `<span class="att">${ic(f.kind === 'Image' ? 'image' : 'file', 's12')}${esc(f.name)}</span>`);
+  const said = own ? sentParts(own).map((p) => (p.code === undefined ? `<div class="tx">${esc(p.text)}</div>` : `<pre class="uc">${esc(p.code)}</pre>`)) : [];
+  return `<div class="you${pending ? ' pending' : ''}"><div class="bub">${chips.length ? `<div class="atts">${chips.join('')}</div>` : ''}` +
+    `${quotes.map((q) => `<div class="uq">${esc(q)}</div>`).join('')}${said.join('')}</div>${under ? `<div class="under">${under}</div>` : ''}</div>`;
+}
 function userHtml(t, badge = '') {
+  const under = badge + (t.timestamp ? `<span>${esc(when(t.timestamp))}</span>` : '');
   if (t.command) {
     const c = t.command;
-    return `<div class="cmd"><div class="h">${ic('square-terminal', 's14 t-accent')}<b class="mono">/${esc(c.name)}${c.args ? ' ' + esc(c.args) : ''}</b></div>` +
-      (c.output ? `<pre class="${c.outputIsError ? 't-error' : ''}">${esc(String(c.output).slice(0, 2000))}</pre>` : '') + '</div>';
+    return `<div class="cmd"><div class="you"><div class="bub mono">${ic('square-terminal', 's14 t-accent')}<span>/${esc(c.name)}${c.args ? ' ' + esc(c.args) : ''}</span></div>${under ? `<div class="under">${under}</div>` : ''}</div>` +
+      (c.output ? `<div class="cmdout"><span>Command output</span><pre class="${c.outputIsError ? 't-error' : ''}">${esc(String(c.output).slice(0, 2000))}</pre></div>` : '') + '</div>';
   }
-  const { text, files } = splitAttachments(t.content);
-  const tags = files.map((f) => `<span class="att">${ic(f.kind === 'Image' ? 'image' : 'file', 's12')}${esc(f.name)}</span>`);
-  return `<div class="you"><div class="lbl">You</div>${tags.length ? `<div class="atts">${tags.join('')}</div>` : ''}<div class="tx">${esc(text)}</div>${badge}</div>`;
+  return sentHtml(t.content, under);
 }
 
 // Markdown is the costly part of a render and a turn's text rarely changes
@@ -270,9 +311,9 @@ export function workedLabel(ms) {
 function workedHtml(time, key, isOpen, working, since) {
   const from = working && time ? (time.running ? time.last : Math.max(time.last, since || 0)) - time.ms : 0;
   const label = from ? `<span class="h" data-worked-from="${from}"></span>` : `<span class="h">${time ? workedLabel(time.ms) : 'Worked'}</span>`;
-  if (!key) return `<div class="workline"><div class="plain">${working ? spinner() : ''}${label}</div></div>`;
+  if (!key) return `<div class="workline"><div class="plain">${label}${working ? spinner() : ''}</div></div>`;
   return `<div class="workline${isOpen ? ' open' : ''}"><button data-toggle="${esc(key)}" aria-expanded="${isOpen}">` +
-    `${working ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}${label}</button></div>`;
+    `${label}${working ? spinner() : ic(isOpen ? 'chevron-down' : 'chevron-right', 's14')}</button></div>`;
 }
 /** Bring the running times under `root` up to now. */
 export function tickWorked(root) {
@@ -422,15 +463,18 @@ export function transcriptBlocks(turns, ctx) {
     const last = end === turns.length;
     flushWork();
     const folded = simple && foldTurn(end, last);
+    // "Took" only for a finished turn: not the live one.
+    if (!quiet && sawAssistant && groupStart && groupEnd > groupStart && !(last && (ctx.working || (folded && ctx.waiting)))) {
+      const line = `<span>${esc(when(groupEnd))}</span>${folded ? '' : `<span>Took ${esc(fmtElapsed(groupEnd - groupStart))}</span>`}`;
+      // Your reaction to the last message, or the way to leave one, shares it.
+      const react = (out.at(-1) || '').startsWith('<div class="react">') ? out.pop() : '';
+      out.push(`<div class="meta-line">${line}${react}</div>`);
+    }
     const edited = editedFiles(groupCalls);
     if (edited.size) {
       const key = `${s.sessionId}:g:${group}`;
       ctx.editedByKey.set(key, edited);
       out.push(filesHtml(edited, s.cwd, key));
-    }
-    // "Took" only for a finished turn: not the live one.
-    if (!quiet && sawAssistant && groupStart && groupEnd > groupStart && !(last && (ctx.working || (folded && ctx.waiting)))) {
-      out.push(`<div class="meta-line">${folded ? '' : `<span>Took ${esc(fmtElapsed(groupEnd - groupStart))}</span>`}<span>${esc(when(groupEnd))}</span></div>`);
     }
     groupCalls = []; folds = []; reply = -1; first = end + 1; group++; seq = 0; sawAssistant = false;
   };
@@ -456,6 +500,12 @@ export function transcriptBlocks(turns, ctx) {
     if (t.decision) {
       flushWork();
       out.push(isReceipt(t.decision) ? receiptHtml(t.decision, null, `${s.sessionId}:d:${t.decision.requestId || i}`, open) : decisionLine(t.decision));
+      continue;
+    }
+    if (t.notice) {
+      // Something the agent's own program says, not the agent (native does the same).
+      flushWork();
+      out.push(`<div class="noticeline">${ic('info', 's14')}<span>${esc(t.content)}</span></div>`);
       continue;
     }
     const text = String(t.content || '').trim();

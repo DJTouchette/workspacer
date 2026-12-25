@@ -146,6 +146,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     if let Some(engine) = &services.host.engine {
         acp_agents::share_with_engine(engine, config.clone());
         harness_binaries::share_with_engine(engine, config);
+        if let Some(coordinator) = services.spawn_coordinator.clone() {
+            let roots: claudemon::daemon::ProfileRootResolver =
+                Arc::new(move |id: &str| coordinator.claude_root(id));
+            if let Err(error) = engine.set_profile_roots(Some(roots)) {
+                tracing::warn!(%error, "model lists will not follow launch profiles");
+            }
+        }
     }
     registrar.leave();
 }

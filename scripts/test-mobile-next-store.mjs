@@ -372,6 +372,12 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   check('and takes the list as the hub has it', JSON.stringify(st.reactions) === JSON.stringify(list));
 }
 
+{
+  const s = { settings: { permissionMode: 'plan' }, observedPermissionMode: 'default' };
+  check('the access shown is what the agent says it is in', S.accessOf(s) === 'default');
+  check('else what was asked for', S.accessOf({ settings: s.settings }) === 'plan');
+}
+
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, chats read on open and reconnect, lineage nesting');

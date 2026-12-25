@@ -309,9 +309,10 @@ fn normalize_manager(config: &mut Value, source: &Value, strict: bool) -> Result
     Ok(())
 }
 
-/// Harnesses that can be the Lookout: every spawnable built-in Provider but
-/// Pi, which has no MCP bridge for the Lookout's tools.
-pub const LOOKOUT_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "copilot", "opencode"];
+/// Harnesses that can be the Lookout: every spawnable built-in Provider. Not
+/// Pi, which has no MCP bridge for the Lookout's tools, nor OpenCode, whose
+/// adapter does not work with current versions.
+pub const LOOKOUT_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "copilot"];
 /// Harnesses that can write the Lookout's turn summaries (the one-shot
 /// title adapters, Pi included).
 pub const LOOKOUT_SUMMARY_PROVIDERS: &[&str] = &[

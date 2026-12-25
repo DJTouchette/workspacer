@@ -341,8 +341,20 @@
 :root {
   --wks-font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --wks-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --wks-title: 22px; --wks-title-short: 18px; --wks-heading: 15px; --wks-body: 13px;
-  --wks-meta: 12px; --wks-caption: 11px; --wks-overline: 10px;
+  --wks-title: 22px;
+  --wks-title-short: 18px;
+  --wks-subtitle: 18px;
+  --wks-heading: 15px;
+  --wks-label: 14px;
+  --wks-body: 13px;
+  --wks-meta: 12px;
+  --wks-caption: 11px;
+  --wks-overline: 10px;
+  --wks-chat-pad-x: 14px;
+  --wks-chat-pad-y: 8px;
+  --wks-chat-meta-height: 22px;
+  --wks-chat-meta-gap-above: 2px;
+  --wks-chat-meta-gap-below: 4px;
   --wks-island-radius: 20px; --wks-island-height: 40px; --wks-status-dot: 6px;
   --wks-claude-clay: #d97757;
 }

@@ -51,6 +51,18 @@ impl Workspace {
         self.apply_typography(cx);
     }
 
+    /// Say in the window what happened to a settings file that did not load.
+    pub(crate) fn report_settings_problem(
+        &mut self,
+        problem: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(problem) = problem {
+            self.extras.settings_problem = problem;
+            cx.notify();
+        }
+    }
+
     /// Resize the whole interface; layout caches are rebuilt at the new size.
     pub(in crate::ui) fn set_interface_scale(
         &mut self,
@@ -442,7 +454,7 @@ impl Workspace {
     }
 
     fn normal_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_omni(window, cx) {
+        if self.keep_open(cx) || self.close_omni(window, cx) {
             return;
         }
         if self.links.menu.take().is_some() || self.tickets.writes.menu.take().is_some() {
@@ -660,6 +672,7 @@ impl Workspace {
             // Deferred, so they paint over the sidebar and content added later.
             .children(self.render_caption(window))
             .children(self.render_usage_modal(cx))
+            .children(self.render_closing(cx))
             .children(self.render_file_viewer(window, cx))
             .children(self.render_tasks_sheet(window, cx))
             .children(self.render_link_menu(cx))
@@ -672,10 +685,16 @@ impl Workspace {
             .children(self.render_quote_pick(cx))
             .key_context(if viewer {
                 "FileViewer"
-            } else if self.settings.vim_navigation && self.focus.is_focused(window) {
-                "Workspace VimNormal"
             } else {
-                "Workspace"
+                let normal = self.settings.vim_navigation && self.focus.is_focused(window);
+                // Plain-letter answers exist only while the card they
+                // answer is up and nothing is being typed.
+                match (normal, self.decision_keys_live(window)) {
+                    (true, true) => "Workspace VimNormal Deciding",
+                    (true, false) => "Workspace VimNormal",
+                    (false, true) => "Workspace Deciding",
+                    (false, false) => "Workspace",
+                }
             })
             .track_focus(&self.focus)
             .capture_action(
@@ -825,6 +844,15 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &NextSession, _, cx| this.move_selection(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousSession, _, cx| this.move_selection(-1, cx)))
+            .on_action(
+                cx.listener(|this, _: &NextWaiting, window, cx| this.next_waiting(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &AllowPending, window, cx| {
+                this.answer_by_key(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DenyPending, window, cx| {
+                this.answer_by_key(false, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &FocusComposer, window, cx| this.focus_editor(window, cx)),
             )
@@ -1212,14 +1240,15 @@ impl Workspace {
         let pinned = project.favourite;
         let on_device = project.source == wks_native::workspace::projects::Source::Device;
         let live = project.live_sessions;
-        let ended = project.sessions.saturating_sub(live);
+        // Paused, archived or ended: the list says which.
+        let stopped = project.sessions.saturating_sub(live);
         // What runs there, plainly; the whole card is the way in.
-        let activity = match (live, ended) {
+        let activity = match (live, stopped) {
             (0, 0) => "No sessions yet".to_owned(),
-            (0, 1) => "1 ended session".to_owned(),
-            (0, n) => format!("{n} ended sessions"),
+            (0, 1) => "1 stopped session".to_owned(),
+            (0, n) => format!("{n} stopped sessions"),
             (live, 0) => format!("{live} running"),
-            (live, n) => format!("{live} running · {n} ended"),
+            (live, n) => format!("{live} running · {n} stopped"),
         };
         let path = project.path.to_string();
         let new_path = path.clone();

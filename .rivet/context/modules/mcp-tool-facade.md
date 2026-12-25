@@ -135,6 +135,22 @@ polls later changes; clients caching `tools/list` may need to reconnect.
 - The Go facade tests (`facade_test.go`, `auth_test.go`, `tiers_test.go`,
   `plugins_test.go`) are in the historical checkout only.
 
+## Settling a Pending request
+
+`approve` and `answer` (`src/mcp/pending.rs`) refuse a call without `requestId`
+while the session's snapshot has a `pendingRequestId`. The bus methods still take
+one without (older clients leave it out) and settle whatever is on screen, which let
+an agent's second approval land on a command it had never read. The refusal does not
+hand the id out: the agent must read the request it belongs to. Requests with no id
+(a terminal Claude's hook) pass as before. Staleness is the engine's to refuse
+(409 `stale_card`), except for answers typed into a terminal, which the
+`sessions.answer` handler checks. Lone `text` is sent as `answers` plus
+`answerKinds: ["text"]`, because the engine reads a numeric `text` as an option.
+
+`list_agents` rows are the bus rows after `agent_rows.rs::compact`: no ended
+sessions, no snake_case twin of a camelCase field, nothing empty. `fleet.list`
+itself is unchanged for the phone.
+
 ## Outbound identity delegation
 
 A dedicated scoped operator token used by a facade does not automatically gain

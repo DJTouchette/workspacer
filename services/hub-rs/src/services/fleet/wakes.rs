@@ -192,7 +192,7 @@ impl Wakes {
         self.replacements
             .as_ref()
             .is_some_and(|state| state.held(parent).is_some())
-            || (self.lookup)(parent).is_some_and(|row| !ended(&row))
+            || (self.lookup)(parent).is_some_and(|row| !SessionRow::new(&row).over())
     }
     fn block_targets(&self, row: &Value) -> Vec<(String, bool)> {
         let id = text(row, "sessionId");
@@ -207,7 +207,7 @@ impl Wakes {
         if blocked(mode) {
             for manager in (self.list)() {
                 if SessionRow::new(&manager).is_wake_target()
-                    && !ended(&manager)
+                    && !SessionRow::new(&manager).over()
                     && text(&manager, "sessionId") != id
                 {
                     let target = self
@@ -269,7 +269,12 @@ impl Wakes {
                 );
             }
         }
-        if previous.as_deref().is_some_and(working) && mode == "idle" && parent_available {
+        // A blocked worker that is stopped never gets back to working, so its
+        // end is the edge. One that merely unblocks to idle is not a finish.
+        let finished = mode == "idle"
+            && (previous.as_deref().is_some_and(working)
+                || (previous.as_deref().is_some_and(blocked) && ended(row)));
+        if finished && parent_available {
             schedule_for(
                 &mut state,
                 "worker-finished",
@@ -459,15 +464,15 @@ impl Wakes {
                 }
                 continue;
             }
-            let (has_task, reply) = final_turn(
+            let (task, reply) = final_turn(
                 tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.clone()))
                     .await
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result),
             );
-            if !has_task {
+            let Some(task) = task else {
                 continue;
-            }
+            };
             let Some(current) = (self.lookup)(&id) else {
                 continue;
             };
@@ -524,8 +529,10 @@ impl Wakes {
                     contract = "invalid";
                 }
             }
+            // The task is part of it: the same words ("Done.") answering a new
+            // message are a new finish, not a repeat of the last one.
             let signature = format!(
-                "{reply} {} {} {}",
+                "{reply} {task} {} {} {}",
                 if ended(&current) { 1 } else { 0 },
                 text(&entry, "failed"),
                 if !text(&entry, "escalation").is_empty() {
@@ -807,23 +814,33 @@ impl Wakes {
         }
     }
 }
-fn final_turn(result: Result<Value>) -> (bool, String) {
+/// Which message a session last worked on (`None`: it was never given one),
+/// and what it last said. The message is named by its place in the
+/// conversation, so an unreadable conversation names it only as unknown.
+fn final_turn(result: Result<Value>) -> (Option<String>, String) {
+    let unknown = || (Some("?".to_owned()), String::new());
     let Ok(value) = result else {
-        return (true, String::new());
+        return unknown();
     };
-    let Some(items) = value.get("items") else {
-        return (false, String::new());
+    let Some(items) = value.get("items").filter(|items| !items.is_null()) else {
+        return (None, String::new());
     };
-    if items.is_null() {
-        return (false, String::new());
-    }
     let Some(items) = items.as_array() else {
-        return (true, String::new());
+        return unknown();
     };
-    let (mut task, mut reply) = (false, String::new());
-    for item in items {
+    let (mut task, mut reply) = (None, String::new());
+    let mut messages = 0;
+    for (index, item) in items.iter().enumerate() {
         match text(item, "kind") {
-            "user_message" => task = true,
+            "user_message" => {
+                messages += 1;
+                // An item's id outlives the retained window moving; the count
+                // stands in for an engine that sends none.
+                task = Some(match value["item_ids"][index].as_u64() {
+                    Some(id) => format!("@{id}"),
+                    None => format!("#{messages}"),
+                });
+            }
             "assistant_text" => reply = text(item, "text").into(),
             _ => (),
         }

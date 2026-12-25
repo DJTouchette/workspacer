@@ -428,3 +428,122 @@ fn pull_request_and_ticket_switches_write_the_hubs_settings(cx: &mut TestAppCont
         );
     }
 }
+
+fn typed(input: &Entity<InputState>, visual: &VisualTestContext) -> String {
+    input.read_with(visual, |input, _| input.value().to_string())
+}
+
+/// `pr-action` answered: with the threads, or with `error`.
+fn answered(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    action: PrAction,
+    number: u64,
+    error: Option<&str>,
+) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.put_request(wks_native::requests::RequestState {
+                request: ContextRequest::Workspace(WorkspaceRequest::PrAction(action)),
+                number,
+                loading: false,
+                error: error.map(Into::into),
+                value: Arc::new(if error.is_some() {
+                    serde_json::Value::Null
+                } else {
+                    threads()
+                }),
+            });
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+}
+
+/// A comment or reply leaves its box only once it was posted, and belongs to
+/// the pull request and thread it was written on.
+#[gpui::test]
+fn what_was_typed_stays_until_it_is_posted(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1000.)));
+    show(&workspace, &mut visual, session_view(true));
+    open_page(&workspace, &mut visual);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrThreads(target())),
+        50,
+        threads(),
+    );
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let (comment, reply) = workspace.read_with(&visual, |this, _| {
+        (this.pr.comment.clone(), this.pr.reply.clone())
+    });
+    tap(&mut visual, "pr-thread-T1-reply");
+    visual.simulate_input("Renamed");
+    effects(&mut commands);
+    tap(&mut visual, "pr-thread-T1-reply-send");
+    assert_eq!(typed(&reply, &visual), "Renamed", "not posted yet");
+    let sent = PrAction::Reply {
+        pr: target(),
+        thread: "T1".into(),
+        body: "Renamed".into(),
+    };
+    answered(&workspace, &mut visual, sent.clone(), 51, Some("offline"));
+    assert_eq!(typed(&reply, &visual), "Renamed");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.pr.replying.as_deref(), Some("T1"))
+    });
+    answered(&workspace, &mut visual, sent, 52, None);
+    assert_eq!(typed(&reply, &visual), "");
+    workspace.read_with(&visual, |this, _| assert_eq!(this.pr.replying, None));
+
+    // The comment box, over two pull requests.
+    visual.update(|window, cx| {
+        comment.update(cx, |input, cx| {
+            input.set_value("For twelve", window, cx);
+        })
+    });
+    let mut other = session_view(true);
+    Arc::make_mut(&mut other.sessions.roster)[0].merge(
+        &json!({"compacting": false, "pullRequest": {
+        "url": "https://github.com/o/r/pull/13", "provider": "github", "repo": "o/r",
+        "number": 13, "title": "Other", "state": "open"}}),
+    );
+    // The box is there once the pull request's comments were read.
+    let turn_to = |visual: &mut VisualTestContext, view: &View, number: u64| {
+        let url = view.sessions.roster[0].pull_request.as_ref().unwrap();
+        let pr = Target {
+            url: url.url.clone(),
+            provider: "github".into(),
+        };
+        show(&workspace, visual, view.clone());
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::PrThreads(pr)),
+            number,
+            threads(),
+        );
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+    };
+    let twelve = session_view(true);
+    turn_to(&mut visual, &other, 60);
+    assert_eq!(typed(&comment, &visual), "");
+    turn_to(&mut visual, &twelve, 61);
+    assert_eq!(typed(&comment, &visual), "For twelve");
+    // Twelve's is posted while thirteen is shown: it does not come back.
+    turn_to(&mut visual, &other, 62);
+    let posted = PrAction::Comment {
+        pr: target(),
+        body: "For twelve".into(),
+    };
+    answered(&workspace, &mut visual, posted, 63, None);
+    turn_to(&mut visual, &twelve, 64);
+    assert_eq!(typed(&comment, &visual), "");
+}

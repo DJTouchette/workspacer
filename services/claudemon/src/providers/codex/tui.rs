@@ -259,7 +259,7 @@ pub(super) fn handle_message_inner(
                 *subscribed = true;
                 tracing::info!(session = %session_id, thread = ?thread_id, "codex: rejoined thread — GUI stream subscribed");
                 if let (Some(sw), Some(tid)) = (pending_switch.take(), thread_id.as_deref()) {
-                    send_model_switch(out_tx, req_id, tid, &sw, input);
+                    switch_model(out_tx, req_id, tid, sw, input);
                 }
             }
         }
@@ -287,7 +287,7 @@ pub(super) fn handle_message_inner(
                 crate::providers::codex_rollout::record_thread(session_id, &tid);
                 tracing::info!(session = %session_id, thread = %tid, "codex: headless thread started");
                 if let Some(sw) = pending_switch.take() {
-                    send_model_switch(out_tx, req_id, tid.as_str(), &sw, input);
+                    switch_model(out_tx, req_id, tid.as_str(), sw, input);
                 }
                 flush_pending_prompts(out_tx, req_id, &tid, pending_prompts, input, policy);
             }
@@ -331,7 +331,7 @@ pub(super) fn handle_message_inner(
             crate::providers::codex_rollout::record_thread(session_id, &tid);
             tracing::info!(session = %session_id, thread = %tid, "codex: headless thread started (via notification)");
             if let Some(sw) = pending_switch.take() {
-                send_model_switch(out_tx, req_id, tid.as_str(), &sw, input);
+                switch_model(out_tx, req_id, tid.as_str(), sw, input);
             }
             flush_pending_prompts(out_tx, req_id, &tid, pending_prompts, input, policy);
         }
@@ -342,7 +342,7 @@ pub(super) fn handle_message_inner(
     if !*subscribed && (method.starts_with("turn/") || method.starts_with("item/")) {
         *subscribed = true;
         if let (Some(sw), Some(tid)) = (pending_switch.take(), thread_id.as_deref()) {
-            send_model_switch(out_tx, req_id, tid, &sw, input);
+            switch_model(out_tx, req_id, tid, sw, input);
         }
     }
 

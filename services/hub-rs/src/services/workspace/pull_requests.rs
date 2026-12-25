@@ -333,6 +333,9 @@ pub(crate) struct Service {
     /// Sessions' link for a pull request `pr.create` opened; set once the
     /// session service installs (it is built after Workspace).
     pub(crate) opened_linker: std::sync::OnceLock<create::OpenedLinker>,
+    /// The tickets attached to the sessions in a folder, for `pr.draft`; set
+    /// by the session service too.
+    pub(crate) ticket_lookup: std::sync::OnceLock<create::TicketLookup>,
     /// Republishes a session whose linked pull request `pr.get` found
     /// changed; set by the session service too.
     refreshed: std::sync::OnceLock<Refreshed>,
@@ -365,6 +368,7 @@ impl Service {
             links,
             writer,
             opened_linker: Default::default(),
+            ticket_lookup: Default::default(),
             refreshed: Default::default(),
             submissions: Default::default(),
         }
@@ -374,6 +378,10 @@ impl Service {
     /// The first one set stays.
     pub(crate) fn set_opened_linker(&self, linker: create::OpenedLinker) {
         let _ = self.opened_linker.set(linker);
+    }
+
+    pub(crate) fn set_ticket_lookup(&self, lookup: create::TicketLookup) {
+        let _ = self.ticket_lookup.set(lookup);
     }
 
     pub(crate) fn set_refreshed(&self, refreshed: Refreshed) {
@@ -401,6 +409,7 @@ impl Service {
             links,
             writer: None,
             opened_linker: Default::default(),
+            ticket_lookup: Default::default(),
             refreshed: Default::default(),
             submissions: Default::default(),
         }

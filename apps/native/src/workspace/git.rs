@@ -29,6 +29,8 @@ pub struct GitStatus {
 pub struct StatusFile {
     /// Relative to the work tree's root.
     pub path: String,
+    /// What a renamed file was called.
+    pub old_path: Option<String>,
     /// The index column (" " when unchanged).
     pub staged: String,
     /// The work-tree column (" " when unchanged).
@@ -104,7 +106,11 @@ pub struct BranchFile {
 
 /// A unified diff (`git.diff`, `git.commitDiff`, `git.branchDiff`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DiffText(pub String);
+pub struct DiffText {
+    pub text: String,
+    /// The hub cut a patch too large to send.
+    pub truncated: bool,
+}
 
 /// `git.log`: recent commits, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -81,6 +81,7 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("fast_mode_disabled_reason", "fastModeDisabledReason"),
         ("resume_refused", "resumeRefused"),
         ("start_failed", "startFailed"),
+        ("exit_reason", "exitReason"),
         // Stopped and proven never used: nothing to resume.
         ("never_written", "neverWritten"),
     ] {
@@ -96,6 +97,13 @@ pub fn compat(mut snapshot: Value) -> Value {
             })
             .collect();
         object.insert("activeHooks".into(), json!(mapped));
+    }
+    if let Some(retry) = object.remove("api_retry").filter(Value::is_object) {
+        object.insert(
+            "apiRetry".into(),
+            json!({"attempt":retry["attempt"],"maxRetries":retry["max_retries"],
+                "retryAt":retry["retry_at"],"status":retry["status"],"error":retry["error"]}),
+        );
     }
     if let Some(value) = snapshot.get("tool_calls").cloned() {
         snapshot["totalToolCalls"] = value;

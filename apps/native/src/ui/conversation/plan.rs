@@ -66,7 +66,8 @@ pub(in crate::ui) fn step_row(step: &Step, p: Palette, live: bool) -> Div {
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(13.))
+                // As wide as the mark of the step under way.
+                .w(px(if live { 22. } else { 13. }))
                 .h(px(12. * 1.4))
                 .flex()
                 .items_center()
@@ -274,21 +275,22 @@ impl Workspace {
                     .debug_selector(|| "plan-marker-toggle".into())
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_1()
+                    .gap_1()
+                    // Its focus ring is room around the words, not an indent.
+                    .ml(px(-2.))
                     .rounded(px(p.control_radius))
-                    .text_size(px(scale::CAPTION))
+                    .text_size(px(scale::META))
                     .text_color(rgb(p.muted))
                     .hover(|s| s.text_color(rgb(p.text)))
+                    .child(format!("Task list updated · {done}/{total} done"))
                     .child(
                         Icon::new(if open {
                             IconName::ChevronDown
                         } else {
                             IconName::ChevronRight
                         })
-                        .size(px(11.)),
+                        .size(px(icon_size::XS)),
                     )
-                    .child(format!("Task list updated · {done}/{total} done"))
                     .when_some(task_plan::active(&steps).filter(|_| !open), |d, step| {
                         d.child(
                             div()
@@ -305,10 +307,9 @@ impl Workspace {
                 .when(open, |d| {
                     d.child(
                         div()
-                            .pl(px(18.))
                             .flex()
                             .flex_col()
-                            .gap(px(3.))
+                            .gap_1()
                             .children(steps.iter().map(|step| step_row(step, p, false))),
                     )
                 }),

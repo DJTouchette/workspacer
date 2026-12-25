@@ -210,11 +210,10 @@ pub fn load() -> Config {
     read_file().unwrap_or_default().resolve()
 }
 
-/// The hub bus token the desktop app persists at `~/.config/workspacer/remote-token`
-/// (see `hubDaemon.ts`). When the desktop is running it owns the hub and guards
-/// `/bus` with this token, so a TUI joining that bus must present it or the
-/// WebSocket handshake is rejected with 401. Returns None when the file is
-/// absent (e.g. the desktop has never run / remote sharing off) — in which case
+/// The hub bus token `workspacer serve` persists at
+/// `~/.config/workspacer/remote-token` (the native app keeps its own elsewhere:
+/// see `running_app`). A TUI joining that bus must present it or the WebSocket
+/// handshake is rejected with 401. Returns None when the file is absent, in which case
 /// the TUI either spawns its own token-less hub or talks to claudemon directly.
 /// Presenting this token to a token-less hub is harmless: the hub ignores it.
 pub fn hub_token() -> Option<String> {

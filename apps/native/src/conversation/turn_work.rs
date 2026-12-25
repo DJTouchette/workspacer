@@ -199,8 +199,10 @@ impl TurnWork {
         // The first answer may be slow to come: that wait is work too.
         self.running = true;
         for (n, row) in rows.enumerate() {
+            // You changed the model; the agent did nothing.
             if let Some(time) = row.timestamp_ms
                 && time > at
+                && row.role != "Switch"
             {
                 if self.running || time - at <= REST_MS {
                     self.worked += time - at;
@@ -317,6 +319,17 @@ mod tests {
     }
     fn shown(folds: &Folds, count: usize) -> Vec<usize> {
         (0..count).filter(|ix| folds.of(*ix).is_none()).collect()
+    }
+
+    #[test]
+    fn a_model_switch_after_the_reply_is_not_work() {
+        let rows = chat(vec![
+            at(text("You", "Fix it"), 1),
+            at(text("Assistant", "Fixed."), 2),
+            at(text("Switch", "Sonnet"), 4),
+        ]);
+        let folds = fold_turns(&rows, false);
+        assert_eq!(folds.turns[0].worked_ms(None, None, []), Some(60_000));
     }
 
     #[test]

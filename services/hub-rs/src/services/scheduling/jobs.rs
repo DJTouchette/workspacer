@@ -6,6 +6,8 @@ mod execution_tests;
 mod go_regex;
 #[cfg(test)]
 mod reference_tests;
+#[cfg(test)]
+mod restart_tests;
 use crate::retired::{self, Retired};
 use crate::runtime::params::{lenient, parse};
 use crate::{Caller, Handle, client::Client, protocol::Event};
@@ -625,10 +627,50 @@ fn elide(text: &str, limit: usize) -> String {
     }
 }
 
+/// `jobs-state.json`: what the scheduler must still know after the hub
+/// stopped, so a fire that came due meanwhile runs once on the next start
+/// and a run the stop cut short is recorded. Written before a run starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Timing {
+    /// The next fire of each interval and daily job (a `once` job's time is
+    /// in its spec).
+    due: BTreeMap<String, Due>,
+    /// When each run still in progress started.
+    running: BTreeMap<String, i64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Due {
+    at: i64,
+    /// The trigger the time was worked out from: a job rescheduled in
+    /// `jobs.json` while the hub was off starts over.
+    trigger: Trigger,
+}
+impl Due {
+    /// The time to resume `job` at: a fire that is overdue, or an interval's
+    /// own remaining wait. A later daily fire is worked out afresh, so it
+    /// follows the clock's zone.
+    fn resume(&self, job: &Job, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if !job.enabled || job.is_proposal() || self.trigger != job.trigger {
+            return None;
+        }
+        let at = DateTime::from_timestamp_millis(self.at)?;
+        let waits = job.trigger.kind == "interval"
+            && next_run(&job.trigger, now, &Local).is_some_and(|latest| at <= latest);
+        (at <= now || waits).then_some(at)
+    }
+}
 struct State {
     jobs: Vec<Job>,
     next: BTreeMap<String, DateTime<Utc>>,
-    running: BTreeSet<String>,
+    /// Runs in progress and when each started.
+    running: BTreeMap<String, i64>,
+    /// `jobs-state.json` as the previous hub left it, until the first good
+    /// read of the spec uses it.
+    left: Option<Timing>,
+    /// `jobs-state.json` as last written.
+    timing: Timing,
     history: BTreeMap<String, Vec<Run>>,
     /// The queue item each queued job last submitted, as (host, item id):
     /// `local` or the peer name. Not persisted; local items are also found by
@@ -673,6 +715,7 @@ fn required<'a>(method: &str, params: &'a JobRef) -> Result<&'a str> {
 pub struct Service {
     path: PathBuf,
     history_path: PathBuf,
+    timing_path: PathBuf,
     hub: Handle,
     state: Mutex<State>,
     queue: mpsc::UnboundedSender<Job>,
@@ -693,15 +736,23 @@ impl Service {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| serde_json::from_value(v["runs"].clone()).ok())
             .unwrap_or_default();
+        let timing_path = path.with_file_name("jobs-state.json");
+        let timing: Timing = std::fs::read(&timing_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let (queue, receiver) = mpsc::unbounded_channel();
         let service = Arc::new(Self {
             path,
             history_path,
+            timing_path,
             hub,
             state: Mutex::new(State {
                 jobs: vec![],
                 next: BTreeMap::new(),
-                running: BTreeSet::new(),
+                running: BTreeMap::new(),
+                left: Some(timing.clone()),
+                timing,
                 history,
                 queued: BTreeMap::new(),
                 hash: None,
@@ -804,9 +855,76 @@ impl Service {
         state.jobs = jobs;
         state.next.retain(|id, _| ids.contains(id));
         state.hash = Some(hash);
+        if let Some(left) = state.left.take() {
+            self.resume(state, left, now);
+        }
         if filled {
             self.persist(state);
+        } else {
+            self.save_timing(state);
+            self.changed();
         }
+    }
+    /// Take up where the previous hub stopped: an overdue fire runs on the
+    /// next tick, once, as after the machine slept; a run it left behind is
+    /// recorded as failed.
+    fn resume(&self, state: &mut State, left: Timing, now: DateTime<Utc>) {
+        for job in &state.jobs {
+            if let Some(at) = left.due.get(&job.id).and_then(|due| due.resume(job, now)) {
+                state.next.insert(job.id.clone(), at);
+            }
+        }
+        for (job_id, started_at) in left.running {
+            if state.jobs.iter().any(|job| job.id == job_id) {
+                self.record(
+                    state,
+                    Run {
+                        job_id,
+                        started_at,
+                        finished_at: 0,
+                        status: "error".into(),
+                        detail: "interrupted: the hub stopped before this run finished".into(),
+                    },
+                );
+            }
+        }
+    }
+    /// Keep the due times and the runs in progress for the next start.
+    fn save_timing(&self, state: &mut State) {
+        // Nothing read yet: what the previous hub left is still the truth.
+        if state.hash.is_none() {
+            return;
+        }
+        let due = state
+            .jobs
+            .iter()
+            .filter(|job| job.trigger.kind != "once")
+            .filter_map(|job| {
+                let at = state.next.get(&job.id)?.timestamp_millis();
+                let trigger = job.trigger.clone();
+                Some((job.id.clone(), Due { at, trigger }))
+            })
+            .collect();
+        let timing = Timing {
+            due,
+            running: state.running.clone(),
+        };
+        if timing == state.timing {
+            return;
+        }
+        match crate::services::platform::atomic_json(&self.timing_path, &json!(timing), true) {
+            Ok(()) => state.timing = timing,
+            Err(error) => eprintln!("jobs: failed to persist due times: {error}"),
+        }
+    }
+    /// Tell clients to read the jobs again: a run started or ended, or the
+    /// spec changed. It says nothing else.
+    fn changed(&self) {
+        let _ = self.hub.publish(Event::new(
+            workspacer_kernel::events::JOBS_CHANGED,
+            "jobs",
+            json!({}),
+        ));
     }
     fn persist(&self, state: &mut State) {
         let value = json!({"jobs":state.jobs});
@@ -815,6 +933,8 @@ impl Service {
         } else if let Ok(raw) = std::fs::read(&self.path) {
             state.hash = Some(Sha256::digest(raw).to_vec());
         }
+        self.save_timing(state);
+        self.changed();
     }
     fn record(&self, state: &mut State, run: Run) {
         let rows = state.history.entry(run.job_id.clone()).or_default();
@@ -827,6 +947,7 @@ impl Service {
         ) {
             eprintln!("jobs: failed to persist history: {error}");
         }
+        self.changed();
     }
     /// Read the scheduler's owned timing state without triggering file writes or
     /// a bus authorization round trip. An unreadable first load is unknown.
@@ -847,10 +968,10 @@ impl Service {
                 name: job.name.clone(),
                 action_kind: string(&job.action, "kind").into(),
                 next_run_ms: state.next.get(&job.id).map(|at| at.timestamp_millis()),
-                running: state.running.contains(&job.id),
+                running: state.running.contains_key(&job.id),
             })
             .collect();
-        for id in &state.running {
+        for id in state.running.keys() {
             if !rows.iter().any(|row| &row.id == id) {
                 rows.push(crate::services::topology::quiescence::JobInfo {
                     id: id.clone(),
@@ -907,7 +1028,7 @@ impl Service {
                 if let Some(at) = state.next.get(&j.id) {
                     v["nextRunAt"] = json!(at.timestamp_millis());
                 }
-                if state.running.contains(&j.id) {
+                if state.running.contains_key(&j.id) {
                     v["running"] = json!(true);
                 }
                 if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
@@ -954,8 +1075,18 @@ impl Service {
         check_job_keys(&params)?;
         let mut job: Job = serde_json::from_value(params)?;
         upgrade_methods(&mut job);
-        check_methods(&job.action)?;
         let proposal = method == methods::JOBS_PROPOSE;
+        // Turning off a job whose call no longer exists is always allowed:
+        // it is the only way to stop it short of removing it.
+        let turned_off = !proposal
+            && !job.enabled
+            && state
+                .jobs
+                .iter()
+                .any(|j| j.id == job.id && !j.is_proposal() && j.action == job.action);
+        if !turned_off {
+            check_methods(&job.action)?;
+        }
         job.replaces = job.replaces.trim().to_owned();
         job.created_by = if proposal {
             created_by.to_owned()
@@ -1102,13 +1233,18 @@ impl Service {
                 job.name
             );
         }
-        if !state.running.insert(id.into()) {
+        if state.running.contains_key(id) {
             return Ok(json!({"started":false,"reason":"already running"}));
         }
         if self.queue.send(job).is_err() {
-            state.running.remove(id);
             bail!("job executor is stopped; run was not started");
         }
+        // Under the lock its end needs too, so the start is always first.
+        state
+            .running
+            .insert(id.into(), Utc::now().timestamp_millis());
+        self.save_timing(&mut state);
+        self.changed();
         Ok(json!({"started":true}))
     }
     /// The user's assistant (the Lookout) writes a job; the hub has
@@ -1286,7 +1422,7 @@ impl Service {
             } else {
                 reschedule(&mut state, &job, now);
             }
-            if !state.running.insert(job.id.clone()) {
+            if state.running.contains_key(&job.id) {
                 self.record(
                     &mut state,
                     Run {
@@ -1299,8 +1435,13 @@ impl Service {
                 );
                 continue;
             }
+            state.running.insert(job.id.clone(), now.timestamp_millis());
             due.push(job);
         }
+        if !due.is_empty() {
+            self.changed();
+        }
+        self.save_timing(&mut state);
         due
     }
     async fn execute(self: Arc<Self>, job: Job, client: Client) {
@@ -1336,7 +1477,7 @@ impl Service {
             Err(_) => ("error", "job timed out after 15 minutes".into()),
         };
         if status == "error" {
-            let _=self.hub.publish_wait(Event::new("notifications.posted","jobs",json!({"title":format!("Job failed: {}",job.name),"body":detail,"level":"error","key":format!("job-{}",job.id)}))).await;
+            let _=self.hub.publish_wait(Event::new("notifications.posted","jobs",json!({"title":format!("Job failed: {}",job.name),"body":detail,"level":"error","key":format!("job-{}",job.id),"paneType":"settings","paneSection":"jobs"}))).await;
         }
         let run = Run {
             job_id: job.id,
@@ -1350,6 +1491,7 @@ impl Service {
             let mut state = self.state.lock().unwrap();
             state.running.remove(&run.job_id);
             self.record(&mut state, run);
+            self.save_timing(&mut state);
         })
         .await;
     }

@@ -17,7 +17,7 @@ last_reviewed: 2026-11-06
 ## Overview
 The GPUI client's look has three layers: the `Palette` (colors + surface radii, built-in
 `Appearance` or a user `CustomTheme`), theme-independent tokens in `src/ui/kit/tokens.rs`
-(`scale`, `icon_size`, `radius`, `control`, `alpha`), and shared components in
+(`scale`, `icon_size`, `radius`, `control`, `chat`, `alpha`), and shared components in
 `chrome.rs` / `Workspace::button*`. `apps/native/DESIGN_SYSTEM.md` is the human guide;
 `Screen::DesignSystem` (`g y`, Settings → Custom themes) renders it live.
 
@@ -28,6 +28,11 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
 - `tokens_are_used_instead_of_literals` scans `src/ui` source text: numeric
   `text_size(px(`, `rounded(px(`, `tonal(p, ` and icon/svg `.size(px(` fail the build.
   Layout box sizes (`div().size(px(28.))`) and `#[cfg(test)]` tails are not checked.
+- The transcript's measures (`chat::` and `scale::` in `tokens.rs`) are also the phone's:
+  `scripts/gen-mobile-tokens.py` writes them to `/m-next`'s `tokens.css`, and `--check` fails
+  on drift. After changing either, run it and `scripts/check-mobile-next-assets.mjs --write`.
+- `scripts/chat-states/` draws every transcript state (`states.mjs`) from a made-up hub, on the
+  phone page (`phone.mjs`) and the native app (`native.py`): compare two builds with it.
 - Settings: an `Entry`'s category is its `S::` tag, but its card and order come from the
   id table in `SettingsSection::groups` (`settings.rs`). An unlisted id falls into an "Other"
   card and fails `every_setting_belongs_to_a_group_of_its_category`. Category order and the

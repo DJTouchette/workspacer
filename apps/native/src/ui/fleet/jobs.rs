@@ -8,13 +8,17 @@
 //! day, each opening to its full output; each job row carries a strip of its
 //! last runs so a failing job stands out without opening it.
 use super::*;
+use gpui_component::switch::Switch;
 use wks_native::conversation::timing::now_ms;
 use wks_native::fleet::jobs::{self, Job, Run};
 use wks_native::fleet::requests::JobAction;
 use wks_native::requests::FleetRequest;
 
-pub(in crate::ui) const JOBS_DESCRIPTION: &str =
+const REMOTE_DESCRIPTION: &str =
     "Work the hub runs on a schedule, even while this window is closed.";
+// This app is the hub: what closing the window does decides what jobs do.
+const KEPT_DESCRIPTION: &str = "Work Workspacer runs on a schedule. Closing this window minimizes it and jobs keep running, until you quit.";
+const CLOSES_DESCRIPTION: &str = "Work Workspacer runs on a schedule while it is open. Closing this window stops jobs; one that came due meanwhile runs once when you open it again.";
 const JOBS_FOOTER: &str = "To add or change a job, ask any agent. What it proposes waits here, switched off, until you approve it.";
 const NO_JOBS_TITLE: &str = "No jobs yet";
 const NO_JOBS: &str = "Ask any agent for one, for example “every weekday at 7, run the tests and wake an agent if anything fails.” What it proposes waits here until you approve it.";
@@ -32,6 +36,54 @@ const STRIP_RUNS: usize = 10;
 impl Workspace {
     /// The newest list the hub returned, from a read or from a write (which
     /// answers with the refreshed list).
+    pub(in crate::ui) fn jobs_description(&self) -> &'static str {
+        match (self.extras.local_paths, self.settings.keep_running) {
+            (false, _) => REMOTE_DESCRIPTION,
+            (true, true) => KEPT_DESCRIPTION,
+            (true, false) => CLOSES_DESCRIPTION,
+        }
+    }
+
+    /// Whether closing the window minimizes it instead of quitting.
+    pub(in crate::ui) fn set_keep_running(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.settings.keep_running = keep;
+        self.extras.keep_running.set(keep);
+        self.save_settings(cx);
+    }
+
+    /// The switch that decides whether jobs outlive this window, where the
+    /// app is the hub that runs them.
+    fn keep_jobs_running(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.extras.local_paths {
+            return None;
+        }
+        let p = self.palette();
+        Some(
+            div()
+                .debug_selector(|| "jobs-keep-running".into())
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(chrome::scale::META))
+                .text_color(rgb(p.muted))
+                .child(
+                    Switch::new("jobs-keep-running-switch")
+                        .checked(self.settings.keep_running)
+                        .tooltip("Keep running when closed")
+                        .on_click(
+                            cx.listener(|this, checked, _, cx| this.set_keep_running(*checked, cx)),
+                        ),
+                )
+                .child("Keep running when closed"),
+        )
+    }
+
+    /// Jobs agents proposed that wait for the user.
+    pub(in crate::ui) fn jobs_waiting(&self) -> usize {
+        let rows = self.view.fleet.job_rows().unwrap_or_default();
+        rows.iter().filter(|job| job.proposal()).count()
+    }
+
     pub(in crate::ui) fn job_rows(&self) -> Option<Vec<Job>> {
         self.view.fleet.job_rows().map(<[Job]>::to_vec)
     }
@@ -73,6 +125,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_3()
+            .children(self.keep_jobs_running(cx))
             .child(self.job_tabs(&list, runs.as_deref(), cx))
             .when(rows.is_some(), |d| {
                 d.children(
@@ -719,7 +772,11 @@ impl Workspace {
                                 // and stays unsaid (Details shows it).
                                 format!("{} · {}", job.action_summary(), job.host_label())
                             }),
-                    ),
+                    )
+                    .children(job.problems.iter().map(|problem| {
+                        chrome::notice_line(problem.clone(), chrome::Tone::Error, p)
+                            .debug_selector(move || format!("job-problem-{ix}"))
+                    })),
             )
             .child(self.job_actions(ix, job, target, cx));
         let card = chrome::card(p)
@@ -1002,7 +1059,8 @@ impl Workspace {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        let Some(state) = state.filter(|s| !s.loading) else {
+        // A run's end reads them again; the ones shown stay meanwhile.
+        let Some(state) = state.filter(|s| !s.loading || s.value.is_some()) else {
             return caption("Loading runs…");
         };
         if let Some(error) = &state.error {
@@ -1032,13 +1090,14 @@ impl Workspace {
                 let at = run.finished_at.unwrap_or(run.started_at);
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
                     .min_w_0()
                     .text_size(px(chrome::scale::CAPTION))
                     .child(
                         div()
                             .size(px(6.))
+                            .mt_1p5()
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(rgb(color)),

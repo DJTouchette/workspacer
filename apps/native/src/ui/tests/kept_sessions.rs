@@ -1135,6 +1135,13 @@ fn a_stopped_sessions_hint_comes_before_its_last_turns_summary(cx: &mut TestAppC
             this.composer_idle_label(Some("Took 3s".into()), true),
             "Ready · sending resumes this session"
         );
+        // One whose process ended on its own says how.
+        let mut killed = this.selected_session().unwrap().clone();
+        killed.status.exit_reason = Some("it was stopped by signal 9".into());
+        assert_eq!(
+            this.stopped_hint(&killed),
+            "Claude stopped: it was stopped by signal 9 · sending resumes this session"
+        );
     });
     view.sessions.selected = Some("d".into());
     show(&workspace, &mut visual, view);

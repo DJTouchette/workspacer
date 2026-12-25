@@ -442,6 +442,141 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
             .contains("wks-result")
     );
 }
+/// The account a session runs on is decided here for every launcher: named,
+/// else its source's or parent's, else the user's default; and recorded.
+#[tokio::test]
+async fn a_new_session_runs_on_the_named_inherited_or_default_account() {
+    let fixture = Fixture::new();
+    let write = |profiles: Value| {
+        std::fs::write(
+            fixture.dir.path().join("config/claude-profiles.json"),
+            json!({ "profiles": profiles }).to_string(),
+        )
+        .unwrap()
+    };
+    let home = json!({"id":"home","name":"Home","configDir":"~/.claude-home"});
+    let work = json!({"id":"work","name":"Work","configDir":"~/.claude-work","isDefault":true});
+    write(json!([home, work]));
+    let launch = async |params: Value| {
+        let receipt = fixture.coordinator.spawn_sanitized(params).await.unwrap();
+        let id = receipt["sessionId"].as_str().unwrap().to_owned();
+        let row = fixture
+            .coordinator
+            .lifecycle
+            .enrich(json!({"sessionId":id}));
+        (id, row["settings"]["profileId"].clone())
+    };
+    let cwd = &fixture.project;
+    let (_, account) = launch(json!({"cwd":cwd})).await;
+    assert_eq!(account, "work", "nothing named: the default");
+    let (parent, account) = launch(json!({"cwd":cwd,"profileId":"home"})).await;
+    assert_eq!(account, "home");
+    for key in ["parentSessionId", "accountFrom", "continuesFrom"] {
+        let (_, account) = launch(json!({"cwd":cwd,key:parent})).await;
+        assert_eq!(account, "home", "{key} passes its account on");
+    }
+    let (_, account) = launch(json!({"cwd":cwd,"parentSessionId":parent,"profileId":"work"})).await;
+    assert_eq!(account, "work", "a named account wins over the parent's");
+    let (codex, account) =
+        launch(json!({"cwd":cwd,"provider":"codex","parentSessionId":parent})).await;
+    assert_eq!(account, Value::Null, "a Claude account is not Codex's");
+    let (_, account) = launch(json!({"cwd":cwd,"continuesFrom":codex})).await;
+    assert_eq!(account, "work", "switching back to Claude uses the default");
+    // Model lists follow: the account named, the session's, else the default.
+    let listed = |params: Value| {
+        let profile = fixture.coordinator.models_profile(&params);
+        profile.map(|profile| profile.id)
+    };
+    assert_eq!(listed(json!({})).as_deref(), Some("work"));
+    assert_eq!(listed(json!({"profileId":"home"})).as_deref(), Some("home"));
+    assert_eq!(listed(json!({"sessionId":parent})).as_deref(), Some("home"));
+    assert_eq!(listed(json!({"sessionId":codex})), None);
+    let root = fixture.coordinator.claude_root("work").unwrap();
+    assert!(root.ends_with(".claude-work") && Path::new(&root).is_absolute());
+    assert_eq!(fixture.coordinator.claude_root("/etc"), None);
+    // A resume stays where its conversation is, whatever the default is now.
+    let generation = fixture.coordinator.lifecycle.records()[&parent]
+        .generation
+        .clone();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&parent, &generation)
+        .await
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    let (_, account) = launch(json!({"resumeSessionId":parent})).await;
+    assert_eq!(account, "home");
+    // A named account that is gone is refused, never swapped silently.
+    let plans = fixture.fake.plans.lock().unwrap().len();
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":cwd,"profileId":"gone"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no longer exists"), "{error}");
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), plans);
+}
+/// An unnamed session's worktree and branch say what it is for, its row says
+/// which project it is about, and a slow setup says what it is running.
+#[tokio::test]
+async fn a_worktree_launch_names_its_task_project_and_setup() {
+    let fixture = Fixture::new();
+    fixture
+        .config
+        .save(
+            json!({"agents":{"worktreeRoot":fixture.dir.path().join("trees")},
+                "projects":{fixture.project.clone():{"worktreeSetup":["true","echo ready"]}}}),
+            true,
+        )
+        .unwrap();
+    let hub = workspacer_hub::Hub::start(workspacer_hub::Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let client = workspacer_hub::client::Client::connect(&hub.handle())
+        .await
+        .unwrap();
+    let mut events = client.events();
+    client
+        .topics(["launch.progress".to_owned()].into())
+        .await
+        .unwrap();
+    fixture.coordinator.set_events(hub.handle());
+    let receipt = fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":fixture.project,"worktree":true,
+            "message":"Fix the login bug: users can't sign in after a reset"}))
+        .await
+        .unwrap();
+    let branch = receipt["worktree"]["branch"]
+        .as_str()
+        .expect(&receipt.to_string());
+    assert!(
+        branch.starts_with("wks/fix-the-login-bug-users-can"),
+        "{branch}"
+    );
+    let id = receipt["sessionId"].as_str().unwrap();
+    let row = fixture
+        .coordinator
+        .lifecycle
+        .enrich(json!({"sessionId":id}));
+    // The registered folder's own spelling, never Windows' `\\?\C:\…`.
+    let project = std::fs::canonicalize(&fixture.project).unwrap();
+    let project = project.to_string_lossy();
+    assert_eq!(
+        row["projectCwd"],
+        project.strip_prefix(r"\\?\").unwrap_or(&project)
+    );
+    for (index, command) in [(1, "true"), (2, "echo ready")] {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event.data.unwrap(),
+            json!({"sessionId":id,"stage":"setup","command":command,"index":index,"total":2})
+        );
+    }
+}
 /// Claude launches over stream unless something says terminal: the request,
 /// the config, or, for a resume, what the session ran in before.
 #[tokio::test]

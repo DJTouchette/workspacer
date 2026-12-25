@@ -150,6 +150,55 @@ async fn finishes_coalesce_and_confirmed_signatures_deduplicate() -> Result<()> 
     Ok(())
 }
 #[tokio::test]
+async fn the_same_words_answering_a_new_message_are_a_new_finish() -> Result<()> {
+    for ids in [false, true] {
+        let f = Fixture::new(false);
+        let reply = |messages: usize| {
+            let items: Vec<_> = (0..messages)
+                .flat_map(|_| {
+                    [
+                        json!({"kind":"user_message","text":"task"}),
+                        json!({"kind":"assistant_text","text":"Done."}),
+                    ]
+                })
+                .collect();
+            let item_ids: Vec<_> = (0..items.len()).map(|id| id * 10).collect();
+            if ids {
+                json!({"items":items,"item_ids":item_ids})
+            } else {
+                json!({"items":items})
+            }
+        };
+        for (turn, messages, wakes) in [(1, 1, 1), (2, 2, 2), (3, 2, 2)] {
+            f.replies
+                .lock()
+                .unwrap()
+                .insert("one".into(), reply(messages));
+            f.mode("one", "streaming", turn * 10_000);
+            f.mode("one", "idle", turn * 10_000 + 100);
+            f.wakes.tick(turn * 10_000 + 1600).await?;
+            assert_eq!(f.sent.lock().unwrap().len(), wakes, "ids={ids} turn {turn}");
+        }
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn a_worker_stopped_while_blocked_wakes_its_parent() -> Result<()> {
+    for blocked in ["waiting_approval", "waiting_input"] {
+        let f = Fixture::new(false);
+        f.mode("one", blocked, 100);
+        f.wakes.tick(21_700).await?;
+        f.rows.lock().unwrap().get_mut("one").unwrap()["status"] = json!("ended");
+        f.mode("one", "idle", 30_000);
+        f.wakes.tick(31_500).await?;
+        let sent = f.sent.lock().unwrap();
+        let last = &sent.last().unwrap().1;
+        assert!(last.contains("Worker finished"), "{blocked}: {last}");
+        assert!(last.contains("stopped/killed"), "{blocked}: {last}");
+    }
+    Ok(())
+}
+#[tokio::test]
 async fn resumed_or_never_tasked_workers_do_not_emit_obsolete_finishes() -> Result<()> {
     let f = Fixture::new(true);
     f.mode("one", "idle", 100);
@@ -787,4 +836,21 @@ fn failure_reader_replays_marker_reason_overage_and_remedy_contract() {
             .count(),
         201
     );
+}
+
+#[tokio::test]
+async fn a_parent_paused_for_idleness_is_woken_and_a_closed_one_is_not() {
+    for (reason, woken) in [("idle", 1), ("", 0)] {
+        let f = Fixture::new(false);
+        {
+            let mut rows = f.rows.lock().unwrap();
+            let parent = rows.get_mut("parent").unwrap();
+            parent["status"] = "ended".into();
+            parent["mode"] = "stopped".into();
+            parent["stop_reason"] = reason.into();
+        }
+        f.mode("one", "idle", 1000);
+        f.wakes.tick(2500).await.unwrap();
+        assert_eq!(f.sent.lock().unwrap().len(), woken, "{reason:?}");
+    }
 }

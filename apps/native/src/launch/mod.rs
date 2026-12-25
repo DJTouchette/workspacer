@@ -244,9 +244,32 @@ pub fn catalog_slot(provider: &Provider, agent: &str) -> String {
 pub struct CatalogKey {
     pub provider: Provider,
     pub cwd: String,
-    /// The configured ACP agent whose catalog this is (`acpAgent`); empty
-    /// for every other provider. Each agent has its own models.
+    /// The configured ACP agent whose catalog this is (`acpAgent`), or for
+    /// Claude the launch profile whose account it lists (empty: the default
+    /// one); empty for every other provider. Each has its own models.
     pub agent: String,
+}
+
+impl CatalogKey {
+    /// Its key in [`state::LaunchState::known`].
+    pub fn known_slot(&self) -> String {
+        if self.provider.is_claude() {
+            account_slot(&self.agent)
+        } else {
+            catalog_slot(&self.provider, &self.agent)
+        }
+    }
+}
+
+/// [`CatalogKey::known_slot`] of a Claude account (a launch profile's id;
+/// empty: the default one).
+pub fn account_slot(profile: &str) -> String {
+    let claude = catalog_slot(&Provider::Claude, "");
+    if profile.is_empty() {
+        claude
+    } else {
+        format!("{claude}@{profile}")
+    }
 }
 
 /// One configured ACP agent, from the hub's `launch.providers` rows
@@ -472,10 +495,7 @@ pub fn launch_model(
     if !named.is_empty() {
         return named.to_owned();
     }
-    if request.provider != Provider::Claude
-        || catalog.key.provider != request.provider
-        || catalog.key.agent != request.acp_agent
-    {
+    if request.provider != Provider::Claude || catalog.key.provider != request.provider {
         return String::new();
     }
     catalog

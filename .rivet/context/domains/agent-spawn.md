@@ -360,10 +360,42 @@ ignore). `LaunchOptions::parse` is lossless — unrecognised args round-trip in
 `raw` — and `check()` refuses flags claudemon/the hub own (`owned_flag`: session,
 transport, permission and output flags) plus a second `--settings`, since the
 PTY wrapper merges hooks into the last one only. Fresh Claude launches from the
-new-session dialog send the default profile's `profileId`; resumes do not, the
-hub restores the original profile itself. The searchable catalog
+New session form send the `profileId` picked there (offered with two or more
+profiles, starting on the default); resumes do not, the hub restores the
+original profile itself. The searchable catalog
 (`assets/claude/launch-catalog.json`, ~660 flags/settings/env vars) is research
 from the CLI's own docs and binary; regenerate it when the CLI moves on.
+
+### Which account a new session runs on
+
+Decided once, in `SpawnCoordinator::choose_profile` (`launch/agent_spawn.rs`),
+for every launcher (native, phone, `spawn_agent`, `respawn_with`, handoffs,
+provider switches, jobs, the queue): the `profileId` the launch names (refused
+if it no longer exists), else the profile recorded on the session it comes from
+(`accountFrom`, `continuesFrom`, `parentSessionId`, `dispatchOwnerSessionId`, in
+that order, the first whose profile serves the new provider), else the default
+profile. The choice is recorded as `settings.profileId`. A resume or a fork is
+left alone: its conversation lives in the account it ran on. An account the hub
+chose never overrides the launch: its `--model`/`--effort` pins yield to the
+launch's own, and its permission flags are dropped
+(`spawn_plan::yield_to_launch`). Clients should not pick a default themselves.
+
+`launch.models` for Claude lists one account's models: `profileId`, else the
+account of `sessionId`, else the default. The engine is told the profile id only
+and asks the hub for its folder (`set_profile_roots`), because
+`/providers/claude/models` is an unauthenticated GET.
+
+### Slow worktree setup
+
+Each `projects.<path>.worktreeSetup` command is announced as it starts:
+`launch.progress {sessionId, stage: "setup", command, index, total}` (only
+callers that may `launch.spawn` receive it). On the first one native lets its
+launch go to the background (`ControllerLoop::launch_progress`): `creating` and
+`shown` are released with an early receipt, the session reads "Setting up the
+worktree: …" (`LaunchState::setting_up`), and the hub's answer settles it later
+through `LaunchState::late` without moving the selection. Launches with no setup
+commands behave as before. An unnamed session's worktree and branch are named
+from the first words of its task (`worktree_name`).
 
 ### Second accounts: shared assets and sign-in terminals
 

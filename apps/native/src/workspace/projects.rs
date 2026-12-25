@@ -488,7 +488,11 @@ pub fn session_project(
     rows: &[KnownProject],
     root: &str,
 ) -> Option<String> {
-    let cwd = sessions.get(at)?.cwd.as_str();
+    let session = sessions.get(at)?;
+    if !session.project_cwd.is_empty() {
+        return Some(project_key(&session.project_cwd));
+    }
+    let cwd = session.cwd.as_str();
     if worktree_repo(cwd, root).is_some()
         && let Some(home) = crate::shell::navigation::ancestors(sessions, at)
             .into_iter()

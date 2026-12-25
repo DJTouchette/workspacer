@@ -354,6 +354,19 @@ impl Workspace {
                 p,
             ))
             .child(specimen(
+                "message_icon_button",
+                format!(
+                    "{} px · on a message or card in the chat, under the pointer",
+                    control::HEIGHT_XS
+                ),
+                div().group("message").child(self.message_icon_button(
+                    "ds-message-icon",
+                    "Copy message",
+                    IconName::Copy,
+                )),
+                p,
+            ))
+            .child(specimen(
                 "icon_button",
                 format!("{} px · always has a tooltip", control::HEIGHT_SM),
                 div()

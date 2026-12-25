@@ -42,6 +42,9 @@ request for changes, and your text. It names the commit you are reviewing.
 A review is one text for the whole pull request. For a comment on a line, use
 **Open in browser**.
 
+What you type in a comment or reply stays in its box until it is posted, and
+each pull request and thread keeps its own.
+
 ## Review with an agent
 
 **Review with an agent** opens the New session form, filled in for you to
