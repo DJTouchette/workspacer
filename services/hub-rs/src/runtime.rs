@@ -161,6 +161,9 @@ pub struct Options {
     pub nodes_keep_failed_wakes_running: bool,
     pub plugin_examples_dir: Option<std::path::PathBuf>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
+    /// Shorter waits and extra switches for the built-in browser's tests.
+    #[doc(hidden)]
+    pub browser: crate::services::browser::Tuning,
     pub call_timeout: Duration,
     pub event_buffer: usize,
     /// The hub's session projection and the paired-worker projections. The
@@ -222,6 +225,7 @@ impl Default for Options {
             nodes_keep_failed_wakes_running: false,
             plugin_examples_dir: None,
             engine: None,
+            browser: Default::default(),
             call_timeout: crate::protocol::CALL_BUDGET,
             event_buffer: 64,
             session_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),

@@ -1,0 +1,1178 @@
+//! The built-in browser against a real Chromium and a small web server.
+//!
+//! Skips, and says so, where there is no Chromium; `WORKSPACER_REQUIRE_CHROMIUM=1`
+//! makes that a failure. `WORKSPACER_TEST_CHROMIUM` names the program to use.
+#![cfg(target_os = "linux")]
+use axum::{
+    extract::{Query, Request},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, Redirect},
+    routing::get,
+};
+use base64::Engine;
+use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::broadcast::Receiver;
+use workspacer_hub::{
+    Hub, Options,
+    auth::{self, Scope},
+    backend::Backend,
+    client::Client,
+    protocol::Event,
+};
+
+const FORM: &str = r#"<!doctype html><title>Form</title>
+<h1>Profile</h1>
+<label>Name <input id=name value=old></label>
+<input type=password aria-label=Password id=pass>
+<label><input type=checkbox id=news> Newsletter</label>
+<label>Born <input type=date id=born></label>
+<select aria-label=Colour id=colour><option value=r>Red</option><option value=b>Blue</option></select>
+<button id=save>Save</button><button disabled>Frozen</button>
+<button id=under style="position:absolute;left:500px;top:300px;width:100px;height:30px">Under</button>
+<div id=cover style="position:absolute;left:480px;top:280px;width:200px;height:80px;background:#ccc">Cookie banner</div>
+<button onclick="window.open('/plain?t=Popup')">Open window</button>
+<button onclick="alert('Careful!'); document.title='after alert'">Warn</button>
+<a href="/plain?t=Next">Next page</a>
+<a href="/to?u=http%3A%2F%2Ftwo.test%3APORT%2Fplain%3Ft%3DTwo" id=away>Away</a>
+<p id=out></p><p id=keys></p>
+<iframe title=inner srcdoc="<button onclick=&quot;parent.document.title='from inside'&quot;>Inside</button>"></iframe>
+<div style="height:3000px"></div><button id=low onclick="document.title='low clicked'">Far down</button>
+<script>
+console.log('hello', 42);
+document.querySelector('#save').onclick = async () => {
+  const answer = await fetch('/api?name=' + document.querySelector('#name').value);
+  document.querySelector('#out').textContent = 'Saved ' + await answer.text();
+  console.error('saved');
+};
+addEventListener('keydown', e => document.querySelector('#keys').textContent += e.key + ' ');
+document.querySelector('#name').form;
+document.querySelector('#name').addEventListener('keydown', e => { if (e.key === 'Enter') document.title = 'submitted ' + e.target.value; });
+</script>"#;
+
+const MOVING: &str = r#"<!doctype html><title>Moving</title><canvas id=c width=300 height=300></canvas>
+<script>let n=0;const g=c.getContext('2d');(function f(){g.fillStyle=`hsl(${n++},80%,50%)`;g.fillRect(0,0,300,300);requestAnimationFrame(f)})()</script>"#;
+
+const FIELD: &str = r#"<!doctype html><title>Field</title>
+<input id=f value=old style="position:fixed;left:0;top:0;width:300px;height:100px">
+<script>f.onkeydown = e => { if (e.key === 'Enter') document.title = 'submitted ' + f.value; }</script>"#;
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// The web server; what was asked of it, as `host path`.
+async fn site() -> (u16, Seen) {
+    let seen = Seen::default();
+    let log = seen.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let page = move || async move { Html(FORM.replace("PORT", &port.to_string())) };
+    let app = axum::Router::new()
+        .route("/", get(page))
+        .route("/field", get(|| async { Html(FIELD) }))
+        .route("/moving", get(|| async { Html(MOVING) }))
+        .route(
+            "/plain",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let title = q.get("t").cloned().unwrap_or_default();
+                Html(format!(
+                    "<!doctype html><title>{title}</title><p>This is {title}</p>"
+                ))
+            }),
+        )
+        .route(
+            "/api",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                q["name"].clone()
+            }),
+        )
+        .route(
+            "/to",
+            get(|Query(q): Query<HashMap<String, String>>| async move { Redirect::to(&q["u"]) }),
+        )
+        .route(
+            "/remember",
+            get(|| async { ([(header::SET_COOKIE, "who=me; Path=/")], "kept") }),
+        )
+        .route(
+            "/who",
+            get(|headers: HeaderMap| async move {
+                let cookie = headers.get(header::COOKIE);
+                format!(
+                    "cookies: {}",
+                    cookie.map_or("none", |c| c.to_str().unwrap())
+                )
+            }),
+        )
+        .route(
+            "/file",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=report.csv",
+                    )],
+                    "a,b",
+                )
+            }),
+        )
+        .route("/empty", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/locked",
+            get(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Basic realm=x")],
+                    Html("<title>Locked</title>Sign in first"),
+                )
+            }),
+        )
+        .layer(axum::middleware::from_fn(
+            move |request: Request, next: axum::middleware::Next| {
+                let host = request.headers()[header::HOST].to_str().unwrap().to_owned();
+                log.lock()
+                    .unwrap()
+                    .push(format!("{host} {}", request.uri()));
+                async move { next.run(request).await }
+            },
+        ))
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (port, seen)
+}
+
+fn chromium() -> Option<PathBuf> {
+    let named = std::env::var_os("WORKSPACER_TEST_CHROMIUM").map(PathBuf::from);
+    let found = named
+        .into_iter()
+        .chain([
+            "/opt/pw-browsers/chromium".into(),
+            "/usr/bin/chromium".into(),
+            "/usr/bin/chromium-browser".into(),
+            "/usr/bin/google-chrome".into(),
+        ])
+        .find(|path| path.exists());
+    if found.is_none() {
+        let required = std::env::var("WORKSPACER_REQUIRE_CHROMIUM").is_ok_and(|v| v == "1");
+        assert!(
+            !required,
+            "WORKSPACER_REQUIRE_CHROMIUM=1, but there is none"
+        );
+        eprintln!("SKIPPED: no Chromium on this machine; the browser was NOT tested");
+    }
+    found
+}
+
+/// A hub's options with short waits, and a mark to find its Chromium by.
+fn options(dir: &std::path::Path, program: &std::path::Path) -> (Options, String) {
+    let config = dir.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.yaml"),
+        format!("browser:\n  path: {}\n", program.display()),
+    )
+    .unwrap();
+    let mark = format!("--workspacer-test={}", uuid::Uuid::new_v4());
+    let mut options = Options::default();
+    options.token = "browser-owner".into();
+    options.scoped_tokens = Some(dir.join("tokens.json"));
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.data_dir = Some(dir.join("hub"));
+    options.config_dir = Some(config);
+    options.browser.switches = vec![
+        mark.clone(),
+        "--no-proxy-server".into(),
+        "--host-resolver-rules=MAP one.test 127.0.0.1,MAP two.test 127.0.0.1".into(),
+    ];
+    options.browser.lease = Duration::from_secs(2);
+    options.browser.ask_wait = Duration::from_millis(1500);
+    options.browser.ended = Duration::from_secs(1);
+    (options, mark)
+}
+
+/// This hub's Chromium: its processes, and its profile.
+fn running(mark: &str) -> (Vec<i32>, Option<PathBuf>) {
+    let mut found = (Vec::new(), None);
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let line = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        let line = String::from_utf8_lossy(&line);
+        if line.split('\0').any(|part| part == mark) {
+            found.0.push(pid);
+            found.1 = line
+                .split('\0')
+                .find_map(|part| part.strip_prefix("--user-data-dir="))
+                .map(PathBuf::from)
+                .or(found.1);
+        }
+    }
+    found
+}
+
+struct World {
+    hub: Hub,
+    bus: String,
+    tokens: PathBuf,
+    mark: String,
+    port: u16,
+    seen: Seen,
+    owner: Client,
+    events: Mutex<Receiver<Event>>,
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    async fn new() -> Option<Self> {
+        let program = chromium()?;
+        let dir = tempfile::tempdir().unwrap();
+        let (options, mark) = options(dir.path(), &program);
+        let tokens = options.scoped_tokens.clone().unwrap();
+        let hub = Hub::start(options).unwrap();
+        let address = hub.ready().await.unwrap().unwrap();
+        let bus = format!("ws://{address}/bus");
+        let owner = Client::connect_remote(&bus, "browser-owner").await.unwrap();
+        let events = Mutex::new(owner.events());
+        owner
+            .topics(["browser.changed".into(), "browser.frame.*".into()].into())
+            .await
+            .unwrap();
+        let (port, seen) = site().await;
+        Some(Self {
+            hub,
+            bus,
+            tokens,
+            mark,
+            port,
+            seen,
+            owner,
+            events,
+            dir,
+        })
+    }
+
+    async fn agent(&self, id: &str) -> Agent {
+        let label = format!("session:{id}");
+        let record = auth::mint(&self.tokens, Scope::Operator, &label).unwrap();
+        auth::update_records(&self.tokens, |records| {
+            let row = records.last_mut().unwrap();
+            row.metadata.insert("plugins".into(), json!(["*"]));
+            row.metadata.insert("role".into(), json!("manager"));
+            Ok(())
+        })
+        .unwrap();
+        Agent {
+            client: Client::connect_remote(&self.bus, &record.token)
+                .await
+                .unwrap(),
+            base: format!("http://localhost:{}", self.port),
+        }
+    }
+
+    async fn own(&self, method: &str, params: Value) -> Result<Value, String> {
+        call(&self.owner, method, params).await
+    }
+    async fn state(&self, id: &str) -> Value {
+        let list = self.own("list", json!({})).await.unwrap();
+        let browsers = list["browsers"].as_array().unwrap();
+        let found = browsers.iter().find(|row| row["sessionId"] == id);
+        found.cloned().unwrap_or_default()
+    }
+    /// The state of `id` once `ready` says so.
+    async fn when(&self, id: &str, ready: impl Fn(&Value) -> bool) -> Value {
+        let from = Instant::now();
+        loop {
+            let state = self.state(id).await;
+            if ready(&state) {
+                return state;
+            }
+            assert!(from.elapsed() < Duration::from_secs(10), "still {state}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    /// The next frame of `id`, and how long it took.
+    async fn frame(&self, id: &str, limit: Duration) -> Option<Value> {
+        let topic = format!("browser.frame.{id}");
+        let mut events = self.owner.events();
+        std::mem::swap(&mut events, &mut self.events.lock().unwrap());
+        let found = tokio::time::timeout(limit, async {
+            loop {
+                if let Ok(event) = events.recv().await
+                    && event.topic == topic
+                {
+                    return event.data.unwrap();
+                }
+            }
+        })
+        .await
+        .ok();
+        *self.events.lock().unwrap() = events;
+        found
+    }
+    fn forget_events(&self) {
+        *self.events.lock().unwrap() = self.owner.events();
+    }
+    fn asked_for(&self, host: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|line| line.starts_with(host)).count()
+    }
+}
+
+struct Agent {
+    client: Client,
+    base: String,
+}
+impl Agent {
+    async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        call(&self.client, method, params).await
+    }
+    async fn open(&self, path: &str) -> Result<Value, String> {
+        let url = if path.starts_with('/') {
+            format!("{}{path}", self.base)
+        } else {
+            path.to_owned()
+        };
+        self.call("open", json!({"url": url})).await
+    }
+    async fn tree(&self) -> String {
+        let answer = self.call("snapshot", json!({})).await.unwrap();
+        answer["tree"].as_str().unwrap().to_owned()
+    }
+    /// The ref of the first line of a snapshot with all of `words`.
+    async fn find(&self, words: &str) -> String {
+        let tree = self.tree().await;
+        let line = tree
+            .lines()
+            .find(|line| words.split(' ').all(|word| line.contains(word)))
+            .unwrap_or_else(|| panic!("no {words:?} in\n{tree}"));
+        let from = line.find("[ref=").unwrap() + 5;
+        line[from..].split(']').next().unwrap().to_owned()
+    }
+    async fn act(&self, action: &str, words: &str, mut rest: Value) -> Result<Value, String> {
+        rest["action"] = json!(action);
+        if !words.is_empty() {
+            rest["ref"] = json!(self.find(words).await);
+        }
+        self.call("act", rest).await
+    }
+    async fn js(&self, expression: &str) -> Value {
+        let answer = self
+            .call("evaluate", json!({"expression": expression}))
+            .await;
+        answer.unwrap()["value"].clone()
+    }
+}
+
+async fn call(client: &Client, method: &str, params: Value) -> Result<Value, String> {
+    client
+        .call_with_timeout(
+            &format!("browser.{method}"),
+            params,
+            Duration::from_secs(60),
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The size a JPEG or PNG says it has.
+fn picture(data: &Value) -> (u32, u32) {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_str().unwrap())
+        .unwrap();
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert!(bytes.ends_with(b"IEND\xaeB`\x82"));
+        return (side(16), side(20));
+    }
+    assert!(bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]));
+    let mut at = 2;
+    loop {
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if matches!(bytes[at + 1], 0xc0..=0xc2) {
+            let side = |at: usize| u32::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+            return (side(at + 7), side(at + 5));
+        }
+        at += 2 + length;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_opens_reads_and_works_a_page() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let agent = world.agent("worker").await;
+    let error = agent.call("snapshot", json!({})).await.unwrap_err();
+    assert!(error.contains("No page is open"), "{error}");
+
+    let from = Instant::now();
+    let page = agent.open("/").await.unwrap();
+    eprintln!("first open, Chromium included: {:?}", from.elapsed());
+    assert_eq!(page["title"], "Form");
+    assert_eq!(page["loading"], false);
+    assert_eq!(page["tabs"].as_array().unwrap().len(), 1);
+
+    let tree = agent.tree().await;
+    eprintln!("{tree}");
+    for part in ["Profile", "Name", "old", "Save", "Inside", "Newsletter"] {
+        assert!(tree.contains(part), "no {part} in\n{tree}");
+    }
+
+    // Type over what is there, click, and the answer the click fetched is in.
+    agent
+        .act(
+            "type",
+            "textbox Name",
+            json!({"text": "Ada", "clear": true}),
+        )
+        .await
+        .unwrap();
+    let from = Instant::now();
+    agent.act("click", "button Save", json!({})).await.unwrap();
+    let took = from.elapsed();
+    assert!(took >= Duration::from_millis(300), "{took:?}");
+    assert!(agent.tree().await.contains("Saved Ada"));
+    // One that causes nothing does not wait for anything.
+    let from = Instant::now();
+    agent
+        .act("click", "checkbox Newsletter", json!({}))
+        .await
+        .unwrap();
+    eprintln!("snapshot and a quiet click: {:?}", from.elapsed());
+    assert!(from.elapsed() < Duration::from_millis(1500));
+    assert_eq!(agent.js("news.checked").await, true);
+
+    let entered = agent
+        .act(
+            "type",
+            "textbox Name",
+            json!({"text": " L", "submit": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(entered["title"], "submitted Ada L");
+    agent
+        .act("type", "date Born", json!({"text": "1815-12-10"}))
+        .await
+        .unwrap();
+    assert_eq!(agent.js("born.value").await, "1815-12-10");
+    agent
+        .act("select", "combobox Colour", json!({"value": "Blue"}))
+        .await
+        .unwrap();
+    assert_eq!(agent.js("colour.value").await, "b");
+    let error = agent
+        .act("select", "combobox Colour", json!({"value": "Green"}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Red, Blue"), "{error}");
+    agent
+        .call("act", json!({"action": "press", "key": "Control+k"}))
+        .await
+        .unwrap();
+    let keys = agent.js("keys.textContent").await;
+    assert!(
+        keys.as_str().unwrap().ends_with("Control k ") || keys.as_str().unwrap().ends_with("k ")
+    );
+
+    // A password is in no step, snapshot or error.
+    agent
+        .act("type", "textbox Password", json!({"text": "hunter2"}))
+        .await
+        .unwrap();
+    assert_eq!(agent.js("pass.value").await, "hunter2");
+    assert!(!agent.tree().await.contains("hunter2"));
+    assert!(!world.state("worker").await.to_string().contains("hunter2"));
+
+    let error = agent
+        .act("click", "button Under", json!({}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Cookie banner"), "{error}");
+    let error = agent
+        .act("click", "button Frozen", json!({}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("disabled"), "{error}");
+    let inside = agent.act("click", "button Inside", json!({})).await;
+    assert_eq!(inside.unwrap()["title"], "from inside");
+    let low = agent.act("click", "Far", json!({})).await.unwrap();
+    assert_eq!(low["title"], "low clicked");
+    let state = world.state("worker").await;
+    assert_eq!(state["driver"], "agent");
+    assert_eq!(state["step"]["label"], "Click \"Far down\"");
+    let y = state["step"]["y"].as_f64().unwrap();
+    assert!((0.0..800.0).contains(&y), "{state}");
+    agent
+        .call("act", json!({"action": "scroll", "y": -10_000}))
+        .await
+        .unwrap();
+    assert_eq!(agent.js("scrollY").await, 0);
+
+    // The page stops at its dialog; the agent does not.
+    let warned = agent.act("click", "Warn", json!({})).await.unwrap();
+    assert!(warned["note"].as_str().unwrap().contains("Careful!"));
+    assert_eq!(warned["title"], "after alert");
+
+    // What a script gives, throws, and may not give.
+    assert_eq!(agent.js("({a: [1, null]})").await, json!({"a": [1, null]}));
+    assert_eq!(agent.js("undefined").await, Value::Null);
+    assert_eq!(agent.js("Promise.resolve(7)").await, 7);
+    let thrown = json!({"expression": "nothing.here"});
+    let error = agent.call("evaluate", thrown).await.unwrap_err();
+    assert!(error.contains("ReferenceError"), "{error}");
+    let long = json!({"expression": "'x'.repeat(100000)"});
+    let error = agent.call("evaluate", long).await.unwrap_err();
+    assert!(error.contains("64 KB"), "{error}");
+
+    let logs = agent
+        .call("logs", json!({"kind": "console", "clear": true}))
+        .await
+        .unwrap();
+    let entries = logs["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["text"], "hello 42");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["level"] == "error" && e["text"] == "saved")
+    );
+    let again = agent.call("logs", json!({"kind": "console"})).await;
+    assert_eq!(again.unwrap(), json!({"entries": [], "dropped": 0}));
+    let network = agent.call("logs", json!({"kind": "network"})).await;
+    let network = network.unwrap();
+    let saved = network["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["url"].as_str().unwrap().contains("/api?name=Ada"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (&saved["status"], &saved["type"]),
+        (&json!(200), &json!("fetch"))
+    );
+
+    // Pictures are in CSS pixels, whole pages and single elements too.
+    let shot = agent.call("screenshot", json!({})).await.unwrap();
+    assert_eq!(shot["mimeType"], "image/png");
+    assert_eq!(picture(&shot["data"]), (1280, 800));
+    assert_eq!(
+        (&shot["width"], &shot["height"]),
+        (&json!(1280), &json!(800))
+    );
+    let whole = agent.call("screenshot", json!({"fullPage": true})).await;
+    let (_, height) = picture(&whole.unwrap()["data"]);
+    assert!(height > 3000, "{height}");
+    let button = agent.find("button Save").await;
+    let one = agent.call("screenshot", json!({"ref": button})).await;
+    let (width, height) = picture(&one.unwrap()["data"]);
+    assert!(width < 100 && height < 50, "{width}x{height}");
+
+    agent
+        .call(
+            "act",
+            json!({"action": "resize", "width": 500, "height": 400}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        agent.js("[innerWidth, innerHeight]").await,
+        json!([500, 400])
+    );
+    let waiting = json!({"action": "wait", "text": "later on", "ms": 3000});
+    agent
+        .js("setTimeout(() => out.textContent = 'Later  on', 400), 0")
+        .await;
+    agent.call("act", waiting).await.unwrap();
+    let never = json!({"action": "wait", "text": "never", "ms": 200});
+    let error = agent.call("act", never).await.unwrap_err();
+    assert!(error.contains("did not appear"), "{error}");
+
+    // Another page: the old refs are refused rather than used on it.
+    let old = agent.find("button Save").await;
+    let next = agent.act("click", "link Next", json!({})).await.unwrap();
+    assert_eq!(next["title"], "Next");
+    let stale = json!({"action": "click", "ref": old});
+    let error = agent.call("act", stale).await.unwrap_err();
+    assert!(error.contains("new snapshot"), "{error}");
+    let back = agent.call("open", json!({"go": "back"})).await.unwrap();
+    assert_eq!(back["title"], "Form");
+    let state = world.state("worker").await;
+    assert_eq!(
+        (&state["canGoBack"], &state["canGoForward"]),
+        (&json!(false), &json!(true))
+    );
+    let error = agent.call("open", json!({"go": "back"})).await.unwrap_err();
+    assert!(error.contains("no page to go back"), "{error}");
+    agent.call("open", json!({"go": "reload"})).await.unwrap();
+    // Within one document, too.
+    agent.js("history.pushState(0, '', '/#two'); 0").await;
+    let back = agent.call("open", json!({"go": "back"})).await.unwrap();
+    assert!(!back["url"].as_str().unwrap().contains("#two"), "{back}");
+
+    // Pages that are none.
+    let file = agent.open("/file").await.unwrap();
+    assert!(
+        file["note"].as_str().unwrap().contains("report.csv"),
+        "{file}"
+    );
+    assert_eq!(file["loading"], false);
+    let empty = agent.open("/empty").await.unwrap();
+    assert_eq!(
+        (&empty["title"], &empty["loading"]),
+        (&json!("Form"), &json!(false))
+    );
+    assert_eq!(agent.open("/locked").await.unwrap()["title"], "Locked");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = free.local_addr().unwrap().port();
+    drop(free);
+    let error = agent
+        .open(&format!("http://localhost:{nobody}/"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Is its server running"), "{error}");
+
+    assert_eq!(
+        agent.call("close", json!({})).await.unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(world.state("worker").await, Value::Null);
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_site_waits_for_the_user_and_the_hub_itself_is_never_reached() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let agent = world.agent("worker").await;
+    let port = world.port;
+    let one = format!("http://one.test:{port}/plain?t=One");
+    let two = format!("http://two.test:{port}/plain?t=Two");
+
+    // Nobody answers in time: the call ends, the question stays, and nothing
+    // was asked of the Site.
+    let error = agent.open(&one).await.unwrap_err();
+    assert!(
+        error.contains("not answered") && error.contains("one.test"),
+        "{error}"
+    );
+    assert_eq!(world.asked_for("one.test"), 0);
+    let state = world.state("worker").await;
+    let ask = state["asks"][0].clone();
+    assert_eq!(ask["site"], format!("http://one.test:{port}"));
+    // Nor can an agent answer it, or list what the user sees.
+    let decide = |allow: bool, remember: bool, id: &Value| json!({"sessionId": "worker", "id": id, "allow": allow, "remember": remember});
+    let answer = decide(true, false, &ask["id"]);
+    assert!(agent.call("decideSite", answer.clone()).await.is_err());
+    for method in ["list", "watch", "navigate", "input", "end"] {
+        let params = json!({"sessionId": "worker", "events": [], "url": one});
+        let error = agent.call(method, params).await.unwrap_err();
+        assert!(!error.contains("not valid"), "{method}: {error}");
+    }
+    assert_eq!(world.asked_for("one.test"), 0);
+    // Yes: the page that was held loads.
+    world.own("decideSite", answer).await.unwrap();
+    let state = world
+        .when("worker", |s| s["tabs"][0]["title"] == "One")
+        .await;
+    assert_eq!(state["asks"], json!([]));
+    assert_eq!(agent.open(&one).await.unwrap()["title"], "One");
+
+    // A redirect from an open page to another Site: no, and it stays no.
+    let redirect = format!("/to?u=http%3A%2F%2Ftwo.test%3A{port}%2Fplain%3Ft%3DTwo");
+    let refuse = async {
+        let state = world.when("worker", |s| s["asks"][0].is_object()).await;
+        let no = decide(false, false, &state["asks"][0]["id"]);
+        world.own("decideSite", no).await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(agent.open(&redirect), refuse);
+    let error = opened.unwrap_err();
+    assert!(error.contains("two.test"), "{error}");
+    let error = agent.open(&two).await.unwrap_err();
+    assert!(
+        error.contains("two.test") && !error.contains("not answered"),
+        "{error}"
+    );
+    // By a link, a script, a window and a tab of its own.
+    agent.open("/").await.unwrap();
+    let away = agent.act("click", "link Away", json!({})).await.unwrap();
+    assert!(
+        away["note"].as_str().unwrap().contains("two.test"),
+        "{away}"
+    );
+    agent.open("/").await.unwrap();
+    for script in [
+        format!("location.href = '{two}'; 0"),
+        format!("window.open('{two}'); 0"),
+        format!("open('about:blank').location = '{two}'; 0"),
+        format!(
+            "const a = document.createElement('a'); a.href = '{two}'; a.target = '_blank'; a.click(); 0"
+        ),
+        format!("open('data:text/html,<script>location=\"{two}\"</script>'); 0"),
+    ] {
+        let _ = agent.call("evaluate", json!({"expression": script})).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        agent.call("close", json!({})).await.unwrap();
+        // The user's no was for that Browser.
+        agent.open("/").await.unwrap();
+    }
+    assert_eq!(world.asked_for("two.test"), 0);
+
+    // Remembered, in the file and for the next Browser.
+    let allow = async {
+        let state = world.when("worker", |s| s["asks"][0].is_object()).await;
+        let yes = decide(true, true, &state["asks"][0]["id"]);
+        world.own("decideSite", yes).await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(agent.open(&redirect), allow);
+    assert_eq!(opened.unwrap()["title"], "Two");
+    let other = world.agent("other").await;
+    assert_eq!(other.open(&two).await.unwrap()["title"], "Two");
+    let site = format!("http://two.test:{port}");
+    let stored = std::fs::read_to_string(world.dir.path().join("config/browser-sites.json"));
+    assert!(stored.unwrap().contains(&site));
+    let list = world.own("list", json!({})).await.unwrap();
+    assert_eq!(list["sites"], json!([{"site": site, "allowed": true}]));
+    world
+        .own("forgetSite", json!({"site": site}))
+        .await
+        .unwrap();
+    let error = other.open(&two).await.unwrap_err();
+    assert!(error.contains("not answered"), "{error}");
+    // What the user types is their answer.
+    let typed = json!({"sessionId": "other", "url": two});
+    world.own("navigate", typed).await.unwrap();
+    world
+        .when("other", |s| {
+            s["tabs"][0]["title"] == "Two" && s["asks"] == json!([])
+        })
+        .await;
+
+    // This hub's bus, for a page and for any script, and for the user too.
+    let bus = world.bus.replace("ws://", "").replace("/bus", "");
+    let hub_port = bus.rsplit(':').next().unwrap().to_owned();
+    for host in [
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "2130706433",
+        "127.1",
+        "localhost.",
+        "one.test",
+    ] {
+        let url = format!("http://{host}:{hub_port}/");
+        let error = agent.open(&url).await.unwrap_err();
+        assert!(error.contains("Workspacer"), "{url}: {error}");
+        let typed = json!({"sessionId": "_you", "url": url});
+        assert!(world.own("navigate", typed).await.is_err());
+    }
+    agent.open("/").await.unwrap();
+    for host in ["127.0.0.1", "localhost", "[::1]"] {
+        let script = format!(
+            "fetch('http://{host}:{hub_port}/', {{mode: 'no-cors'}}).then(() => 'reached', () => 'blocked')"
+        );
+        assert_eq!(agent.js(&script).await, "blocked", "{host}");
+        let script = format!(
+            "new Promise(done => {{ const s = new WebSocket('ws://{host}:{hub_port}/bus'); s.onopen = () => done('reached'); s.onerror = () => done('blocked'); }})"
+        );
+        assert_eq!(agent.js(&script).await, "blocked", "{host}");
+    }
+    let error = agent
+        .open("http://169.254.169.254/latest/meta-data")
+        .await
+        .unwrap_err();
+    assert!(!error.contains("not answered"), "{error}");
+    for url in [
+        "file:///etc/passwd",
+        "chrome://version",
+        "javascript:alert(1)",
+        "view-source:http://localhost/",
+    ] {
+        let error = agent.open(url).await.unwrap_err();
+        assert!(!error.contains("not answered"), "{url}: {error}");
+    }
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_watches_and_drives() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let error = world
+        .own(
+            "navigate",
+            json!({"sessionId": "nobody", "url": "localhost"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("no session"), "{error}");
+    let base = format!("http://localhost:{}", world.port);
+
+    // Watching comes first, as the pane does it.
+    let watch = json!({"sessionId": "_you", "width": 1000, "height": 600, "scale": 1.0});
+    let state = world.own("watch", watch.clone()).await.unwrap();
+    assert_eq!(state["open"], false);
+    let from = Instant::now();
+    let state = world
+        .own(
+            "navigate",
+            json!({"sessionId": "_you", "url": format!("{base}/")}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state["open"], true);
+    let frame = world.frame("_you", Duration::from_secs(10)).await.unwrap();
+    eprintln!("first frame, Chromium included: {:?}", from.elapsed());
+    assert_eq!(
+        (&frame["width"], &frame["height"]),
+        (&json!(1000), &json!(600))
+    );
+    eprintln!("it is {:?}", picture(&frame["data"]));
+    let state = world
+        .when("_you", |s| {
+            s["tabs"][0]["title"] == "Form" && s["tabs"][0]["loading"] == false
+        })
+        .await;
+    assert_eq!(
+        state["viewport"],
+        json!({"width": 1000, "height": 600, "scale": 1.0})
+    );
+
+    // An idle page sends nothing, but whoever joins gets its picture.
+    while world
+        .frame("_you", Duration::from_millis(500))
+        .await
+        .is_some()
+    {}
+    world.own("watch", watch.clone()).await.unwrap();
+    let from = Instant::now();
+    world.frame("_you", Duration::from_secs(2)).await.unwrap();
+    eprintln!("an idle page's frame: {:?}", from.elapsed());
+
+    // As sharp as asked, up to 3, and in sizes larger than most screens.
+    for (width, height, scale) in [
+        (1000, 600, 2.0),
+        (800, 500, 1.25),
+        (640, 400, 3.0),
+        (2560, 1440, 1.0),
+    ] {
+        let size = json!({"sessionId": "_you", "width": width, "height": height, "scale": scale});
+        world.own("watch", size).await.unwrap();
+        let wanted = (
+            (f64::from(width) * scale) as u32,
+            (f64::from(height) * scale) as u32,
+        );
+        let from = Instant::now();
+        loop {
+            let frame = world.frame("_you", Duration::from_secs(5)).await.unwrap();
+            let got = picture(&frame["data"]);
+            if got == wanted {
+                assert_eq!(
+                    (&frame["width"], &frame["height"]),
+                    (&json!(width), &json!(height))
+                );
+                break;
+            }
+            assert!(
+                from.elapsed() < Duration::from_secs(5),
+                "{got:?}, not {wanted:?}"
+            );
+        }
+        eprintln!("{width}x{height} at {scale}: {:?}", from.elapsed());
+    }
+    world.own("watch", watch.clone()).await.unwrap();
+
+    // Mouse, keys, text and wheel.
+    let page = |script: &str| {
+        let script = script.to_owned();
+        let world = &world;
+        async move {
+            // The page's title is the only thing the owner reads back.
+            world
+                .when("_you", move |s| s["tabs"][0]["title"] == script.as_str())
+                .await
+        }
+    };
+    let input = |events: Value| world.own("input", json!({"sessionId": "_you", "events": events}));
+    let click = |x: f64, y: f64| {
+        json!([
+            {"type": "mouse", "kind": "move", "x": x, "y": y},
+            {"type": "mouse", "kind": "down", "x": x, "y": y, "button": "left", "clicks": 1},
+            {"type": "mouse", "kind": "up", "x": x, "y": y, "button": "left", "clicks": 1}])
+    };
+    input(json!([{"type": "mouse", "kind": "move", "x": 5, "y": 5}]))
+        .await
+        .unwrap();
+    world
+        .own(
+            "navigate",
+            json!({"sessionId": "_you", "url": format!("{base}/field")}),
+        )
+        .await
+        .unwrap();
+    page("Field").await;
+    input(click(120.0, 50.0)).await.unwrap();
+    assert_eq!(world.state("_you").await["driver"], "user");
+    let mut events = vec![json!({"type": "key", "key": "End"})];
+    for letter in ["n", "e", "s", "s"] {
+        events.push(json!({"type": "key", "key": letter, "text": letter}));
+    }
+    events.push(json!({"type": "text", "text": " and paste"}));
+    events.push(json!({"type": "key", "key": "Enter", "text": "\r"}));
+    input(json!(events)).await.unwrap();
+    page("submitted oldness and paste").await;
+    let error = input(json!([{"type": "key", "key": "secret", "modifiers": "x"}]))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("not valid") && !error.contains("secret"),
+        "{error}"
+    );
+
+    // Frames under full motion, handed on one by one.
+    world
+        .own(
+            "navigate",
+            json!({"sessionId": "_you", "url": format!("{base}/moving")}),
+        )
+        .await
+        .unwrap();
+    page("Moving").await;
+    world.own("watch", watch.clone()).await.unwrap();
+    world.forget_events();
+    let from = Instant::now();
+    let (mut frames, mut bytes, mut last) = (0, 0, 0);
+    while from.elapsed() < Duration::from_millis(1500) {
+        let frame = world.frame("_you", Duration::from_secs(2)).await.unwrap();
+        frames += 1;
+        bytes += frame["data"].as_str().unwrap().len();
+        let seq = frame["seq"].as_i64().unwrap();
+        assert!(seq > last);
+        last = seq;
+    }
+    eprintln!(
+        "{} frames a second, {} KB each",
+        frames * 2 / 3,
+        bytes / frames / 1024
+    );
+    assert!(frames > 10);
+    // The lease (2 s here) runs out: the frames end, though the page moves.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    world.forget_events();
+    assert!(world.frame("_you", Duration::from_secs(1)).await.is_none());
+    // Taken again and given back.
+    world.own("watch", watch.clone()).await.unwrap();
+    assert!(world.frame("_you", Duration::from_secs(2)).await.is_some());
+    world
+        .own("unwatch", json!({"sessionId": "_you"}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    world.forget_events();
+    assert!(world.frame("_you", Duration::from_secs(1)).await.is_none());
+
+    // Tabs, back, and the last one closing the Browser.
+    let state = world
+        .own("navigate", json!({"sessionId": "_you", "go": "back"}))
+        .await
+        .unwrap();
+    assert_eq!(state["open"], true);
+    page("Field").await;
+    let state = world
+        .own(
+            "navigate",
+            json!({"sessionId": "_you", "newTab": true, "url": format!("{base}/plain?t=Second")}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state["tabs"].as_array().unwrap().len(), 2);
+    let state = world
+        .when("_you", |s| s["tabs"][1]["title"] == "Second")
+        .await;
+    let (first, second) = (&state["tabs"][0]["id"], &state["tabs"][1]["id"]);
+    assert_eq!(state["tabs"][1]["active"], true);
+    let state = world
+        .own("navigate", json!({"sessionId": "_you", "tab": first}))
+        .await
+        .unwrap();
+    assert_eq!(state["tabs"][0]["active"], true);
+    for tab in [second, first] {
+        world
+            .own("navigate", json!({"sessionId": "_you", "closeTab": tab}))
+            .await
+            .unwrap();
+    }
+    assert_eq!(world.state("_you").await, Value::Null);
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browsers_are_apart_and_outlive_neither_a_crash_nor_the_hub() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (one, two) = (world.agent("one").await, world.agent("two").await);
+    assert_eq!(
+        running(&world.mark).0,
+        Vec::<i32>::new(),
+        "started too early"
+    );
+    // At once: both wait for the same Chromium.
+    let (a, b) = tokio::join!(one.open("/remember"), two.open("/who"));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(one.open("/who").await.unwrap()["title"], "");
+    assert!(one.tree().await.contains("who=me"));
+    two.open("/who").await.unwrap();
+    assert!(two.tree().await.contains("cookies: none"));
+    let mut claimed = json!({"callerSessionId": "one"});
+    let theirs = two.call("snapshot", claimed.take()).await.unwrap();
+    assert!(theirs["tree"].as_str().unwrap().contains("none"));
+
+    // A window the page opens is a new, active tab in its own Browser.
+    one.open("/").await.unwrap();
+    let popup = one.act("click", "Open window", json!({})).await.unwrap();
+    assert_eq!(popup["title"], "Popup");
+    assert_eq!(popup["tabs"].as_array().unwrap().len(), 2);
+    assert!(
+        popup["note"].as_str().unwrap().contains("new tab"),
+        "{popup}"
+    );
+    assert_eq!(
+        world.state("two").await["tabs"].as_array().unwrap().len(),
+        1
+    );
+    let first = popup["tabs"][0]["id"].clone();
+    let switched = one.call("open", json!({"tab": first})).await.unwrap();
+    assert_eq!(switched["title"], "Form");
+    one.act("click", "button Save", json!({})).await.unwrap();
+    let error = one.call("open", json!({"tab": "t99"})).await.unwrap_err();
+    assert!(error.contains("no tab t99"), "{error}");
+    one.call("close", json!({"tab": first})).await.unwrap();
+    assert_eq!(world.state("one").await["tabs"][0]["title"], "Popup");
+
+    // Chromium dies. The next open starts another.
+    let (pids, profile) = running(&world.mark);
+    let profile = profile.unwrap();
+    assert!(profile.exists() && !pids.is_empty());
+    let line = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    for pid in &pids {
+        if !String::from_utf8_lossy(&line(pid)).contains("--type=") {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+    }
+    let state = world.when("one", |s| s["open"] == false).await;
+    assert!(
+        state["error"].as_str().unwrap().contains("stopped"),
+        "{state}"
+    );
+    let error = one.call("snapshot", json!({})).await.unwrap_err();
+    assert!(error.contains("No page is open"), "{error}");
+    assert_eq!(one.open("/").await.unwrap()["title"], "Form");
+    assert!(world.state("one").await["error"].is_null());
+    let (pids, second) = running(&world.mark);
+    let second = second.unwrap();
+    assert!(second != profile && !profile.exists());
+
+    // The hub ends while a page loads and nothing of it is left.
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        world.hub.shutdown().unwrap();
+    };
+    let from = Instant::now();
+    let _ = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(5), one.open("/")),
+        late
+    );
+    let gone = |pid: &i32| {
+        // A zombie its own parent has yet to reap runs nothing.
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_or(true, |stat| stat.contains(") Z "))
+    };
+    while !pids.iter().all(gone) || second.exists() {
+        assert!(
+            from.elapsed() < Duration::from_secs(5),
+            "Chromium outlived the hub"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!("shutdown left nothing after {:?}", from.elapsed());
+    assert_eq!(running(&world.mark).0, Vec::<i32>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_ends_with_its_session() {
+    let Some(program) = chromium() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut options, mark) = options(dir.path(), &program);
+    options.home_dir = Some(dir.path().into());
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: dir.path().join("sessions.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    let owner = Client::connect(&backend.handle()).await.unwrap();
+    let shell = owner
+        .call(
+            "terminals.create",
+            json!({"shell": "/bin/sh", "cwd": dir.path()}),
+        )
+        .await
+        .unwrap();
+    let id = shell["sessionId"].as_str().unwrap();
+    let (port, _) = site().await;
+    let url = format!("http://localhost:{port}/plain?t=Here");
+    // The hub lists a new Session a moment after it starts.
+    let from = Instant::now();
+    let state = loop {
+        let params = json!({"sessionId": id, "url": url});
+        match call(&owner, "navigate", params).await {
+            Ok(state) => break state,
+            Err(error) => assert!(from.elapsed() < Duration::from_secs(10), "{error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(state["open"], true);
+    // A quiet Session keeps its Browser.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let list = call(&owner, "list", json!({})).await.unwrap();
+    assert_eq!(list["browsers"][0]["tabs"][0]["title"], "Here");
+    owner
+        .call(
+            "sessions.terminalInput",
+            json!({"sessionId": id, "data": "exit\r"}),
+        )
+        .await
+        .unwrap();
+    let from = Instant::now();
+    while call(&owner, "list", json!({})).await.unwrap()["browsers"] != json!([]) {
+        assert!(
+            from.elapsed() < Duration::from_secs(10),
+            "the Browser stayed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("closed {:?} after its session", from.elapsed());
+    assert!(!running(&mark).0.is_empty(), "Chromium stays for the next");
+    backend.shutdown().await.unwrap();
+    assert_eq!(running(&mark).0, Vec::<i32>::new());
+}

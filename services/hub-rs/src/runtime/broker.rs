@@ -82,6 +82,9 @@ pub(super) struct Pending {
     pub(super) launch_permit: Option<LaunchPermit>,
     pub(super) launch_prepared: bool,
 }
+/// Events a client may have waiting and still be sent a browser's picture.
+const FRAMES_WAITING: usize = 4;
+
 pub(super) struct Core {
     pub(super) federation: crate::federation::Routes,
     pub(super) peers: HashMap<u64, Peer>,
@@ -248,6 +251,16 @@ impl Core {
             if *peer.closed.borrow()
                 || !peer.identity.may_consume(&event.topic)
                 || !peer.topics.iter().any(|t| matches(t, &event.topic))
+            {
+                continue;
+            }
+            // Pictures are only worth the latest: a client that has not taken
+            // the ones before skips this one, keeps the room for its other
+            // events, and is not told that it missed something.
+            if event
+                .topic
+                .starts_with(workspacer_kernel::events::BROWSER_FRAME_PREFIX)
+                && peer.events.max_capacity() - peer.events.capacity() >= FRAMES_WAITING
             {
                 continue;
             }
