@@ -176,6 +176,8 @@ struct Fixture {
     written: BTreeMap<String, String>,
     /// Fixture shells: id → (cwd, typed line, replay). They only echo.
     shells: BTreeMap<String, (String, String, Vec<u8>)>,
+    /// What agents saved about each project (`memory.list`).
+    memory: Vec<Value>,
     config: Value,
     /// Sessions started through `launch.spawn`, and fixture events due
     /// later (a reply finishing, the hub's title landing).
@@ -227,8 +229,15 @@ impl Fixture {
         if options.catalog {
             config["projects"] = catalog::projects(now);
         }
+        let memory = vec![json!({"project": "/workspaces/project-0", "notes": [
+            {"id": "a1b2c3d4", "key": "test-setup", "provider": "codex", "at": now - 3_600_000,
+             "text": "Run `make fixtures` before the integration tests; they read the generated files."},
+            {"id": "e5f6a7b8", "key": "error-style", "provider": "claude", "at": now - 90_000_000,
+             "text": "The user wants error messages to say what to do next, not only what failed."},
+        ]})];
         Self {
             options,
+            memory,
             topics: BTreeSet::new(),
             seq: items.len() as u64,
             seed: items.clone(),
@@ -478,6 +487,17 @@ impl Fixture {
                     .await?;
                 }
                 saved
+            }
+            methods::MEMORY_LIST => json!({"projects": self.memory}),
+            methods::MEMORY_FORGET => {
+                for project in &mut self.memory {
+                    if let Some(notes) = project["notes"].as_array_mut() {
+                        notes.retain(|note| note["id"] != params["id"]);
+                    }
+                }
+                self.memory
+                    .retain(|project| project["notes"].as_array().is_some_and(|n| !n.is_empty()));
+                json!({"forgotten": params["id"]})
             }
             methods::TERMINALS_SHELLS => json!({
                 "platform": "unix",
@@ -902,6 +922,7 @@ impl Fixture {
         // Settings → Background and the Fleet rows (`shell::hub_settings::HubChange`).
         for (section, key) in [
             ("agents", "fleetFullAccess"),
+            ("agents", "sharedMemory"),
             ("ui", "simpleChat"),
             ("agents", "managerProvider"),
             ("agents", "checkProviderOnStartup"),

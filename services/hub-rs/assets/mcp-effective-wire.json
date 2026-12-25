@@ -2917,6 +2917,46 @@
           }
         }
       }
+    },
+    "memory_note": {
+      "type": "memoryNoteIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "key": {
+            "kind": "string"
+          },
+          "supersedes": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "text": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "memory_recall": {
+      "type": "memoryRecallIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "query": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "memory_forget": {
+      "type": "memoryForgetIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "id": {
+            "kind": "string"
+          }
+        }
+      }
     }
   }
 }

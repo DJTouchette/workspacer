@@ -269,7 +269,11 @@
     "browser.end",
     "browser.recordings",
     "browser.recording",
-    "browser.deleteRecordings"
+    "browser.deleteRecordings",
+    "memory.note",
+    "memory.recall",
+    "memory.forget",
+    "memory.list"
   ],
   "routes": [
     {

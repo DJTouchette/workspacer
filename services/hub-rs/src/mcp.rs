@@ -67,6 +67,8 @@ struct Identity {
     scope: Scope,
     session_id: String,
     ephemeral: Option<access::Lease>,
+    /// Launched with the shared project memory: its catalog has those tools.
+    memory: bool,
 }
 #[derive(Clone)]
 struct Adapter {
@@ -89,6 +91,12 @@ struct Gate {
     access: Arc<access::Policy>,
 }
 impl Identity {
+    /// Whether this caller's catalog has the built-in tool `name`: the memory
+    /// tools are only for a session launched with that memory, and cost the
+    /// others nothing.
+    fn offers(&self, name: &str) -> bool {
+        self.memory || !method(name).is_some_and(|method| method.starts_with("memory."))
+    }
     async fn connection(
         &self,
         hub: &Handle,
@@ -121,6 +129,7 @@ impl Gate {
                 scope: lease.scope(),
                 session_id: String::new(),
                 ephemeral: Some(lease),
+                memory: false,
             });
         };
         if token.is_empty() {
@@ -132,6 +141,7 @@ impl Gate {
                 scope: Scope::Operator,
                 session_id: String::new(),
                 ephemeral: None,
+                memory: false,
             });
         }
         if let Some(lease) = self.access.static_credential(&token) {
@@ -140,6 +150,7 @@ impl Gate {
                 scope: lease.scope(),
                 session_id: String::new(),
                 ephemeral: Some(lease),
+                memory: false,
             });
         }
         if let Some(record) = self
@@ -157,6 +168,9 @@ impl Gate {
                     .trim()
                     .into(),
                 ephemeral: None,
+                memory: record
+                    .metadata
+                    .contains_key(crate::services::workspace::memory::RECORD_KEY),
             });
         }
         None
@@ -252,6 +266,9 @@ fn method(name: &str) -> Option<&'static str> {
         "remove_skill" => "lookout.skillRemove",
         "write_job" => "lookout.jobWrite",
         "remove_own_job" => "lookout.jobRemove",
+        "memory_note" => "memory.note",
+        "memory_recall" => "memory.recall",
+        "memory_forget" => "memory.forget",
         "set_model" => "sessions.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",
@@ -400,6 +417,7 @@ impl ServerHandler for Adapter {
             .get(identity.scope.name())
             .into_iter()
             .flatten()
+            .filter(|tool| identity.offers(&tool.name))
             .filter(|tool| {
                 tool.name.as_ref() == "help"
                     || ui::topic(&tool.name).is_some()
@@ -449,7 +467,8 @@ impl ServerHandler for Adapter {
         let identity = identity(&context)?;
         let allowed = catalogs()
             .get(identity.scope.name())
-            .is_some_and(|tools| tools.iter().any(|tool| tool.name == request.name));
+            .is_some_and(|tools| tools.iter().any(|tool| tool.name == request.name))
+            && identity.offers(&request.name);
         let resolved = method(&request.name)
             .filter(|_| allowed)
             .map(|method| (method.to_owned(), false))
@@ -533,7 +552,8 @@ impl ServerHandler for Adapter {
         let lookout = method.starts_with("lookout.");
         // An agent's message never reads as the user's own (the Lookout's
         // "Since you last looked" goes only on the user's).
-        let stamped = progress || lookout || request.name == "send_message";
+        let stamped =
+            progress || lookout || request.name == "send_message" || method.starts_with("memory.");
         if stamped {
             params
                 .as_object_mut()

@@ -121,6 +121,8 @@ pub fn hub_settings(config: &Value) -> Value {
             "worktreeRoot": config["agents"]["worktreeRoot"].as_str().map(str::trim).unwrap_or(""),
         },
         "fleetFullAccess": config["agents"]["fleetFullAccess"] == true,
+        // Off unless exactly true, like the hub's spawn plan.
+        "sharedMemory": config["agents"]["sharedMemory"] == true,
         "managerProvider": manager,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
@@ -182,6 +184,9 @@ pub struct HubSettings {
     pub keep_warm: KeepWarm,
     pub artifact_cleanup: ArtifactCleanup,
     pub fleet_full_access: bool,
+    /// `agents.sharedMemory`: new Claude and Codex sessions share a project's
+    /// notes instead of each keeping its own memory.
+    pub shared_memory: bool,
     pub manager_provider: Provider,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
@@ -304,6 +309,7 @@ mod tests {
                 },
                 "artifactCleanup": {"enabled": true, "minAgeHours": 1.0, "worktreeRoot": ""},
                 "fleetFullAccess": false,
+                "sharedMemory": false,
                 "managerProvider": "claude",
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
@@ -402,6 +408,14 @@ mod tests {
             assert_eq!(read["prewarmResume"], on);
             assert_eq!(
                 <HubSettings as crate::requests::Reply>::parse(&read).map(|s| s.prewarm_resume),
+                Some(on)
+            );
+        }
+        for (value, on) in [(json!(true), true), (json!("true"), false)] {
+            let read = hub_settings(&json!({"agents": {"sharedMemory": value}}));
+            assert_eq!(read["sharedMemory"], on);
+            assert_eq!(
+                <HubSettings as crate::requests::Reply>::parse(&read).map(|s| s.shared_memory),
                 Some(on)
             );
         }

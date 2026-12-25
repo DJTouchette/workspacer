@@ -109,6 +109,8 @@ pub struct Services {
     /// The issue tracker, which the session service watches too.
     pub(crate) tickets: Option<Arc<workspace::tickets::Service>>,
     pub(crate) ticket_proposals: Option<Arc<workspace::tickets::proposals::Proposals>>,
+    /// The project notes agents share (Launch gives them to a session).
+    pub(crate) memory: Option<Arc<workspace::memory::Memory>>,
 
     // Sessions
     pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
@@ -173,9 +175,20 @@ impl Services {
             .map(|directory| fleet::open_lineage(directory))
             .transpose()?;
 
+        // Workspace: the notes agents keep about a project, which a launch
+        // opens with.
+        let memory = match (&host.data_dir, &host.scoped_tokens, &config) {
+            (Some(directory), Some(tokens), Some(config)) => Some(workspace::open_memory(
+                directory,
+                tokens.clone(),
+                config.clone(),
+            )),
+            _ => None,
+        };
+
         // Launch: the lifecycle journal and its MCP launch preparation.
         let (lifecycle, launch_preparation) =
-            launch::open_lifecycle(&host, &handle, endpoints.mcp_address)?;
+            launch::open_lifecycle(&host, &handle, endpoints.mcp_address, memory.clone())?;
 
         // Snapshot enrichment, applied in this order: Launch's lifecycle,
         // then Fleet's replacement facts.
@@ -448,6 +461,7 @@ impl Services {
             pull_requests,
             tickets,
             ticket_proposals,
+            memory,
             confirmed_controls,
             view_sets,
             terminals,

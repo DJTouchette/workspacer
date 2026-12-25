@@ -1621,6 +1621,30 @@ impl Workspace {
         ))
     }
 
+    /// The memory agents share, and the notes in it.
+    fn project_memory_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
+        vec![
+            Entry::new(
+                SettingsSection::Providers,
+                "shared-memory",
+                "Share project notes between agents",
+                "New Claude and Codex sessions save what they learn about a project where the next one finds it, whichever provider it runs on. While this is on, those sessions do not use Claude's or Codex's own memory; what is already in it stays there. Not in terminals.",
+                "memory memories notes remember shared provider claude codex project learn",
+                Layout::Row,
+                self.render_shared_memory(cx),
+            ),
+            Entry::new(
+                SettingsSection::Providers,
+                "project-notes",
+                "Saved notes",
+                "What agents have saved about each project. New sessions there start with the newest. A note that looks like it holds a password or key is refused.",
+                "memory memories notes remember shared delete forget project",
+                Layout::Block,
+                self.render_project_notes(cx),
+            ),
+        ]
+    }
+
     fn external_mcp_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.external_mcp_parts(cx);
         Entry::new(
@@ -1755,6 +1779,7 @@ impl Workspace {
         entries.push(self.child_access_entry(cx));
         entries.push(self.job_access_entry(cx));
         entries.push(self.external_mcp_entry(cx));
+        entries.extend(self.project_memory_entries(cx));
         entries.extend(self.fleet_access_entry(cx));
         entries.push(Entry::new(
             S::Providers,
@@ -2045,6 +2070,11 @@ impl Workspace {
                                 self.render_diagnose_provider(cx),
                             ),
                         ],
+                    ))
+                    .child(self.settings_group(
+                        "PROJECT MEMORY",
+                        Some("Hub settings"),
+                        self.project_memory_entries(cx),
                     ))
                     .child(self.settings_group(
                         "ASSISTANT & AUTOMATION",

@@ -250,7 +250,11 @@
     "browser.end": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; closes it",
     "browser.recordings": "the server owner's alone (bus owner gate): lists recordings the hub made; sessionId is only compared",
     "browser.recording": "the server owner's alone (bus owner gate): id must name a recording in the hub's own index before any file is opened; from and maxBytes are bounded numbers",
-    "browser.deleteRecordings": "the server owner's alone (bus owner gate): each id must name a recording in the hub's own index before its folder is removed; all is a strict boolean"
+    "browser.deleteRecordings": "the server owner's alone (bus owner gate): each id must name a recording in the hub's own index before its folder is removed; all is a strict boolean",
+    "memory.note": "key and text are bounded inert text (60 and 600 characters, one line each) that secrets::find refuses when it seems to hold a secret; supersedes is only compared with the ids of the calling session's project's notes in the hub's project-memory.json; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "memory.recall": "query is split into words that are looked for in the calling session's project's notes; never a pattern, path or argv; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "memory.forget": "id is only compared with stored note ids: the calling session's project's, or any for the user's own operator clients; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "memory.list": "no params but the stamp; reads the hub's own project-memory.json, only the session's project when a session asks; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -1485,6 +1489,42 @@
       "id": {
         "kind": "id",
         "reason": "looked up among the ids the hub itself made, by the server owner alone; an unknown one is refused before anything is opened. Never a path, a URL or argv"
+      }
+    },
+    "memory.note": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
+      },
+      "text": {
+        "kind": "shell",
+        "reason": "one note of at most 600 characters, refused when secrets::find sees a password or key in it, kept in the hub's own project-memory.json. Later Claude and Codex launches in the same project carry it in their instructions as a remembered fact, under the agents.sharedMemory setting; never argv of its own, a path or a PTY write"
+      }
+    },
+    "memory.recall": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
+      },
+      "query": {
+        "kind": "regex",
+        "reason": "plain words, not a pattern: split on anything but letters and digits, lowercased and looked for as substrings of the project's notes in memory; never reaches a regex engine, SQL, argv or a path"
+      }
+    },
+    "memory.forget": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
+      },
+      "id": {
+        "kind": "id",
+        "reason": "compared with the ids of stored notes in memory; another project's reads as unknown to an agent. Never a path or argv"
+      }
+    },
+    "memory.list": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
       }
     }
   },

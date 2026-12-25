@@ -26,7 +26,7 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 125
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 128
 operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
@@ -58,6 +58,10 @@ block and a caption: `call_tool` sends a tool's own content blocks
 (`Answer::Blocks`) as they are, and every other tool's JSON as text. A picture
 over 5 MB of base64 is refused with what to do instead, since a block that
 the model's API rejects would end the agent's turn.
+
+The memory tools (`memory_note`, `memory_recall`, `memory_forget`) are listed
+only for a session whose credential carries the
+[project memory](project-memory.md) (`Identity.memory`, `offers()` in `mcp.rs`).
 
 `open_guide` and `open_plugin` were removed: the panes they opened do not
 exist in the native app. `mcp/ui.rs` maps the remaining UI tools to bus topics
