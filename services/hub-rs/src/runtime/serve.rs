@@ -493,6 +493,9 @@ pub(super) async fn run(
     if let Some(browsers) = &core.services.browsers {
         browsers.close().await;
     }
+    if let Some(artifacts) = &core.services.artifacts {
+        artifacts.close();
+    }
     if let Some(watcher) = analytics_watcher {
         watcher.close();
     }

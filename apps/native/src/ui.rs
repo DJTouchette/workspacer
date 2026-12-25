@@ -738,6 +738,7 @@ pub struct Workspace {
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
     browser: browser::BrowserUi,
+    artifacts: shell::artifacts::ArtifactsUi,
     /// Everything but the docked terminal, as a view of its own; see
     /// [`MainView`].
     main: Entity<MainView>,
@@ -1280,6 +1281,7 @@ impl Workspace {
             review: Default::default(),
             terminal: Default::default(),
             browser: Default::default(),
+            artifacts: Default::default(),
             remote: Default::default(),
             linked,
             chat: transcript::ChatUi::default(),
@@ -1430,6 +1432,7 @@ impl Workspace {
         self.palette_override = None;
         configure_theme(appearance, Some(window), cx);
         self.apply_typography(cx);
+        self.sync_artifact_theme(cx);
         cx.notify();
     }
 
@@ -2165,6 +2168,7 @@ impl Workspace {
         self.sync_review(window, cx);
         self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
+        self.show_asked_artifact(window, cx);
         self.land_on_latest();
         if self.open_wait.1.pending() {
             let settled = !self.view.conversation.loading

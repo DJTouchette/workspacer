@@ -65,6 +65,15 @@ had is listed under [What is not here](#what-is-not-here).
 | Your own browser | Open any address in a browser no agent can reach, from the palette | Working |
 | Recordings | An agent's run is kept on the hub's machine for 7 days, up to 2 GiB, and plays back with each step marked. It stops while you drive. Delete one or all, or turn it off | Working |
 
+## Artifacts
+
+| Feature | What it does | State |
+|---|---|---|
+| Pages agents make for you | Juno, managers and ordinary agents can publish a page: a screenshot gallery, report, comparison, plan, explainer, dashboard, review or prototype. The chat has a card that opens it in the browser pane. See [artifacts.md](architecture/artifacts.md) | Working |
+| Your design | Pages wear your Workspacer theme. Settings → Integrations → Artifacts sets font, width and spacing, and opens your own stylesheet and rules for agents | Working |
+| All artifacts | A page listing every one, to open or delete. From the palette or Settings. They stay until deleted | Working |
+| On the phone and in the terminal client | Opening an artifact | Not yet |
+
 ## Code, pull requests and tickets
 
 | Feature | What it does | State |

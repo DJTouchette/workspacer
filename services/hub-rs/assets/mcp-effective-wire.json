@@ -2918,6 +2918,76 @@
         }
       }
     },
+    "artifact_image": {
+      "type": "artifactImageIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "caption": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "fullPage": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "path": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "ref": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "section": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "publish_artifact": {
+      "type": "publishArtifactIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "html": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "id": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "kind": {
+            "kind": "string"
+          },
+          "path": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "summary": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "title": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "read_artifact": {
+      "type": "readArtifactIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "id": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "memory_note": {
       "type": "memoryNoteIn",
       "rule": {

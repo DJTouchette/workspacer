@@ -44,6 +44,29 @@ impl Reply for ExternalMcp {
     }
 }
 
+/// `artifacts.open`; no answer without an address.
+impl Reply for crate::shell::artifacts::Opened {
+    fn parse(reply: &Value) -> Option<Self> {
+        let url = reply["url"].as_str().filter(|url| !url.is_empty())?;
+        Some(Self {
+            url: url.to_owned(),
+        })
+    }
+}
+
+/// `artifacts.design`: the choices as they now are.
+impl Reply for crate::shell::artifacts::Design {
+    fn parse(reply: &Value) -> Option<Self> {
+        let text = |key: &str| reply[key].as_str().map(str::to_owned);
+        Some(Self {
+            font: text("font")?,
+            width: text("width")?,
+            spacing: text("spacing")?,
+            path: text("path"),
+        })
+    }
+}
+
 /// `profiles.list`: the Claude rows, default first.
 impl Reply for crate::shell::launch_profiles::Profiles {
     fn parse(reply: &Value) -> Option<Self> {

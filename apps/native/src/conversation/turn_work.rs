@@ -4,7 +4,7 @@
 //! (`services/hub-rs/assets/web/m-next/js/views/transcript.js`); change both
 //! together.
 use crate::conversation::{
-    presentation,
+    artifacts, presentation,
     reactions::hub_tool,
     transcript::{Row, Transcript},
 };
@@ -128,6 +128,8 @@ fn only_reacted(rows: &Rows, span: Range<usize>) -> bool {
 fn is_work(row: &Row) -> bool {
     match &row.tool {
         Some(_) if is_reaction(row) => false,
+        // A page made for you. (The phone cannot open one, and folds its call.)
+        Some(tool) if artifacts::published(tool).is_some() => false,
         // A question's or a plan's receipt says what you decided.
         Some(_) => !row.decision.as_ref().is_some_and(|d| d.is_receipt()),
         None => matches!(row.role.as_str(), "Thinking" | "Plan"),
@@ -319,6 +321,26 @@ mod tests {
     }
     fn shown(folds: &Folds, count: usize) -> Vec<usize> {
         (0..count).filter(|ix| folds.of(*ix).is_none()).collect()
+    }
+
+    #[test]
+    fn a_page_made_for_you_stays_in_view() {
+        let mut page = tool("mcp__workspacer__publish_artifact");
+        page.tool.as_mut().unwrap().output =
+            "published\nid: 0123456789abcdef0123456789abcdef\ntitle: Shots".into();
+        let rows = chat(vec![
+            text("You", "Show me"),
+            tool("Read"),
+            page.clone(),
+            tool("Read"),
+            text("Assistant", "Here."),
+        ]);
+        let folds = fold_turns(&rows, false);
+        assert_eq!(shown(&folds, 5), [0, 2, 4]);
+        // One that failed is work like any other.
+        page.tool.as_mut().unwrap().is_error = true;
+        let rows = chat(vec![text("You", "Show me"), page, text("Assistant", "No.")]);
+        assert_eq!(shown(&fold_turns(&rows, false), 3), [0, 2]);
     }
 
     #[test]

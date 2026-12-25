@@ -644,6 +644,8 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "browser.list"
             | "browser.recordings"
             | "browser.recording"
+            | "artifacts.read"
+            | "artifacts.open"
             | "memory.recall"
             | "memory.list"
             | "sessions.pullRequest"

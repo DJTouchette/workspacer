@@ -1252,6 +1252,8 @@ mod desktop_contract_tests {
             "browser.recordings",
             "browser.recording",
             "browser.deleteRecordings",
+            "artifacts.open",
+            "artifacts.design",
         ];
         for method in owner_methods() {
             assert_ne!(

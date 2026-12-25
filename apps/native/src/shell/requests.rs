@@ -37,6 +37,13 @@ pub enum Request {
     /// Ask the hub's diagnose harness to explain an error on screen
     /// (`app.diagnose`, see `crate::shell::diagnose`).
     Diagnose(crate::shell::diagnose::Subject),
+    /// Where the hub serves an artifact page, once it has the theme on screen.
+    OpenArtifact {
+        page: crate::shell::artifacts::Page,
+        theme: crate::shell::artifacts::Theme,
+    },
+    /// How artifacts look: read, or make one change.
+    ArtifactDesign(crate::shell::artifacts::Change),
     /// Whether a newer release is out (`crate::shell::updates::check`).
     Updates,
     /// Download and verify the installer from an `Updates` result's `asset`.
@@ -53,6 +60,8 @@ impl Policy for Request {
             | Self::HubSettings { .. }
             | Self::ClaudeProfiles { .. }
             | Self::Diagnose(_)
+            | Self::OpenArtifact { .. }
+            | Self::ArtifactDesign(_)
             | Self::Updates
             | Self::DownloadUpdate { .. } => Vec::new(),
         }
@@ -66,6 +75,8 @@ impl Policy for Request {
             Self::HubSettings { .. } => "hub-settings",
             Self::ClaudeProfiles { .. } => "claude-profiles",
             Self::Diagnose(_) => "diagnose",
+            Self::OpenArtifact { .. } => "artifact-open",
+            Self::ArtifactDesign(_) => "artifact-design",
             Self::Updates => "updates",
             Self::DownloadUpdate { .. } => "update-download",
         }
@@ -74,12 +85,27 @@ impl Policy for Request {
     fn method(&self) -> Option<&'static str> {
         match self {
             Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
+            Self::OpenArtifact { .. } => Some(methods::ARTIFACTS_OPEN),
+            Self::ArtifactDesign(_) => Some(methods::ARTIFACTS_DESIGN),
             Self::ClaudeProfiles { change: None } => Some(methods::PROFILES_LIST),
             Self::ClaudeProfiles {
                 change: Some(change),
             } => Some(change.call().0),
             _ => None,
         }
+    }
+
+    /// A second change to the design does not call off the first.
+    fn queued(&self) -> bool {
+        matches!(self, Self::ArtifactDesign(_))
+    }
+
+    fn keeps(&self, before: &Self, before_failed: bool) -> bool {
+        !before_failed
+            && matches!(
+                (self, before),
+                (Self::ArtifactDesign(_), Self::ArtifactDesign(_))
+            )
     }
 }
 
@@ -189,6 +215,18 @@ impl Request {
                 })
             }
             Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
+            Self::OpenArtifact { page, theme } => {
+                // In the last theme it had, a page still opens.
+                let _ = backend
+                    .call(methods::ARTIFACTS_DESIGN, json!({"theme": theme.0}))
+                    .await;
+                backend.call(methods::ARTIFACTS_OPEN, page.params()).await
+            }
+            Self::ArtifactDesign(change) => {
+                backend
+                    .call(methods::ARTIFACTS_DESIGN, change.params())
+                    .await
+            }
             Self::Updates => {
                 crate::shell::updates::check(&crate::shell::updates::installed_version()).await
             }

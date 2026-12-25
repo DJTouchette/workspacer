@@ -489,6 +489,32 @@ impl Fixture {
                 saved
             }
             methods::MEMORY_LIST => json!({"projects": self.memory}),
+            // The scripted browser's shop stands in for every page.
+            methods::ARTIFACTS_OPEN => json!({"url": "http://localhost:5173/"}),
+            methods::ARTIFACTS_DESIGN => {
+                let design = &mut self.config["artifactDesign"];
+                for (key, default) in [
+                    ("font", "sans"),
+                    ("width", "normal"),
+                    ("spacing", "comfortable"),
+                ] {
+                    if params[key].is_string() {
+                        design[key] = params[key].clone();
+                    } else if design[key].is_null() {
+                        design[key] = json!(default);
+                    }
+                }
+                let mut reply = design.clone();
+                if let Some(own) = params["edit"].as_str() {
+                    let ending = if own == "css" {
+                        "design.css"
+                    } else {
+                        "rules.md"
+                    };
+                    reply["path"] = json!(format!("/fixture/config/artifact-{ending}"));
+                }
+                reply
+            }
             methods::MEMORY_FORGET => {
                 for project in &mut self.memory {
                     if let Some(notes) = project["notes"].as_array_mut() {
@@ -1729,6 +1755,8 @@ pub fn rich_items() -> Vec<Value> {
         json!({"kind":"assistant_text","text":format!("Implemented the change in [main.rs](src/main.rs:2).\n\n```wks-html-card\n{card}\n```\n")}),
         json!({"kind":"tool_use","id":"workspacer-spawn","name":"mcp__workspacer__spawn_agent","input":{"message":"Review session creation and model selection","label":"Session creation review","trackTask":false}}),
         json!({"kind":"tool_result","tool_use_id":"workspacer-spawn","content":"{\"sessionId\":\"demo-0001\",\"messageQueued\":true,\"taskTracking\":false}"}),
+        json!({"kind":"tool_use","id":"artifact-1","name":"mcp__workspacer__publish_artifact","input":{"title":"Checkout on phone and desktop","kind":"screenshots","summary":"The new error states fit at both sizes."}}),
+        json!({"kind":"tool_result","tool_use_id":"artifact-1","content":"published version 2\nid: 0123456789abcdef0123456789abcdef\ntitle: Checkout on phone and desktop\nurl: http://localhost:5173/\nThe user has a card in the chat to open it."}),
         // Fleet wakes arrive as user turns; native renders them as worker cards.
         json!({"kind":"user_message","text":"[supervisor] An agent is now blocked on a decision:\n- Session creation review (session:demo-0001, approval)\nRun a /supervise pass now."}),
         json!({"kind":"user_message","text":"[fleet] Worker finished:\n- Session creation review (session:demo-0001, cwd /workspaces/project-1) — last reply: Reviewed session creation; two follow-ups noted.\n- Model selection audit (session:demo-0002, cwd /workspaces/project-2) — FAILED: Credit balance is too low\n\nStructured result — Session creation review (session:demo-0001):\n{\"commit\":\"abc1234\",\"checksRun\":[\"cargo test\"]}\n\nReview each result."}),

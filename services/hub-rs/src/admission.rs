@@ -53,7 +53,8 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
-    // A ticket proposal, the built-in browser an agent drives, and what a
+    // A ticket proposal, the built-in browser an agent drives, the
+    // artifacts it makes, and what a
     // session may do with the project memory, are its session's, which only a
     // credential names: a
     // session's own token is stamped here whatever its params say, and only
@@ -71,6 +72,9 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
             | "browser.logs"
             | "browser.evaluate"
             | "browser.close"
+            | "artifacts.addImage"
+            | "artifacts.publish"
+            | "artifacts.read"
             | "memory.note"
             | "memory.recall"
             | "memory.forget"
@@ -330,6 +334,9 @@ mod tests {
             "browser.open",
             "browser.evaluate",
             "browser.close",
+            "artifacts.addImage",
+            "artifacts.publish",
+            "artifacts.read",
             "memory.note",
             "memory.recall",
             "memory.forget",

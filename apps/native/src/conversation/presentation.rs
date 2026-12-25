@@ -60,6 +60,7 @@ impl Tool {
             "skill" => "Skill",
             "agent" | "task" | "spawn_agent" | "spawn-agent" | "invoke_subagent" => "Subagent",
             "workflow" | "run_workflow" | "workflow_run" => "Workflow",
+            "publish_artifact" => "Artifact",
             "edit" | "edit_file" | "multiedit" | "str_replace_editor" | "write" | "write_file"
             | "create_file" | "notebookedit" | "apply_patch" | "patch" => "Edit",
             "read" | "read_file" => "Read",
@@ -74,6 +75,7 @@ impl Tool {
         let v = self.value();
         let keys: &[&str] = match self.category() {
             "Skill" => &["skill", "name"],
+            "Artifact" => &["title"],
             "Subagent" | "Workflow" => &[
                 "description",
                 "Role",

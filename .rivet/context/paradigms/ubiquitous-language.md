@@ -76,6 +76,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Compaction** | The provider summarising a conversation out of its context. | |
 | **Browser** | One Session's isolated headless browser in the Hub (`browser.*`), with its own cookies and its **Tabs**; the user's **Own browser** belongs to no Session. | `webview`; `browser` for the `/remote` web client |
 | **Site** | A `scheme://host[:port]` origin that the user allows or refuses for a Browser. | `domain`, `origin` in UI copy |
+| **Artifact** | A page an agent published for the user (`artifacts.*`), kept and served by the Hub in the user's design. Not a Workflow's artifacts, nor the build output that worktree artifact cleanup removes. | `page` alone in ids, `report`, `document` |
 | **Recording** | The frames and steps of one agent run in a Browser, kept on the Hub's machine. | `capture`, `video`, `replay` for the thing itself |
 | **Context window** | Token capacity of a model and its current fill. | bare `window` |
 

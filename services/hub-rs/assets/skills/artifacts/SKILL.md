@@ -1,0 +1,120 @@
+---
+name: artifacts
+description: Make an artifact, a page the user opens from the chat, with publish_artifact. Use when the user asks for an artifact, a page or something to look at, after UI work that is best shown in screenshots, and when an answer is long, visual or worth keeping: a report, comparison, plan, explainer, dashboard, review or prototype.
+---
+
+# Artifacts
+
+You write the content; Workspacer adds the page, the title and the user's
+design. Do not design: pick the kind, follow its guide, use the blocks below.
+
+If you have another tool that also makes artifacts (Claude's own `Artifact`),
+use `publish_artifact` here unless the user names the other one.
+
+## Is it an artifact?
+
+- A short answer, one small table or some code: no, answer in chat.
+- A small table to filter or a checklist inside the chat: a response card.
+- Two or more pictures, more than a screen of text, something to compare,
+  something to come back to, or the user asked: yes.
+
+Make one page for one question. Do not make one nobody asked for just to sum up
+work that a paragraph covers.
+
+## Steps
+
+1. Call `read_artifact` with no id. It answers with the user's own rules, which
+   win over this guide, and the artifacts there are. To change one, publish with
+   its `id`; do not make a second.
+2. Pick the first kind that fits and read its guide:
+
+| The user wants to | kind | Guide |
+|---|---|---|
+| see screens or pictures | `screenshots` | `references/screenshots.md` |
+| choose between options | `comparison` | `references/comparison.md` |
+| agree on work before it starts | `plan` | `references/plan.md` |
+| go through a code change | `review` | `references/review.md` |
+| see numbers | `dashboard` | `references/dashboard.md` |
+| try out a screen | `prototype` | `references/prototype.md` |
+| understand how something works | `explainer` | `references/explainer.md` |
+| read what you found or did | `report` | `references/report.md` |
+
+3. Add pictures with `artifact_image`. It answers with a name such as
+   `img-3f9a1c07b2.png`; that name is the `src`.
+4. Call `publish_artifact`. Write long content to a temporary file and pass its
+   `path`: to change the page, edit the file and publish again with the `id`.
+5. Fix what the answer's notes say. Then look once: `browser_open` the url with
+   `newTab: true`, and `browser_screenshot`. Skip this for `screenshots`.
+6. Say in one or two sentences what the page shows and what it found. The user
+   has a card to open it, so do not paste the content or the url.
+
+## Rules for every page
+
+- Start with the answer. The title says what it is about in at most 8 words;
+  `summary` is the one sentence to remember. Both are on the page already: no
+  `<h1>`, and do not repeat them.
+- Use `<h2>` for sections, 3 to 6 of them. Sentence case, no emoji, no numbers
+  in headings.
+- Send only content: no `<html>`, `<head>` or `<body>`.
+- Use the blocks below before you write any style. Need one anyway? Use the
+  design's values: `var(--text)`, `var(--muted)`, `var(--accent)`,
+  `var(--success)`, `var(--warning)`, `var(--error)`, `var(--surface)`,
+  `var(--border)`. Never a colour, font or shadow of your own.
+- Nothing loads from the network: no CDN, web font or remote picture. A script
+  in the content runs, but only write one when the reader has something to do.
+- Every picture has `alt`. Colour never says something alone: write the word too.
+- True or not there: no invented numbers, names or quotes. Say what you did not
+  check.
+- No passwords, keys or tokens, in pictures either.
+- Only when the user asks for another look for all artifacts, edit the file at
+  `cssPath`. For rules they want kept, `rulesPath`. `read_artifact` has both.
+
+## Blocks
+
+```html
+<div class="callout good"><p>Everything asked for is done.</p></div>
+
+<p><span class="badge good">Passed</span> <span class="badge bad">Failed</span></p>
+
+<div class="stats">
+  <div class="stat"><b>214</b>tests passed</div>
+  <div class="stat"><b class="bad">3</b>tests failed</div>
+</div>
+
+<div class="grid">
+  <div class="card"><h3>Heading</h3><p>One thing among equals.</p></div>
+</div>
+
+<table>
+  <thead><tr><th>Screen</th><th class="num">Time</th></tr></thead>
+  <tbody><tr><th>Checkout</th><td class="num">412 ms</td></tr></tbody>
+</table>
+
+<ol class="steps"><li class="done"><h4>Step</h4><p>What happens.</p></li></ol>
+
+<ol class="flow"><li>Request</li><li>Queue</li><li>Worker</li></ol>
+
+<ul class="bars">
+  <li><span>main</span><i style="--v:100"></i><b>3.1 s</b></li>
+  <li class="good"><span>branch</span><i style="--v:58"></i><b>1.8 s</b></li>
+</ul>
+
+<div class="shots">
+  <figure><img src="img-3f9a1c07b2.png" alt="The cart, empty"><figcaption>Empty cart</figcaption></figure>
+</div>
+
+<figure class="file"><figcaption>src/cart.ts</figcaption><pre>unchanged
+<del>- removed</del><ins>+ added</ins></pre></figure>
+
+<details><summary>More</summary><p>What most readers can skip.</p></details>
+```
+
+- Tones for `callout`, `badge`, a stat's `<b>` and a bar: `good`, `warn`, `bad`;
+  `info` for a callout or badge. No tone when nothing is good or bad.
+- `callout`: at most two on a page. `card`: only for things of equal rank, never
+  around a whole section.
+- `--v` is a bar's length in percent of the longest one.
+- `shots` puts two pictures beside each other; add `phones` for phone screens
+  and `one` for a single wide picture. A click shows a picture whole.
+- In `<pre>`, write `&lt;`, `&gt;` and `&amp;`, and put `<del>` and `<ins>` lines
+  directly after one another, without a line break between them.

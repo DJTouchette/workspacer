@@ -3122,6 +3122,98 @@
       }
     },
     {
+      "name": "artifact_image",
+      "description": "Add a picture to the artifact you are making. Without path it takes your session's browser as it is now. Answers with the name to use as src, such as img-3f9a1c07b2.png.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "caption": {
+            "description": "what to notice in it, at most 12 words",
+            "type": "string"
+          },
+          "fullPage": {
+            "description": "browser: the whole page, not only the window",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "whole path of a picture file: PNG, JPEG, WebP, GIF or SVG",
+            "type": "string"
+          },
+          "ref": {
+            "description": "browser: only this element, e.g. e12",
+            "type": "string"
+          },
+          "section": {
+            "description": "kind screenshots: the heading it goes under, e.g. Checkout",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "publish_artifact",
+      "description": "Make a page the user opens from the chat, in their own Workspacer design: an artifact. For screenshots of your work, reports, comparisons, plans, explainers, dashboards, reviews and prototypes. Read the artifacts skill first: it has the guide for each kind. For screenshots, add pictures with artifact_image and pass no html.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "html": {
+            "description": "the content only: no html, head, body or h1, and nothing from the network",
+            "type": "string"
+          },
+          "id": {
+            "description": "the artifact to replace; leave out for a new one",
+            "type": "string"
+          },
+          "kind": {
+            "description": "what it is for",
+            "enum": [
+              "screenshots",
+              "report",
+              "comparison",
+              "plan",
+              "explainer",
+              "dashboard",
+              "review",
+              "prototype"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "whole path of a file with the content, instead of html",
+            "type": "string"
+          },
+          "summary": {
+            "description": "the one sentence to remember, shown below the title",
+            "type": "string"
+          },
+          "title": {
+            "description": "what it is about, at most 8 words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "kind"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_artifact",
+      "description": "Without id: the user's own rules for artifacts, and the artifacts there are. Call it before you make one. With id: that artifact's content, to change it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the artifact",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "name": "memory_note",
       "description": "Save one fact to this project's memory, shared by every agent the user runs in it, whichever provider. To correct or update a saved note, pass its id as supersedes. Never save a password, token or key.",
       "inputSchema": {

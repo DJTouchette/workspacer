@@ -185,7 +185,10 @@
     "browser.decideSite",
     "browser.forgetSite",
     "browser.end",
-    "browser.deleteRecordings"
+    "browser.deleteRecordings",
+    "artifacts.addImage",
+    "artifacts.publish",
+    "artifacts.design"
   ],
   "inert": [
     "sessions.close",
@@ -276,7 +279,9 @@
     "usage.report",
     "browser.list",
     "browser.recording",
-    "browser.recordings"
+    "browser.recordings",
+    "artifacts.read",
+    "artifacts.open"
   ],
   "pairs": [
     {

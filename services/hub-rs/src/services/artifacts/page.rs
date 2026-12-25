@@ -1,0 +1,278 @@
+//! Puts a page together: the design, the heading, and what the agent wrote.
+use super::{
+    check,
+    store::{Artifact, Shot},
+};
+use std::fmt::Write as _;
+
+const SCRIPT: &str = include_str!("../../../assets/artifacts/page.js");
+const SAMPLE: &str = include_str!("../../../assets/artifacts/sample.html");
+
+/// A picture of at most this width is a phone's.
+const PHONE: u32 = 600;
+
+pub(super) fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn date(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%-d %b %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// `styles` are the design's, in order. The script is in the head, so that an
+/// element the content leaves open cannot swallow it.
+fn document(styles: &[String; 3], kind: &str, title: &str, script: bool, main: &str) -> String {
+    let title = escape(title);
+    let [base, theme, own] = styles;
+    let script = if script {
+        format!("<script>{SCRIPT}</script>")
+    } else {
+        String::new()
+    };
+    format!(
+        "<!doctype html>\n<html lang=\"en\" data-kind=\"{kind}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>{base}</style>\n<style>{theme}</style>\n<style>{own}</style>\n{script}\n</head>\n<body>\n<main>\n{main}\n</main>\n</body>\n</html>\n"
+    )
+}
+
+fn heading(title: &str, summary: &str, meta: &str) -> String {
+    let mut out = format!("<header class=\"page-head\">\n<h1>{}</h1>\n", escape(title));
+    if !summary.is_empty() {
+        let _ = writeln!(out, "<p class=\"summary\">{}</p>", escape(summary));
+    }
+    let _ = write!(out, "<p class=\"meta\">{}</p>\n</header>\n", escape(meta));
+    out
+}
+
+pub(super) fn artifact(styles: &[String; 3], artifact: &Artifact, content: &str) -> String {
+    let kind = check::label(&artifact.kind).map_or("report", |_| artifact.kind.as_str());
+    let main = if kind == "prototype" {
+        content.to_owned()
+    } else {
+        let mut meta = date(artifact.updated_at);
+        if artifact.revision > 1 {
+            let _ = write!(meta, " · version {}", artifact.revision);
+        }
+        heading(&artifact.title, &artifact.summary, &meta) + content
+    };
+    document(styles, kind, &artifact.title, true, &main)
+}
+
+/// The content of a page of pictures: under their sections, phones together.
+pub(super) fn pictures(shots: &[Shot]) -> String {
+    let mut sections: Vec<(&str, Vec<&Shot>)> = Vec::new();
+    for shot in shots {
+        match sections.iter_mut().find(|(name, _)| *name == shot.section) {
+            Some((_, own)) => own.push(shot),
+            None => sections.push((&shot.section, vec![shot])),
+        }
+    }
+    let mut out = String::new();
+    for (name, shots) in sections {
+        out.push_str("<section>\n");
+        if !name.is_empty() {
+            let _ = writeln!(out, "<h2>{}</h2>", escape(name));
+        }
+        let (phones, wide): (Vec<_>, Vec<_>) = shots
+            .into_iter()
+            .partition(|shot| (1..=PHONE).contains(&shot.width));
+        for (class, shots) in [
+            (
+                if wide.len() == 1 {
+                    "shots one"
+                } else {
+                    "shots"
+                },
+                wide,
+            ),
+            ("shots phones", phones),
+        ] {
+            if shots.is_empty() {
+                continue;
+            }
+            let _ = writeln!(out, "<div class=\"{class}\">");
+            for shot in shots {
+                let size = match shot.width {
+                    0 => String::new(),
+                    width => format!(" width=\"{width}\" height=\"{}\"", shot.height),
+                };
+                let caption = escape(&shot.caption);
+                let _ = write!(
+                    out,
+                    "<figure><img src=\"{}\" alt=\"{caption}\"{size}>",
+                    shot.name
+                );
+                if !caption.is_empty() {
+                    let _ = write!(out, "<figcaption>{caption}</figcaption>");
+                }
+                out.push_str("</figure>\n");
+            }
+            out.push_str("</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+    out
+}
+
+pub(super) fn sample(styles: &[String; 3]) -> String {
+    let head = heading(
+        "How artifacts look",
+        "Pages agents make for you wear your Workspacer theme.",
+        "A sample",
+    );
+    document(
+        styles,
+        "report",
+        "How artifacts look",
+        true,
+        &(head + SAMPLE),
+    )
+}
+
+/// Every artifact, for the owner: this page can delete them.
+pub(super) fn all(styles: &[String; 3], artifacts: &[Artifact], bytes: u64) -> String {
+    let mut main = heading(
+        "Artifacts",
+        "Pages agents made for you. They stay until you delete them.",
+        &match artifacts.len() {
+            0 => "None yet".to_owned(),
+            n => format!("{n} · {:.1} MB", bytes as f64 / 1e6),
+        },
+    );
+    if artifacts.is_empty() {
+        main.push_str("<p>Ask any agent for one: \u{201c}show me the screens you changed as an artifact\u{201d}.</p>");
+    } else {
+        main.push_str("<ul class=\"list\">\n");
+    }
+    for one in artifacts {
+        let summary = match one.summary.as_str() {
+            "" => String::new(),
+            text => format!("<p>{}</p>", escape(text)),
+        };
+        let _ = writeln!(
+            main,
+            "<li><div><a href=\"../{id}/\">{title}</a>{summary}<p class=\"muted\">{kind} · {date}</p></div><details><summary>Delete</summary><form method=\"post\" action=\"delete/{id}\"><button>Delete for good</button></form></details></li>",
+            id = one.id,
+            title = escape(&one.title),
+            kind = check::label(&one.kind).unwrap_or_default(),
+            date = date(one.updated_at),
+        );
+    }
+    if !artifacts.is_empty() {
+        main.push_str("</ul>");
+    }
+    document(styles, "list", "Artifacts", false, &main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn shot(name: &str, section: &str, width: u32) -> Shot {
+        Shot {
+            name: name.into(),
+            caption: format!("<{name}>"),
+            section: section.into(),
+            width,
+            height: 800,
+        }
+    }
+
+    #[test]
+    fn pictures_go_under_their_sections_with_phones_together() {
+        let html = pictures(&[
+            shot("img-a.png", "Checkout", 1280),
+            shot("img-b.png", "Profile", 1280),
+            shot("img-c.png", "Checkout", 390),
+            shot("img-d.png", "Profile", 1280),
+        ]);
+        let at = |text: &str| {
+            html.find(text)
+                .unwrap_or_else(|| panic!("{text} in {html}"))
+        };
+        assert!(at("<h2>Checkout") < at("img-a.png") && at("img-a.png") < at("shots phones"));
+        assert!(at("shots phones") < at("img-c.png") && at("img-c.png") < at("<h2>Profile"));
+        assert!(html.contains("&lt;img-a.png&gt;") && !html.contains("<img-a"));
+        assert_eq!(html.matches("shots one").count(), 1);
+    }
+
+    /// The sample shows what the guides offer, and both are in the stylesheet.
+    #[test]
+    fn the_guides_name_only_what_the_design_has() {
+        let css = super::super::design::BASE;
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/skills/artifacts");
+        let read =
+            |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut texts = vec![("sample".to_owned(), SAMPLE.to_owned())];
+        texts.push(("SKILL.md".into(), read(format!("{folder}/SKILL.md"))));
+        for (kind, _) in check::KINDS {
+            texts.push((
+                kind.to_string(),
+                read(format!("{folder}/references/{kind}.md")),
+            ));
+            assert!(
+                texts[1].1.contains(&format!("references/{kind}.md")),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(format!("{folder}/references"))
+                .unwrap()
+                .count(),
+            check::KINDS.len()
+        );
+        let class = regex::Regex::new(r#"class="([\w -]+)""#).unwrap();
+        let value = regex::Regex::new(r"var\((--[\w-]+)").unwrap();
+        let set = super::super::design::Designs::open("/nowhere".into())
+            .styles()
+            .concat();
+        for (name, text) in &texts {
+            for found in class.captures_iter(text) {
+                for class in found[1].split_whitespace() {
+                    let rule = regex::Regex::new(&format!(r"\.{class}\b")).unwrap();
+                    assert!(
+                        rule.is_match(css),
+                        "{name} uses .{class}, which has no rule"
+                    );
+                }
+            }
+            for found in value.captures_iter(text) {
+                assert!(
+                    set.contains(&format!("{}:", &found[1])),
+                    "{name}: {}",
+                    &found[1]
+                );
+            }
+            // An example an agent copies must be one the hub takes.
+            for example in text.split("```html\n").skip(1) {
+                let example = example.split("```").next().unwrap();
+                let known: BTreeSet<_> = check::pictures(example);
+                let notes = check::content("report", example, &known)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                assert_eq!(notes, Vec::<String>::new(), "{name}");
+            }
+        }
+        assert!(
+            check::content("report", SAMPLE, &BTreeSet::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

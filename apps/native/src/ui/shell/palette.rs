@@ -954,7 +954,7 @@ impl Workspace {
             "Turn on Vim navigation"
         };
         let has_session = self.selected_session().is_some();
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 11] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 12] = [
             (
                 "toggle-browser",
                 "Toggle browser",
@@ -972,6 +972,15 @@ impl Workspace {
                 IconName::Globe,
                 has_session,
                 |this, window, cx| this.show_own_browser(window, cx),
+            ),
+            (
+                "artifacts",
+                "Artifacts",
+                "pages agents made report screenshots gallery html",
+                "",
+                IconName::LayoutDashboard,
+                self.artifacts_reachable(),
+                |this, _, cx| this.open_artifact(wks_native::shell::artifacts::Page::All, cx),
             ),
             (
                 "open-editor",

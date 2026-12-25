@@ -251,6 +251,11 @@
     "browser.recordings": "the server owner's alone (bus owner gate): lists recordings the hub made; sessionId is only compared",
     "browser.recording": "the server owner's alone (bus owner gate): id must name a recording in the hub's own index before any file is opened; from and maxBytes are bounded numbers",
     "browser.deleteRecordings": "the server owner's alone (bus owner gate): each id must name a recording in the hub's own index before its folder is removed; all is a strict boolean",
+    "artifacts.addImage": "keeps a picture the calling session may put in an artifact. callerSessionId is overwritten from the session's own token by admission::sanitize. path is an ambient host path: absolute, canonicalized once, that spelling opened, a regular file of at most 16 MB; data is base64 of the same limit. Either must be a PNG, JPEG, WebP, GIF or SVG by its bytes, and is stored under the hash of those bytes in the hub's own data folder; caption and section are bounded text, escaped where shown",
+    "artifacts.publish": "writes a page in the hub's own data folder. callerSessionId is overwritten from the session's own token by admission::sanitize. id must name an artifact the hub holds (32 hex digits) and else one is made; kind is a closed enum; path is an ambient host path: absolute, canonicalized once, that spelling opened, a regular file of at most 2 MB. The content is served on loopback only, in a sandboxed origin without network, never run on the host",
+    "artifacts.read": "lists the hub's artifacts, or reads one whose id is 32 hex digits it holds. callerSessionId is overwritten from the session's own token by admission::sanitize",
+    "artifacts.open": "the server owner's alone (bus owner gate): answers the loopback address of an artifact the hub holds, or of the owner's list or sample; page is a closed enum",
+    "artifacts.design": "the server owner's alone (bus owner gate): theme colours must be #rrggbb or #rrggbbaa under known names, corners bounded numbers, font, width, spacing and edit closed enums. Writes artifact-design.json, and for edit makes one of two fixed files in the config folder and answers its path",
     "memory.note": "key and text are bounded inert text (60 and 600 characters, one line each) that secrets::find refuses when it seems to hold a secret; supersedes is only compared with the ids of the calling session's project's notes in the hub's project-memory.json; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.recall": "query is split into words that are looked for in the calling session's project's notes; never a pattern, path or argv; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.forget": "id is only compared with stored note ids: the calling session's project's, or any for the user's own operator clients; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
@@ -1489,6 +1494,46 @@
       "id": {
         "kind": "id",
         "reason": "looked up among the ids the hub itself made, by the server owner alone; an unknown one is refused before anything is opened. Never a path, a URL or argv"
+      }
+    },
+    "artifacts.addImage": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose pictures and artifact these are. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Only its hash becomes a folder name"
+      },
+      "path": {
+        "kind": "path",
+        "reason": "an ambient host path the agent's own user may read: must be absolute, canonicalized once, and the exact returned spelling opened; a regular file, bounded in size"
+      }
+    },
+    "artifacts.publish": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose pictures and artifact these are. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Only its hash becomes a folder name"
+      },
+      "id": {
+        "kind": "id",
+        "reason": "exactly 32 hex digits naming an artifact the hub holds; anything else is refused before a file is opened"
+      },
+      "path": {
+        "kind": "path",
+        "reason": "an ambient host path the agent's own user may read: must be absolute, canonicalized once, and the exact returned spelling opened; a regular file, bounded in size"
+      }
+    },
+    "artifacts.read": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose pictures and artifact these are. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Only its hash becomes a folder name"
+      },
+      "id": {
+        "kind": "id",
+        "reason": "exactly 32 hex digits naming an artifact the hub holds; anything else is refused before a file is opened"
+      }
+    },
+    "artifacts.open": {
+      "id": {
+        "kind": "id",
+        "reason": "exactly 32 hex digits naming an artifact the hub holds; anything else is refused before a file is opened"
       }
     },
     "memory.note": {

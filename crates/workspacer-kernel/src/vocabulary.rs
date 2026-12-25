@@ -279,6 +279,11 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BROWSER_RECORDINGS,
     methods::BROWSER_RECORDING,
     methods::BROWSER_DELETE_RECORDINGS,
+    methods::ARTIFACTS_ADD_IMAGE,
+    methods::ARTIFACTS_PUBLISH,
+    methods::ARTIFACTS_READ,
+    methods::ARTIFACTS_OPEN,
+    methods::ARTIFACTS_DESIGN,
     methods::MEMORY_NOTE,
     methods::MEMORY_RECALL,
     methods::MEMORY_FORGET,
@@ -884,6 +889,16 @@ pub mod methods {
     pub const BROWSER_RECORDING: &str = "browser.recording";
     /// `browser.deleteRecordings`
     pub const BROWSER_DELETE_RECORDINGS: &str = "browser.deleteRecordings";
+    /// `artifacts.addImage`
+    pub const ARTIFACTS_ADD_IMAGE: &str = "artifacts.addImage";
+    /// `artifacts.publish`
+    pub const ARTIFACTS_PUBLISH: &str = "artifacts.publish";
+    /// `artifacts.read`
+    pub const ARTIFACTS_READ: &str = "artifacts.read";
+    /// `artifacts.open`
+    pub const ARTIFACTS_OPEN: &str = "artifacts.open";
+    /// `artifacts.design`
+    pub const ARTIFACTS_DESIGN: &str = "artifacts.design";
     /// `memory.note`
     pub const MEMORY_NOTE: &str = "memory.note";
     /// `memory.recall`

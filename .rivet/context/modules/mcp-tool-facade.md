@@ -5,6 +5,7 @@ related_paths:
   - "services/hub-rs/src/mcp.rs"
   - "services/hub-rs/src/mcp/ui.rs"
   - "services/hub-rs/src/mcp/browser.rs"
+  - "services/hub-rs/src/mcp/artifacts.rs"
   - "services/hub-rs/assets/mcp-tools.json"
   - "services/hub-rs/assets/mcp-help.json"
   - "services/hub-rs/src/services/launch/session_facade.rs"
@@ -62,6 +63,14 @@ block and a caption: `call_tool` sends a tool's own content blocks
 (`Answer::Blocks`) as they are, and every other tool's JSON as text. A picture
 over 5 MB of base64 is refused with what to do instead, since a block that
 the model's API rejects would end the agent's turn.
+
+The artifact tools (`mcp/artifacts.rs`, operator) make a page for the user
+(`docs/architecture/artifacts.md`): `artifact_image` adds a picture from a file
+or from the session's browser, `publish_artifact` publishes, `read_artifact`
+reads one back, or lists them with the user's own rules. They answer short
+text; the native chat card reads the `published`, `id:` and `title:` lines of
+`publish_artifact`, so keep those. How to write each kind is the bundled
+`artifacts` skill (`assets/skills/artifacts/`), which all three roles get.
 
 The memory tools (`memory_note`, `memory_recall`, `memory_forget`) are listed
 only for a session whose credential carries the

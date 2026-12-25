@@ -147,7 +147,9 @@ impl SettingsSection {
                 "The assistant at the top of the Triage view: its name, memory and skills."
             }
             Self::Background => "What the hub does on its own.",
-            Self::Integrations => "Issue trackers and pull requests your sessions work with.",
+            Self::Integrations => {
+                "Issue trackers, pull requests, the browser and the pages agents make."
+            }
             Self::Remote => "Reach this machine from your phone, and link other machines.",
             Self::About => "Version and updates.",
         }
@@ -267,6 +269,11 @@ impl SettingsSection {
                 "BROWSER",
                 HUB_OWNER,
                 &["browser-recording", "browser-path", "browser-sites"],
+            ),
+            group(
+                "ARTIFACTS",
+                HUB_OWNER,
+                &["artifact-design", "artifact-files", "artifact-pages"],
             ),
         ];
         const REMOTE: &[SettingsGroup] = &[
@@ -970,6 +977,38 @@ impl Workspace {
             "browser sites allowed blocked permission always allow remove",
             Layout::Block,
             self.render_browser_sites(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "artifact-design",
+            "Artifact design",
+            "Agents make pages for you: screenshots, reports, comparisons, plans. They wear your theme.",
+            "artifacts pages html report screenshots gallery design font width spacing theme look",
+            Layout::Block,
+            self.render_artifact_design(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "artifact-files",
+            "Your own styles and rules",
+            "A stylesheet laid over the design, and rules every agent follows when it makes a page.",
+            "artifacts css stylesheet custom rules guidelines instructions edit file",
+            Layout::Block,
+            self.render_artifact_files(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "artifact-pages",
+            "All artifacts",
+            "Every page agents made, to open or delete. They stay on the hub's machine until you delete them.",
+            "artifacts list all pages open delete storage",
+            Layout::Row,
+            self.artifact_page_button(
+                "artifacts-all",
+                "Open",
+                wks_native::shell::artifacts::Page::All,
+                cx,
+            ),
         ));
         entries.push(Entry::new(
             S::Remote,

@@ -1,0 +1,267 @@
+//! `artifacts.*` on the bus.
+use super::{
+    Artifacts, check,
+    design::{Change, Own},
+    page,
+    store::{self, New, Shot},
+};
+use crate::{
+    Caller, Registrar, runtime::params::parse, services::workspace::tickets::write::owner,
+};
+use anyhow::{Context as _, Result, anyhow, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::Path,
+    sync::Arc,
+};
+use workspacer_kernel::methods;
+
+/// Register a method; its work reads and writes files, off the runtime.
+#[track_caller]
+fn on<P: DeserializeOwned + Send + 'static>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    artifacts: &Arc<Artifacts>,
+    who: fn(&Caller, &Value, &str) -> Result<String>,
+    work: fn(&Artifacts, &str, P) -> Result<Value>,
+) {
+    let artifacts = artifacts.clone();
+    registrar.handler(method, move |caller, params: Value| {
+        let artifacts = artifacts.clone();
+        async move {
+            let who = who(&caller, &params, method)?;
+            let params = parse::<P>(params).map_err(|error| anyhow!("{method}: {error}"))?;
+            tokio::task::spawn_blocking(move || work(&artifacts, &who, params)).await?
+        }
+    });
+}
+
+/// An agent's call: its Session is the one its token names
+/// (`admission::sanitize`), never a parameter of its own.
+fn session(caller: &Caller, params: &Value, method: &str) -> Result<String> {
+    let claimed = params["callerSessionId"].as_str().map(str::trim);
+    match claimed.filter(|id| !id.is_empty()) {
+        Some(id) if !caller.federated && caller.plugin_id.is_empty() => Ok(id.to_owned()),
+        _ => bail!("{method}: only an agent's own session can do this"),
+    }
+}
+fn user(caller: &Caller, _: &Value, method: &str) -> Result<String> {
+    owner(caller, method).map(|()| String::new())
+}
+
+/// A file the agent names, whole. It is the agent's own user's to read.
+fn file(path: &str, limit: usize) -> Result<Vec<u8>> {
+    let given = Path::new(path.trim());
+    if !given.is_absolute() {
+        bail!("Give the file's whole path, not {path:?}.");
+    }
+    let real = given
+        .canonicalize()
+        .with_context(|| format!("{path} cannot be read"))?;
+    let file = std::fs::File::open(&real).with_context(|| format!("{path} cannot be read"))?;
+    if !file.metadata()?.is_file() {
+        bail!("{path} is not a file.");
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        bail!("{path} is over {} MB.", limit >> 20);
+    }
+    Ok(bytes)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AddPicture {
+    path: Option<String>,
+    /// Base64: a screenshot, from the facade.
+    data: Option<String>,
+    caption: String,
+    section: String,
+}
+
+fn add(artifacts: &Artifacts, session: &str, p: AddPicture) -> Result<Value> {
+    let bytes = match (&p.path, &p.data) {
+        (Some(path), None) => file(path, store::PICTURE)?,
+        (None, Some(data)) if data.len() <= store::PICTURE / 3 * 4 + 4 => BASE64
+            .decode(data)
+            .map_err(|_| anyhow!("the picture is damaged"))?,
+        (None, Some(_)) => bail!("That picture is too large."),
+        _ => bail!("Give one of path or data."),
+    };
+    let shot = artifacts
+        .store
+        .add(session, &bytes, &p.caption, &p.section)?;
+    Ok(json!({
+        "name": shot.name, "width": shot.width, "height": shot.height,
+        "waiting": artifacts.store.waiting(session).len(),
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Publish {
+    title: String,
+    kind: String,
+    summary: String,
+    html: Option<String>,
+    path: Option<String>,
+    id: Option<String>,
+}
+
+fn publish(artifacts: &Artifacts, session: &str, p: Publish) -> Result<Value> {
+    let title = store::line(&p.title, 120);
+    if title.is_empty() {
+        bail!("Give it a title: what the page is about, in a few words.");
+    }
+    if check::label(&p.kind).is_none() {
+        let kinds: Vec<_> = check::KINDS.iter().map(|(id, _)| *id).collect();
+        bail!("kind is one of {}.", kinds.join(", "));
+    }
+    let id = p.id.filter(|id| !id.trim().is_empty());
+    let before = id
+        .as_deref()
+        .map(|id| artifacts.store.get(id))
+        .transpose()?;
+    // The pictures it may show: those waiting, then those it has.
+    let waiting = artifacts.store.waiting(session);
+    let had = before.map(|a| a.pictures).unwrap_or_default();
+    let known: BTreeMap<&str, &Shot> = had
+        .iter()
+        .chain(&waiting)
+        .map(|shot| (shot.name.as_str(), shot))
+        .collect();
+    let mut notes = Vec::new();
+    let (content, pictures) = match (p.html, p.path) {
+        (Some(_), Some(_)) => bail!("Give html or path, not both."),
+        (None, None) if p.kind == "screenshots" => {
+            if waiting.is_empty() {
+                bail!("No pictures are waiting. Add each with artifact_image first.");
+            }
+            (page::pictures(&waiting), waiting.clone())
+        }
+        (html, path) => {
+            let html = match path {
+                Some(path) => String::from_utf8(file(&path, store::CONTENT)?)
+                    .map_err(|_| anyhow!("{path} is not text."))?,
+                None => html.unwrap_or_default(),
+            };
+            if html.len() > store::CONTENT {
+                bail!("The content is over {} MB.", store::CONTENT >> 20);
+            }
+            let names: BTreeSet<String> = known.keys().map(|name| name.to_string()).collect();
+            notes = check::content(&p.kind, &html, &names)?;
+            // Wherever it is named: a script may show it too.
+            let shown: Vec<Shot> = known
+                .values()
+                .filter(|shot| html.contains(&shot.name))
+                .map(|shot| (*shot).clone())
+                .collect();
+            let unused: Vec<_> = waiting
+                .iter()
+                .filter(|shot| !html.contains(&shot.name))
+                .map(|shot| shot.name.as_str())
+                .collect();
+            if !unused.is_empty() {
+                notes.push(format!("Added but not on the page: {}.", unused.join(", ")));
+            }
+            (html, shown)
+        }
+    };
+    let artifact = artifacts.store.publish(New {
+        id,
+        title,
+        kind: p.kind,
+        summary: store::line(&p.summary, 400),
+        session_id: session.to_owned(),
+        content,
+        pictures,
+    })?;
+    Ok(json!({
+        "id": artifact.id, "title": artifact.title, "kind": artifact.kind,
+        "revision": artifact.revision, "url": artifacts.url(&artifact.id)?, "notes": notes,
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Wanted {
+    id: Option<String>,
+}
+
+fn read(artifacts: &Artifacts, _: &str, p: Wanted) -> Result<Value> {
+    let Some(id) = p.id.filter(|id| !id.trim().is_empty()) else {
+        let all = artifacts.store.list();
+        let shown: Vec<_> = all
+            .iter()
+            .take(30)
+            .map(|a| json!({"id": a.id, "title": a.title, "kind": a.kind, "updatedAt": a.updated_at}))
+            .collect();
+        return Ok(json!({
+            "artifacts": shown, "total": all.len(), "rules": artifacts.design.rules(),
+            "rulesPath": artifacts.design.path(Own::Rules), "cssPath": artifacts.design.path(Own::Css),
+        }));
+    };
+    let artifact = artifacts.store.get(&id)?;
+    let mut value = serde_json::to_value(&artifact)?;
+    value["url"] = json!(artifacts.url(&id)?);
+    value["html"] = json!(artifacts.store.content(&id)?);
+    Ok(value)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Show {
+    id: Option<String>,
+    page: Option<String>,
+}
+
+fn show(artifacts: &Artifacts, _: &str, p: Show) -> Result<Value> {
+    let path = match (p.id, p.page.as_deref()) {
+        (Some(id), None) => artifacts.store.get(&id)?.id,
+        (None, Some("all")) => artifacts.store.server().key,
+        (None, Some("design")) => format!("{}/design", artifacts.store.server().key),
+        _ => bail!("give an id, or page: all or design"),
+    };
+    Ok(json!({"url": artifacts.url(&path)?}))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Look {
+    #[serde(flatten)]
+    change: Change,
+    edit: Option<Own>,
+}
+
+fn look(artifacts: &Artifacts, _: &str, p: Look) -> Result<Value> {
+    let design = artifacts.design.change(p.change)?;
+    let path = p.edit.map(|own| artifacts.design.edit(own)).transpose()?;
+    Ok(json!({
+        "font": design.font, "width": design.width, "spacing": design.spacing, "path": path,
+    }))
+}
+
+pub(super) fn install(registrar: &mut Registrar, artifacts: &Arc<Artifacts>) {
+    on(
+        registrar,
+        methods::ARTIFACTS_ADD_IMAGE,
+        artifacts,
+        session,
+        add,
+    );
+    on(
+        registrar,
+        methods::ARTIFACTS_PUBLISH,
+        artifacts,
+        session,
+        publish,
+    );
+    on(registrar, methods::ARTIFACTS_READ, artifacts, session, read);
+    on(registrar, methods::ARTIFACTS_OPEN, artifacts, user, show);
+    on(registrar, methods::ARTIFACTS_DESIGN, artifacts, user, look);
+}

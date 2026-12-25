@@ -19,6 +19,7 @@ fn category_icon(category: &str) -> IconName {
         "Skill" => IconName::BookOpen,
         "Workflow" => IconName::GalleryVerticalEnd,
         "Subagent" => IconName::Bot,
+        "Artifact" => IconName::LayoutDashboard,
         _ => IconName::Settings,
     }
 }
@@ -45,7 +46,10 @@ pub(in crate::ui) fn card(
         &tool.input,
         tool.complete.then_some(tool.output.as_str()),
     );
-    if matches!(tool.category(), "Skill" | "Subagent" | "Workflow") {
+    if matches!(
+        tool.category(),
+        "Skill" | "Subagent" | "Workflow" | "Artifact"
+    ) {
         preview.target = tool.target();
     }
     if tool.category() == "Subagent" && preview.description.is_empty() {
