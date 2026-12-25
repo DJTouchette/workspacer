@@ -10,6 +10,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- A built-in browser. Agents get tools to open the pages they build, click, type,
+  look at them and read the console and network, each session in a browser of its
+  own. The native app shows the same page beside the chat while the agent works
+  (`Ctrl/Cmd+Shift+B`); take over with mouse and keyboard, move it to a window of
+  its own, or open any page in your own browser from the palette. Pages of this
+  machine open freely; any other site waits for you to allow it. Agent runs are
+  recorded on this machine for 7 days and play back in the pane, with each step
+  marked; delete them there, or turn recording off in Settings → Integrations →
+  Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs
+  Workspacer. See `docs/architecture/browser.md`.
 - Agents from the command line, with no window open. `workspacer run "…"` starts
   one and returns its id; `ps`, `logs`, `send`, `wait`, `approve`, `deny`,
   `answer` and `stop` do the rest. `run` starts a hub in the background when none
