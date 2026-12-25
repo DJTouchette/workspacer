@@ -933,6 +933,7 @@ impl Fixture {
             ("browser", "record"),
             ("browser", "keepRecordingsDays"),
             ("browser", "path"),
+            ("sessions", "promptSuggestions"),
         ] {
             if let Some(value) = params.pointer(&format!("/{section}/{key}")) {
                 self.config[section][key] = value.clone();

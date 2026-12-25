@@ -20,31 +20,174 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   marked; delete them there, or turn recording off in Settings → Integrations →
   Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs
   Workspacer. See `docs/architecture/browser.md`.
+- Claude can suggest your next prompt. After a turn, the empty composer shows it
+  as faint text: Tab puts it in the composer, typing dismisses it, and it is
+  never sent by itself. Off until you turn on "Suggest the next prompt"
+  (Settings, Chat), because each one is a short extra request that counts toward
+  your usage. Needs Claude Code 2.1.321 or newer and a session started or
+  resumed after you turn it on.
+
+### Fixed
+- Keyboard shortcuts in the native app keep working after a click removes the
+  button that was clicked.
+
+## [0.172.0] - 2026-12-25
+
+### Added
 - Agents from the command line, with no window open. `workspacer run "…"` starts
   one and returns its id; `ps`, `logs`, `send`, `wait`, `approve`, `deny`,
   `answer` and `stop` do the rest. `run` starts a hub in the background when none
   is running, or do it yourself with `workspacer serve --detach`; `workspacer
   shutdown` stops it. `workspacer link-app` shows those agents in the desktop
   app. See `docs/background-agents-cli.md`.
-
-### Removed
-- The "Make a workspacer plugin" starter is hidden in the Library until plugins
-  work in the native app. A copy you edited stays.
-- The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
-  verification scripts) and the hub's Fly self-stop for `machine.stop`.
-  Worker nodes in a nodes file can still be woken through the Fly Machines API.
-
-### Security
-- A phone paired with Triage can no longer message agents that run without
-  asking for permission, Juno included: the hub refuses and the phone says why.
-  Such an agent would do what the message says unasked, which made Triage as
-  strong as full control. This applies to phones already paired, and to sessions
-  on linked machines and Nodes. To allow it for one phone, pair it again with
-  "Can message agents that don't ask for permission" on (Settings, Remote, or
-  `workspacer token pair --drives-full-access`), or with Full control. Nodes need
-  this release for a Triage phone to message their sessions.
-- The limit on wrong pairing codes no longer trusts the `Fly-Client-IP` header,
-  which a client could forge to lock everyone else out of pairing.
+- `workspacer --version`, and the release each linked machine runs beside it in
+  Settings, Remote.
+- A [guide to running a Node](docs/node-relay.md).
+- Juno can tell you when a session is done: `notify_when` takes
+  `on: ["finished", "blocked", "ended"]`, and wakes the agent that asked.
+- The `get_conversation` tool takes a `limit`.
+- Ctrl/Cmd+J (or `g n`) opens the next session waiting on you, from anywhere in
+  the desktop app; Ctrl+K lists it too. With a permission request or a plan on
+  screen and nothing being typed, `y` allows it once and `x` denies it (on a
+  plan, `x` asks what to change). A card that only just appeared ignores both.
+- Ctrl+K finds settings by name, and more commands: open the editor, write a
+  message, interface size, Vim navigation, Usage, Refresh and Quit.
+- Closing the desktop app while a terminal is still running a command asks
+  first, and names the command (Linux and macOS).
+- "Write with AI" in the Create pull request form has the model behind
+  automatic titles write the title and description from the branch's changes.
+  Undo brings back what was there.
+- An agent hears when the pull request linked to its session starts to conflict
+  with its target branch, as it already does of comments and failing checks.
+- New session in the native app has an account choice when there are two or more
+  Claude accounts, for that session only.
+- While a new worktree's setup commands run, the session says which one, and the
+  window is free: open anything, or start another session.
+- Reactions in Juno's chat, in the native app and on the new phone page. Juno
+  can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
+  that says it all there is no reply and no "Worked for" line. You can react to
+  what Juno says with 👍 ❤️ 😄 🎉 🤔 or 👎, change it, or take it back. Your
+  reaction does not start Juno working: Juno hears of it with your next message.
+  Reactions are kept with the conversation, on every device. They never answer
+  a question, a plan or a permission request.
+- Juno can ask a busy Claude session a question without interrupting it. It asks
+  a read-only copy of the session, which knows what the session knew at that
+  moment and why, and is then thrown away.
+- Native app: a rail at the left edge of a chat has a mark for every message you
+  sent, with the ones in view brighter. Point at a mark to see what you asked
+  and how it was answered, click to go there, or drag along the rail to scrub
+  through the conversation.
+- Phone page (`/m-next/`): a pill above the composer steps to the message you
+  sent before or after the one you are reading, and tapping its middle lists all
+  your messages with how each was answered. It reads earlier pages as needed.
+- Native app: Changes has a Branch view with everything the branch changes
+  compared with its base, committed or not, so an agent that commits as it goes
+  can still be reviewed as a whole. The base is the open pull request's target,
+  the default branch, or the commit the agent's worktree started from, whichever
+  fits; pick another from the menu. Changes opens on it when the branch has
+  commits of its own.
+- Simplified chat, in the native app (Settings, Chat) and on the new phone page
+  (Settings, Appearance): one line, "Worked for 4 min", stands for a turn's tool
+  calls, thinking and progress notes, and counts up while the agent works. Click
+  it to see them as they look without it. Replies, questions, what waits on you
+  and denials with their notes stay in view. A plain reply says how long it took
+  too, with nothing to open. It is on by default; switch it off to see every
+  step. It replaces the native app's "One card per turn".
+- Simplified chat follows you: switch it in the native app or on a phone and every
+  device on that hub changes (`ui.simpleChat`). A device whose token may not
+  save the hub's settings keeps its own. The hub publishes `config.changed`
+  when its shared settings change.
+- An agent is told what other people change on the Jira tickets you attach to
+  its session: comments, status changes and description edits, as a Workspacer
+  card. Mute a ticket in Session details or on its page; one the agent attached
+  itself starts muted, and only the hub's owner can unmute it. A session gets
+  updates for up to five tickets. Settings, Integrations, Ticket updates turns
+  them off everywhere (`tickets.notifyAgent`).
+- Approve or reject a proposed Jira change on your phone (`/m-next`). Off until
+  you turn on "Can approve ticket changes" for that phone in Settings, Remote,
+  Paired devices; it needs a phone paired with Full control. The phone shows the
+  whole change and gets a notification that names the session and the ticket.
+  A decided proposal says which device decided it. While a tool waits for
+  approval in the same session, the proposal is one line with Review.
+- Agents can propose Jira changes (a comment, a move, a new ticket) with
+  `propose_ticket_change`. Nothing reaches Jira until you approve it: the
+  session's chat and the Tickets page show the whole change with Approve,
+  Edit and Reject, and the sidebar counts what waits. The agent is told your
+  decision. This covers Workspacer's own tools; an agent with a shell and a
+  signed-in `acli` can still change tickets by itself. See
+  `docs/tickets.md`.
+- Native Pull requests page (`g r`): pull requests waiting for your review and
+  your own open ones, across your projects' GitHub and Azure DevOps
+  repositories. Open one without a session, and submit your review (comment,
+  approve or request changes) for the commit you looked at. Only the hub's
+  owner can submit one, and it is sent once.
+- "Review with an agent" on a pull request opens the New session form for a
+  review in a worktree at the pull request's latest commit, forks included.
+  Project setup, git hooks, and the agent settings, hooks and MCP servers in
+  the pull request are not run or loaded. See `docs/pull-requests.md`.
+- Change Jira tickets from the native app: a Markdown comment box, a status
+  menu with the moves the ticket's workflow offers, and New ticket (also in
+  the command palette). Start work can move the ticket to its in-progress
+  status once the session has started. Only the hub's owner can do this, not
+  agents, plugins or shared devices. A change is sent once, and an answer
+  that gets lost is reported as unknown. Needs a Jira API token.
+- Native Tickets page: "Start work" opens the New session form filled in from
+  the ticket (name, message, isolated worktree, the folder last used for that
+  Jira project). The ticket is attached as part of the launch
+  (`launch.spawn {references}`). The worktree switch now names the branch the
+  worktree starts from.
+- MCP tools `get_ticket` and `search_tickets`: agents read the ticket attached
+  to their session and search Jira. See `docs/tickets.md`.
+- Server mode for an unattended remote host (`workspacer serve
+  --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
+  client is attached, the host pauses its sessions, stops every agent process
+  and sends nothing, so a platform that sleeps idle containers can sleep it.
+  The next request wakes it, and paused sessions resume from their
+  transcripts. Quiet sessions are also paused after 5 minutes while the host
+  is awake. Settings live under `server:` in config.yaml. An operator can see
+  the state and any socket still open at `/debug/quiesce-status`. The native
+  app and `/m-next` disconnect from such a host when you are away and show
+  "Waking remote host…" while it starts. A Railway deployment is in
+  `deploy/railway/`.
+- The assistant (the hub's Lookout, Juno by default) keeps the user's
+  skills: short recipes in `~/.workspacer/skills/<name>/SKILL.md` that
+  every new session in every provider loads. It writes one when asked or
+  after the same request comes two or three times, needs no approval, and
+  each change it makes posts a notification. Native Settings → Skills
+  lists and deletes them; `/m-next` Settings lists them, with delete on an
+  operator token.
+- The assistant writes and runs jobs: an on-demand job runs at once, a
+  schedule waits as a proposal for the user's approval in Jobs. Its jobs
+  are capped at 20, start only a plain session and never take
+  `agents.jobFullAccess`.
+- Switch provider inside one conversation: in a running Claude or Codex
+  session's model menu, pick a model on the other provider and the
+  conversation carries on there. The hub writes its digest of the session,
+  a new agent starts in the same folder with it (`launch.spawn
+  {continuesFrom}`), and the old agent ends. The chat shows the earlier
+  messages above a "Switched to Codex · GPT-6 Astra" divider, and the
+  sidebar keeps one row.
+- A handoff brief names a transcript beside it with every retained message in
+  full, so an agent that takes over can look up what the brief shortens.
+  Handing on a conversation that already switched provider carries its earlier
+  parts too; before, only the part since the last switch went along.
+- A divider in the chat wherever a session's model, context window or
+  thinking level changed ("Switched to Opus 5.5 · 1M · High thinking"),
+  recorded by claudemon as a `model_switch` conversation item.
+- The title's model menu shows the session's thinking level (Default while
+  it runs at the provider's) and its context window, which it can change.
+- While Claude waits to retry a failed request, the chat says so and why, such as
+  "Overloaded · retry 3 of 10".
+- When an agent's process ends without anyone stopping it, the chat says how.
+- When Claude is signed out, its reply comes with a Sign in button.
+- Settings can tell whether any current Codex version is signed in.
+- Project memory: Claude and Codex agents can share what they learn about a
+  project, whichever of the two saved it. Off by default; turn it on in Settings,
+  Providers, Project memory (`agents.sharedMemory`), where the notes are listed
+  and can be deleted. While it is on, new sessions outside a terminal use these
+  notes instead of Claude's or Codex's own memory, which stays on disk. A note
+  that looks like it holds a password or key is refused. Not yet tried with a
+  real Codex model.
 
 ### Changed
 - The phone page shows the native app's sidebar: the same sections, order,
@@ -199,152 +342,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   higher. GPT-5.x and GPT-6 models show no cost, because their prices could not
   be confirmed; add them in `~/.workspacer/model-rates.json` to have one.
 
-### Added
-- `workspacer --version`, and the release each linked machine runs beside it in
-  Settings, Remote.
-- A [guide to running a Node](docs/node-relay.md).
-- Juno can tell you when a session is done: `notify_when` takes
-  `on: ["finished", "blocked", "ended"]`, and wakes the agent that asked.
-- The `get_conversation` tool takes a `limit`.
-- Ctrl/Cmd+J (or `g n`) opens the next session waiting on you, from anywhere in
-  the desktop app; Ctrl+K lists it too. With a permission request or a plan on
-  screen and nothing being typed, `y` allows it once and `x` denies it (on a
-  plan, `x` asks what to change). A card that only just appeared ignores both.
-- Ctrl+K finds settings by name, and more commands: open the editor, write a
-  message, interface size, Vim navigation, Usage, Refresh and Quit.
-- Closing the desktop app while a terminal is still running a command asks
-  first, and names the command (Linux and macOS).
-- "Write with AI" in the Create pull request form has the model behind
-  automatic titles write the title and description from the branch's changes.
-  Undo brings back what was there.
-- An agent hears when the pull request linked to its session starts to conflict
-  with its target branch, as it already does of comments and failing checks.
-- New session in the native app has an account choice when there are two or more
-  Claude accounts, for that session only.
-- While a new worktree's setup commands run, the session says which one, and the
-  window is free: open anything, or start another session.
-- Reactions in Juno's chat, in the native app and on the new phone page. Juno
-  can answer a thanks, an FYI or a nudge with a thumbs up on your message; when
-  that says it all there is no reply and no "Worked for" line. You can react to
-  what Juno says with 👍 ❤️ 😄 🎉 🤔 or 👎, change it, or take it back. Your
-  reaction does not start Juno working: Juno hears of it with your next message.
-  Reactions are kept with the conversation, on every device. They never answer
-  a question, a plan or a permission request.
-- Juno can ask a busy Claude session a question without interrupting it. It asks
-  a read-only copy of the session, which knows what the session knew at that
-  moment and why, and is then thrown away.
-- Native app: a rail at the left edge of a chat has a mark for every message you
-  sent, with the ones in view brighter. Point at a mark to see what you asked
-  and how it was answered, click to go there, or drag along the rail to scrub
-  through the conversation.
-- Phone page (`/m-next/`): a pill above the composer steps to the message you
-  sent before or after the one you are reading, and tapping its middle lists all
-  your messages with how each was answered. It reads earlier pages as needed.
-- Native app: Changes has a Branch view with everything the branch changes
-  compared with its base, committed or not, so an agent that commits as it goes
-  can still be reviewed as a whole. The base is the open pull request's target,
-  the default branch, or the commit the agent's worktree started from, whichever
-  fits; pick another from the menu. Changes opens on it when the branch has
-  commits of its own.
-- Simplified chat, in the native app (Settings, Chat) and on the new phone page
-  (Settings, Appearance): one line, "Worked for 4 min", stands for a turn's tool
-  calls, thinking and progress notes, and counts up while the agent works. Click
-  it to see them as they look without it. Replies, questions, what waits on you
-  and denials with their notes stay in view. A plain reply says how long it took
-  too, with nothing to open. It is on by default; switch it off to see every
-  step. It replaces the native app's "One card per turn".
-- Simplified chat follows you: switch it in the native app or on a phone and every
-  device on that hub changes (`ui.simpleChat`). A device whose token may not
-  save the hub's settings keeps its own. The hub publishes `config.changed`
-  when its shared settings change.
-- An agent is told what other people change on the Jira tickets you attach to
-  its session: comments, status changes and description edits, as a Workspacer
-  card. Mute a ticket in Session details or on its page; one the agent attached
-  itself starts muted, and only the hub's owner can unmute it. A session gets
-  updates for up to five tickets. Settings, Integrations, Ticket updates turns
-  them off everywhere (`tickets.notifyAgent`).
-- Approve or reject a proposed Jira change on your phone (`/m-next`). Off until
-  you turn on "Can approve ticket changes" for that phone in Settings, Remote,
-  Paired devices; it needs a phone paired with Full control. The phone shows the
-  whole change and gets a notification that names the session and the ticket.
-  A decided proposal says which device decided it. While a tool waits for
-  approval in the same session, the proposal is one line with Review.
-- Agents can propose Jira changes (a comment, a move, a new ticket) with
-  `propose_ticket_change`. Nothing reaches Jira until you approve it: the
-  session's chat and the Tickets page show the whole change with Approve,
-  Edit and Reject, and the sidebar counts what waits. The agent is told your
-  decision. This covers Workspacer's own tools; an agent with a shell and a
-  signed-in `acli` can still change tickets by itself. See
-  `docs/tickets.md`.
-- Native Pull requests page (`g r`): pull requests waiting for your review and
-  your own open ones, across your projects' GitHub and Azure DevOps
-  repositories. Open one without a session, and submit your review (comment,
-  approve or request changes) for the commit you looked at. Only the hub's
-  owner can submit one, and it is sent once.
-- "Review with an agent" on a pull request opens the New session form for a
-  review in a worktree at the pull request's latest commit, forks included.
-  Project setup, git hooks, and the agent settings, hooks and MCP servers in
-  the pull request are not run or loaded. See `docs/pull-requests.md`.
-- Change Jira tickets from the native app: a Markdown comment box, a status
-  menu with the moves the ticket's workflow offers, and New ticket (also in
-  the command palette). Start work can move the ticket to its in-progress
-  status once the session has started. Only the hub's owner can do this, not
-  agents, plugins or shared devices. A change is sent once, and an answer
-  that gets lost is reported as unknown. Needs a Jira API token.
-- Native Tickets page: "Start work" opens the New session form filled in from
-  the ticket (name, message, isolated worktree, the folder last used for that
-  Jira project). The ticket is attached as part of the launch
-  (`launch.spawn {references}`). The worktree switch now names the branch the
-  worktree starts from.
-- MCP tools `get_ticket` and `search_tickets`: agents read the ticket attached
-  to their session and search Jira. See `docs/tickets.md`.
-- Server mode for an unattended remote host (`workspacer serve
-  --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
-  client is attached, the host pauses its sessions, stops every agent process
-  and sends nothing, so a platform that sleeps idle containers can sleep it.
-  The next request wakes it, and paused sessions resume from their
-  transcripts. Quiet sessions are also paused after 5 minutes while the host
-  is awake. Settings live under `server:` in config.yaml. An operator can see
-  the state and any socket still open at `/debug/quiesce-status`. The native
-  app and `/m-next` disconnect from such a host when you are away and show
-  "Waking remote host…" while it starts. A Railway deployment is in
-  `deploy/railway/`.
-- The assistant (the hub's Lookout, Juno by default) keeps the user's
-  skills: short recipes in `~/.workspacer/skills/<name>/SKILL.md` that
-  every new session in every provider loads. It writes one when asked or
-  after the same request comes two or three times, needs no approval, and
-  each change it makes posts a notification. Native Settings → Skills
-  lists and deletes them; `/m-next` Settings lists them, with delete on an
-  operator token.
-- The assistant writes and runs jobs: an on-demand job runs at once, a
-  schedule waits as a proposal for the user's approval in Jobs. Its jobs
-  are capped at 20, start only a plain session and never take
-  `agents.jobFullAccess`.
-- Switch provider inside one conversation: in a running Claude or Codex
-  session's model menu, pick a model on the other provider and the
-  conversation carries on there. The hub writes its digest of the session,
-  a new agent starts in the same folder with it (`launch.spawn
-  {continuesFrom}`), and the old agent ends. The chat shows the earlier
-  messages above a "Switched to Codex · GPT-6 Astra" divider, and the
-  sidebar keeps one row.
-- A handoff brief names a transcript beside it with every retained message in
-  full, so an agent that takes over can look up what the brief shortens.
-  Handing on a conversation that already switched provider carries its earlier
-  parts too; before, only the part since the last switch went along.
-- A divider in the chat wherever a session's model, context window or
-  thinking level changed ("Switched to Opus 5.5 · 1M · High thinking"),
-  recorded by claudemon as a `model_switch` conversation item.
-- The title's model menu shows the session's thinking level (Default while
-  it runs at the provider's) and its context window, which it can change.
-- While Claude waits to retry a failed request, the chat says so and why, such as
-  "Overloaded · retry 3 of 10".
-- When an agent's process ends without anyone stopping it, the chat says how.
-- When Claude is signed out, its reply comes with a Sign in button.
-- Settings can tell whether any current Codex version is signed in.
-
 ### Fixed
-- Keyboard shortcuts in the native app keep working after a click removes the
-  button that was clicked.
 - An always-on host goes to sleep when idle: Workspacer's own library
   watcher counted as a client, so it never did. A host with a scheduled job stays
   awake for it, since nothing could wake it in time.
@@ -567,6 +565,25 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   they are still connecting.
 - Starting an agent whose program is not installed says that, instead of that
   the launch may have run.
+
+### Removed
+- The "Make a workspacer plugin" starter is hidden in the Library until plugins
+  work in the native app. A copy you edited stays.
+- The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
+  verification scripts) and the hub's Fly self-stop for `machine.stop`.
+  Worker nodes in a nodes file can still be woken through the Fly Machines API.
+
+### Security
+- A phone paired with Triage can no longer message agents that run without
+  asking for permission, Juno included: the hub refuses and the phone says why.
+  Such an agent would do what the message says unasked, which made Triage as
+  strong as full control. This applies to phones already paired, and to sessions
+  on linked machines and Nodes. To allow it for one phone, pair it again with
+  "Can message agents that don't ask for permission" on (Settings, Remote, or
+  `workspacer token pair --drives-full-access`), or with Full control. Nodes need
+  this release for a Triage phone to message their sessions.
+- The limit on wrong pairing codes no longer trusts the `Fly-Client-IP` header,
+  which a client could forge to lock everyone else out of pairing.
 
 ## [0.171.0] - 2026-12-08
 

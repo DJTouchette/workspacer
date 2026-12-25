@@ -1208,6 +1208,34 @@ impl Workspace {
             )
     }
 
+    /// Settings' "Suggest the next prompt": `sessions.promptSuggestions`, with
+    /// how the ones shown here fared.
+    pub(in crate::ui) fn render_prompt_suggestions(&self, cx: &mut Context<Self>) -> Div {
+        let tally = self
+            .suggestion_tally()
+            .map(|text| (text, chrome::Tone::Info));
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "prompt-suggestions-switch".into())
+                    .child(self.hub_switch(
+                        "settings-prompt-suggestions",
+                        |s| s.prompt_suggestions,
+                        "/sessions/promptSuggestions",
+                        "Suggest the next prompt",
+                        cx,
+                    )),
+            )
+            .children(
+                self.hub_note(&["/sessions/promptSuggestions"], tally)
+                    .map(|note| note.debug_selector(|| "prompt-suggestions-status".into())),
+            )
+    }
+
     /// Settings' "Share project notes between agents": `agents.sharedMemory`,
     /// a switch with the hub's answer under it.
     pub(in crate::ui) fn render_shared_memory(&self, cx: &mut Context<Self>) -> Div {

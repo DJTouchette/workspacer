@@ -50,6 +50,7 @@ mod preferences;
 mod prewarm;
 mod project_groups;
 mod project_registry;
+mod prompt_suggestions;
 mod pull_requests;
 mod question_sets;
 mod quoting;
