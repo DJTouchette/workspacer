@@ -130,6 +130,36 @@ still exist when you need them:
   into the hub.
 - `workspacer serve` runs the control plane without the desktop app.
 
+#### Agents from the command line
+
+Start and steer agents from a shell, with no window open
+([why it works the way it does](docs/background-agents-cli.md)):
+
+```bash
+workspacer run "Fix the flaky login test"        # prints an id and returns
+workspacer ps                                    # what runs, and what needs you
+workspacer logs 3f2a91c0 --follow                # or --last for just the reply
+workspacer send 3f2a91c0 "Also update the changelog"
+workspacer approve 3f2a91c0                      # or deny, or answer
+workspacer stop 3f2a91c0
+
+# several at once, each in its own worktree
+workspacer run --worktree --name search "Add tests for search"
+workspacer run --worktree --name billing "Add tests for billing"
+workspacer wait search billing
+
+# in a script: the reply on stdout, an exit code to branch on
+git diff main | workspacer run --wait --timeout 10m "Review this diff" - > review.md
+```
+
+With no hub running, `run` starts one in the background; `workspacer shutdown`
+stops it. While only the desktop app is open its hub is used, and quitting the
+app pauses those agents. For agents that outlive the app, run
+`workspacer serve --detach` first, and `workspacer link-app` once to see them in
+the app. `--hub https://box.tailnet.ts.net` with `--token` uses another machine.
+An agent asks before acting unless you pass `--permission-mode` or have changed
+the default, and it waits until someone answers.
+
 #### Headless server
 
 Every release also ships a standalone server bundle
@@ -147,7 +177,8 @@ the MCP facade in one process, and
 prints the client URLs + pairing token: the phone client at `/m-next/` and the
 browser client at `/remote`. It binds loopback by default; `--host 0.0.0.0` (or a
 tailnet IP) is the explicit remote opt-in — pair it with Tailscale, never the
-open internet. It runs in the foreground by design (systemd/tmux friendly).
+open internet. It runs in the foreground (systemd/tmux friendly); `--detach`
+puts it in the background until `workspacer shutdown`.
 
 Also in the CLI: `workspacer status` (what's running), `workspacer install-cli`
 (put the binary on PATH), and `workspacer token create/list/revoke`

@@ -1276,6 +1276,8 @@ impl SpawnCoordinator {
                 let mut metadata=json!({"projectCwd":project,"executionCwd":execution,"requested":true,"allocated":result["ok"]==true,"fallback":result["ok"]!=true});
                 for key in ["branch","error","setup"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
                 if admission.is_some()&&result["ok"]!=true{bail!("Workflow ship step requires successful worktree allocation");}
+                // The caller has nobody to read a fallback notice.
+                if params["requireWorktree"]==true&&result["ok"]!=true{bail!("no worktree could be made, and this launch requires one: {}",text(&result,"error"));}
                 worktree=Some(metadata);
             }
             if let Some(template)=&template{params["message"]=json!(dispatch_templates::render(text(template,"body"),&params["templateParams"],&execution,&project)?);}

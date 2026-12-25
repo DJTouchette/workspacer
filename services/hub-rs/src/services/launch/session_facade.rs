@@ -12,6 +12,15 @@ use rand::RngCore;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
+/// The Workspacer session a process runs in, for a `workspacer` command an
+/// agent starts. Names nothing secret; see [`SessionFacade::identify`].
+pub const SESSION_ID_ENV: &str = "WORKSPACER_SESSION_ID";
+/// The bus address of the hub that runs it.
+pub const HUB_URL_ENV: &str = "WORKSPACER_HUB_URL";
+/// The scoped token store holding its credential (`session:<id>`). Not called
+/// a token: Codex keeps variables so named from the commands it runs.
+pub const ACCESS_FILE_ENV: &str = "WORKSPACER_SESSION_ACCESS_FILE";
+
 pub enum Readiness {
     /// The owning host deliberately has no Workspacer facade listener.
     Disabled,
@@ -111,6 +120,34 @@ impl SessionFacade {
             .map_err(|_| anyhow::anyhow!("credential random source unavailable"))?;
         Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
     }
+    /// Tell the session's own commands who they are, so `workspacer` run by
+    /// the agent acts as this session: its id, its hub, and the store its
+    /// credential is recorded in. None of them is a secret.
+    fn identify(&self, plan: &mut Plan) -> Result<()> {
+        let Readiness::OwnedRust(hub) = &self.readiness else {
+            return Ok(());
+        };
+        let crate::Status::Ready {
+            address: Some(address),
+            ..
+        } = hub.status().borrow().clone()
+        else {
+            return Ok(());
+        };
+        let tokens = std::path::absolute(&self.tokens)?;
+        let session = plan.session_id.clone();
+        if !plan.request["env"].is_object() {
+            plan.request["env"] = json!({});
+        }
+        let env = &mut plan.request["env"];
+        env[SESSION_ID_ENV] = json!(session);
+        env[HUB_URL_ENV] = json!(format!(
+            "ws://{}/bus",
+            crate::net_address::dial_addr(address)
+        ));
+        env[ACCESS_FILE_ENV] = json!(tokens.to_string_lossy());
+        Ok(())
+    }
     fn mint(&self, plan: &Plan, generation: &str, token: &str) -> Result<()> {
         let label = format!("session:{}", plan.session_id);
         auth::update_records(&self.tokens, |records| {
@@ -182,6 +219,9 @@ impl LaunchPreparation for SessionFacade {
             );
             let selected = library.selected_mcp(&cwd, &plan.mcp_item_ids, !plan.isolated)?;
             let token = if enabled { Some(Self::bearer()?) } else { None };
+            if enabled {
+                self.identify(plan)?;
+            }
             // Claude reads its MCP servers from a per-session file.
             let mut allowed = vec![];
             let config = if plan.provider == "claude" {
