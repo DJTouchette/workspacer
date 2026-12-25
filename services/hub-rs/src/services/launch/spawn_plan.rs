@@ -24,6 +24,11 @@ pub struct Plan {
     /// servers selected (`agents.ignoreExternalMcp`): `.mcp.json`, project
     /// and user servers are skipped; the facade and library picks still load.
     pub strict_mcp: bool,
+    /// Launch with the project's shared notes in place of the Provider's own
+    /// memory (`agents.sharedMemory`): Claude and Codex, not in a terminal.
+    /// `session_facade` does it, and leaves out the Lookout, which has its own
+    /// notes, and an `isolated` launch.
+    pub shared_memory: bool,
     /// Runs in a checkout of somebody else's code (see [`isolate`]): library
     /// servers come from the user's own library only.
     pub isolated: bool,
@@ -590,6 +595,10 @@ pub fn resolve(
         }
     }
     let strict_mcp = provider == "claude" && config["agents"]["ignoreExternalMcp"] == true;
+    let shared_memory = config["agents"]["sharedMemory"] == true
+        && matches!(provider.as_str(), "claude" | "codex")
+        && managed
+        && request["transport"] != "pty";
     Ok(Plan {
         provider,
         session_id: session_id.into(),
@@ -603,6 +612,7 @@ pub fn resolve(
         full_access: skip,
         mcp_item_ids,
         strict_mcp,
+        shared_memory,
         isolated: false,
     })
 }
@@ -703,21 +713,9 @@ pub fn lookout_doctrine(name: &str) -> String {
     LOOKOUT_DOCTRINE.trim().replace("{name}", name)
 }
 
-/// The hub's Lookout session: an internal launch role set by the launch
-/// operation itself (`SpawnCoordinator::spawn_lookout`, or a resume of a
-/// session launched with it), never by a wire spawn key. It runs with the
-/// Lookout doctrine as its instructions, Provider-native memory off where
-/// the Provider CLI allows it (the hub's Lookout notes are the one memory),
-/// and a `lookout` row key clients use to recognise it. `name` is the
-/// assistant's display name, which the doctrine calls it.
-pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
-    // Only a managed stream launch carries the memory switches below (a
-    // PTY launch would bring the Provider's own memory back).
-    if plan.endpoint != "/sessions/spawn-managed" || plan.request["transport"] == "pty" {
-        bail!(
-            "the assistant runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
-        );
-    }
+/// Turn the Provider's own memory off for a managed stream launch: nothing it
+/// kept is read, and it keeps nothing. Its files stay where they are.
+pub fn provider_memory_off(plan: &mut Plan) {
     match plan.provider.as_str() {
         "claude" => {
             if !plan.request["env"].is_object() {
@@ -734,6 +732,24 @@ pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
         }
         _ => {}
     }
+}
+
+/// The hub's Lookout session: an internal launch role set by the launch
+/// operation itself (`SpawnCoordinator::spawn_lookout`, or a resume of a
+/// session launched with it), never by a wire spawn key. It runs with the
+/// Lookout doctrine as its instructions, Provider-native memory off where
+/// the Provider CLI allows it (the hub's Lookout notes are the one memory),
+/// and a `lookout` row key clients use to recognise it. `name` is the
+/// assistant's display name, which the doctrine calls it.
+pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
+    // Only a managed stream launch carries the memory switches below (a
+    // PTY launch would bring the Provider's own memory back).
+    if plan.endpoint != "/sessions/spawn-managed" || plan.request["transport"] == "pty" {
+        bail!(
+            "the assistant runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
+        );
+    }
+    provider_memory_off(plan);
     plan.metadata["lookout"] = json!(true);
     plan.metadata["isWakeTarget"] = json!(false);
     plan.require_contract(&lookout_doctrine(name))

@@ -213,6 +213,10 @@
     "tickets.approveProposal",
     "tickets.rejectProposal",
     "tickets.resolveProposal",
+    "memory.note",
+    "memory.recall",
+    "memory.forget",
+    "memory.list",
     "sessions.unlinkPullRequest",
     "launch.providers",
     "launch.models",
@@ -693,6 +697,22 @@
     "sessions.restoreCheckpoint": {
       "authority": "sessions.rewindFiles",
       "reason": "Rust turn checkpoint restore: like sessions.rewindFiles, it puts a session's files back to how they were at an earlier point of that session's own work, for every provider. sessionId is validated as one segment; turn (a non-negative integer) or undo (a digits-only restore id) selects one of that session's own snapshots; preview (default true) only reports. Applying is refused while the session works, takes a safety snapshot first (returned as undo), and writes only paths git recorded inside the session's own work tree: never ignored files, submodules, .git, paths below a symbolic link or nested repository, or anything outside the work tree. No caller path, argv or provider value."
+    },
+    "memory.note": {
+      "authority": "sessions.rename",
+      "reason": "Rust project memory write: an agent launched with agents.sharedMemory saves one note (topic at most 60 characters, text at most 600, 300 notes a project) in the hub's own project-memory.json, or replaces one of its project's. secrets::find refuses text that seems to hold a password or key, without repeating it. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+    },
+    "memory.recall": {
+      "authority": "sessions.references",
+      "reason": "Rust read of the calling session's project notes from the hub's project-memory.json: at most 12, by the words of query. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+    },
+    "memory.forget": {
+      "authority": "sessions.rename",
+      "reason": "Rust project memory delete: removes one note by id from the hub's project-memory.json. An agent's session removes only its own project's notes; the user's own operator clients remove any. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+    },
+    "memory.list": {
+      "authority": "sessions.references",
+      "reason": "Rust read of the project notes in the hub's project-memory.json, by project, for the user to look through (at most 300 a project). An agent's session gets only its own project's. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
     }
   },
   "renamedMethods": {

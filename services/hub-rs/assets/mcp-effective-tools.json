@@ -2912,6 +2912,66 @@
         "type": "object"
       },
       "name": "write_file"
+    },
+    {
+      "name": "memory_note",
+      "description": "Save one fact to this project's memory, shared by every agent the user runs in it, whichever provider. To correct or update a saved note, pass its id as supersedes. Never save a password, token or key.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "a short slug naming the topic (at most 60 characters)",
+            "type": "string"
+          },
+          "supersedes": {
+            "description": "the id of the note this one replaces",
+            "type": "string"
+          },
+          "text": {
+            "description": "one or two sentences, with the reason if known (at most 600 characters)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory_recall",
+      "description": "Search this project's memory by words. Returns the matching notes, best first, with their ids.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "words a note about it would hold",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory_forget",
+      "description": "Remove a note from this project's memory that is wrong or no longer true.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the note's id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
     }
   ],
   "triage": [

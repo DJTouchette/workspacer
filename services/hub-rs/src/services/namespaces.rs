@@ -91,6 +91,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("pr", Workspace),
     ("tickets", Workspace),
     ("library", Workspace),
+    ("memory", Workspace),
     ("search", Workspace),
     ("hosts", Topology),
     ("nodes", Topology),

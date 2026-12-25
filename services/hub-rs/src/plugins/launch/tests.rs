@@ -102,6 +102,7 @@ fn plan(provider: &str) -> Plan {
         full_access: false,
         mcp_item_ids: vec![],
         strict_mcp: false,
+        shared_memory: false,
         isolated: false,
     }
 }

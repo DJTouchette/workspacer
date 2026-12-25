@@ -50,6 +50,7 @@ pub(crate) fn open_lifecycle(
     host: &Options,
     handle: &Handle,
     mcp_address: Option<SocketAddr>,
+    memory: Option<Arc<crate::services::workspace::memory::Memory>>,
 ) -> anyhow::Result<(
     Option<Arc<agent_lifecycle::Lifecycle>>,
     Option<Arc<crate::plugins::launch::Preparation>>,
@@ -77,6 +78,7 @@ pub(crate) fn open_lifecycle(
         directory: config.join("session-mcp"),
         home: home.clone(),
         instructions: String::new(),
+        memory,
     };
     let preparation = crate::plugins::launch::Preparation::new(Arc::new(facade), handle.clone());
     let lifecycle = agent_lifecycle::Lifecycle::open(

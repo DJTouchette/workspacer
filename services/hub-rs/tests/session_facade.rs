@@ -29,6 +29,7 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),
         instructions: "Read the installed collaboration skill.".into(),
+        memory: None,
     };
     let mut plan = spawn_plan::resolve(
         &json!({"cwd":dir.path(),"provider":"codex"}),
@@ -191,6 +192,7 @@ async fn mismatched_listener_cannot_mint_a_credential() {
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),
         instructions: "ready".into(),
+        memory: None,
     };
     let mut plan = spawn_plan::resolve(
         &json!({"cwd":dir.path()}),
@@ -293,6 +295,7 @@ async fn deliberately_disabled_facade_keeps_selected_servers_and_contracts_witho
         directory: root.path().join("session-mcp"),
         home: root.path().join("home"),
         instructions: "Owner-supplied instruction.".into(),
+        memory: None,
     };
     Library::new(root.path().into()).save(&json!({"scope":"global","id":"custom","kind":"mcp","mcp":{"type":"stdio","command":"fixture-mcp","env":{"LIBRARY_ONLY":"preserved"}}})).unwrap();
     let mut plan=spawn_plan::resolve(&json!({"cwd":project,"provider":"claude","transport":"stream","mcpItemIds":["custom"],"resultSchema":{"type":"object"}}),&json!({}),None,root.path(),"disabled-agent",false).unwrap();
@@ -379,6 +382,7 @@ async fn claude_stream_launch_carries_its_instructions_once() {
         directory: root.path().join("session-mcp"),
         home: root.path().join("home"),
         instructions: "Owner-supplied instruction.\n\nWith a blank line.".into(),
+        memory: None,
     };
     for contract in [false, true] {
         let mut request = json!({"cwd":project,"provider":"claude","transport":"stream"});
@@ -545,6 +549,7 @@ async fn exact_health_status_and_identity_are_rechecked_before_mint_and_recover_
         directory: root.path().join("mcp"),
         home: root.path().join("unused-home"),
         instructions: String::new(),
+        memory: None,
     };
     let plan = |id: &str| {
         spawn_plan::resolve(
@@ -670,6 +675,7 @@ async fn failed_launch_and_retrying_end_cleanup_use_real_generation_credentials(
             directory: dir.path().join("mcp"),
             home: dir.path().join("unused-home"),
             instructions: String::new(),
+            memory: None,
         });
         let engine = Arc::new(Engine {
             fail: AtomicBool::new(true),
@@ -721,6 +727,103 @@ async fn failed_launch_and_retrying_end_cleanup_use_real_generation_credentials(
     server.abort();
 }
 
+/// `agents.sharedMemory`: Claude and Codex launch with the project's notes in
+/// place of their own memory; terminals, other Providers, the Lookout and a
+/// checkout of somebody else's code launch as before.
+#[tokio::test]
+async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
+    use workspacer_hub::services::workspace::memory::Memory;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/health", axum::routing::get(move || async move {
+            axum::Json(json!({"status":"ok","service":"workspacer-mcp-facade","hubConnected":true,"pluginCatalogReady":true,"listenAddr":address.to_string(),"hubUrl":"in-process"}))
+        }))).await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let project = folder
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
+    let tokens = dir.path().join("tokens.json");
+    let file = dir.path().join("project-memory.json");
+    let note = |project: &str, text: &str| json!({"id":"n1","key":"tests","text":text,"project":project,"at":0,"provider":"codex","sessionId":"s"});
+    std::fs::write(
+        &file,
+        json!({"version":1,"notes":[note(&project, "Run make fixtures first."), note("/elsewhere", "Not here.")]}).to_string(),
+    )
+    .unwrap();
+    let facade = |memory: Option<Arc<Memory>>| SessionFacade {
+        endpoint: Some(format!("http://{address}/mcp").parse().unwrap()),
+        expected_hub: "in-process".into(),
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
+        tokens: tokens.clone(),
+        directory: dir.path().join("mcp"),
+        home: dir.path().join("unused-home"),
+        instructions: String::new(),
+        memory,
+    };
+    let given = facade(Some(Memory::open(file.clone(), tokens.clone(), || true)));
+    let resolve = |params: serde_json::Value, on: serde_json::Value| {
+        let mut params = params;
+        params["cwd"] = json!(dir.path());
+        let config = json!({"agents": {"sharedMemory": on}});
+        spawn_plan::resolve(&params, &config, None, dir.path(), "agent", false).unwrap()
+    };
+    // What the launch carries, and what its credential lets it use.
+    let launch = async |facade: &SessionFacade, mut plan: spawn_plan::Plan| {
+        facade.prepare(&mut plan, "one").await.unwrap();
+        let record = auth::load(&tokens).unwrap().pop().unwrap();
+        let access = record.metadata.get("memory").cloned();
+        (plan.request.to_string(), access)
+    };
+    for (provider, off) in [
+        ("claude", "CLAUDE_CODE_DISABLE_AUTO_MEMORY\":\"1"),
+        ("codex", "features.memories=false"),
+    ] {
+        let plan = |on| resolve(json!({"provider": provider}), on);
+        let (request, access) = launch(&given, plan(json!(true))).await;
+        assert!(request.contains(off), "{request}");
+        assert_eq!(request.matches("# Project memory").count(), 1, "{request}");
+        assert!(request.contains("- tests: Run make fixtures first. (id n1, 1970-01-01)"));
+        assert!(!request.contains("Not here."));
+        assert_eq!(
+            access.unwrap(),
+            json!({"project": project, "provider": provider})
+        );
+
+        let mut lookout = plan(json!(true));
+        lookout.metadata["lookout"] = json!(true);
+        let mut isolated = plan(json!(true));
+        isolated.isolated = true;
+        let mut without = vec![
+            ("off", launch(&given, plan(json!(false))).await),
+            ("not a yes", launch(&given, plan(json!("true"))).await),
+            ("the Lookout", launch(&given, lookout).await),
+            ("someone else's code", launch(&given, isolated).await),
+        ];
+        let terminal = resolve(
+            json!({"provider": provider, "transport": "pty"}),
+            json!(true),
+        );
+        without.push(("a terminal", launch(&given, terminal).await));
+        // Notes that cannot be had leave the Provider's own memory on.
+        std::fs::write(&file, r#"{"version":9,"notes":[]}"#).unwrap();
+        let broken = facade(Some(Memory::open(file.clone(), tokens.clone(), || true)));
+        without.push(("unreadable", launch(&broken, plan(json!(true))).await));
+        for (why, (request, access)) in without {
+            assert!(!request.contains(off), "{provider}, {why}: {request}");
+            assert!(!request.contains("Project memory"), "{provider}, {why}");
+            assert_eq!(access, None, "{provider}, {why}");
+        }
+    }
+    let other = resolve(json!({"provider": "copilot"}), json!(true));
+    assert!(!other.shared_memory);
+    server.abort();
+}
+
 #[tokio::test]
 async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms() {
     let captured: serde_json::Value =
@@ -745,6 +848,7 @@ async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms(
         directory: dir.path().join("mcp"),
         home: dir.path().join("home"),
         instructions: "Additional host instruction".into(),
+        memory: None,
     };
     for (provider, transport) in [
         ("codex", "stream"),
@@ -806,6 +910,7 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),
         instructions: String::new(),
+        memory: None,
     };
     let strict = |plan: &spawn_plan::Plan, arguments: &str| {
         plan.request[arguments]
@@ -861,6 +966,7 @@ async fn a_failed_preparation_step_fails_the_launch_and_adds_no_arguments() {
         directory: directory.clone(),
         home: root.path().join("home"),
         instructions: String::new(),
+        memory: None,
     };
     Library::new(root.path().into())
         .save(&json!({"scope":"global","id":"custom","kind":"mcp","mcp":{"type":"stdio","command":"fixture-mcp"}}))
@@ -923,6 +1029,7 @@ async fn a_credential_minted_beside_a_failed_mcp_write_is_revoked() {
         directory: directory.clone(),
         home: dir.path().join("unused-home"),
         instructions: String::new(),
+        memory: None,
     };
     let plan = || {
         spawn_plan::resolve(
@@ -1029,6 +1136,7 @@ async fn a_crash_during_a_resumes_preparation_leaves_a_credential_the_restart_sw
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),
         instructions: String::new(),
+        memory: None,
     };
     // No admission evidence: what a resume's plan looks like to the journal.
     let plan = || {

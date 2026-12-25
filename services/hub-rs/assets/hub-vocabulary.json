@@ -247,7 +247,11 @@
     "tickets.resolveProposal",
     "federation.peerConfig",
     "federation.addPeer",
-    "federation.removePeer"
+    "federation.removePeer",
+    "memory.note",
+    "memory.recall",
+    "memory.forget",
+    "memory.list"
   ],
   "routes": [
     {
