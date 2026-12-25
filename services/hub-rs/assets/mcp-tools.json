@@ -2915,12 +2915,19 @@
     },
     {
       "name": "memory_note",
-      "description": "Save one fact to this project's memory, shared by every agent the user runs in it, whichever provider. To correct or update a saved note, pass its id as supersedes. Never save a password, token or key.",
+      "description": "Save one fact to the memory shared by every agent this user runs, whichever provider. scope \"user\" = true of the user in every project; \"project\" = this project only. To correct or update a saved note, pass its id as supersedes. Never save a password, token or key.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "key": {
             "description": "a short slug naming the topic (at most 60 characters)",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "user",
+              "project"
+            ],
             "type": "string"
           },
           "supersedes": {
@@ -2934,6 +2941,7 @@
         },
         "required": [
           "key",
+          "scope",
           "text"
         ],
         "type": "object"
@@ -2941,7 +2949,7 @@
     },
     {
       "name": "memory_recall",
-      "description": "Search this project's memory by words. Returns the matching notes, best first, with their ids.",
+      "description": "Search the shared memory by words. Returns the matching notes about this project and the user, best first, with their ids.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

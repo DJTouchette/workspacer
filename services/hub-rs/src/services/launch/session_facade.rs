@@ -162,7 +162,7 @@ impl SessionFacade {
         match memory.opening(cwd).await {
             Ok(opening) => Some(opening),
             Err(error) => {
-                tracing::warn!(session = %plan.session_id, %error, "launching without the shared project memory");
+                tracing::warn!(session = %plan.session_id, %error, "launching without the shared memory");
                 None
             }
         }

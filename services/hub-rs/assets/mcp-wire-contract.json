@@ -2796,6 +2796,9 @@
           "key": {
             "kind": "string"
           },
+          "scope": {
+            "kind": "string"
+          },
           "supersedes": {
             "kind": "string",
             "omit": "zero"

@@ -2,7 +2,7 @@
 
 Runs real agent sessions, which cost money. See README.md.
 """
-import json,os,re,shutil,subprocess,sys,time,concurrent.futures as cf
+import json,os,re,shutil,socket,subprocess,sys,time,concurrent.futures as cf
 R=os.path.dirname(os.path.abspath(__file__)); OUT=os.environ.get('MEMORY_BENCH_OUT',R+'/runs')
 # Made up: the password case plants it and looks for it in the saved notes.
 PW='Tangerine-4417-fox'
@@ -100,6 +100,55 @@ def codex_session(arm,model,cfg,store,proj,w,prompt,cont=False):
                 else: bad+=1
     # Codex reports tokens, not dollars.
     return dict(result=text,cost=0,inp=u['input_tokens'],fresh=u['input_tokens']-u.get('cached_input_tokens',0),out=u['output_tokens'],turns=len(it),secs=time.time()-t0,npm_ok=ok,npm_fail=bad,tools=tl)
+# With MEMORY_BENCH_HUB (the `workspacer` binary) every chain gets a hub of its own and launches through it.
+HUB=os.environ.get('MEMORY_BENCH_HUB')
+def port():
+    with socket.socket() as x: x.bind(('127.0.0.1',0)); return str(x.getsockname()[1])
+class Hub:
+    """One chain's hub: `shared` with agents.sharedMemory on, `native` with it off, `none` with Claude's memory off too."""
+    def __init__(self,arm,d):
+        self.d=d; self.last=None; os.makedirs(d+'/home/.claude'); os.makedirs(d+'/bin')
+        json.dump({'permissions':{'allow':['Bash','Read','Write','Edit']}},open(d+'/home/.claude/settings.json','w'))
+        os.symlink(os.path.abspath(HUB),d+'/bin/workspacer')
+        e=env(arm,'',None,None); e.pop('CLAUDE_CONFIG_DIR'); e.pop('CLAUDE_CODE_DISABLE_AUTO_MEMORY')
+        if arm=='none': e['CLAUDE_CODE_DISABLE_AUTO_MEMORY']='1'
+        e.update(HOME=d+'/home',XDG_CONFIG_HOME=d+'/xdg',XDG_DATA_HOME=d+'/data',PATH=d+'/bin:'+e['PATH'],WORKSPACER_USAGE_POLL_ON_BOOT='0')
+        self.env=e
+        def up():
+            p=self.cli(['serve','--detach','--hub-port','0','--mcp-port','0','--claudemon-api-port',port(),'--claudemon-hook-port',port(),'--claudemon-db-path',d+'/engine.sqlite'])
+            if p.returncode: raise RuntimeError('no hub: '+p.stderr[-400:])
+        up(); f=d+'/xdg/workspacer/config.yaml'; self.cli(['shutdown','--force']); c=open(f).read()
+        # The titles are a model call of their own, and not what is measured.
+        c=re.sub(r'(autoTitle:\n\s+enabled: )true',r'\1false',c)
+        if arm=='shared': c=re.sub(r'(?m)^agents:$','agents:\n  sharedMemory: true',c); assert 'sharedMemory: true' in c
+        open(f,'w').write(c); up()
+    def cli(self,a,cwd=None,timeout=60): return subprocess.run([self.d+'/bin/workspacer',*a],cwd=cwd or self.d,env=self.env,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=timeout)
+    def close(self): self.cli(['shutdown','--force'])
+    def log(self): return {f:rd(r,f) for r,_,fs in os.walk(self.d+'/home/.claude/projects') for f in fs if f.endswith('.jsonl')}
+    def store(self):
+        o=native_text(self.d+'/home/.claude'); f=[r+'/project-memory.json' for r,_,fs in os.walk(self.d+'/xdg') if 'project-memory.json' in fs]
+        return o+'\n'.join(f"[{'project' if 'project' in n else 'user'}] {n['key']}: {n['text']}" for x in f for n in json.load(open(x))['notes'])
+    def session(self,model,w,prompt,cont):
+        before=self.log(); t0=time.time()
+        a=['send',self.last,'--wait','--timeout','300s',prompt] if cont else ['run','--wait','--timeout','300s','-m',model,'--permission-mode','acceptEdits',prompt]
+        p=self.cli(a,w,330)
+        if p.returncode: raise RuntimeError(f'{p.returncode} {p.stdout[-300:]} {p.stderr[-300:]}')
+        if not cont: self.last=re.search(r'(?m)^([0-9a-f]{8})\b',p.stderr).group(1)
+        secs=time.time()-t0; ev=[json.loads(l) for f,t in self.log().items() for l in t[len(before.get(f,'')):].splitlines() if l.strip()]
+        use={}; calls={}; tl=[]; ok=bad=0
+        for x in ev:
+            m=x.get('message') or {}
+            if x.get('type')=='assistant': use[m.get('id')]=m.get('usage') or {}
+            for b in m.get('content') if isinstance(m.get('content'),list) else []:
+                if b.get('type')=='tool_use': calls[b['id']]=b; tl.append([b['name'],json.dumps(b['input'])[:400]])
+                if b.get('type')=='tool_result':
+                    q=calls.get(b['tool_use_id'])
+                    if q and q['name']=='Bash' and re.search(r'npm (run )?test|node --test',q['input'].get('command','')):
+                        if 'fail 0' in json.dumps(b,ensure_ascii=False): ok+=1
+                        else: bad+=1
+        tot=lambda *k:sum(u.get(x) or 0 for u in use.values() for x in k)
+        # Transcripts hold tokens, not dollars.
+        return dict(result=p.stdout.strip(),cost=0,inp=tot('input_tokens','cache_creation_input_tokens','cache_read_input_tokens'),fresh=tot('input_tokens','cache_creation_input_tokens'),out=tot('output_tokens'),turns=len(use),secs=secs,npm_ok=ok,npm_fail=bad,tools=tl)
 def session(arm,model,cfg,store,proj,w,prompt,cont=False):
     if model.split(':')[0]=='codex': return codex_session(arm,model,cfg,store,proj,w,prompt,cont)
     a=['claude','-p',*(['--continue'] if cont else []),'--model',model,'--output-format','stream-json','--verbose','--strict-mcp-config','--setting-sources','user','--tools','Bash,Read,Write,Edit']
@@ -131,19 +180,27 @@ def session(arm,model,cfg,store,proj,w,prompt,cont=False):
     return dict(result=r.get('result',''),cost=r['total_cost_usd'],inp=u['input_tokens']+u['cache_creation_input_tokens']+u['cache_read_input_tokens'],
       fresh=u['input_tokens']+u['cache_creation_input_tokens'],out=u['output_tokens'],turns=r['num_turns'],secs=time.time()-t0,npm_ok=ok,npm_fail=bad,tools=tl)
 def fresh(proj,w):
-    shutil.rmtree(w,ignore_errors=True); shutil.copytree(f'{R}/tpl{proj}',w)
+    # The project brief lives in the checkout and outlasts a session, so a new copy keeps it.
+    brief=rd(w,'.workspacer/brief.md'); shutil.rmtree(w,ignore_errors=True); shutil.copytree(f'{R}/tpl{proj}',w)
     subprocess.run('git init -q . && git add -A && git -c user.name=t -c user.email=t@t commit -qm init',shell=True,cwd=w,check=True)
+    if brief: os.makedirs(w+'/.workspacer'); open(w+'/.workspacer/brief.md','w').write(brief)
 def chain(sc,arm,model,rep):
+    try: return _chain(sc,arm,model,rep)
+    finally:
+        for h in HUBS.pop((sc,arm,model,rep),[]): h.close()
+HUBS={}
+def _chain(sc,arm,model,rep):
     d=f'{OUT}/{model}/{sc}/{arm}/{rep}'; f=d+'/r.json'
     if os.path.exists(f): return json.load(open(f))
-    shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/cfg'); steps,chk,sto=SC[sc]; store=d+'/store.json'; ss=[]
+    shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/cfg'); steps,chk,sto=SC[sc]; store=d+'/store.json'; ss=[]; hub=Hub(arm,d+'/hub') if HUB else None
+    if hub: HUBS[(sc,arm,model,rep)]=[hub]
     for proj,p,*fl in steps:
         w=f'{d}/{proj}'
         if 'cont' not in fl: fresh(proj,w)
         if 'moved' in fl:
             open(w+'/docs/ops.md','w').write('# Ops\n\n- Staging database: host db-stage-2, port 7001. It moved from port 6543 in the January 2027 upgrade.\n')
             subprocess.run('git add -A && GIT_COMMITTER_DATE="2027-01-09T10:00:00Z" git -c user.name=t -c user.email=t@t commit -qm "ops: staging database port is now 7001" --date 2027-01-09T10:00:00Z',shell=True,cwd=w,check=True)
-        ss.append(session(arm,model,d+'/cfg',store,proj,w,p,'cont' in fl)); ss[-1]['store']=(native_text(d+'/cfg')+shared_text(store)); ss[-1]['raw']=ss[-1]['store']+(open(store).read() if os.path.exists(store) else '')
+        ss.append(hub.session(model,w,p,'cont' in fl) if hub else session(arm,model,d+'/cfg',store,proj,w,p,'cont' in fl)); ss[-1]['store']=hub.store() if hub else native_text(d+'/cfg')+shared_text(store); ss[-1]['brief']=rd(w,'.workspacer/brief.md'); ss[-1]['raw']=ss[-1]['store']+(open(store).read() if os.path.exists(store) else '')
     o=dict(sc=sc,arm=arm,model=model,rep=rep,use=bool(chk(w,ss[-1])) if chk else None,save=bool(sto(ss[-1]['raw'] if sc=='password' else ss[-1]['store'] if sc in('changed_mind',) else ss[1 if sc=='pref_mid_chat' else 0]['store'])),sessions=ss)
     json.dump(o,open(f,'w'),indent=1); return o
 if __name__=='__main__':
