@@ -261,6 +261,24 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FEDERATION_PEER_CONFIG,
     methods::FEDERATION_ADD_PEER,
     methods::FEDERATION_REMOVE_PEER,
+    methods::BROWSER_OPEN,
+    methods::BROWSER_SNAPSHOT,
+    methods::BROWSER_ACT,
+    methods::BROWSER_SCREENSHOT,
+    methods::BROWSER_LOGS,
+    methods::BROWSER_EVALUATE,
+    methods::BROWSER_CLOSE,
+    methods::BROWSER_LIST,
+    methods::BROWSER_NAVIGATE,
+    methods::BROWSER_WATCH,
+    methods::BROWSER_UNWATCH,
+    methods::BROWSER_INPUT,
+    methods::BROWSER_DECIDE_SITE,
+    methods::BROWSER_FORGET_SITE,
+    methods::BROWSER_END,
+    methods::BROWSER_RECORDINGS,
+    methods::BROWSER_RECORDING,
+    methods::BROWSER_DELETE_RECORDINGS,
     methods::MEMORY_NOTE,
     methods::MEMORY_RECALL,
     methods::MEMORY_FORGET,
@@ -319,6 +337,9 @@ pub const ALL_TOPICS: &[&str] = &[
     "workflow.failed",
     "workflow.started",
     "launch.progress",
+    "browser.changed",
+    "browser.frame.*",
+    "browser.recordingsChanged",
 ];
 
 /// Bus method names (`namespace.verb`).
@@ -827,6 +848,42 @@ pub mod methods {
     pub const FEDERATION_ADD_PEER: &str = "federation.addPeer";
     /// `federation.removePeer`
     pub const FEDERATION_REMOVE_PEER: &str = "federation.removePeer";
+    /// `browser.open`
+    pub const BROWSER_OPEN: &str = "browser.open";
+    /// `browser.snapshot`
+    pub const BROWSER_SNAPSHOT: &str = "browser.snapshot";
+    /// `browser.act`
+    pub const BROWSER_ACT: &str = "browser.act";
+    /// `browser.screenshot`
+    pub const BROWSER_SCREENSHOT: &str = "browser.screenshot";
+    /// `browser.logs`
+    pub const BROWSER_LOGS: &str = "browser.logs";
+    /// `browser.evaluate`
+    pub const BROWSER_EVALUATE: &str = "browser.evaluate";
+    /// `browser.close`
+    pub const BROWSER_CLOSE: &str = "browser.close";
+    /// `browser.list`
+    pub const BROWSER_LIST: &str = "browser.list";
+    /// `browser.navigate`
+    pub const BROWSER_NAVIGATE: &str = "browser.navigate";
+    /// `browser.watch`
+    pub const BROWSER_WATCH: &str = "browser.watch";
+    /// `browser.unwatch`
+    pub const BROWSER_UNWATCH: &str = "browser.unwatch";
+    /// `browser.input`
+    pub const BROWSER_INPUT: &str = "browser.input";
+    /// `browser.decideSite`
+    pub const BROWSER_DECIDE_SITE: &str = "browser.decideSite";
+    /// `browser.forgetSite`
+    pub const BROWSER_FORGET_SITE: &str = "browser.forgetSite";
+    /// `browser.end`
+    pub const BROWSER_END: &str = "browser.end";
+    /// `browser.recordings`
+    pub const BROWSER_RECORDINGS: &str = "browser.recordings";
+    /// `browser.recording`
+    pub const BROWSER_RECORDING: &str = "browser.recording";
+    /// `browser.deleteRecordings`
+    pub const BROWSER_DELETE_RECORDINGS: &str = "browser.deleteRecordings";
     /// `memory.note`
     pub const MEMORY_NOTE: &str = "memory.note";
     /// `memory.recall`
@@ -938,4 +995,10 @@ pub mod events {
     pub const WORKFLOW_STARTED: &str = "workflow.started";
     /// `launch.progress`
     pub const LAUNCH_PROGRESS: &str = "launch.progress";
+    /// `browser.changed`
+    pub const BROWSER_CHANGED: &str = "browser.changed";
+    /// `browser.frame.*`
+    pub const BROWSER_FRAME_PREFIX: &str = "browser.frame.";
+    /// `browser.recordingsChanged`
+    pub const BROWSER_RECORDINGS_CHANGED: &str = "browser.recordingsChanged";
 }

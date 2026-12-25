@@ -6,11 +6,13 @@
 #   hang     works until interrupted
 #   cli      runs the rest of the prompt as a shell command (`workspacer` is on
 #            its PATH) and replies with the output and exit code
+#   slow     thinks for two seconds, then replies "echo: <prompt>"
 #   <else>   replies "echo: <prompt>"
 import json
 import os
 import subprocess
 import sys
+import time
 
 args = sys.argv[1:]
 named = [flag for flag in ("--session-id", "--resume") if flag in args]
@@ -18,6 +20,7 @@ if not named:
     sys.exit(1)
 session = args[args.index(named[0]) + 1]
 count = 0
+current = None
 
 
 def emit(value):
@@ -34,7 +37,13 @@ def reply(text):
     result()
 
 
+def receipt(state):
+    if current:
+        emit({"type": "command_lifecycle", "command_uuid": current, "state": state})
+
+
 def result(error=None):
+    global current
     value = {"type": "result", "subtype": "error_during_execution" if error else "success", "is_error": bool(error),
              "total_cost_usd": 0, "usage": {"input_tokens": 1, "output_tokens": 1},
              "modelUsage": {"claude-sonnet-4-6": {"contextWindow": 200000}}}
@@ -42,6 +51,8 @@ def result(error=None):
         value["result"] = error
         value["errors"] = [error]
     emit(value)
+    receipt("completed")
+    current = None
 
 
 def ask(kind, tool, tool_input):
@@ -69,6 +80,9 @@ for line in sys.stdin:
         block.get("text", "") for block in content if block.get("type") == "text")
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
           "parent_tool_use_id": None, "uuid": frame.get("uuid"), "isReplay": True})
+    # CLI 2.1.299 reports on each message by the uuid it was sent with.
+    current = frame.get("uuid")
+    receipt("started")
     word, _, rest = prompt.partition(" ")
     if word == "approve":
         ask("approval", "Bash", {"command": "make release"})
@@ -83,4 +97,6 @@ for line in sys.stdin:
         ran = subprocess.run(["/bin/sh", "-c", rest], capture_output=True, text=True, stdin=subprocess.DEVNULL)
         reply("exit " + str(ran.returncode) + "\n" + ran.stdout + ran.stderr)
     else:
+        if word == "slow":
+            time.sleep(2)
         reply("echo: " + prompt)

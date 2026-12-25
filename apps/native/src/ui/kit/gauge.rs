@@ -26,6 +26,8 @@ const INSET: f32 = 14.;
 /// this (a short title in a narrow window), the track would be too short to
 /// read, so the composer keeps its meter.
 const MIN_CAPSULE: f32 = 120.;
+/// Room the figures take beside the tools, at their longest.
+pub(in crate::ui) const FIGURES: f32 = 130.;
 /// The hairline's fill follows a new reading on a firm spring with no
 /// visible overshoot.
 const FILL: Tune = Tune {
@@ -393,9 +395,16 @@ impl Workspace {
     /// Whether the title capsule carries the context gauge now. Otherwise
     /// the composer keeps its meter. It decides for both, so the two never
     /// show at once. A subagent's capsule never carries it, because its
-    /// chat has no composer and the gauge belongs to the parent.
+    /// chat has no composer and the gauge belongs to the parent. A title
+    /// the actions squeeze counts as wide as it was: dropping the gauge would
+    /// make room to put it back, forever.
     pub(in crate::ui) fn title_carries_context(&self) -> bool {
-        self.view.sessions.child.is_none() && capsule_fits(self.title_base_width)
+        // Beside at least three tools, else in the composer. Judged by the
+        // column, never by the figures or tools shown now.
+        let room = self
+            .title_tools_room()
+            .is_none_or(|room| room >= px(FIGURES + 3. * chrome::TITLE_TOOL));
+        self.view.sessions.child.is_none() && capsule_fits(self.title_rest_width.0) && room
     }
 
     #[cfg(test)]

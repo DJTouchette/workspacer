@@ -548,6 +548,8 @@ pub struct App {
     pub(crate) foreground_executor: ForegroundExecutor,
     pub(crate) loading_assets: FxHashMap<(TypeId, u64), Box<dyn Any>>,
     pub(crate) decoded_images: DecodedImages,
+    /// Images to drop once no window's frame has them (Workspacer patch).
+    retired_images: Vec<Arc<RenderImage>>,
     asset_source: Arc<dyn AssetSource>,
     pub(crate) svg_renderer: SvgRenderer,
     http_client: Arc<dyn HttpClient>,
@@ -626,6 +628,7 @@ impl App {
                 svg_renderer: SvgRenderer::new(asset_source.clone()),
                 loading_assets: Default::default(),
                 decoded_images: Default::default(),
+                retired_images: Vec::new(),
                 asset_source,
                 http_client,
                 globals_by_type: FxHashMap::default(),
@@ -1262,7 +1265,8 @@ impl App {
     /// Release decoded images that no window shows, once they take more than
     /// their budget (Workspacer patch).
     fn release_unused_images(&mut self) {
-        if !self.decoded_images.settle() {
+        let settle = self.decoded_images.settle();
+        if !settle && self.retired_images.is_empty() {
             return;
         }
         // A frame that was drawn but not presented can have replaced one the
@@ -1275,6 +1279,35 @@ impl App {
             })
         });
         if !settled {
+            // A window that is hidden may not draw for a long time. Pictures
+            // it never drew have nothing on the GPU, and need not wait.
+            if self.windows.values().all(Option::is_some) {
+                let mut retired = std::mem::take(&mut self.retired_images);
+                retired.retain(|image| {
+                    self.windows
+                        .values()
+                        .flatten()
+                        .any(|window| window.holds_image(image))
+                });
+                self.retired_images = retired;
+            }
+            return;
+        }
+        if !self.retired_images.is_empty() {
+            let (shown, gone) = std::mem::take(&mut self.retired_images)
+                .into_iter()
+                .partition(|image| {
+                    self.windows
+                        .values()
+                        .flatten()
+                        .any(|window| window.shows_image(image))
+                });
+            self.retired_images = shown;
+            for image in gone {
+                self.drop_image(image, None);
+            }
+        }
+        if !settle {
             return;
         }
         for (asset, image) in self.decoded_images.take_unused() {
@@ -2098,6 +2131,14 @@ impl App {
     /// Returns `true` if the platform file picker supports selecting a mix of files and directories.
     pub fn can_select_mixed_files_and_dirs(&self) -> bool {
         self.platform.can_select_mixed_files_and_dirs()
+    }
+
+    /// Drop an image as soon as no window's last frame has it and that frame
+    /// has reached the GPU. For pictures replaced many times a second, such as
+    /// the browser pane's: `drop_image` at once would take a texture the GPU
+    /// may still be reading (Workspacer patch).
+    pub fn retire_image(&mut self, image: Arc<RenderImage>) {
+        self.retired_images.push(image);
     }
 
     /// Removes an image from the sprite atlas on all windows.

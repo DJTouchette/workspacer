@@ -213,3 +213,17 @@ Emoji may be asked for by name. Upstream skips any family without the letter
 "m" and removes it from the font database, so naming the emoji font took colour
 emoji from the whole app. Reactions name it, because fallback finds ❤️ and 😄
 in a text font first (`apps/native/src/ui/conversation/reactions.rs`).
+
+`App::retire_image` (`src/app.rs`, with `Window::shows_image` and
+`Window::holds_image` in `src/window.rs` and `Scene::shows_tile` in
+`src/scene.rs`, 2026-12-25): drop an image once no window's last frame has it
+and that frame has been presented. The browser pane replaces its picture up to
+60 times a second. Upstream's `drop_image` at once would take a texture the GPU
+may still be reading, and a cached view that is replayed may still name the
+tile. The wait is the one `release_unused_images` already had. A picture no
+window ever drew is let go without waiting, so a hidden window that receives
+frames does not collect them.
+
+The app draws 1280 × 800 and 1920 × 1200 pictures this way with one tile held
+and flat memory (`apps/native/examples/browser_frames.rs`; the tile count is
+pinned by `replaced_frames_leave_one_tile` in the native UI tests).

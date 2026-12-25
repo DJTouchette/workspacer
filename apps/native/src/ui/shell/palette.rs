@@ -954,7 +954,25 @@ impl Workspace {
             "Turn on Vim navigation"
         };
         let has_session = self.selected_session().is_some();
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 9] = [
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 11] = [
+            (
+                "toggle-browser",
+                "Toggle browser",
+                "web page preview localhost watch agent recordings",
+                "Ctrl+Shift+B",
+                IconName::Globe,
+                true,
+                |this, window, cx| this.toggle_browser(window, cx),
+            ),
+            (
+                "own-browser",
+                "Open your own browser",
+                "web page site localhost separate from the session",
+                "",
+                IconName::Globe,
+                has_session,
+                |this, window, cx| this.show_own_browser(window, cx),
+            ),
             (
                 "open-editor",
                 "Open the editor",

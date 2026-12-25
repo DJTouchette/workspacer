@@ -233,11 +233,37 @@ fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
     })
 }
 
+/// Whether `text` is among the messages in `items`.
+fn reached(items: &[Value], text: &str) -> bool {
+    items.iter().any(|item| {
+        matches!(
+            item["kind"].as_str(),
+            Some("user_message" | "slash_command")
+        ) && item["text"]
+            .as_str()
+            .is_some_and(|said| said.contains(text.trim()))
+    })
+}
+
+/// Whether the agent has yet to finish with message `uuid`, by the receipts
+/// it reports: held, begun, or not reported by an agent that reports others.
+fn outstanding(row: &Value, uuid: &str) -> bool {
+    let receipts = row["messageReceipts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    match receipts.iter().find(|receipt| receipt["uuid"] == uuid) {
+        Some(ours) => matches!(ours["state"].as_str(), Some("queued" | "started")),
+        None => !receipts.is_empty(),
+    }
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
     /// Only what the transcript holds after this counts.
     pub since: Option<u64>,
+    /// The message whose answer is waited for: its words and its uuid.
+    message: Option<(String, String)>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -249,10 +275,16 @@ impl Turn {
         Self {
             id: id.to_owned(),
             since,
+            message: None,
             worked: false,
             idle_since: None,
             asked: false,
         }
+    }
+    /// Wait for the answer to this message, not to one that got there first.
+    pub fn to(mut self, text: &str, uuid: &str) -> Self {
+        self.message = Some((text.to_owned(), uuid.to_owned()));
+        self
     }
     /// One look: how the turn ended, or `None` while it goes on.
     pub async fn look(&mut self, watch: &mut Watch<'_>) -> Result<Option<Outcome>> {
@@ -291,7 +323,15 @@ impl Turn {
             .as_array()
             .and_then(|receipts| receipts.iter().max_by_key(|r| r["at"].as_i64()))
             .is_some_and(|last| last["state"] == "cancelled");
-        match (state, answered(items)) {
+        // The agent may show a message in other words, so one it does not show
+        // is only waited for as long as a turn that has not begun.
+        // One sent during another turn is shown before that turn's reply, so
+        // only its receipt tells whose reply that is.
+        let ours = self.message.as_ref();
+        let waiting = state == State::Idle && ours.is_some_and(|(_, uuid)| outstanding(&row, uuid));
+        let answer = answered(items)
+            .filter(|_| !waiting && ours.is_none_or(|(text, _)| reached(items, text)));
+        match (state, answer) {
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
                 "it was interrupted before it finished".into(),
             ))),
@@ -306,10 +346,9 @@ impl Turn {
             // that has not begun.
             (_, None) => {
                 let idle = self.idle_since.get_or_insert_with(Instant::now);
-                Ok(
-                    (self.worked && idle.elapsed() > LOOK || idle.elapsed() > BEGIN_BUDGET)
-                        .then_some(Outcome::Finished),
-                )
+                Ok((self.worked && !waiting && idle.elapsed() > LOOK
+                    || idle.elapsed() > BEGIN_BUDGET)
+                    .then_some(Outcome::Finished))
             }
         }
     }
@@ -367,6 +406,31 @@ mod tests {
             State::of(&json!({"mode":"input","starting":true}), &Value::Null),
             State::Starting
         );
+    }
+    #[test]
+    fn a_message_sent_while_another_is_answered_is_waited_for() {
+        let news = json!({"kind":"user_message","text":"[fleet] Worker finished"});
+        let reply = json!({"kind":"assistant_text","message_id":"m","text":"noted"});
+        assert!(!reached(&[news.clone(), reply.clone()], "go"));
+        let user = json!({"kind":"user_message","text":"go"});
+        assert!(reached(&[news, reply.clone(), user], " go\n"));
+        assert!(!reached(&[reply], "noted"));
+    }
+    #[test]
+    fn a_message_is_outstanding_until_its_receipt_settles() {
+        let row = |receipts: Value| json!({"messageReceipts": receipts});
+        assert!(!outstanding(&json!({}), "a"), "an agent without receipts");
+        let news = json!({"uuid":"b","state":"completed"});
+        assert!(outstanding(&row(json!([news])), "a"));
+        for (state, waits) in [
+            ("queued", true),
+            ("started", true),
+            ("completed", false),
+            ("cancelled", false),
+        ] {
+            let ours = json!({"uuid":"a","state":state});
+            assert_eq!(outstanding(&row(json!([ours, news])), "a"), waits);
+        }
     }
     #[test]
     fn a_turn_is_answered_by_what_follows_the_last_message() {

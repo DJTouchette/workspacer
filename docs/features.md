@@ -55,6 +55,16 @@ had is listed under [What is not here](#what-is-not-here).
 | Projects | A named group of folders, kept by the hub. The phone page and the terminal client still list folders. See [projects.md](features/projects.md) | Working |
 | History | Every session the hub knows, grouped by project, with resume | Working |
 
+## The browser
+
+| Feature | What it does | State |
+|---|---|---|
+| Agents test in a real browser | Tools to open a page, click, type, take a screenshot and read the console and network. Each session's cookies and storage are its own. Needs Chromium, Chrome, Brave or Edge on the hub's machine. See [browser.md](architecture/browser.md) | Working |
+| Watch and take over | `Ctrl/Cmd+Shift+B` shows the agent's page beside the chat, live. Use it with mouse and keyboard, or move it to its own window. App only, not on the phone | Working |
+| Asking before a site opens | Pages of the hub's machine open freely. Any other site an agent opens waits for Allow once, Always allow or Don't allow | Working |
+| Your own browser | Open any address in a browser no agent can reach, from the palette | Working |
+| Recordings | An agent's run is kept on the hub's machine for 7 days, up to 2 GiB, and plays back with each step marked. It stops while you drive. Delete one or all, or turn it off | Working |
+
 ## Code, pull requests and tickets
 
 | Feature | What it does | State |
@@ -126,5 +136,5 @@ had is listed under [What is not here](#what-is-not-here).
 - Plugins in the app. The hub can load them, but the native app does not support
   them yet. The guides are in [docs/plugins](plugins/README.md).
 - From the Electron app: the Fleet Manager and its workflow editor, tiled panes,
-  an embedded browser, the brief board and the `/app` web client. The
+  the brief board and the `/app` web client. The
   hub keeps the manager and workflow code, but no client starts it.

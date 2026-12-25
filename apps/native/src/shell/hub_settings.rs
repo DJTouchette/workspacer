@@ -145,6 +145,12 @@ pub fn hub_settings(config: &Value) -> Value {
         "pullRequestAutoLink": config["pullRequests"]["autoLink"] != false,
         "pullRequestNotifyAgent": config["pullRequests"]["notifyAgent"] != false,
         "ticketNotifyAgent": config["tickets"]["notifyAgent"] != false,
+        "browserPath": config["browser"]["path"].as_str().map(str::trim).unwrap_or(""),
+        // On unless exactly false.
+        "browserRecord": config["browser"]["record"] != false,
+        "browserKeepDays": config["browser"]["keepRecordingsDays"]
+            .as_u64()
+            .map_or(7, |days| days.clamp(1, 90)),
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -161,6 +167,9 @@ pub fn hub_settings(config: &Value) -> Value {
         },
     })
 }
+
+/// How long recordings may be kept, as Settings offers it.
+pub const BROWSER_KEEP_DAYS: [u64; 4] = [1, 7, 30, 90];
 
 /// The assistant's folder when `agents.lookout.cwd` is empty, as Settings
 /// shows it.
@@ -208,6 +217,12 @@ pub struct HubSettings {
     /// `tickets.notifyAgent`: tell the agent what others change on the
     /// tickets attached to its session.
     pub ticket_notify_agent: bool,
+    /// `browser.path`: the Chromium the hub runs ("": the one it finds).
+    pub browser_path: String,
+    /// `browser.record`: what agents do in the browser is recorded.
+    pub browser_record: bool,
+    /// `browser.keepRecordingsDays`: 1 to 90.
+    pub browser_keep_days: u64,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -310,6 +325,9 @@ mod tests {
                 "pullRequestAutoLink": true,
                 "pullRequestNotifyAgent": true,
                 "ticketNotifyAgent": true,
+                "browserPath": "",
+                "browserRecord": true,
+                "browserKeepDays": 7,
                 "lookoutCwd": "",
                 "lookoutFreshAfterIdleHours": 8,
                 "diagnose": {"provider": "", "claudeModel": ""},
@@ -380,6 +398,11 @@ mod tests {
         assert_eq!(set["pullRequestAutoLink"], true);
         assert_eq!(set["pullRequestNotifyAgent"], false);
         assert_eq!(set["ticketNotifyAgent"], false);
+        let browser = hub_settings(&json!({"browser": {
+            "path": " /opt/chromium ", "record": false, "keepRecordingsDays": 900}}));
+        assert_eq!(browser["browserPath"], "/opt/chromium");
+        assert_eq!(browser["browserRecord"], false);
+        assert_eq!(browser["browserKeepDays"], 90);
         // Pre-warm is off unless exactly true.
         assert_eq!(set["prewarmResume"], false);
         for (value, on) in [

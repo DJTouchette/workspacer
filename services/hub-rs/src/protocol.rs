@@ -291,6 +291,9 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         "tickets.comment" | "tickets.transition" | "tickets.create" | "tickets.approveProposal" => {
             150
         }
+        // An agent's browser waits up to 100 seconds for the user to allow a
+        // new site, after up to 30 for the page itself.
+        "browser.open" | "browser.act" => 150,
         // Several reads of Jira, one after the other.
         "tickets.propose" | "tickets.editProposal" => 110,
         // Up to a minute behind the summary in progress, then the lineage's

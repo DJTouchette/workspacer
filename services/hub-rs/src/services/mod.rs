@@ -12,6 +12,7 @@
 //! data-flow order. Then [`install`] lets each context register its handlers
 //! against those services. No install publishes a service for a later one.
 pub mod accounts;
+pub mod browser;
 pub mod fleet;
 pub mod launch;
 #[cfg(test)]
@@ -117,6 +118,9 @@ pub struct Services {
     pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
     pub(crate) roster: sessions::roster::Sources,
     pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
+
+    // Browser
+    pub(crate) browsers: Option<Arc<browser::Browsers>>,
 
     // Scheduling
     pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
@@ -415,6 +419,15 @@ impl Services {
             )
         });
 
+        // Browser: the sessions' rows say whose browsers may stay open.
+        let browsers = browser::open(
+            &host,
+            handle.clone(),
+            &endpoints,
+            session_snapshots.clone(),
+            config.clone(),
+        );
+
         // Scheduling: the work queue, then jobs, which submit through it.
         let work_queue = scheduling::work_queue::open(
             &host,
@@ -454,6 +467,7 @@ impl Services {
             terminals,
             roster,
             live_streams,
+            browsers,
             work_queue,
             jobs,
         })
@@ -506,6 +520,7 @@ pub(crate) async fn install(
     services: &Services,
 ) -> anyhow::Result<Running> {
     shell::install(registrar, services);
+    browser::install(registrar, services);
     accounts::install(registrar, services);
     let analytics_watcher = usage::install(registrar, services)?;
     let (file_watches, filewatch_task, library_watcher) = workspace::install(registrar, services);

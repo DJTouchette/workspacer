@@ -1767,6 +1767,7 @@ impl Workspace {
                                                             .child("Job"),
                                                     )
                                                 })
+                                                .children(this.sidebar_browser_mark(session, ix))
                                                 .child(div().text_color(rgb(p.disabled)).child("·"))
                                                 .child(
                                                     Icon::new(IconName::Folder)

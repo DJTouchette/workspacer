@@ -490,6 +490,9 @@ pub(super) async fn run(
     if let Some(terminals) = &core.services.terminals {
         terminals.close().await;
     }
+    if let Some(browsers) = &core.services.browsers {
+        browsers.close().await;
+    }
     if let Some(watcher) = analytics_watcher {
         watcher.close();
     }

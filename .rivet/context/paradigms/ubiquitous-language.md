@@ -74,6 +74,9 @@ dedicated rename PRs listed in §7 of the plan.
 | **Done** | Move a lineage root to the Triage view's Done section **without ending it** (`sessionTriage.done`). Not Archive. Verb in UI: *Mark done*. | `settle`, `complete`, archive for this |
 | **Resurface** | A Later or Done lineage coming back by itself because it needs the user (the hub decides), or by *Bring back*. | `wake` (that is a Fleet Manager wake) |
 | **Compaction** | The provider summarising a conversation out of its context. | |
+| **Browser** | One Session's isolated headless browser in the Hub (`browser.*`), with its own cookies and its **Tabs**; the user's **Own browser** belongs to no Session. | `webview`; `browser` for the `/remote` web client |
+| **Site** | A `scheme://host[:port]` origin that the user allows or refuses for a Browser. | `domain`, `origin` in UI copy |
+| **Recording** | The frames and steps of one agent run in a Browser, kept on the Hub's machine. | `capture`, `video`, `replay` for the thing itself |
 | **Context window** | Token capacity of a model and its current fill. | bare `window` |
 
 ### Fleet, scheduling, usage, accounts

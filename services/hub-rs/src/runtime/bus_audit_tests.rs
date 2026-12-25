@@ -443,7 +443,9 @@ fn every_registered_topic_has_the_reference_identity_policy() {
         let dispatch = topic.starts_with("agent.dispatch.");
         for (name, identity) in &identities {
             let private_dispatch = dispatch && topic != "agent.dispatch.update";
-            let consume = if private_dispatch {
+            // What a built-in browser shows is the server owner's alone.
+            let browser = topic.starts_with("browser.");
+            let consume = if private_dispatch || browser {
                 *name == "host"
             } else {
                 match *name {
@@ -468,6 +470,8 @@ fn every_registered_topic_has_the_reference_identity_policy() {
             };
             let publish = if dispatch {
                 topic == "agent.dispatch.update" && matches!(*name, "host" | "provider")
+            } else if browser {
+                *name == "host"
             } else {
                 matches!(*name, "host" | "operator")
                     || (*name == "provider" && !publisher.is_empty())
@@ -1021,10 +1025,13 @@ async fn third_sanitizer_is_shared_by_local_and_qualified_dispatch_before_the_ho
 #[tokio::test]
 async fn the_hubs_own_connection_never_speaks_for_the_user() {
     let mut options = Options::default();
-    // Every hub answers this one itself.
-    let built_in = workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS;
+    // Every hub answers these itself.
+    let built_in = [
+        workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS,
+        workspacer_kernel::methods::BROWSER_DECIDE_SITE,
+    ];
     for method in crate::auth::PERSONAL_METHODS {
-        if *method != built_in {
+        if !built_in.contains(method) {
             options = options.handler(*method, |_, _| async { Ok(json!("called")) });
         }
     }
@@ -1046,7 +1053,7 @@ async fn the_hubs_own_connection_never_speaks_for_the_user() {
     assert_eq!(own.call(attach, json!({})).await.unwrap(), false);
     for method in crate::auth::PERSONAL_METHODS {
         let answer = user.call(method, json!({})).await;
-        if *method == built_in {
+        if built_in.contains(method) {
             let error = answer.unwrap_err().to_string();
             assert!(!error.contains("only the user's"), "{error}");
         } else {

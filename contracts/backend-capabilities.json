@@ -60,6 +60,24 @@
     "queue.setConfig",
     "queue.submit",
     "queue.targets",
+    "browser.open",
+    "browser.snapshot",
+    "browser.act",
+    "browser.screenshot",
+    "browser.logs",
+    "browser.evaluate",
+    "browser.close",
+    "browser.list",
+    "browser.navigate",
+    "browser.watch",
+    "browser.unwatch",
+    "browser.input",
+    "browser.decideSite",
+    "browser.forgetSite",
+    "browser.end",
+    "browser.recordings",
+    "browser.recording",
+    "browser.deleteRecordings",
     "remote.pairingInfo",
     "remote.pairingCode",
     "remote.setTicketApprovals",
@@ -701,6 +719,78 @@
     "sessions.restoreCheckpoint": {
       "authority": "sessions.rewindFiles",
       "reason": "Rust turn checkpoint restore: like sessions.rewindFiles, it puts a session's files back to how they were at an earlier point of that session's own work, for every provider. sessionId is validated as one segment; turn (a non-negative integer) or undo (a digits-only restore id) selects one of that session's own snapshots; preview (default true) only reports. Applying is refused while the session works, takes a safety snapshot first (returned as undo), and writes only paths git recorded inside the session's own work tree: never ignored files, submodules, .git, paths below a symbolic link or nested repository, or anything outside the work tree. No caller path, argv or provider value."
+    },
+    "browser.open": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: loads a page in the calling session's own isolated headless browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. url is parsed and refused unless http(s), about:blank or data; the hub's own listeners and link-local addresses are never loaded, and a site other than loopback waits for the user's answer (services/browser). go is a closed enum, tab an id of that browser."
+    },
+    "browser.snapshot": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: no params but the stamped session: reads the page's accessibility tree. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser."
+    },
+    "browser.act": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: input to a page in the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. action is a closed enum, ref a node id resolved in that page, text/key/value go to the page as input, sizes and waits are bounded."
+    },
+    "browser.screenshot": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: a picture of a page in the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. ref is a node id, fullPage a boolean; size is bounded."
+    },
+    "browser.logs": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: bounded console and network lines of the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. kind is a closed enum."
+    },
+    "browser.evaluate": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: runs the expression as script inside the page of the calling session's own sandboxed browser, never on the host. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser; time and result size are bounded, and the site rules hold for whatever it loads."
+    },
+    "browser.close": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: ends a tab of, or the whole of, the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser."
+    },
+    "browser.list": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: no params; the server owner's alone (bus owner gate): the hub's browsers and the sites answered for."
+    },
+    "browser.navigate": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory or makes one for; url passes the same scheme and address checks as browser.open, and naming it is the user's answer for that site."
+    },
+    "browser.watch": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; takes a lease for the calling connection, width/height/scale are bounded numbers."
+    },
+    "browser.unwatch": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; ends the calling connection's lease."
+    },
+    "browser.input": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input."
+    },
+    "browser.decideSite": {
+      "authority": "fs.write",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory and in person (auth::PERSONAL_METHODS); id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded."
+    },
+    "browser.forgetSite": {
+      "authority": "fs.write",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): site is only compared with the stored answers and removed."
+    },
+    "browser.end": {
+      "authority": "sessions.terminalInput",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; closes it."
+    },
+    "browser.recordings": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): lists recordings the hub made; sessionId is only compared."
+    },
+    "browser.recording": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): id must name a recording in the hub's own index before any file is opened; from and maxBytes are bounded numbers."
+    },
+    "browser.deleteRecordings": {
+      "authority": "fs.write",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): each id must name a recording in the hub's own index before its folder is removed; all is a strict boolean."
     },
     "memory.note": {
       "authority": "sessions.rename",
