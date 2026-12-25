@@ -41,9 +41,11 @@ const OPENING_TOPICS: usize = 1_500;
 const FOUND: usize = 12;
 /// The credential record's key for [`Access`].
 pub const RECORD_KEY: &str = "memory";
+/// The tools a session with the memory gets.
+pub const TOOLS: [&str; 3] = ["memory_note", "memory_recall", "memory_forget"];
 
-/// What the agent is told to do with it. The wording is the one measured in
-/// `scripts/memory-bench`; change it there too.
+/// What the agent is told to do with it. The wording follows the one measured in
+/// `scripts/memory-bench`, less its notes about the user in every project.
 const GUIDE: &str = "# Project memory
 
 You have a memory of this project, shared by every agent the user runs in it, whichever provider it is. It outlives this conversation and replaces your built-in memory. The notes are listed below; search the rest with memory_recall when the task touches something they might cover.

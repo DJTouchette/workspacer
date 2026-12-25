@@ -786,6 +786,12 @@ async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
         let plan = |on| resolve(json!({"provider": provider}), on);
         let (request, access) = launch(&given, plan(json!(true))).await;
         assert!(request.contains(off), "{request}");
+        // Codex would ask before every note; Claude is allowed the facade.
+        assert_eq!(
+            request.matches(r#".approval_mode=\"approve\""#).count(),
+            if provider == "codex" { 3 } else { 0 },
+            "{request}"
+        );
         assert_eq!(request.matches("# Project memory").count(), 1, "{request}");
         assert!(request.contains("- tests: Run make fixtures first. (id n1, 1970-01-01)"));
         assert!(!request.contains("Not here."));

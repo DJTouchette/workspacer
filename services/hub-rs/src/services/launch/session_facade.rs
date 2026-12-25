@@ -347,6 +347,20 @@ impl LaunchPreparation for SessionFacade {
                 }
                 instructions.push_str(&notes);
                 crate::services::launch::spawn_plan::provider_memory_off(plan);
+                // Claude is allowed the whole facade; Codex would stop at
+                // the first note and ask the user.
+                if plan.provider == "codex"
+                    && let Some(extras) = plan.request["extra_args"].as_array_mut()
+                {
+                    for tool in memory::TOOLS {
+                        extras.extend([
+                            json!("-c"),
+                            json!(format!(
+                                "mcp_servers.workspacer.tools.{tool}.approval_mode=\"approve\""
+                            )),
+                        ]);
+                    }
+                }
             }
             if plan.provider == "claude" {
                 let key = if plan.endpoint == "/sessions/spawn" {
