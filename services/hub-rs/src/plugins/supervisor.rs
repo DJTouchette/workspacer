@@ -24,7 +24,11 @@ pub struct Spec {
     pub directory: PathBuf,
     pub env: BTreeMap<String, String>,
     pub health_url: Option<String>,
+    /// Every line of output, for `workspacer plugin dev`.
     pub log: Option<LogSink>,
+    /// Lines the plugin writes to stderr, kept to say why it stopped. Its
+    /// stdout is discarded unless `log` wants it.
+    pub errors: Option<LogSink>,
 }
 pub trait Process: Send {
     fn exited(&mut self) -> Result<bool>;
@@ -130,7 +134,7 @@ impl Factory for NativeFactory {
             } else {
                 Stdio::null()
             })
-            .stderr(if spec.log.is_some() {
+            .stderr(if spec.log.is_some() || spec.errors.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -148,17 +152,25 @@ impl Factory for NativeFactory {
             #[cfg(windows)]
             _job: Some(job),
         };
-        if let Some(sink) = &spec.log {
-            if let Some(stdout) = owned.child.stdout.take() {
-                owned
-                    .logs
-                    .push(LogPipe::new(stdout, "stdout", sink.clone())?);
-            }
-            if let Some(stderr) = owned.child.stderr.take() {
-                owned
-                    .logs
-                    .push(LogPipe::new(stderr, "stderr", sink.clone())?);
-            }
+        if let Some(sink) = &spec.log
+            && let Some(stdout) = owned.child.stdout.take()
+        {
+            owned
+                .logs
+                .push(LogPipe::new(stdout, "stdout", sink.clone())?);
+        }
+        if let Some(stderr) = owned.child.stderr.take() {
+            let sinks: Vec<_> = [&spec.log, &spec.errors]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect();
+            let sink: LogSink = Arc::new(move |stream, line| {
+                for sink in &sinks {
+                    sink(stream, line);
+                }
+            });
+            owned.logs.push(LogPipe::new(stderr, "stderr", sink)?);
         }
         Ok(Box::new(owned))
     }
@@ -387,6 +399,7 @@ mod tests {
                     env: Default::default(),
                     health_url: None,
                     log: None,
+                    errors: None,
                 })
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -443,6 +456,7 @@ mod tests {
                 env: Default::default(),
                 health_url: None,
                 log: None,
+                errors: None,
             },
             Arc::new(Missing),
             Timing {

@@ -46,3 +46,8 @@ progress, blocker/escalation, completion, and missed-wake catch-up events. Reply
 with `send_message` when the child needs direction, and validate its reported
 outcome before presenting it as complete. These wakes cover only your own direct
 children; Fleet Manager broadcasts, task ownership, and handoff remain separate.
+
+If you are the user's assistant (the Lookout role), none of those wakes reach
+you: the sessions you start belong to the user, not to you. To hear about one,
+call `notify_when` with its `sessionId` and `on:["finished","blocked"]` right
+after spawning it, then end your turn. The watch fires once.

@@ -144,6 +144,7 @@ pub(crate) async fn install(
         }
         let effects = Arc::new(idle_host::HostEffects {
             engine: host.engine.clone(),
+            dedicated_host: config.dedicated_host,
         });
         let owner = idle_host::IdleHost::new(
             config,

@@ -205,6 +205,10 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_TERMINAL_RESIZE,
     methods::SESSIONS_TRANSCRIPT,
     methods::SESSIONS_WINDOWS_SANDBOX_SETUP,
+    methods::SIDEBAR_CLEAR,
+    methods::SIDEBAR_GET,
+    methods::SIDEBAR_SET,
+    methods::SIDEBAR_SETTINGS,
     methods::TERMINALS_CREATE,
     methods::TERMINALS_OPEN,
     methods::TERMINALS_SHELLS,
@@ -292,9 +296,12 @@ pub const ALL_TOPICS: &[&str] = &[
     "pty.desync",
     "pty.exit",
     "queue.changed",
+    "jobs.changed",
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
+    "sidebar.changed",
+    "sidebar.settingsChanged",
     "tickets.proposalsChanged",
     "config.changed",
     "lookout.changed",
@@ -307,6 +314,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "workflow.completed",
     "workflow.failed",
     "workflow.started",
+    "launch.progress",
 ];
 
 /// Bus method names (`namespace.verb`).
@@ -703,6 +711,14 @@ pub mod methods {
     pub const SESSIONS_TRANSCRIPT: &str = "sessions.transcript";
     /// `sessions.windowsSandboxSetup`
     pub const SESSIONS_WINDOWS_SANDBOX_SETUP: &str = "sessions.windowsSandboxSetup";
+    /// `sidebar.clear`
+    pub const SIDEBAR_CLEAR: &str = "sidebar.clear";
+    /// `sidebar.get`
+    pub const SIDEBAR_GET: &str = "sidebar.get";
+    /// `sidebar.set`
+    pub const SIDEBAR_SET: &str = "sidebar.set";
+    /// `sidebar.settings`
+    pub const SIDEBAR_SETTINGS: &str = "sidebar.settings";
     /// `terminals.create`
     pub const TERMINALS_CREATE: &str = "terminals.create";
     /// `terminals.open`
@@ -872,12 +888,18 @@ pub mod events {
     pub const PTY_EXIT: &str = "pty.exit";
     /// `queue.changed`
     pub const QUEUE_CHANGED: &str = "queue.changed";
+    /// `jobs.changed`
+    pub const JOBS_CHANGED: &str = "jobs.changed";
     /// `sessionArchive.changed`
     pub const SESSION_ARCHIVE_CHANGED: &str = "sessionArchive.changed";
     /// `sessionOpen.changed`
     pub const SESSION_OPEN_CHANGED: &str = "sessionOpen.changed";
     /// `sessionSeen.changed`
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
+    /// `sidebar.changed`
+    pub const SIDEBAR_CHANGED: &str = "sidebar.changed";
+    /// `sidebar.settingsChanged`
+    pub const SIDEBAR_SETTINGS_CHANGED: &str = "sidebar.settingsChanged";
     /// `tickets.proposalsChanged`
     pub const TICKETS_PROPOSALS_CHANGED: &str = "tickets.proposalsChanged";
     /// `config.changed`
@@ -902,4 +924,6 @@ pub mod events {
     pub const WORKFLOW_FAILED: &str = "workflow.failed";
     /// `workflow.started`
     pub const WORKFLOW_STARTED: &str = "workflow.started";
+    /// `launch.progress`
+    pub const LAUNCH_PROGRESS: &str = "launch.progress";
 }

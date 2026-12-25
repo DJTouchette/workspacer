@@ -106,8 +106,17 @@ fn host_token(
         &neutral.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
     );
     if !evidence.is_empty() && !allow_new {
+        // Only what a person may have written before a first start.
+        let first = if evidence
+            .iter()
+            .all(|name| name == "config.yaml" || name == "config.yaml.lock")
+        {
+            " If this is its first start and you wrote config.yaml yourself, nothing is lost: start once with a new identity."
+        } else {
+            ""
+        };
         bail!(
-            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. {ways}",
+            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. {ways}.{first}",
             directory.display(),
             crate::state_loss::describe(&evidence),
         )
@@ -135,14 +144,14 @@ fn host_token(
 /// credential that link presents, so a renamed link still matches and a
 /// different machine later given the same name does not.
 fn peer_link(
-    args: &CommandLine,
+    directory: &Path,
     peers_file: Option<std::path::PathBuf>,
     name: &str,
 ) -> Result<auth::PeerLink> {
     let name = name.trim();
     let file = match peers_file {
         Some(file) => file,
-        None => args.directory()?.join("peers.json"),
+        None => directory.join("peers.json"),
     };
     let peers = crate::federation::load_peers(&file)?;
     let peer = peers.iter().find(|peer| peer.name == name).ok_or_else(|| {
@@ -162,14 +171,14 @@ fn peer_link(
 
 pub(super) fn token(
     args: &CommandLine,
+    directory: &Path,
     command: &TokenCommand,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let path = args.tokens_path()?;
+    let path = args.tokens_path_in(directory);
     match command {
         TokenCommand::InitHost { allow_new_token } => {
-            let directory = args.directory()?;
-            let token = load_or_create_host_token(&directory, *allow_new_token)?;
+            let token = load_or_create_host_token(directory, *allow_new_token)?;
             print_json(
                 out,
                 &json!({"path":directory.join("remote-token"),"prefix":token.chars().take(8).collect::<String>()}),
@@ -180,6 +189,7 @@ pub(super) fn token(
             label,
             peer,
             peers_file,
+            drives_full_access,
             ..
         } => {
             let scope = Scope::parse(scope)?;
@@ -187,9 +197,9 @@ pub(super) fn token(
             // the binding is written with the credential, in one change.
             let link = peer
                 .as_deref()
-                .map(|peer| peer_link(args, peers_file.clone(), peer))
+                .map(|peer| peer_link(directory, peers_file.clone(), peer))
                 .transpose()?;
-            let record = auth::mint_bound(&path, scope, label, link)?;
+            let record = auth::mint_bound(&path, scope, label, link, *drives_full_access)?;
             if args.json {
                 print_json(out, &serde_json::to_value(record)?)?
             } else {
@@ -204,7 +214,7 @@ pub(super) fn token(
             let link = peer
                 .as_deref()
                 .filter(|peer| !peer.trim().is_empty())
-                .map(|peer| peer_link(args, peers_file.clone(), peer))
+                .map(|peer| peer_link(directory, peers_file.clone(), peer))
                 .transpose()?;
             let record = auth::bind_peer(&path, reference, link.clone())?;
             let id: String = record.id().chars().take(12).collect();
@@ -273,9 +283,19 @@ pub(super) fn token(
                 }
             }
         }
-        TokenCommand::Pair { scope, url } => {
+        TokenCommand::Pair {
+            scope,
+            drives_full_access,
+            url,
+        } => {
             let scope = Scope::parse(scope)?;
-            let (code, expires) = crate::pairing::mint(&path, scope)?;
+            let (code, expires) = crate::pairing::mint(
+                &path,
+                crate::pairing::Grant {
+                    scope,
+                    drives_full_access: *drives_full_access,
+                },
+            )?;
             // The code rides in the fragment: never sent to a server, proxy
             // or access log, and the page strips it once it has paired.
             let link = url

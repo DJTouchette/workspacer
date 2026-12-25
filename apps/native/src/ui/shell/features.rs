@@ -1,7 +1,6 @@
 //! Secondary views keep the conversation uncluttered and preserve its draft/scroll.
 use super::*;
 use crate::ui::conversation::quotes;
-use crate::ui::fleet::jobs;
 use crate::ui::sessions::history;
 use crate::ui::sessions::titles;
 use crate::ui::topology::hosts;
@@ -17,7 +16,7 @@ use wks_native::requests::LaunchRequest;
 use wks_native::requests::SessionsRequest;
 use wks_native::requests::TopologyRequest;
 use wks_native::requests::WorkspaceRequest;
-use wks_native::sessions::session::attention_transition;
+use wks_native::sessions::session::{attention_transition, wanted};
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -25,7 +24,7 @@ const MODEL_APPLY_NOTE: &str =
     "Applies to the session’s next work. A busy agent may queue the change.";
 const HISTORY_DESCRIPTION: &str =
     "A snapshot of retained conversation history. Live messages continue in chat.";
-const NAME_DESCRIPTION: &str = "Shown on this device. Leave empty to use the agent’s own title.";
+const NAME_DESCRIPTION: &str = "Shown on every client of this hub.";
 const END_CONFIRMATION: &str =
     "End this session? Its current work stops. You can resume its conversation later.";
 const HISTORY_TRIMMED: &str =
@@ -61,8 +60,14 @@ pub(in crate::ui) struct Extras {
     pub pr_title: Entity<InputState>,
     pub pr_body: Entity<InputState>,
     pub pr_base: Entity<InputState>,
-    /// Sessions whose OS alert was clicked, sent from the alert's thread.
-    pub alert_clicks: async_channel::Sender<String>,
+    /// What a clicked OS alert opens, sent from the alert's thread.
+    pub alert_clicks: async_channel::Sender<AlertTarget>,
+    pub closing: super::closing::Closing,
+    /// Why some saved settings are back to their defaults.
+    pub settings_problem: String,
+    /// The alerts posted for a session's pending request; dropping one takes
+    /// it off the desktop.
+    pub open_alerts: HashMap<String, async_channel::Sender<()>>,
     /// A live access switch was sent and its receipt has not come back.
     pub access_switching: bool,
     /// The approval card's "Deny with note" box, open while it is shown.
@@ -323,6 +328,9 @@ pub(in crate::ui) struct Extras {
     /// The resume this window has out (one launch at a time): its session,
     /// and the draft it took until its receipt.
     pub resume_out: Option<(String, crate::ui::sessions::sent::SentDraft)>,
+    /// This window's launches that went on in the background while their
+    /// worktree is set up, by number ([`Workspace::settle_late_launches`]).
+    pub background: std::collections::BTreeSet<u64>,
     /// The drafts of the resumes the hub took, by the number they went out
     /// as, until the controller says what became of each
     /// ([`Workspace::settle_resumes`]).
@@ -372,13 +380,11 @@ impl Extras {
                 this.refresh_pr_lookup(cx);
             }
         });
-        let (alert_clicks, clicked) = async_channel::unbounded::<String>();
+        let (alert_clicks, clicked) = async_channel::unbounded::<AlertTarget>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(id) = clicked.recv().await {
+            while let Ok(target) = clicked.recv().await {
                 if this
-                    .update_in(cx, |this, window, cx| {
-                        this.open_alerted_session(id, window, cx)
-                    })
+                    .update_in(cx, |this, window, cx| this.open_alert(target, window, cx))
                     .is_err()
                 {
                     break;
@@ -387,6 +393,9 @@ impl Extras {
         });
         Self {
             alert_clicks,
+            closing: Default::default(),
+            settings_problem: String::new(),
+            open_alerts: HashMap::new(),
             _alert_clicks,
             access_switching: false,
             deny_note: cx.new(|cx| {
@@ -553,6 +562,7 @@ impl Extras {
             no_resume: Default::default(),
             refused_live: Default::default(),
             resume_out: None,
+            background: Default::default(),
             resumed: Default::default(),
             rename_sent: None,
             prewarm_asked: None,
@@ -570,12 +580,29 @@ impl Extras {
         }
     }
 }
-/// An OS alert for one session; clicking it opens that session.
+/// What clicking an OS alert opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum AlertTarget {
+    Session(String),
+    Jobs,
+}
+
+/// An OS alert, for a session or about a job.
 #[cfg_attr(all(test, feature = "ui-tests"), allow(dead_code))]
 pub(in crate::ui) struct Alert {
     pub title: String,
     pub body: String,
-    pub session: String,
+    pub opens: AlertTarget,
+    /// Closes the alert when the other end goes: its request was answered.
+    pub settled: Option<async_channel::Receiver<()>>,
+}
+
+/// Bodies are markup on Linux and BSD desktops, and a command is not.
+#[cfg(all(unix, not(target_os = "macos"), not(all(test, feature = "ui-tests"))))]
+fn plain_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// OS notifications for sessions that need attention while the window is in
@@ -586,7 +613,7 @@ pub(in crate::ui) struct Alert {
 #[cfg(not(all(test, feature = "ui-tests")))]
 pub(in crate::ui) fn post_attention_alerts(
     alerts: Vec<Alert>,
-    clicks: async_channel::Sender<String>,
+    clicks: async_channel::Sender<AlertTarget>,
     _: &mut Context<Workspace>,
 ) {
     for alert in alerts.into_iter().take(5) {
@@ -600,7 +627,9 @@ pub(in crate::ui) fn post_attention_alerts(
                     .body(&alert.body)
                     .appname("Workspacer Native");
                 #[cfg(all(unix, not(target_os = "macos")))]
-                notification.action("default", "Open");
+                notification
+                    .body(&plain_markup(&alert.body))
+                    .action("default", "Open");
                 #[cfg(target_os = "windows")]
                 notification.app_id("Workspacer.Native");
                 let handle = match notification.show() {
@@ -611,11 +640,10 @@ pub(in crate::ui) fn post_attention_alerts(
                     }
                 };
                 #[cfg(all(unix, not(target_os = "macos")))]
-                handle.wait_for_action(|action| {
-                    if action == "default" {
-                        let _ = clicks.send_blocking(alert.session);
-                    }
-                });
+                wait_on_alert(handle, alert, clicks);
+                // Neither toasts nor macOS alerts can be taken back here.
+                #[cfg(any(target_os = "macos", windows))]
+                drop(alert.settled);
                 #[cfg(target_os = "windows")]
                 let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
                     if matches!(
@@ -623,16 +651,56 @@ pub(in crate::ui) fn post_attention_alerts(
                         notify_rust::NotificationResponse::Default
                             | notify_rust::NotificationResponse::Action(_)
                     ) {
-                        let _ = clicks.send_blocking(alert.session);
+                        let _ = clicks.send_blocking(alert.opens);
                     }
                 });
                 // macOS reports no clicks, so nothing opens the session.
                 #[cfg(target_os = "macos")]
-                let _ = (handle, clicks, alert.session);
+                let _ = (handle, clicks, alert.opens);
             });
         if let Err(error) = spawned {
             eprintln!("Native notification unavailable: {error}");
         }
+    }
+}
+
+/// Until the alert is clicked or closed, or its request is settled, which
+/// closes it.
+#[cfg(all(unix, not(target_os = "macos"), not(all(test, feature = "ui-tests"))))]
+fn wait_on_alert(
+    handle: notify_rust::NotificationHandle,
+    alert: Alert,
+    clicks: async_channel::Sender<AlertTarget>,
+) {
+    use futures_util::future::{Either, select};
+    let clicked = std::cell::Cell::new(false);
+    let acted = handle.wait_for_action_async(|response: &notify_rust::NotificationResponse| {
+        clicked.set(match response {
+            notify_rust::NotificationResponse::Default => true,
+            notify_rust::NotificationResponse::Action(action) => action == "default",
+            _ => false,
+        })
+    });
+    let settled = async {
+        match &alert.settled {
+            Some(settled) => {
+                let _ = settled.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    };
+    // One small runtime per alert thread; the bus connection has its own.
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build() else {
+        return;
+    };
+    runtime.block_on(async {
+        let (acted, settled) = (std::pin::pin!(acted), std::pin::pin!(settled));
+        if let Either::Right(_) = select(acted, settled).await {
+            handle.close_async().await;
+        }
+    });
+    if clicked.get() {
+        let _ = clicks.send_blocking(alert.opens);
     }
 }
 
@@ -644,7 +712,7 @@ pub(in crate::ui) fn post_attention_alerts(
 #[cfg(all(test, feature = "ui-tests"))]
 pub(in crate::ui) fn post_attention_alerts(
     alerts: Vec<Alert>,
-    _: async_channel::Sender<String>,
+    _: async_channel::Sender<AlertTarget>,
     _: &mut Context<Workspace>,
 ) {
     POSTED_ALERTS.with_borrow_mut(|posted| {
@@ -869,6 +937,7 @@ impl Workspace {
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
         self.sync_assistant_name(next, window, cx);
+        self.close_settled_alerts(next);
         if self.settings.notifications
             && self.view.shell.connected
             && next.shell.connected
@@ -999,9 +1068,32 @@ impl Workspace {
             }
         }
     }
+    /// Take back the alerts whose request was answered, here, on another
+    /// device or by the agent moving on.
+    fn close_settled_alerts(&mut self, next: &View) {
+        // An offline roster is only the last one seen.
+        if self.extras.open_alerts.is_empty() || !next.shell.connected {
+            return;
+        }
+        let find = |view: &View, id: &str| {
+            view.sessions
+                .roster
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| (s.approval.clone(), s.questions.clone()))
+        };
+        self.extras.open_alerts.retain(|id, _| {
+            find(next, id).is_some_and(|now| {
+                (now.0.is_some() || now.1.is_some()) && Some(now) == find(&self.view, id)
+            })
+        });
+    }
+
     /// OS notifications for sessions that newly need the user, while this
     /// window is in the background.
-    fn alert_attention(&self, next: &View, cx: &mut Context<Self>) {
+    fn alert_attention(&mut self, next: &View, cx: &mut Context<Self>) {
+        use wks_native::sessions::child_agents::{Delegated, delegated};
+        let mut opened = Vec::new();
         let alerts: Vec<_> = next
             .sessions
             .roster
@@ -1014,19 +1106,61 @@ impl Workspace {
                     .iter()
                     .find(|old| old.id == s.id)?;
                 let title = attention_transition(old, s)?;
+                // A child's result goes to its parent, and a turn that only
+                // handed work to agents is not done: neither waits on you.
+                if title == wks_native::sessions::session::WORK_COMPLETED
+                    && (!s.parent_session_id.as_str().is_empty()
+                        || delegated(s, &next.sessions.roster) == Some(Delegated::Agents))
+                {
+                    return None;
+                }
+                let request = (s.approval.is_some() && s.approval != old.approval)
+                    || (s.questions.is_some() && s.questions != old.questions);
+                let name = self.session_title(s);
+                let (body, settled) = if request {
+                    let (open, settled) = async_channel::bounded(1);
+                    opened.push((s.id.to_string(), open));
+                    let body = match wanted(s) {
+                        Some(wanted) => format!("{name}\n{wanted}"),
+                        None => name,
+                    };
+                    (body, Some(settled))
+                } else {
+                    (name, None)
+                };
                 Some(Alert {
                     title: title.to_owned(),
-                    body: self.session_title(s),
-                    session: s.id.to_string(),
+                    body,
+                    opens: AlertTarget::Session(s.id.to_string()),
+                    settled,
                 })
             })
             .collect();
+        self.extras.open_alerts.extend(opened);
         if !alerts.is_empty() {
             post_attention_alerts(alerts, self.extras.alert_clicks.clone(), cx);
         }
     }
 
-    /// A clicked alert: bring this window forward on its session. A window
+    /// A clicked alert: bring this window forward on what it is about.
+    pub(in crate::ui) fn open_alert(
+        &mut self,
+        target: AlertTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            AlertTarget::Session(id) => self.open_alerted_session(id, window, cx),
+            AlertTarget::Jobs => {
+                window.activate_window();
+                if self.requested_session.is_none() {
+                    self.open_feature(Screen::Jobs, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Bring this window forward on a session. A window
     /// pinned to another session only comes forward.
     pub(in crate::ui) fn open_alerted_session(
         &mut self,
@@ -1074,7 +1208,7 @@ impl Workspace {
                 "Session history",
                 Some("Every session this connection knows about, including ended ones.".into()),
             ),
-            Screen::Jobs => ("Jobs", Some(jobs::JOBS_DESCRIPTION.into())),
+            Screen::Jobs => ("Jobs", Some(self.jobs_description().into())),
             Screen::Hosts => ("Hosts", Some(hosts::HOSTS_DESCRIPTION.into())),
             Screen::History => ("Conversation history", Some(HISTORY_DESCRIPTION.into())),
             // The session itself is the hero; its facts follow underneath.
@@ -1301,8 +1435,31 @@ impl Workspace {
         }
     }
 
-    /// Save the Session details name for this device; empty restores the
-    /// agent's own title.
+    /// A name this device saved that the hub now holds too is the hub's:
+    /// kept here as well, it would hide a rename made on another client.
+    pub(in crate::ui) fn drop_shared_names(&mut self, cx: &mut Context<Self>) {
+        if !self.view.shell.connected {
+            return;
+        }
+        let Some(names) = self.settings.names.get_mut(&self.project_scope) else {
+            return;
+        };
+        let before = names.len();
+        for session in self.view.sessions.roster.iter() {
+            if names
+                .get(session.id.as_str())
+                .is_some_and(|name| *name == session.label)
+            {
+                names.remove(session.id.as_str());
+            }
+        }
+        if names.len() != before {
+            self.save_settings(cx);
+        }
+    }
+
+    /// Save the Session details name: on the hub, for every client, and here
+    /// until it has it. Empty forgets a name only this device has.
     pub(in crate::ui) fn save_session_name(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;
@@ -1317,14 +1474,18 @@ impl Workspace {
                 .entry(self.project_scope.clone())
                 .or_default();
             if name.is_empty() {
-                names.remove(id.as_str());
+                if names.remove(id.as_str()).is_none() {
+                    self.extras.notice = "Type a name to save.".into();
+                    cx.notify();
+                    return;
+                }
             } else {
                 names.insert(id.to_string(), name.clone());
             }
             self.save_settings(cx);
             self.extras.notice = "Name saved".into();
             // The hub's own name too (every client, and a Codex thread),
-            // where the hub offers it; the device name above stays either way.
+            // where the hub offers it; the device's own goes once it is there.
             if !name.is_empty()
                 && self.view.shell.connected
                 && self.view.may_call(methods::SESSIONS_RENAME)
@@ -1390,11 +1551,7 @@ impl Workspace {
                     .gap_1()
                     .min_w_0()
                     .child(Icon::new(IconName::Folder).size(px(icon_size::SM)))
-                    .child(
-                        div()
-                            .truncate()
-                            .child(chrome::project_label(s.cwd.as_str()).to_owned()),
-                    ),
+                    .child(div().truncate().child(self.session_project_name(s))),
             )
     }
 
@@ -1958,7 +2115,7 @@ impl Workspace {
             "unchecked"
         };
         let color = match status {
-            "responding" => p.success,
+            "responding" | "signed-in" => p.success,
             "unchecked" | "unsupported" => p.muted,
             _ => p.warning,
         };
@@ -1967,6 +2124,7 @@ impl Workspace {
         } else {
             match status {
                 "responding" => "Ready · the agent responded",
+                "signed-in" => "Signed in",
                 "unauthenticated" => "Sign-in required",
                 "limited" => "Account limit reached",
                 "timeout" => "The connection check timed out",

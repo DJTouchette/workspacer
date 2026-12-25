@@ -3116,3 +3116,137 @@ fn a_starting_thread_shows_its_message_not_the_empty_thread_invitation(cx: &mut 
         );
     }
 }
+
+/// A launch whose worktree is still being set up lets the window go: other
+/// screens open, the form is free, the conversation says what is running;
+/// and one that then fails brings its task back to the form.
+#[gpui::test]
+fn a_launch_setting_up_its_worktree_frees_the_window(cx: &mut TestAppContext) {
+    use wks_native::launch::state::{LateLaunch, SetupStep};
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    let setting_up = || {
+        let mut view = state("a");
+        let mut row = view.sessions.roster[0].clone();
+        row.id = "proposed".into();
+        Arc::make_mut(&mut view.sessions.roster).push(row);
+        view.sessions.selected = Some("proposed".into());
+        let step = SetupStep {
+            command: "npm ci".into(),
+            index: 1,
+            total: 1,
+        };
+        view.launch.setting_up.insert("proposed".into(), step);
+        view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            number: 1,
+            session: Some("proposed".into()),
+            error: None,
+            unsent_message: None,
+        });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/project", window, cx);
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Fix it", window, cx));
+            this.spawn_pending = true;
+            this.launched_cwd = "/work/project".into();
+            this.update_view(Arc::new(setting_up()), window, cx);
+            assert!(!this.new_session && !this.spawn_pending);
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "");
+            assert_eq!(
+                this.view.setup_step().unwrap().label(),
+                "Setting up the worktree: npm ci"
+            );
+            this.composer
+                .update(cx, |input, cx| input.set_value("and test it", window, cx));
+            this.show_screen(Screen::Settings, window, cx);
+            assert_eq!(this.screen, Screen::Settings, "other screens open");
+            this.show_screen(Screen::Conversation, window, cx);
+            let mut failed = state("a");
+            failed.launch.spawn_receipt = setting_up().launch.spawn_receipt;
+            failed.launch.late.push(LateLaunch {
+                number: 1,
+                session: "proposed".into(),
+                error: Some("claude is not installed".into()),
+                unsent_message: Some("Fix it".into()),
+                cwd: "/work/project".into(),
+                label: "Login".into(),
+            });
+            this.update_view(Arc::new(failed.clone()), window, cx);
+            assert!(this.new_session, "back on its form");
+            assert_eq!(this.projects.cwd, "/work/project");
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "Fix it\nand test it");
+            assert_eq!(this.label.read(cx).value().as_ref(), "Login");
+            assert_eq!(this.spawn_error, "claude is not installed");
+            // Once: the same view again adds nothing.
+            this.update_view(Arc::new(failed), window, cx);
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "Fix it\nand test it");
+        })
+    });
+}
+
+/// With two Claude accounts the form offers the choice, for this launch
+/// only, and lists the models of the one chosen.
+#[gpui::test]
+fn the_form_picks_the_account_for_one_launch(cx: &mut TestAppContext) {
+    use wks_native::shell::launch_profiles::{Profile, Profiles, ShareOutcome};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    let profile = |id: &str, name: &str, is_default| Profile {
+        id: id.into(),
+        name: name.into(),
+        is_default,
+        ..Default::default()
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/project", window, cx);
+            this.choose_provider("claude".into(), window, cx);
+            let one = Profiles(vec![profile("home", "Home", true)], ShareOutcome::default());
+            this.extras.profiles.profiles = Some(Arc::new(one));
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("launch-account").is_none(), "no choice");
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let two = vec![
+                profile("home", "Home", true),
+                profile("work", "Work", false),
+            ];
+            this.extras.profiles.profiles = Some(Arc::new(Profiles(two, ShareOutcome::default())));
+            assert_eq!(this.launch_profile_id().as_deref(), Some("home"));
+            assert_eq!(this.catalog_key(cx).agent, "", "the default's list");
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    while commands.try_recv().is_ok() {}
+    click(&mut visual, "launch-account-1");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.launch_profile_id().as_deref(), Some("work"));
+    });
+    let asked: Vec<Command> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    assert!(asked.iter().any(|command| matches!(
+        command,
+        Command::LoadModels { key, .. } if key.provider == "claude" && key.agent == "work"
+    )));
+    // The next form starts on the default again.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.new_session = false;
+            this.show_new_session(window, cx);
+            assert_eq!(this.launch_profile_id().as_deref(), Some("home"));
+        })
+    });
+}

@@ -496,7 +496,7 @@ impl ControllerLoop {
                     || matches!(&action, Action::Rename(_) | Action::React { .. })
                     // A paused session keeps the pick for its next start.
                     || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
-                        && crate::launch::LaunchProvider::resumable(&s.provider))
+                        && s.provider.resumable())
                     && match &action {
                         Action::Approve(..) => s.approval.is_some(),
                         Action::DenyWithNote(note, _) => {
@@ -763,11 +763,11 @@ impl ControllerLoop {
                     .cloned();
                 // So does a launch shown ahead of its receipt, open or not:
                 // the hub cannot list it yet.
-                let launching = self
-                    .launch_shown
-                    .as_ref()
-                    .and_then(|shown| self.sessions.get(&shown.session))
-                    .cloned();
+                let launching: Vec<Session> = self
+                    .launches_shown()
+                    .filter_map(|shown| self.sessions.get(&shown.session))
+                    .cloned()
+                    .collect();
                 self.fleet_landed = self.fleet_reads;
                 // What the hub listed (or said of since the read was asked),
                 // for a launch bubble whose session has left the roster:

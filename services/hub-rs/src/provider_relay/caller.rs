@@ -15,6 +15,39 @@ pub struct UpstreamCaller {
     state: watch::Sender<State>,
     stop: watch::Sender<bool>,
     resume: watch::Sender<u64>,
+    problem: Problem,
+}
+/// Why the caller credential does not work, in words for whoever started the
+/// relay; empty while it does. Shared with the launcher, which has nothing
+/// else to say when the relay never becomes ready.
+#[derive(Clone, Default)]
+pub struct Problem(Arc<Mutex<String>>);
+impl Problem {
+    pub fn get(&self) -> Option<String> {
+        Some(self.0.lock().unwrap().clone()).filter(|text| !text.is_empty())
+    }
+    /// Said on stderr once per change, not once per try.
+    fn set(&self, text: String) {
+        let mut current = self.0.lock().unwrap();
+        if *current != text {
+            if !text.is_empty() {
+                eprintln!("provider relay: {text}");
+            }
+            *current = text;
+        }
+    }
+}
+/// What is wrong with the credential the upstream hub says is `proof`.
+fn unusable(proof: Option<&crate::protocol::ProviderCaller>) -> String {
+    match proof {
+        Some(proof) if proof.authenticated_host => "the caller token (--upstream-caller-token-file) is the upstream hub's own; give the relay an operator token of its own: workspacer token create --scope operator --label <label>".into(),
+        Some(proof) if proof.scope != "operator" => format!(
+            "the caller token (--upstream-caller-token-file) has {} access; it needs an operator token: workspacer token create --scope operator --label <label>",
+            if proof.scope.is_empty() { "plugin" } else { &proof.scope }
+        ),
+        Some(proof) if !proof.may_assert_session && !proof.federated => "the caller token (--upstream-caller-token-file) may not act for this machine's agents yet; on the upstream hub, run: workspacer token facade-authority --label <the token's label> --enabled true".into(),
+        _ => "the upstream hub did not accept the caller token (--upstream-caller-token-file) for a relay".into(),
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -32,12 +65,14 @@ impl UpstreamCaller {
             url,
             token,
             Arc::new(std::sync::RwLock::new(serde_json::Value::Null)),
+            Problem::default(),
         )
     }
     pub(crate) fn with_layout(
         url: String,
         token: String,
         layout: Arc<std::sync::RwLock<serde_json::Value>>,
+        problem: Problem,
     ) -> Arc<Self> {
         let (state, _) = watch::channel(State::Connecting);
         let (stop, _) = watch::channel(false);
@@ -50,6 +85,7 @@ impl UpstreamCaller {
             state,
             stop,
             resume,
+            problem,
         })
     }
     pub(crate) fn url(&self) -> &str {
@@ -121,6 +157,7 @@ impl UpstreamCaller {
                         && proof.plugin_id.is_empty()
                         && proof.token_id == crate::auth::fingerprint(&self.token) =>
                 {
+                    self.problem.set(String::new());
                     self.refresh_layout(&client).await;
                     *self.current.lock().unwrap() = Some(client.clone());
                     self.state.send_replace(State::Connected);
@@ -145,7 +182,8 @@ impl UpstreamCaller {
                         delay = Duration::from_secs(1)
                     }
                 }
-                Ok((client, _)) => {
+                Ok((client, proof)) => {
+                    self.problem.set(unusable(proof.as_ref()));
                     client.close();
                     self.state.send_replace(State::Rejected);
                 }
@@ -153,6 +191,10 @@ impl UpstreamCaller {
                     paused = error
                         .downcast_ref::<DisconnectReason>()
                         .is_some_and(DisconnectReason::is_power_paused);
+                    if !paused {
+                        self.problem
+                            .set(format!("no connection to the upstream hub: {error}"));
+                    }
                     self.state.send_replace(if paused {
                         State::Paused
                     } else {

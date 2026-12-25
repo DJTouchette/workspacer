@@ -675,8 +675,9 @@ impl Workspace {
             .view
             .launch
             .shown
-            .as_ref()
-            .filter(|shown| shown.as_str() == agent)
+            .iter()
+            .chain(self.view.launch.setting_up.keys())
+            .find(|shown| shown.as_str() == agent)
             .cloned();
         if let Some(shown) = launching {
             self.terminal.deferred = Some(shown);
@@ -841,6 +842,7 @@ impl Workspace {
         let held = self.launch_held.as_ref().map(|(id, _)| id);
         if let Some(wanted) = self.terminal.deferred.clone()
             && self.view.launch.shown.as_ref() != Some(&wanted)
+            && !self.view.launch.setting_up.contains_key(&wanted)
             && held != Some(&wanted)
         {
             let listed = self.view.sessions.roster.iter().any(|s| s.id == wanted);

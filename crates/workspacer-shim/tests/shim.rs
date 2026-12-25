@@ -557,7 +557,9 @@ fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
             "echo before; sleep 0.3; echo LOSEME; sleep 0.3; echo after; while :; do sleep 1; done",
         ],
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Only a broken shim waits this out: a busy machine can take more than
+    // ten seconds to get the agent's first line written.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let (welcome, records, live) = loop {
         let mut client = Client::connect(&shim.socket, 0);
         let welcome = client.next().expect("welcome");

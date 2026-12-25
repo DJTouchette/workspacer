@@ -130,10 +130,14 @@ pub struct PeerInfo {
     #[serde(skip_serializing_if = "is_zero")]
     pub last_seen: i64,
     pub dispatch: bool,
-    /// Why the link is refused, when it is: the peer speaks another hub
-    /// protocol (see [`crate::protocol::HUB_PROTOCOL`]).
+    /// Why the link is down, when the last try to connect said: the peer
+    /// speaks another hub protocol (see [`crate::protocol::HUB_PROTOCOL`]),
+    /// refused the token, was not there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The release the peer said it runs, the last time it connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 fn is_zero(value: &i64) -> bool {
     *value == 0
@@ -249,6 +253,7 @@ impl Routes {
                             last_seen: 0,
                             dispatch: peer.dispatch,
                             error: None,
+                            version: None,
                         },
                         client: None,
                         stopped: true,
@@ -319,7 +324,7 @@ impl Routes {
             if state.client.is_none()
                 && let Some(error) = &state.info.error
             {
-                bail!("federation peer refused: {error}; call was not submitted");
+                bail!("federation peer not connected: {error}; call was not submitted");
             }
             state
                 .client
@@ -437,6 +442,7 @@ impl Shared {
                         last_seen: 0,
                         dispatch: peer.dispatch,
                         error: None,
+                        version: None,
                     },
                     client: None,
                     stopped: false,
@@ -548,6 +554,13 @@ async fn wait_unpaused(link: &Link) -> bool {
         }
     }
 }
+/// Record why the link could not connect; whether that is news.
+fn note_failure(link: &Link, reason: &str) -> bool {
+    let mut state = link.state.lock().unwrap();
+    let news = state.info.error.as_deref() != Some(reason);
+    state.info.error = Some(reason.to_owned());
+    news
+}
 async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
     let address = link.peer.link_url().expect("validated peer URL");
     let mut backoff = Duration::from_millis(250);
@@ -560,27 +573,12 @@ async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
         let dialled = Client::connect_hub_with(&address, token, &who, false, patience).await;
         let client = match dialled {
             Ok((client, _)) => {
-                link.state.lock().unwrap().info.error = None;
+                let mut state = link.state.lock().unwrap();
+                state.info.error = None;
+                state.info.version = client.version().map(str::to_owned);
                 client
             }
             Err(error) => {
-                if let Some(mismatch) = error.downcast_ref::<crate::protocol::HubProtocolMismatch>()
-                {
-                    // Said once per change, then retried slowly: the peer
-                    // keeps refusing until one side is updated.
-                    let reason = mismatch.to_string();
-                    let changed = {
-                        let mut state = link.state.lock().unwrap();
-                        let changed = state.info.error.as_deref() != Some(reason.as_str());
-                        state.info.error = Some(reason.clone());
-                        changed
-                    };
-                    if changed {
-                        eprintln!("federation: refused link to {who}: {reason}");
-                    }
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    continue;
-                }
                 if error
                     .downcast_ref::<DisconnectReason>()
                     .is_some_and(DisconnectReason::is_power_paused)
@@ -588,6 +586,16 @@ async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
                     if !pause(&hub, &link).await {
                         return;
                     }
+                    continue;
+                }
+                // Said once per change, not once per try.
+                let reason = error.to_string();
+                if note_failure(&link, &reason) {
+                    eprintln!("federation: no link to {who}: {reason}");
+                }
+                if error.is::<crate::protocol::HubProtocolMismatch>() {
+                    // It keeps refusing until one side is updated.
+                    tokio::time::sleep(Duration::from_secs(60)).await;
                     continue;
                 }
                 tokio::time::sleep(backoff).await;

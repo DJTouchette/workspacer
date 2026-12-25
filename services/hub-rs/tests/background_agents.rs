@@ -1,0 +1,389 @@
+#![cfg(unix)]
+//! The CLI's agent commands from end to end: the real binary, a real
+//! background hub with its engine, and a fake Claude CLI (no model calls).
+use serde_json::Value;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+const FAILED: i32 = 1;
+const USAGE: i32 = 2;
+const NO_HUB: i32 = 3;
+const NEEDS_YOU: i32 = 4;
+const TIMED_OUT: i32 = 124;
+
+struct Ran {
+    code: i32,
+    out: String,
+    err: String,
+}
+impl Ran {
+    #[track_caller]
+    fn is(self, code: i32) -> Self {
+        assert_eq!(self.code, code, "out: {}\nerr: {}", self.out, self.err);
+        self
+    }
+    #[track_caller]
+    fn says(self, text: &str) -> Self {
+        assert!(
+            self.err.contains(text) || self.out.contains(text),
+            "no {text:?} in\nout: {}\nerr: {}",
+            self.out,
+            self.err
+        );
+        self
+    }
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out).unwrap_or_else(|e| panic!("{e}: {}", self.out))
+    }
+    fn id(&self) -> String {
+        self.out.trim().to_owned()
+    }
+}
+/// A machine of its own: home, project, and no hub yet.
+struct Machine {
+    root: tempfile::TempDir,
+}
+impl Machine {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["bin", "home/.claude", "project", "plain"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let python = Command::new("python3")
+            .args(["-I", "-S", "-c", "import sys; print(sys.executable)"])
+            .output()
+            .unwrap();
+        let python = String::from_utf8(python.stdout).unwrap();
+        let claude = root.path().join("bin/claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!{}\n{}",
+                python.trim(),
+                include_str!("fixtures/fake_claude_cli_session.py")
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(
+            env!("CARGO_BIN_EXE_workspacer-rust"),
+            root.path().join("bin/workspacer"),
+        )
+        .unwrap();
+        let machine = Self { root };
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "fixture@example.invalid"],
+            &["config", "user.name", "Fixture"],
+            &["commit", "-q", "--allow-empty", "-m", "start"],
+        ] {
+            let mut git = Command::new("git");
+            machine.environment(&mut git);
+            assert!(
+                git.current_dir(machine.path("project"))
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        machine
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+    fn config(&self) -> PathBuf {
+        self.path("xdg/workspacer")
+    }
+    fn environment(&self, command: &mut Command) {
+        command
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("xdg"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("WORKSPACER_USAGE_POLL_ON_BOOT", "0");
+    }
+    fn with_input(&self, args: &[&str], input: &str) -> Ran {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
+        self.environment(&mut command);
+        let mut child = command
+            .current_dir(self.path("project"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that takes no input may be gone already.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        Ran {
+            code: output.status.code().unwrap_or(-1),
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+    fn cli(&self, args: &[&str]) -> Ran {
+        self.with_input(args, "")
+    }
+    /// The background hub, on ports of its own.
+    fn serve(&self) -> Ran {
+        let port = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port().to_string()
+        };
+        let (api, hook) = (port(), port());
+        let database = self.path("engine.sqlite");
+        self.cli(&[
+            "serve",
+            "--detach",
+            "--hub-port",
+            "0",
+            "--mcp-port",
+            "0",
+            "--claudemon-api-port",
+            &api,
+            "--claudemon-hook-port",
+            &hook,
+            "--claudemon-db-path",
+            database.to_str().unwrap(),
+        ])
+    }
+    fn state(&self, agent: &str) -> String {
+        let rows = self.cli(&["ps", "--all", "--json"]).is(0).json();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["shortId"] == agent || row["label"] == agent)
+            .map_or("absent", |row| row["state"].as_str().unwrap())
+            .to_owned()
+    }
+}
+impl Drop for Machine {
+    fn drop(&mut self) {
+        // The hub outlives the command that started it, so not this test.
+        let _ = self.cli(&["shutdown", "--force"]);
+    }
+}
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn agents_run_from_the_command_line_without_an_app() {
+    let machine = Machine::new();
+    let cli = |args: &[&str]| machine.cli(args);
+    let config = machine.config();
+
+    // Nothing runs, and nothing was asked to start.
+    cli(&["shutdown"]).is(NO_HUB).says("no background hub");
+    cli(&["run"]).is(USAGE).says("prompt");
+    cli(&[
+        "run",
+        "--provider",
+        "codex",
+        "--permission-mode",
+        "plan",
+        "x",
+    ])
+    .is(USAGE);
+    assert!(!config.exists(), "a refused command left state behind");
+
+    // The hub returns once it is ready, and starts once.
+    machine.serve().is(0).says("started");
+    machine.serve().is(0).says("already running");
+    let log = read(&config.join("background-hub.log"));
+    let token = read(&config.join("remote-token"));
+    assert!(!log.contains(token.trim()), "the credential is in the log");
+    assert!(!log.contains("STATE LOSS"), "{log}");
+
+    // Walk away, or wait.
+    cli(&["run", "--cwd", "/no/such/directory", "x"]).is(USAGE);
+    let first = cli(&["run", "--name", "First", "hello"]).is(0);
+    let id = first.id();
+    assert_eq!(id.len(), 8, "stdout is the id alone: {:?}", first.out);
+    let done = cli(&["run", "--wait", "--json", "hi", "there"])
+        .is(0)
+        .json();
+    assert_eq!(done["reply"], "echo: hi there");
+    assert_eq!(done["outcome"], "finished");
+    let piped = machine
+        .with_input(&["run", "--wait", "summarise", "-"], "a\nb\n")
+        .is(0);
+    assert_eq!(piped.out, "echo: summarise\n\na\nb\n");
+    let followed = cli(&["run", "--follow", "follow me"]).is(0);
+    assert_eq!(followed.out, "> follow me\n\necho: follow me\n");
+
+    // Read and message it, by name or id.
+    cli(&["wait", "first"]).is(0).says("finished");
+    assert_eq!(cli(&["logs", &id, "--last"]).is(0).out, "echo: hello\n");
+    let sent = cli(&["send", "FIRST", "--wait", "again"]).is(0);
+    assert_eq!(sent.out, "echo: again\n");
+    assert_eq!(
+        cli(&["logs", "first"]).is(0).out,
+        "> hello\n\necho: hello\n\n> again\n\necho: again\n"
+    );
+    assert_eq!(
+        cli(&["logs", "first", "--json"]).is(0).out.lines().count(),
+        4
+    );
+    cli(&["logs", "nobody"]).is(FAILED).says("no agent called");
+    cli(&["approve", "first"]).is(FAILED).says("not waiting");
+
+    // What waits for the user says so, and is settled from here.
+    cli(&["run", "--name", "ship", "--wait", "approve it"])
+        .is(NEEDS_YOU)
+        .says("Bash: make release");
+    assert_eq!(machine.state("ship"), "needs-approval");
+    cli(&["answer", "ship", "1"]).is(FAILED).says("approve");
+    cli(&["approve", "ship", "--always"]).is(USAGE);
+    cli(&["approve", "ship"]).is(0).says("make release");
+    cli(&["wait", "ship"]).is(0);
+    cli(&["logs", "ship", "--last"]).is(0).says("\"allow\"");
+    cli(&["send", "ship", "--wait", "approve again"]).is(NEEDS_YOU);
+    cli(&["deny", "ship", "not", "today"]).is(0);
+    cli(&["wait", "ship"]).is(0);
+    cli(&["logs", "ship", "--last"]).is(0).says("not today");
+    cli(&["run", "--name", "poll", "--wait", "ask me"])
+        .is(NEEDS_YOU)
+        .says("2. Blue");
+    cli(&["answer", "poll", "3"]).is(USAGE);
+    cli(&["answer", "poll", "2"]).is(0);
+    cli(&["wait", "poll"]).is(0);
+    cli(&["logs", "poll", "--last"]).is(0).says("Blue");
+
+    // Trouble has an exit code.
+    cli(&["run", "--name", "bad", "--wait", "fail now"])
+        .is(FAILED)
+        .says("on holiday");
+    cli(&["run", "--name", "slow", "hang"]).is(0);
+    cli(&["wait", "slow", "--timeout", "1s"]).is(TIMED_OUT);
+    cli(&["wait", "first", "bad", "slow", "--timeout", "1s"]).is(FAILED);
+    cli(&["shutdown"]).is(FAILED).says("slow");
+    cli(&["stop", "slow", "--interrupt"]).is(0);
+    cli(&["wait", "slow"]).is(FAILED).says("interrupted");
+    cli(&["stop", "nobody", "slow"]).is(FAILED);
+    assert_eq!(machine.state("slow"), "idle", "one bad name stops none");
+    cli(&["stop", "slow", "bad"]).is(0);
+    assert_eq!(machine.state("slow"), "ended");
+    cli(&["send", "slow", "hi"]).is(FAILED).says("has ended");
+
+    // A worktree each, or no agent.
+    let tree = cli(&[
+        "run",
+        "--worktree",
+        "--name",
+        "tree",
+        "--wait",
+        "--json",
+        "x",
+    ])
+    .is(0)
+    .json();
+    assert_eq!(tree["worktree"]["allocated"], true);
+    assert!(
+        Path::new(tree["cwd"].as_str().unwrap())
+            .join(".git")
+            .exists()
+    );
+    let plain = machine.path("plain");
+    let before = cli(&["ps", "--all", "--json"])
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+    cli(&["run", "--worktree", "--cwd", plain.to_str().unwrap(), "x"])
+        .is(FAILED)
+        .says("no worktree could be made");
+    let after = cli(&["ps", "--all", "--json"])
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(before, after);
+
+    // Somebody else's hub, and somebody else's credential.
+    let url = serde_json::from_str::<Value>(&read(&config.join("background-hub.json"))).unwrap()
+        ["busUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    cli(&["ps", "--hub", &url, "--token", "wrong"])
+        .is(NO_HUB)
+        .says("refused");
+    cli(&["ps", "--hub", &url, "--token", token.trim()]).is(0);
+    cli(&["ps", "--hub", "ws://127.0.0.1:1"]).is(NO_HUB);
+
+    // An agent uses the same commands, as itself.
+    let agent = cli(&[
+        "run",
+        "--name",
+        "boss",
+        "--wait",
+        "cli workspacer run --name kid --wait hello && workspacer send boss hi",
+    ])
+    .is(0);
+    assert!(agent.out.contains("echo: hello"), "{}", agent.out);
+    assert!(agent.out.contains("cannot message itself"), "{}", agent.out);
+    let rows = cli(&["ps", "--json"]).is(0).json();
+    let find = |name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["label"] == name)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(find("kid")["parentSessionId"], find("boss")["sessionId"]);
+    cli(&["send", "boss", "--wait", "cli workspacer shutdown --force"])
+        .is(0)
+        .says("not available inside an agent's session");
+
+    // Closing pauses, and the user's next message resumes.
+    cli(&["shutdown"]).is(0).says("stopped");
+    // Whatever else runs on this machine, it is not this one's.
+    cli(&["ps"]).is(NO_HUB);
+    machine.serve().is(0).says("started");
+    assert_eq!(machine.state("First"), "paused");
+    assert_eq!(machine.state("slow"), "ended");
+    cli(&["send", "first", "--wait", "back"])
+        .is(0)
+        .says("echo: back");
+    cli(&["shutdown"]).is(0);
+}
+
+/// The app's own folder stands in for the app: closed, then running.
+#[test]
+fn the_desktop_app_is_linked_to_the_background_hub() {
+    let machine = Machine::new();
+    let app = machine.path("data/Workspacer Native/config");
+    machine
+        .cli(&["link-app"])
+        .is(FAILED)
+        .says("has not been used");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("remote-token"), "app-owner\n").unwrap();
+    machine.cli(&["link-app"]).is(NO_HUB);
+    machine.serve().is(0).says("link-app");
+    // Twice: the second replaces the first, credential and all.
+    machine.cli(&["link-app"]).is(0);
+    machine.cli(&["link-app"]).is(0).says("will show");
+    let peers: Value = serde_json::from_str(&read(&app.join("peers.json"))).unwrap();
+    assert_eq!(peers.as_array().unwrap().len(), 1);
+    assert_eq!(peers[0]["name"], "background");
+    let token = read(&app.join("background-hub.token"));
+    let known = read(&machine.config().join("tokens.json"));
+    assert_eq!(known.matches("desktop-app-link").count(), 1);
+    let url = peers[0]["url"].as_str().unwrap();
+    machine
+        .cli(&["ps", "--hub", url, "--token", token.trim()])
+        .is(0);
+}

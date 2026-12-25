@@ -265,6 +265,37 @@ fn a_malformed_database_is_an_error_and_an_outside_transcript_is_not_measured_em
         .unwrap();
     assert_eq!(summary["totals"]["sessions"], 0);
 }
+/// Claude's own total covers calls its transcript never shows, and restarts at
+/// zero once the process was killed: it raises a cost, never lowers one.
+#[test]
+fn claudes_own_cost_raises_what_the_transcript_adds_up_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projects");
+    let transcript = root.join("p/one.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let turn = json!({"type":"assistant","message":{"id":"a","model":"claude-opus-5-6",
+        "usage":{"input_tokens":1_000_000,"output_tokens":0}}});
+    std::fs::write(&transcript, format!("{turn}\n")).unwrap();
+    let service = Analytics::open(
+        dir.path().join("history.sqlite"),
+        Arc::new(Pricing::new(dir.path().into())),
+    )
+    .unwrap();
+    for (own, expected) in [(0.5, 4.0), (4.25, 4.25), (0.01, 4.25)] {
+        let row = json!({"session_id":"one","provider":"claude","mode":"input",
+            "transcript_path":transcript,"status_line":{"cost_usd":own}});
+        let summary = service
+            .observe_and_read(
+                "analytics.summary",
+                &json!({}),
+                &[row],
+                std::slice::from_ref(&root),
+                0,
+            )
+            .unwrap();
+        assert_eq!(summary["totals"]["costUSD"], json!(expected), "{own}");
+    }
+}
 #[test]
 fn a_transcript_under_a_removed_profile_keeps_its_usage_and_the_pass_saves_the_rest() {
     let dir = tempfile::tempdir().unwrap();

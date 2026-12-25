@@ -5,7 +5,7 @@ related_paths:
   - "services/hub/cmd/brain/git.go"
   - "services/hub/cmd/brain/gitactions.go"
 owner: Damien Touchette
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-24
 ---
 
 # Host-side git service and review pane flows
@@ -73,6 +73,31 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
   never fetched that branch the hub answers a `problem`, and Review asks again
   without it (`unusable`), once.
 
+## Limits, links and drafts (Rust hub and native app)
+
+- A commit runs the repository's hooks, so it gets `COMMIT_TIMEOUT` and a push
+  or pull `TRANSFER_TIMEOUT`, not the 30 s of a read. Three numbers must keep
+  their order: the git process's, the method's budget in `protocol.rs`
+  (`provider_timeout`), and native's `answer_within` in `wire/backend.rs`.
+- A patch is cut at `PATCH_LIMIT` bytes of JSON, on a whole line, and answered
+  with `truncated: true`: one bus frame past 16 MiB drops native's connection.
+  Its line counts are then short, so native shows the branch list's or none.
+- `operand` resolves the folders of a path but never the last component: a
+  symlink is staged, diffed and discarded as itself.
+  `git diff --no-index /dev/null <link to a folder>` still reads `<folder>/null`,
+  also outside the repository, so an untracked link to a folder has no diff
+  (`new_file`).
+- A staged rename needs both names (`git.diff` with `oldPath`, from the
+  status row's `orig_path`), as in Branch.
+- `git status` columns are `" "` when unchanged, never empty, and `?` when new.
+  A file with both columns set has two diffs.
+- Laying out and coloring one line takes time that grows with its square: 1 MB
+  on a line held the native window for 9 s. `conversation/diff.rs` cuts a row at
+  `MAX_LINE`, and a cut row is not colored.
+- One input that serves many subjects (commit message, pull request comment,
+  thread reply) goes through `ui/workspace/drafts.rs`: bind it to its subject,
+  and forget the text when the answer says it was sent, never on the click.
+
 ## Pull requests from Review (Rust hub and native app)
 
 `pr.draft` and `pr.create` live in
@@ -93,7 +118,7 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   after a merge. If the remote cannot be asked, the push is tried and its
   error is the answer.
 - Credentials: `GIT_NO_EXEC` clears `credential.helper` for every git call.
-  `git::run_remote` (push, `ls-remote`, also `git.push`) puts back only the
+  `git::run_remote` (push, `ls-remote`, also `git.push` and `git.pull`) puts back only the
   helpers from `git config --system` / `--global` (`credential.helper` and
   `credential.<url>.helper`, in read order), never `.git/config` or
   `config.worktree`, adds `protocol.ext.allow=never`, and pins
@@ -184,6 +209,9 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
   a `pr-links.json` written by 0.171.0 announces nothing old. It is separate
   from the stored details, which `pr.get` and every read refresh, so a
   refreshed row never swallows news.
+- A conflict is news once, when `mergeable` turns to conflicting, and again only
+  after a read said it was gone. Unknown (GitHub is still working it out) is
+  neither.
 - CI is news only when every check on the head commit has ended
   (`Checks::settled`), once per commit; passing is news only after an
   announced failure. A pull request whose required check never reports

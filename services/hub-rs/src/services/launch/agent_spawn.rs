@@ -2,7 +2,7 @@
 //! provenance sanitizer before calling `spawn_sanitized`. Remote dispatch and
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
 use crate::services::{
-    accounts::profiles::Profiles,
+    accounts::profiles::{Profile, Profiles},
     launch::agent_lifecycle::Lifecycle,
     launch::dispatch_templates,
     launch::fleet_hooks::{DispatchAdmission, LaunchLineage, WorkflowClaim},
@@ -111,6 +111,8 @@ pub struct SpawnCoordinator {
     references: Mutex<Option<Arc<SessionReferences>>>,
     /// Finds and links the pull request a `reviewPullRequest` launch is about.
     reviews: Mutex<Option<Arc<dyn ReviewSource>>>,
+    /// Where a slow launch says what it is doing (`launch.progress`).
+    events: Mutex<Option<crate::Handle>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
@@ -182,11 +184,30 @@ impl SpawnCoordinator {
             lookout_session: Mutex::new(None),
             references: Mutex::new(None),
             reviews: Mutex::new(None),
+            events: Mutex::new(None),
             accepting: Mutex::new(true),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
             stopping: tokio::sync::Notify::new(),
         })
+    }
+    pub fn set_events(&self, hub: crate::Handle) {
+        *self.events.lock().unwrap() = Some(hub);
+    }
+    /// Tell the launch's clients that session `id` is running setup command
+    /// `index` of `total` in its new worktree.
+    fn report_setup(&self, id: &str, command: &str, index: usize, total: usize) {
+        let Some(hub) = self.events.lock().unwrap().clone() else {
+            return;
+        };
+        let event = crate::protocol::Event::new(
+            workspacer_kernel::events::LAUNCH_PROGRESS,
+            "hub",
+            json!({"sessionId":id,"stage":"setup","command":command,"index":index,"total":total}),
+        );
+        if let Err(error) = hub.publish(event) {
+            tracing::debug!(%error, "a launch's setup progress was not published");
+        }
     }
     pub(crate) fn set_replacements(&self, state: Arc<dyn LaunchLineage>) {
         *self.replacements.lock().unwrap() = Some(state);
@@ -674,11 +695,81 @@ impl SpawnCoordinator {
         id: &str,
         fork: bool,
         assistant: Option<spawn_plan::Assistant>,
+        implied: bool,
     ) -> Result<Plan> {
         let started = std::time::Instant::now();
-        let plan = self.resolve_untimed(params, config, id, fork, assistant);
+        let plan = self.resolve_untimed(params, config, id, fork, assistant, implied);
         launch_timing("resolve", started, plan.is_ok());
         plan
+    }
+    /// The account `launch.models` lists for: the profile the caller names,
+    /// else the one `sessionId` runs on (none recorded: the default login),
+    /// else the one a new session would take.
+    pub fn models_profile(&self, params: &Value) -> Option<Profile> {
+        let named = text(params, "profileId");
+        if !named.is_empty() {
+            return self.profiles.get(named);
+        }
+        let session = text(params, "sessionId");
+        if let Some(record) = (!session.is_empty())
+            .then(|| self.lifecycle.record(session))
+            .flatten()
+        {
+            return self
+                .profiles
+                .get(text(&record.metadata["settings"], "profileId"));
+        }
+        self.profiles.default_for("claude")
+    }
+    /// The Claude config folder profile `id` signs in from, as a launch on it
+    /// is given it: blank for the default login, `None` for no such profile.
+    pub fn claude_root(&self, id: &str) -> Option<String> {
+        let profile = self.profiles.get(id).filter(|p| p.serves("claude"))?;
+        Some(
+            crate::services::accounts::profiles::config_root(&profile, &self.home)
+                .map(|root| root.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+    }
+    /// The launch profile a new session runs on: the one the launch names,
+    /// else the one its source or parent session runs on, else the user's
+    /// default. Written into `params`, so the plan records it on the session
+    /// and a resume keeps it. `true` when the launch did not name it.
+    ///
+    /// A resume or a fork is left alone: its conversation lives in the
+    /// account it ran on, and its record already says which.
+    fn choose_profile(&self, params: &mut Value, config: &Value) -> Result<bool> {
+        if !text(params, "resumeSessionId").is_empty() {
+            return Ok(false);
+        }
+        let named = text(params, "profileId").to_owned();
+        if !named.is_empty() {
+            if self.profiles.get(&named).is_none() {
+                bail!("launch profile {named:?} no longer exists; choose another account");
+            }
+            return Ok(false);
+        }
+        let provider = spawn_plan::launch_provider(params, config);
+        let inherited = [
+            text(params, "accountFrom"),
+            text(params, "continuesFrom"),
+            text(params, "parentSessionId"),
+            text(params, "dispatchOwnerSessionId"),
+        ]
+        .into_iter()
+        .filter(|id| !id.is_empty())
+        .filter_map(|id| self.lifecycle.record(id))
+        .filter_map(|record| {
+            self.profiles
+                .get(text(&record.metadata["settings"], "profileId"))
+        })
+        .find(|profile| profile.serves(&provider));
+        let chosen = inherited.or_else(|| self.profiles.default_for(&provider));
+        let Some(profile) = chosen else {
+            return Ok(false);
+        };
+        params["profileId"] = json!(profile.id);
+        Ok(true)
     }
     fn resolve_untimed(
         &self,
@@ -687,8 +778,12 @@ impl SpawnCoordinator {
         id: &str,
         fork: bool,
         assistant: Option<spawn_plan::Assistant>,
+        implied: bool,
     ) -> Result<Plan> {
-        let profile = self.profiles.get(text(params, "profileId"));
+        let mut profile = self.profiles.get(text(params, "profileId"));
+        if implied && let Some(profile) = &mut profile {
+            spawn_plan::yield_to_launch(profile, params);
+        }
         let parent = text(params, "parentSessionId");
         // A fork is never more permissive than its source: the lineage-based
         // grants (fleetFullAccess / childFullAccess / lookout.fullAccess) are
@@ -887,6 +982,10 @@ impl SpawnCoordinator {
         {
             params["transport"] = json!("pty");
         }
+        // Before the Lookout is dropped as a parent below: what it starts
+        // still runs on its account.
+        let mut implied_profile =
+            fork.is_none() && self.choose_profile(&mut params, &self.config.get())?;
         // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
         // job, a resume of an older child) passes here: none makes a child of
         // the Lookout. The Lookout's own launch names no parent.
@@ -1049,8 +1148,14 @@ impl SpawnCoordinator {
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
         // Validate provider/profile/model before any checkout or reservation.
-        let preliminary =
-            self.resolve(&params, &config, &id, fork.is_some() || foreign, assistant)?;
+        let preliminary = self.resolve(
+            &params,
+            &config,
+            &id,
+            fork.is_some() || foreign,
+            assistant,
+            implied_profile,
+        )?;
         if foreign {
             spawn_plan::can_isolate(&preliminary.provider)?;
         }
@@ -1098,6 +1203,18 @@ impl SpawnCoordinator {
             let claim = self.workflow.claim_workflow_step(&params, &owner)?;
             template = Some(claim.template.clone());
             params = claim.params.clone();
+            // The step may name another provider than the caller did.
+            if implied_profile {
+                params["profileId"] = Value::Null;
+            }
+            implied_profile = match self.choose_profile(&mut params, &config) {
+                Ok(implied) => implied,
+                Err(error) => {
+                    self.workflow
+                        .release_workflow_dispatch(&claim.task_id, &claim.token)?;
+                    return Err(error);
+                }
+            };
             admission = Some(claim);
         } else if !text(&params, "template").is_empty() {
             if !text(&params, "message").trim().is_empty() {
@@ -1150,7 +1267,8 @@ impl SpawnCoordinator {
                 review=Some((found,text(&result,"commit").to_owned()));
             }else if params["worktree"]==true{
                 let started=std::time::Instant::now();
-                let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
+                let report=|command:&str,index:usize,total:usize|self.report_setup(&id,command,index,total);
+                let created=self.preparation(self.worktrees.create_reported(json!({"repoCwd":project,"name":worktree_name(&params)}),&report)).await;
                 launch_timing("worktree",started,created.is_ok());
                 if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
                 let result=match created{Ok(created)=>{reservation=created.reservation;created.result},Err(error)=>json!({"ok":false,"error":error.to_string()})};
@@ -1158,6 +1276,8 @@ impl SpawnCoordinator {
                 let mut metadata=json!({"projectCwd":project,"executionCwd":execution,"requested":true,"allocated":result["ok"]==true,"fallback":result["ok"]!=true});
                 for key in ["branch","error","setup"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
                 if admission.is_some()&&result["ok"]!=true{bail!("Workflow ship step requires successful worktree allocation");}
+                // The caller has nobody to read a fallback notice.
+                if params["requireWorktree"]==true&&result["ok"]!=true{bail!("no worktree could be made, and this launch requires one: {}",text(&result,"error"));}
                 worktree=Some(metadata);
             }
             if let Some(template)=&template{params["message"]=json!(dispatch_templates::render(text(template,"body"),&params["templateParams"],&execution,&project)?);}
@@ -1165,7 +1285,7 @@ impl SpawnCoordinator {
             // have changed the params.
             // Nothing ran between the two when no worktree was made and no
             // integration was awaited, so unchanged params resolve the same.
-            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign,assistant)?};plan.request["cwd"]=json!(execution);
+            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign,assistant,implied_profile)?};plan.request["cwd"]=json!(execution);
             // Asked again of the folder it really runs in.
             let runs_in=PathBuf::from(&execution);
             if foreign||review_worktree(&runs_in){
@@ -1337,6 +1457,62 @@ impl SpawnCoordinator {
             }
         }
         result
+    }
+}
+/// What a new worktree and its branch are called: the session's name, else
+/// the first words of its task. Empty (then `agent`) for a launch with
+/// neither.
+fn worktree_name(params: &Value) -> String {
+    const WORDS: usize = 6;
+    const LENGTH: usize = 36;
+    let label = text(params, "label").trim();
+    if !label.is_empty() {
+        return label.to_owned();
+    }
+    let task = text(params, "message")
+        .lines()
+        .map(str::trim)
+        .find(|line| line.chars().any(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("");
+    let mut name = String::new();
+    for word in task
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(WORDS)
+    {
+        if !name.is_empty() && name.len() + 1 + word.len() > LENGTH {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(word);
+    }
+    name
+}
+#[cfg(test)]
+mod worktree_name_tests {
+    use super::worktree_name;
+    use serde_json::json;
+
+    #[test]
+    fn a_worktree_is_named_after_the_session_or_its_task() {
+        let named = |params| worktree_name(&params);
+        assert_eq!(
+            named(json!({"label":"Login fix","message":"x"})),
+            "Login fix"
+        );
+        assert_eq!(
+            named(json!({"message":"\n## Fix the login bug: users can't sign in after reset"})),
+            "Fix-the-login-bug-users-can"
+        );
+        // Whole words only, and never longer than a readable branch.
+        assert_eq!(
+            named(json!({"message":"Internationalization of the notification preferences"})),
+            "Internationalization-of-the"
+        );
+        assert_eq!(named(json!({"message":"修复登录"})), "");
+        assert_eq!(named(json!({})), "");
     }
 }
 /// One `agent launch` timing line, shaped like `Lifecycle::phase`'s.

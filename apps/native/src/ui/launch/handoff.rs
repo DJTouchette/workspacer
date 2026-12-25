@@ -195,6 +195,7 @@ impl Workspace {
                 context_window: self.context_window,
                 permission: self.permission,
                 effort: self.effort.clone(),
+                account_from: Some(source.id.to_string()),
                 ..Default::default()
             },
             switch: false,

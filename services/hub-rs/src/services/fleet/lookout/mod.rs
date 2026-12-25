@@ -2699,6 +2699,11 @@ impl Lookout {
                 "lookout.open: Pi cannot be the assistant (it has no MCP bridge for the assistant's tools)"
             );
         }
+        if provider == "opencode" {
+            bail!(
+                "lookout.open: OpenCode cannot be the assistant (its adapter does not work with current OpenCode versions)"
+            );
+        }
         let model = wanted_model.or_else(|| configured("model")).or_else(|| {
             crate::model_selection::manager_preferences(agents, false)
                 .ok()
@@ -3079,6 +3084,9 @@ impl Drop for Lookout {
 }
 
 impl LookoutObserver for Lookout {
+    fn status(&self) -> Value {
+        Lookout::status(self)
+    }
     fn observe(&self, row: &Value, root: &str) {
         let Some(id) = row_id(row) else { return };
         let now = now_ms();

@@ -835,30 +835,37 @@ fn pairing_attempts_are_counted_per_peer() {
     );
     assert_eq!(key(local, &[], false), "local");
     assert_eq!(key(local, &[("x-forwarded-for", "junk")], false), "local");
-    // Behind a remote TLS proxy (Fly's edge is not loopback): its
-    // Fly-Client-IP, else the last X-Forwarded-For hop, else the proxy.
+    // Behind a remote TLS proxy (Railway's edge is not loopback): the last
+    // X-Forwarded-For hop, else the proxy.
     let edge: std::net::IpAddr = "172.16.5.1".parse().unwrap();
-    assert_eq!(
-        key(
-            edge,
-            &[
-                ("fly-client-ip", "203.0.113.7"),
-                ("x-forwarded-for", "1.1.1.1, 203.0.113.8")
-            ],
-            true
-        ),
-        "via-proxy:203.0.113.7"
-    );
     assert_eq!(
         key(edge, &[("x-forwarded-for", "1.1.1.1, 203.0.113.8")], true),
         "via-proxy:203.0.113.8"
     );
-    assert_eq!(key(edge, &[("fly-client-ip", "junk")], true), "172.16.5.1");
-    // So two internet clients behind the same edge do not share a bucket.
-    assert_ne!(
-        key(edge, &[("fly-client-ip", "203.0.113.7")], true),
-        key(edge, &[("fly-client-ip", "203.0.113.9")], true)
+    assert_eq!(
+        key(edge, &[("x-forwarded-for", "junk")], true),
+        "172.16.5.1"
     );
+    // So two internet clients behind the same edge do not share a bucket…
+    assert_ne!(
+        key(edge, &[("x-forwarded-for", "203.0.113.7")], true),
+        key(edge, &[("x-forwarded-for", "203.0.113.9")], true)
+    );
+    // …and one client cannot buy itself new buckets with a header the proxy
+    // passes on unread.
+    for forged in ["198.51.100.1", "198.51.100.2"] {
+        assert_eq!(
+            key(
+                edge,
+                &[
+                    ("fly-client-ip", forged),
+                    ("x-forwarded-for", "203.0.113.7")
+                ],
+                true
+            ),
+            "via-proxy:203.0.113.7"
+        );
+    }
 }
 
 #[test]
@@ -885,7 +892,7 @@ fn ipv6_peers_are_counted_by_their_64() {
     assert_eq!(
         key(
             "2001:db8::9",
-            &[("fly-client-ip", "2001:db8:aa:bb:1:2:3:4")],
+            &[("x-forwarded-for", "2001:db8:aa:bb:1:2:3:4")],
             true
         ),
         "via-proxy:2001:db8:aa:bb::/64"

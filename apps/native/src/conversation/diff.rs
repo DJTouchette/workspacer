@@ -5,6 +5,10 @@ use std::collections::HashMap;
 
 /// Rows shown before the view asks the user to open the file instead.
 pub const MAX_ROWS: usize = 20_000;
+/// The most of one line that is shown, in bytes. Laying out and coloring a
+/// line takes time that grows with its square: a minified file is one line of
+/// megabytes, which would hold the window for many seconds.
+pub const MAX_LINE: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -26,13 +30,16 @@ pub struct Row {
     pub kind: Kind,
     pub old: Option<u32>,
     pub new: Option<u32>,
-    /// The line without its `+`/`-`/` ` marker.
+    /// The line without its `+`/`-`/` ` marker, up to [`MAX_LINE`].
     pub text: String,
+    /// The line is longer than `text`.
+    pub cut: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diff {
     pub rows: Vec<Row>,
+    /// Counted over the whole text, past [`MAX_ROWS`] too.
     pub added: usize,
     pub removed: usize,
     /// Rows beyond [`MAX_ROWS`] were not kept.
@@ -56,19 +63,9 @@ pub fn parse(text: &str) -> Diff {
     let (mut old, mut new) = (0u32, 0u32);
     let mut in_hunk = false;
     for line in text.lines() {
-        if diff.rows.len() >= MAX_ROWS {
-            diff.truncated = true;
-            break;
-        }
-        let row = |kind, old, new, text: &str| Row {
-            kind,
-            old,
-            new,
-            text: text.to_owned(),
-        };
         if let Some((o, n)) = hunk_start(line) {
             (old, new, in_hunk) = (o, n, true);
-            diff.rows.push(row(Kind::Hunk, None, None, line));
+            diff.push(Kind::Hunk, None, None, line);
             continue;
         }
         if line.starts_with("diff --git ") {
@@ -83,43 +80,58 @@ pub fn parse(text: &str) -> Diff {
             } else {
                 Kind::Meta
             };
-            diff.rows.push(row(kind, None, None, line));
+            diff.push(kind, None, None, line);
             continue;
         }
         match line.as_bytes().first() {
             Some(b'+') => {
                 diff.added += 1;
-                diff.rows
-                    .push(row(Kind::Added, None, Some(new), &line[1..]));
+                diff.push(Kind::Added, None, Some(new), &line[1..]);
                 new += 1;
             }
             Some(b'-') => {
                 diff.removed += 1;
-                diff.rows
-                    .push(row(Kind::Removed, Some(old), None, &line[1..]));
+                diff.push(Kind::Removed, Some(old), None, &line[1..]);
                 old += 1;
             }
-            Some(b'\\') => diff.rows.push(row(Kind::Note, None, None, line)),
+            Some(b'\\') => diff.push(Kind::Note, None, None, line),
             Some(b' ') => {
-                diff.rows
-                    .push(row(Kind::Context, Some(old), Some(new), &line[1..]));
+                diff.push(Kind::Context, Some(old), Some(new), &line[1..]);
                 old += 1;
                 new += 1;
             }
             // An empty line inside a hunk is a blank context line whose
             // leading space was stripped by an editor or transport.
             None => {
-                diff.rows.push(row(Kind::Context, Some(old), Some(new), ""));
+                diff.push(Kind::Context, Some(old), Some(new), "");
                 old += 1;
                 new += 1;
             }
             _ => {
                 in_hunk = false;
-                diff.rows.push(row(Kind::Meta, None, None, line));
+                diff.push(Kind::Meta, None, None, line);
             }
         }
     }
     diff
+}
+
+impl Diff {
+    /// Keep a row, unless [`MAX_ROWS`] are kept already.
+    fn push(&mut self, kind: Kind, old: Option<u32>, new: Option<u32>, text: &str) {
+        if self.rows.len() >= MAX_ROWS {
+            self.truncated = true;
+            return;
+        }
+        let end = text.floor_char_boundary(MAX_LINE);
+        self.rows.push(Row {
+            kind,
+            old,
+            new,
+            text: text[..end].to_owned(),
+            cut: end < text.len(),
+        });
+    }
 }
 
 /// `side/path` as git writes it in a `diff --git` line: C-quoted when it holds
@@ -343,6 +355,16 @@ new file mode 120000
         let diff = parse(&text);
         assert!(diff.truncated);
         assert_eq!(diff.rows.len(), MAX_ROWS);
+        assert_eq!(diff.added, 30_000, "what is not shown still counts");
+    }
+
+    #[test]
+    fn a_minified_line_is_cut_on_a_character_boundary() {
+        let line = "é".repeat(MAX_LINE);
+        let diff = parse(&format!("@@ -1 +1,2 @@\n+a{line}\n+short\n"));
+        assert!(diff.rows[1].cut && !diff.rows[2].cut);
+        assert_eq!(diff.rows[1].text.len(), MAX_LINE - 1);
+        assert_eq!((diff.added, diff.truncated), (2, false));
     }
 
     #[test]

@@ -27,6 +27,11 @@ fn named(command: &Command) -> Option<String> {
         WorkspaceRequest::BranchChanges { cwd, base } if cwd == CWD => {
             format!("branch {}", base.as_deref().unwrap_or("-"))
         }
+        WorkspaceRequest::Diff {
+            path,
+            old_path: Some(old),
+            ..
+        } => format!("diff {path} {old}"),
         WorkspaceRequest::Diff { path, .. } => format!("diff {path}"),
         WorkspaceRequest::BranchDiff {
             commit,

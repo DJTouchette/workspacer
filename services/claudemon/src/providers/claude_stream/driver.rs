@@ -159,6 +159,9 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
         if let Err(err) = &result {
             tracing::warn!(?err, session = %session_id, "claude stream session ended with error");
         }
+        if let Some(how) = result.as_ref().ok().and_then(|ended| ended.how.clone()) {
+            store.note_exit(&session_id, generation, how);
+        }
         note_failed_start(&store, &cfg, generation, result).await;
         // Child gone → a Stopped, resumable row (same lifecycle as PTY spawns).
         // Both drops belong to this lifetime or to neither. Forgetting the
@@ -182,6 +185,8 @@ pub(super) struct Ended {
     /// It exited by itself, and why: its last words, or how it exited.
     /// `None` when it was stopped.
     by_itself: Option<String>,
+    /// The same without the CLI's words, for one that was running.
+    how: Option<String>,
 }
 
 /// Say of a new conversation's CLI that exited by itself (or could not be
@@ -926,7 +931,7 @@ pub(super) async fn drive(
                             uuid: (!steering).then(|| uuid.clone()),
                             // It still has receipts, under the uuid sent.
                             receipt_uuid: steering.then(|| uuid.clone()),
-                            message_id: None, timestamp: None,
+                            message_id: None, timestamp: crate::providers::updates::now_rfc3339(),
                         });
                     conv.push(&session_id, vec![echo]);
                     // Busy only decides the older-CLI fallback (interrupt, then
@@ -1100,6 +1105,7 @@ pub(super) async fn drive(
         if let Some(read) = stderr_read {
             let _ = tokio::time::timeout(STREAM_EXIT_GRACE, read).await;
         }
+        ended.how = Some(how.clone());
         ended.by_itself = Some(last_words(&said.lock().unwrap()).unwrap_or(how));
     }
     Ok(ended)

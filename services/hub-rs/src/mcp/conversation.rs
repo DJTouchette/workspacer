@@ -1,6 +1,11 @@
 use serde_json::{Value, json};
 
-pub(crate) fn reduce(value: Value, last_message: bool, text_only: bool) -> Value {
+pub(crate) fn reduce(
+    value: Value,
+    last_message: bool,
+    text_only: bool,
+    newest: Option<u64>,
+) -> Value {
     if !last_message && !text_only {
         return value;
     }
@@ -33,7 +38,24 @@ pub(crate) fn reduce(value: Value, last_message: bool, text_only: bool) -> Value
         blocks.reverse();
         return json!({"seq":seq,"lastMessage":blocks.join("\n\n")});
     }
-    json!({"seq":seq,"items":items.iter().filter(|item| matches!(item["kind"].as_str(),Some("user_message" | "assistant_text"))).collect::<Vec<_>>()})
+    let turns: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item["kind"].as_str(),
+                Some("user_message" | "assistant_text")
+            )
+        })
+        .collect();
+    let omitted = match newest.and_then(|newest| usize::try_from(newest).ok()) {
+        Some(newest) if newest > 0 => turns.len().saturating_sub(newest),
+        _ => 0,
+    };
+    let mut reply = json!({"seq":seq,"items":&turns[omitted..]});
+    if omitted > 0 {
+        reply["omittedOlder"] = omitted.into();
+    }
+    reply
 }
 
 #[cfg(test)]
@@ -43,23 +65,34 @@ mod tests {
     fn reductions_preserve_sequence_and_only_join_the_final_assistant_run() {
         let value = json!({"seq":42,"items":[{"kind":"assistant_text","text":"old"},{"kind":"tool_result"},{"kind":"assistant_text","text":"part one"},{"kind":"usage"},{"kind":"assistant_text","text":"part two"},{"kind":"plan"}]});
         assert_eq!(
-            reduce(value.clone(), true, true),
+            reduce(value.clone(), true, true, None),
             json!({"seq":42,"lastMessage":"part one\n\npart two"})
         );
         assert_eq!(
-            reduce(value, false, true)["items"]
+            reduce(value.clone(), false, true, None)["items"]
                 .as_array()
                 .unwrap()
                 .len(),
             3
         );
+        assert_eq!(
+            reduce(value.clone(), false, true, Some(1)),
+            json!({"seq":42,"items":[{"kind":"assistant_text","text":"part two"}],"omittedOlder":2})
+        );
+        for all in [Some(0), Some(3), Some(u64::MAX)] {
+            assert!(
+                reduce(value.clone(), false, true, all)
+                    .get("omittedOlder")
+                    .is_none()
+            );
+        }
         let thought = json!({"seq":44,"items":[{"kind":"user_message","text":"go"},{"kind":"assistant_text","text":"one"},{"kind":"reasoning","item_id":"r","text":"hidden"},{"kind":"compaction","trigger":"auto"},{"kind":"assistant_text","text":"two"}]});
         assert_eq!(
-            reduce(thought.clone(), true, true),
+            reduce(thought.clone(), true, true, None),
             json!({"seq":44,"lastMessage":"one\n\ntwo"})
         );
         assert_eq!(
-            reduce(thought, false, true)["items"]
+            reduce(thought, false, true, None)["items"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -67,17 +100,17 @@ mod tests {
             "text-only drops reasoning"
         );
         let pending = json!({"seq":43,"items":[{"kind":"assistant_text","text":"old"},{"kind":"user_message","text":"new request"}]});
-        assert!(reduce(pending, true, false)["lastMessage"].is_null());
+        assert!(reduce(pending, true, false, None)["lastMessage"].is_null());
         for odd in [
             json!({"items":[]}),
             json!({"seq":-1}),
             json!({"seq":2,"items":"unknown"}),
             json!([1, 2]),
         ] {
-            assert_eq!(reduce(odd.clone(), true, true), odd);
+            assert_eq!(reduce(odd.clone(), true, true, None), odd);
         }
         assert_eq!(
-            reduce(json!({"seq":0}), false, true),
+            reduce(json!({"seq":0}), false, true, None),
             json!({"seq":0,"items":[]})
         );
     }

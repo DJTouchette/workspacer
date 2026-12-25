@@ -51,17 +51,21 @@ export function ago(ms) {
   if (minutes < 48 * 60) return `${Math.floor(minutes / 60)}h ago`;
   return `${Math.floor(minutes / (24 * 60))}d ago`;
 }
-/** A short when for lists: "now", "21:34", "yesterday", "Oct 2". */
+// Kept: making a formatter costs far more than using it, and a long chat asks
+// for a time per message.
+const CLOCK = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const DAY = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' });
+/** A short when for lists: "now", "9:34 PM", "yesterday", "Oct 2". */
 export function when(ts) {
   if (!ts) return '';
   const d = new Date(ts), now = new Date();
   if (Date.now() - ts < 60000) return 'now';
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return CLOCK.format(d);
   }
   const y = new Date(now); y.setDate(now.getDate() - 1);
   if (d.toDateString() === y.toDateString()) return 'yesterday';
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return DAY.format(d);
 }
 /** "2h 14m", "3d 4h", "12m" until a reset (seconds). */
 export function resetsIn(resetsAtSec, nowMs = Date.now()) {
@@ -85,11 +89,11 @@ export const ic = (name, cls = '') =>
   `<svg class="ic ${cls}" aria-hidden="true"><use href="./icons.svg#i-${name}"/></svg>`;
 /** A provider mark: Claude keeps its clay, Codex (OpenAI) takes text. */
 export const mark = (provider, cls = '') => {
-  const p = provider === 'codex' ? 'codex' : provider === 'claude' || !provider ? 'claude' : 'other';
+  const p = ['codex', 'antigravity'].includes(provider) ? provider : provider === 'claude' || !provider ? 'claude' : 'other';
   if (p === 'other') return `<svg class="pm other ${cls}" aria-hidden="true"><use href="./icons.svg#i-bot"/></svg>`;
-  return `<svg class="pm ${p} ${cls}" aria-hidden="true"><use href="./icons.svg#b-${p === 'codex' ? 'openai' : 'claude'}"/></svg>`;
+  return `<svg class="pm ${p} ${cls}" aria-hidden="true"><use href="./icons.svg#b-${p === 'codex' ? 'openai' : p}"/></svg>`;
 };
-/** Native's working indicator: the brand mark with its bar bouncing. */
+/** Native's working indicator: the brand mark with its bar fading. */
 export const spinner = (cls = '') => `<span class="spin ${cls}" aria-hidden="true">{<span class="trk"><i></i></span>}</span>`;
 export const brand = `<span class="brand" aria-hidden="true">{<span class="bar"></span>}</span>`;
 

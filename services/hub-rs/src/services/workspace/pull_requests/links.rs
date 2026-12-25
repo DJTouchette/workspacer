@@ -105,6 +105,9 @@ pub(crate) struct Told {
     pub reviews: Option<BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci: Option<ToldCi>,
+    /// Whether it conflicted with its target branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflicts: Option<bool>,
     /// The head commit a reviewing session knows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,

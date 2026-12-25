@@ -5,37 +5,19 @@
 import { loadTickets } from '../tickets.js';
 import { call, can, isOperator, bus } from '../bus.js';
 import {
-  sessions, status, isLive, isWorking, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
-  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
+  sessions, status, isLive, isWorking, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
+  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
-  triageView, triageOf, isPinned, canTriage, rootOf, listedPins, pinRoot, unpinRoot, doneRoot, restoreRoot, movePin, untilLabel,
 } from '../store.js';
 import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, providerName } from '../util.js';
 import * as act from '../actions.js';
 import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } from '../ui.js';
 import { openTasks } from './tasks.js';
-import { chooseLater } from './sessions.js';
+import { menuGroups, runItem } from './sessionmenu.js';
 
-/** The Triage view's items for a lineage root: Pin/Unpin and moves, Do
- *  later, Bring back, Mark done (native session_menu.rs). Empty for a child,
- *  a peer's session, the Status view, or a hub without triage. */
-function triageItems(id) {
-  if (!triageView() || rootOf(id) !== id || !canTriage(id, 'sessionTriage.get')) return '';
-  const mark = triageOf(id);
-  const out = [];
-  if (isPinned(id)) {
-    if (canTriage(id, 'sessionTriage.unpin')) out.push(`<button class="mi" data-tunpin>${ic('pin')}Unpin</button>`);
-    const pins = listedPins(), at = pins.indexOf(id);
-    if (canTriage(id, 'sessionTriage.reorder') && at > 0) out.push(`<button class="mi" data-tmove="-1">${ic('arrow-up')}Move up</button>`);
-    if (canTriage(id, 'sessionTriage.reorder') && at >= 0 && at < pins.length - 1) out.push(`<button class="mi" data-tmove="1">${ic('arrow-down')}Move down</button>`);
-  } else if (canTriage(id, 'sessionTriage.pin')) out.push(`<button class="mi" data-tpin>${ic('pin')}Pin</button>`);
-  if (mark && (mark.kind === 'later' || mark.kind === 'done') && canTriage(id, 'sessionTriage.restore')) {
-    out.push(`<button class="mi" data-tback>${ic('rotate-ccw')}Bring back<span class="v">${esc(mark.kind === 'later' ? 'Later · ' + untilLabel(mark.until).replace(/^until /, '') : 'Done')}</span></button>`);
-  }
-  if (!(mark && mark.kind === 'later') && canTriage(id, 'sessionTriage.later')) out.push(`<button class="mi" data-tlater>${ic('clock')}Do later…<span class="v">${ic('chevron-right', 's14')}</span></button>`);
-  if (!(mark && mark.kind === 'done') && canTriage(id, 'sessionTriage.done')) out.push(`<button class="mi" data-tdone>${ic('check')}<span class="tx">Mark done<span class="s">Hides it without ending its agent; it comes back when it needs you</span></span></button>`);
-  return out.length ? `<div class="group menu">${out.join('')}</div>` : '';
-}
+/** What the session's menu in the list offers and this one does not have in
+ *  its own words. */
+const FROM_LIST = (item, words) => words.group === 1 || ['rename', 'new-here', 'copy-id'].includes(item);
 
 const overlay = () => document.getElementById('overlay');
 
@@ -79,16 +61,16 @@ export function openMenu(s, { go }) {
         ${working && !ro && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
       <div class="group menu">
-        ${live && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${live && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(permissionOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(accessOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
         ${can('sessionArchive.set') ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
         ${live && !ro && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
       </div>
-      ${triageItems(id)}
+      ${menuGroups(id, FROM_LIST)}
     </div>`;
   };
   root.innerHTML = render();
@@ -118,9 +100,9 @@ export function openMenu(s, { go }) {
     }
     if (b.hasAttribute('data-access')) {
       close();
-      const modes = act.modesFor(providerOf(cur) === 'claude' ? 'claude' : 'other');
+      const modes = act.modesFor(providerOf(cur));
       const v = await pick('Access', modes.map((m) => ({
-        value: m.id, label: m.label, detail: m.detail, on: permissionOf(cur) === m.id,
+        value: m.id, label: m.label, detail: m.detail, on: accessOf(cur) === m.id,
         disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
       })));
       if (v) act.setAccess(id, v);
@@ -131,23 +113,11 @@ export function openMenu(s, { go }) {
     if (b.hasAttribute('data-archive')) {
       close();
       const on = !isArchived(id);
-      const err = await setArchived(id, on);
+      const err = await act.archiveSession(id, on);
       notice(err ? 'Failed: ' + err : on ? 'Archived — it stays in History' : 'Restored', err ? 'error' : '');
       return;
     }
-    if (b.hasAttribute('data-tpin') || b.hasAttribute('data-tunpin') || b.hasAttribute('data-tdone') || b.hasAttribute('data-tback') || b.dataset.tmove) {
-      close();
-      const [what, run] = b.hasAttribute('data-tpin') ? ['pin the session', () => pinRoot(id)]
-        : b.hasAttribute('data-tunpin') ? ['unpin the session', () => unpinRoot(id)]
-        : b.hasAttribute('data-tdone') ? ['mark the session done', () => doneRoot(id)]
-        : b.hasAttribute('data-tback') ? ['bring the session back', () => restoreRoot(id)]
-        : ['move the pin', () => movePin(id, Number(b.dataset.tmove), (x) => listedPins().includes(x))];
-      const err = await run();
-      const said = err ? `Could not ${what}: ${err}` : b.hasAttribute('data-tdone') ? 'Done — it comes back when it needs you' : b.hasAttribute('data-tback') ? 'Brought back' : '';
-      if (said) notice(said, err ? 'error' : '');
-      return;
-    }
-    if (b.hasAttribute('data-tlater')) { close(); chooseLater(id); return; }
+    if (b.dataset.item) { close(); runItem(id, b.dataset.item, { go }); return; }
     if (b.hasAttribute('data-end')) {
       close();
       if (await ask({ title: 'End this session?', body: 'Unlike Interrupt, this ends the agent’s process — the current turn is lost. The conversation stays, and you can resume it later.', confirm: 'End session', danger: true })) act.endSession(id);
@@ -159,8 +129,9 @@ export function openMenu(s, { go }) {
 export async function openModelPicker(s) {
   // A linked machine's Lookout: its hub refuses a model switch from here.
   if (readOnlyLookout(s)) { notice(readOnlyLine(s), 'warning'); return; }
-  if (!isLive(s) || !isOperator() || !act.canSwitch()) {
-    notice(isLive(s) ? 'This token cannot switch models' : 'Resume the session to change its model', 'warning');
+  // A stopped session keeps the choice for when it is resumed.
+  if (!(isLive(s) || canResume(s)) || !isOperator() || !act.canSwitch()) {
+    notice(isLive(s) || canResume(s) ? 'This token cannot switch models' : 'This session cannot be resumed', 'warning');
     return;
   }
   const provider = providerOf(s);
@@ -168,8 +139,11 @@ export async function openModelPicker(s) {
   let models;
   try { models = await act.listModels(provider === 'claude' ? 'claude' : provider, s.cwd, s.sessionId); }
   catch (e) { close(); notice('Could not load models: ' + errText(e), 'error'); return; }
-  const current = modelOf(s);
-  const v = await pick('Model', models.map((m) => ({ value: m, label: m.label, detail: m.contextWindow ? `${fmtTokens(m.contextWindow)} context` : '', on: m.id === current || m.legacy === current })));
+  const current = modelOf(s), size = (context(s) || {}).window || s.resolvedContextWindow;
+  // One model may be listed at two context sizes; only one of them runs.
+  const same = models.filter((m) => m.id === current || m.legacy === current);
+  const running = same.find((m) => size && m.contextWindow === size) || same.find((m) => m.legacy === current) || same[0];
+  const v = await pick('Model', models.map((m) => ({ value: m, label: m.label, detail: m.contextWindow ? `${fmtTokens(m.contextWindow)} context` : '', on: m === running })));
   if (v) act.setModel(s.sessionId, v.legacy, v.id, v.contextWindow);
 }
 
@@ -187,6 +161,23 @@ function openChildren(s, go) {
   });
 }
 
+// ── git's own words for a file's state ──────────────────────────────────
+// Both columns of a `git.status` row are " " when unchanged; "??" is new.
+const isNew = (f) => String(f.unstaged || '').startsWith('?') || String(f.staged || '').startsWith('?');
+const column = (c) => { const v = String(c || '').trim(); return v === '?' || v === '??' ? '' : v; };
+const WORDS = { M: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed', U: 'conflicted' };
+const statusText = (f) => isNew(f) ? 'new' : [column(f.staged) && `staged: ${WORDS[column(f.staged)] || 'changed'}`,
+  column(f.unstaged) && (WORDS[column(f.unstaged)] || 'changed')].filter(Boolean).join(' · ') || 'changed';
+const readStatus = (s) => call(qualify(s.sessionId, 'git.status'), { cwd: s.cwd });
+
+/** The status row of `path`, which a card or a tool call may give in full or
+ *  relative to the session's folder; git's are relative to the root. */
+function statusRow(s, st, path) {
+  const root = String((st && st.root) || s.cwd || '').replace(/\/+$/, '');
+  const full = path.startsWith('/') ? path : `${String(s.cwd || '').replace(/\/+$/, '')}/${path.replace(/^\.\//, '')}`;
+  return ((st && st.files) || []).find((f) => `${root}/${f.path}` === full);
+}
+
 /** Changes: git.status when this token may read it, else the transcript's estimate. */
 export async function openChanges(s, estimate) {
   const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
@@ -194,9 +185,9 @@ export async function openChanges(s, estimate) {
   let source = estimate ? 'Estimated from the tools this turn used' : '';
   if (!estimate && can('git.status') && s.cwd) {
     try {
-      const st = await call(qualify(s.sessionId, 'git.status'), { cwd: s.cwd });
+      const st = await readStatus(s);
       const files = (st && (st.files || st.entries)) || [];
-      rows = files.map((f) => ({ path: f.path || String(f), status: [f.staged && `staged ${f.staged}`, f.unstaged && `${f.unstaged}`].filter(Boolean).join(' · ') || 'changed' }));
+      rows = files.map((f) => ({ path: f.path || String(f), status: statusText(f), file: f }));
       source = st && st.branch ? `On ${st.branch}` : 'Uncommitted changes in this folder';
     } catch (e) { source = 'Could not read the folder: ' + errText(e); }
   } else if (!estimate) source = 'Reading changes needs an operator token';
@@ -207,23 +198,36 @@ export async function openChanges(s, estimate) {
     label: 'Changes',
     bind(el, close) {
       if (!can('git.diff')) return;
-      for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { close(); openDiff(s, rows[Number(b.dataset.i)].path); };
+      for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { close(); const row = rows[Number(b.dataset.i)]; openDiff(s, row.path, row.file); };
     },
   });
 }
 
-export async function openDiff(s, path) {
+/** A file's uncommitted changes. `file` is its git.status row when known. */
+export async function openDiff(s, path, file) {
   if (!can('git.diff')) { notice('Viewing a diff needs an operator token', 'warning'); return; }
   sheet(`<div class="sh"><h3 class="mono small">${esc(path)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div><div class="empty"><p>Loading the diff…</p></div>`, { label: 'Diff', cls: 'tall' });
   try {
-    const r = await call(qualify(s.sessionId, 'git.diff'), { cwd: s.cwd, path, staged: false, untracked: true });
-    const text = typeof r === 'string' ? r : (r && (r.diff || r.patch || r.text)) || '';
-    const lines = text.split('\n').slice(0, 4000).map((l) => {
+    // Without git.status, only what is not staged can be asked for.
+    const row = file || (can('git.status') ? statusRow(s, await readStatus(s), path) : { unstaged: 'M' });
+    const parts = !row ? [] : isNew(row) ? [{ untracked: true }]
+      : [column(row.staged) && { staged: true, ...(row.orig_path ? { oldPath: row.orig_path } : {}) }, column(row.unstaged) && {}].filter(Boolean);
+    let cut = false;
+    const texts = [];
+    for (const part of parts) {
+      const r = await call(qualify(s.sessionId, 'git.diff'), { cwd: s.cwd, path: row.path || path, staged: false, untracked: false, ...part });
+      cut = cut || !!(r && r.truncated);
+      const text = typeof r === 'string' ? r : (r && (r.diff || r.patch || r.text)) || '';
+      if (text) texts.push((parts.length > 1 ? (part.staged ? 'Staged\n' : 'Not staged\n') : '') + text);
+    }
+    const all = texts.join('\n').split('\n');
+    cut = cut || all.length > 4000;
+    const lines = !texts.length ? '' : all.slice(0, 4000).map((l) => {
       const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : '';
-      return `<div class="${cls}">${esc(l) || ' '}</div>`;
-    }).join('');
+      return `<div class="${cls}">${esc(l.length > 2000 ? l.slice(0, 2000) + '… line shortened' : l) || ' '}</div>`;
+    }).join('') + (cut ? '<div class="muted">Only the start of this diff is shown.</div>' : '');
     sheet(`<div class="sh"><h3 class="mono small">${esc(path)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
-      <div class="diff scrolly">${lines || '<div class="muted">No differences.</div>'}</div>`, { label: 'Diff', cls: 'tall' });
+      <div class="diff scrolly">${lines || '<div class="muted">No uncommitted changes in this file.</div>'}</div>`, { label: 'Diff', cls: 'tall' });
   } catch (e) { closeSheet(); notice('Could not read the diff: ' + errText(e), 'error'); }
 }
 

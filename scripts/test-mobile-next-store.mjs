@@ -230,27 +230,9 @@ const again = callsOf('sessions.conversation').slice(before);
 check('refreshing a chat rereads its newest page', again.some((c) => c.params.limit === 50 && !c.params.sinceSeq && !c.params.beforeSeq),
   JSON.stringify(again.map((c) => c.params)));
 
-// 9. Nesting matches native: both parent spellings, filters by lineage.
-{
-  const ids = (list) => list.map((x) => x.sessionId).join(',');
-  const rows = [
-    { sessionId: 'mgr', mode: 'idle' },
-    { sessionId: 'w1', parentSessionId: 'mgr', mode: 'working' },
-    { sessionId: 'w2', parent_session_id: 'mgr', mode: 'idle' },
-    { sessionId: 'solo', mode: 'idle' },
-    { sessionId: 'loopA', parentSessionId: 'loopB' },
-    { sessionId: 'loopB', parentSessionId: 'loopA' },
-  ];
-  check('the engine spelling names a parent too', S.parentOf(rows[2]) === 'mgr' && S.parentOf(rows[1]) === 'mgr' && S.parentOf(rows[3]) === '');
-  const working = (x) => x.mode === 'working';
-  check('a matching worker brings its manager as context, not its idle sibling',
-    ids(S.lineageFilter(rows, working)) === 'mgr,w1', ids(S.lineageFilter(rows, working)));
-  const isMgr = (x) => x.sessionId === 'mgr';
-  check('a matching manager keeps its workers under it',
-    ids(S.lineageFilter(rows, isMgr)) === 'mgr,w1,w2', ids(S.lineageFilter(rows, isMgr)));
-  check('a cycle does not hang and still filters', ids(S.lineageFilter(rows, (x) => x.sessionId === 'loopA')) === 'loopA,loopB');
-  check('a session with no lineage match is dropped', !S.lineageFilter(rows, working).some((x) => x.sessionId === 'solo'));
-}
+// 9. Both parent spellings name a parent.
+check('the engine spelling names a parent too', S.parentOf({ sessionId: 'w2', parent_session_id: 'mgr' }) === 'mgr'
+  && S.parentOf({ sessionId: 'w1', parentSessionId: 'mgr' }) === 'mgr' && S.parentOf({ sessionId: 'solo' }) === '');
 
 // 10. A message to the Lookout shows what the user typed, not the hub's blocks.
 {
@@ -370,6 +352,12 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   await settle();
   check('the next read names the version held', callsOf('sessions.conversation').at(-1).params.reactions === 'aa');
   check('and takes the list as the hub has it', JSON.stringify(st.reactions) === JSON.stringify(list));
+}
+
+{
+  const s = { settings: { permissionMode: 'plan' }, observedPermissionMode: 'default' };
+  check('the access shown is what the agent says it is in', S.accessOf(s) === 'default');
+  check('else what was asked for', S.accessOf({ settings: s.settings }) === 'plan');
 }
 
 mock.timers.reset();

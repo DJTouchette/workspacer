@@ -417,7 +417,7 @@ pub(super) async fn run(
                     let (closed, closing) = watch::channel(false);
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
-                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), sleeps_when_idle:core.options.server_mode.is_some(), ..Frame::op("hello") };
+                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,version:crate::version::current().into(),scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), sleeps_when_idle:core.options.server_mode.is_some(), ..Frame::op("hello") };
                     core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,ticket_decider,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
@@ -458,7 +458,7 @@ pub(super) async fn run(
                 }
                 Command::Health(reply) => {
                     let names: BTreeSet<_> = core.providers.keys().chain(core.registrar.methods()).cloned().collect();
-                    let _ = reply.send(json!({"status":"ok", "subscribers":core.peers.len(), "methods":names.len(), "methodNames":names,"launchReady":core.launch_ready(),"mcpReady":core.mcp_ready.load(Ordering::Acquire)}));
+                    let _ = reply.send(json!({"status":"ok", "version":crate::version::current(), "subscribers":core.peers.len(), "methods":names.len(), "methodNames":names,"launchReady":core.launch_ready(),"mcpReady":core.mcp_ready.load(Ordering::Acquire)}));
                 }
                 Command::Frame(id, frame) => core.frame(id, *frame),
             }

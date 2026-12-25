@@ -25,9 +25,9 @@ export function byMessage(list) {
   return on;
 }
 
-/** The assistant's reaction, on your bubble. */
+/** The assistant's reaction, in the line under your message. */
 export const badgeHtml = (emoji, name) =>
-  (emoji ? `<div class="reacted" role="img" aria-label="${esc(name)} reacted: ${esc(nameOf(emoji))}">${esc(emoji)}</div>` : '');
+  (emoji ? `<span class="reacted" role="img" aria-label="${esc(name)} reacted: ${esc(nameOf(emoji))}">${esc(emoji)}</span>` : '');
 
 /** Your reaction under the assistant's message, and the way to leave, change
  *  or take one back. `able`: this message can be reacted to now. */
@@ -40,5 +40,5 @@ export function reactHtml(messageId, mine, { able, picking }) {
       `<button data-react-pick="${id}" aria-label="Close">${ic('x', 's14')}</button></div>`;
   }
   return `<div class="react"><button data-react-pick="${id}" class="${mine ? 'mine' : 'add'}" aria-expanded="false" ` +
-    `aria-label="${mine ? `You reacted: ${esc(nameOf(mine))}. Change or take back` : 'React'}">${mine ? esc(mine) : ic('smile-plus', 's18')}</button></div>`;
+    `aria-label="${mine ? `You reacted: ${esc(nameOf(mine))}. Change or take back` : 'React'}">${mine ? esc(mine) : ic('smile-plus', 's16')}</button></div>`;
 }

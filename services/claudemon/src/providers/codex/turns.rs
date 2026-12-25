@@ -130,7 +130,10 @@ impl TurnTracker {
 /// surfaced — or, for a steer, recovered — instead of silently dropped.
 #[derive(Debug)]
 pub(super) enum Inflight {
-    TurnStart,
+    /// Carries the model/effort switch the turn took with it, if any.
+    TurnStart {
+        switch: Option<crate::session::ModelSwitch>,
+    },
     Steer {
         text: String,
         /// Attached uploads (`localImage` items), re-sent with a refused steer.
@@ -450,6 +453,12 @@ pub(super) struct TurnInput {
     pub(super) sent_images: Vec<crate::session::images::ImageInput>,
     /// The latest `skills/list` asked for; an older answer is stale.
     pub(super) skills_asked: u64,
+    /// Codex takes `thread/settings/update` from this client: it is part of
+    /// the experimental API, so only from a session that opted in.
+    pub(super) settings_update: bool,
+    /// A model/effort switch the next `turn/start` carries, on a session
+    /// without `settings_update`.
+    pub(super) next_switch: Option<crate::session::ModelSwitch>,
 }
 
 impl TurnInput {
@@ -580,8 +589,17 @@ impl TurnInput {
     ) {
         self.turns.sent_turn();
         *req_id += 1;
-        self.track(*req_id, Inflight::TurnStart);
-        send_turn(out_tx, *req_id, thread_id, &held.text, &held.images, policy);
+        let switch = self.next_switch.take();
+        send_turn(
+            out_tx,
+            *req_id,
+            thread_id,
+            &held.text,
+            &held.images,
+            policy,
+            switch.as_ref(),
+        );
+        self.track(*req_id, Inflight::TurnStart { switch });
         self.sent_images.extend(held.images.iter().cloned());
         // Whatever waited for a turn to end now joins the new one.
         for rest in &mut self.held {
@@ -689,12 +707,27 @@ impl TurnInput {
     ) -> Option<Vec<AgentUpdate>> {
         let request = self.inflight.remove(&id)?;
         let Some(err) = value.get("error") else {
-            return Some(Vec::new());
+            // The turn took its switch: codex now runs what was asked for.
+            return Some(match request {
+                Inflight::TurnStart {
+                    switch: Some(switch),
+                } => switched(&switch),
+                _ => Vec::new(),
+            });
         };
         let msg = error_message(Some(err)).unwrap_or_else(|| err.to_string());
         Some(match request {
-            Inflight::TurnStart => {
+            Inflight::TurnStart { switch } => {
                 tracing::warn!(session = %session_id, error = %err, "codex turn/start failed");
+                // Not applied, so the next turn asks again; a switch made
+                // since then wins over it.
+                if let Some(mut switch) = switch {
+                    if let Some(newer) = self.next_switch.take() {
+                        switch.model = newer.model.or(switch.model);
+                        switch.effort = newer.effort.or(switch.effort);
+                    }
+                    self.next_switch = Some(switch);
+                }
                 self.turns.start_failed();
                 let mut updates = vec![AgentUpdate::Error(format!(
                     "codex turn/start failed: {msg}"
@@ -779,11 +812,65 @@ pub(super) fn send_turn(
     text: &str,
     images: &[crate::session::images::ImageInput],
     policy: &TurnPolicy,
+    switch: Option<&crate::session::ModelSwitch>,
 ) {
-    let _ = out_tx.send(turn_start_request_with(id, thread_id, text, images, policy));
+    let mut request = turn_start_request_with(id, thread_id, text, images, policy);
+    if let Some(switch) = switch {
+        stamp_switch(&mut request["params"], switch);
+    }
+    let _ = out_tx.send(request);
 }
 
-/// Push a `thread/settings/update` for a live model/effort switch. Partial params
+/// `model` / `effort` as both `turn/start` and `thread/settings/update` spell
+/// them. One left out is left as it is.
+fn stamp_switch(params: &mut Value, switch: &crate::session::ModelSwitch) {
+    if let Some(m) = &switch.model {
+        params["model"] = json!(m);
+    }
+    if let Some(e) = &switch.effort {
+        params["effort"] = json!(e);
+    }
+}
+
+/// What a switch codex accepted changes on the row.
+fn switched(switch: &crate::session::ModelSwitch) -> Vec<AgentUpdate> {
+    let mut updates = Vec::new();
+    if let Some(effort) = &switch.effort {
+        updates.push(AgentUpdate::Effort(effort.clone()));
+    }
+    if let Some(model) = &switch.model {
+        updates.push(AgentUpdate::Usage {
+            model: Some(model.clone()),
+            input_tokens: None,
+            output_tokens: None,
+            cached_input_tokens: None,
+            cost_usd: None,
+            context_tokens: None,
+            context_window: None,
+        });
+    }
+    updates
+}
+
+/// Apply a live model/effort switch to a joined thread: at once where codex
+/// takes `thread/settings/update` from us, else with the next `turn/start`,
+/// whose override holds for that turn and every one after it.
+pub(super) fn switch_model(
+    out_tx: &mpsc::UnboundedSender<Value>,
+    req_id: &mut u64,
+    thread_id: &str,
+    switch: crate::session::ModelSwitch,
+    input: &mut TurnInput,
+) {
+    if input.settings_update {
+        send_model_switch(out_tx, req_id, thread_id, &switch, input);
+    } else {
+        merge_pending_switch(&mut input.next_switch, switch);
+    }
+}
+
+/// Push a `thread/settings/update` for a live model/effort switch (experimental
+/// API: codex refuses it from a client that did not opt in). Partial params
 /// leave the untouched setting as is; confirmation returns via the
 /// `thread/settings/updated` notification.
 pub(super) fn send_model_switch(
@@ -794,12 +881,7 @@ pub(super) fn send_model_switch(
     input: &mut TurnInput,
 ) {
     let mut params = json!({ "threadId": thread_id });
-    if let Some(m) = &switch.model {
-        params["model"] = json!(m);
-    }
-    if let Some(e) = &switch.effort {
-        params["effort"] = json!(e);
-    }
+    stamp_switch(&mut params, switch);
     *req_id += 1;
     input.track(*req_id, Inflight::ModelSwitch);
     let _ = out_tx.send(json!({

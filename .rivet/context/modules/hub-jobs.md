@@ -74,7 +74,7 @@ spec authority; the UI is an editor over that contract.
 
 | Trigger | Scheduling |
 | --- | --- |
-| `interval` | `everyMinutes >= 1`; reanchors from now after a due tick or restart |
+| `interval` | `everyMinutes >= 1`; reanchors from now after a due tick; a restart keeps the remaining wait |
 | `daily` | `at` in HH:MM, hub-local time; `days` is 0–6 (Sunday–Saturday), empty means daily |
 | `once` | `once` is RFC3339; disables at fire time even if execution fails |
 | `manual` | Runs through `jobs.run`, without a scheduled next time |
@@ -103,7 +103,8 @@ A due invocation encountered while that job is still running records
 one due run on wake, then reschedules from now. Run history keeps the latest
 30 records per job with status `ok`, `error`, or `skipped`; `jobs.list` also
 exposes `running`, `nextRunAt`, and `lastRun`. Failed runs publish `notifications.posted`.
-There is no dedicated job event namespace; the Jobs editor polls while open.
+`jobs.changed` (empty payload) follows every write, run start and run end; the
+native client re-reads `jobs.list` on it, and the runs once a page showed them.
 
 ## Context steps and guards
 
@@ -147,8 +148,20 @@ An individually invalid job in otherwise parseable JSON is dropped with a log.
 `{"jobs": []}` is the recommended explicit clear. Actual Go decoding also accepts `{"jobs": null}`, `{}`, and a root `null` as valid empty schedules; the Rust port preserves those inputs. Missing, empty, whitespace-only, truncated, or otherwise invalid documents retain the last good schedule. Missing IDs and timestamps are
 filled in, duplicate IDs split, and completed rows written back so later reloads
 do not mint fresh identities. Only arming/trigger changes reschedule existing
-rows; a rename does not reanchor an interval. Interval bookkeeping is in memory;
+rows; a rename does not reanchor an interval. Next due times and the runs in
+progress are in `jobs-state.json` (see “Restarts”);
 a once trigger writes its disabled state to the spec when it fires.
+
+## Restarts
+
+`jobs-state.json` holds `{due: {id: {at, trigger}}, running: {id: startedAt}}`,
+written only when it changes. The first good reload applies it: a due time that
+passed while the hub was off fires once on the next tick, unless the trigger was
+rewritten or the job is off; a run still listed as running is recorded as
+`error` "interrupted" and is not run again, since an agent or a command may have
+done half of it. An unreadable `jobs.json` at start leaves the state for the
+reload that succeeds. A job whose method no longer exists can be turned off but
+not on (`store_locked` skips `check_methods` for that write only).
 
 Reload-before-write avoids overwriting edits already visible on disk. It is
 not a cross-process lock on a user's editor: an edit racing after the reload

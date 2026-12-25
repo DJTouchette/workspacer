@@ -972,7 +972,7 @@ async fn a_branch_is_reviewed_against_its_base_through_the_hub() {
         };
         let view = run_view(&controller, diff).await;
         assert_eq!(view.workspace.diff.error, None);
-        let text = &view.workspace.diff.ready().unwrap().0;
+        let text = &view.workspace.diff.ready().unwrap().text;
         for part in expected {
             assert!(text.contains(part), "{part}: {text}");
         }

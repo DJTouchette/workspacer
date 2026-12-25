@@ -17,6 +17,19 @@
   },
   "cases": [
     {
+      "name": "accountFrom",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Names the session whose launch profile a new session takes when the launch names no profileId (a handoff's source, the worker a respawn replaces). Only the profile that session recorded is read, and only when it serves the new session's provider; grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::choose_profile|text(params, \"accountFrom\")",
+          "services::launch::agent_spawn::SpawnCoordinator::choose_profile|params[\"profileId\"] = json!(profile.id);"
+        ]
+      }
+    },
+    {
       "name": "acpAgent",
       "rust": {
         "observed": true,
@@ -417,6 +430,18 @@
       }
     },
     {
+      "name": "requireWorktree",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|if params[\"requireWorktree\"]==true&&result[\"ok\"]!=true"
+        ]
+      }
+    },
+    {
       "name": "resultSchema",
       "rust": {
         "observed": true,
@@ -643,7 +668,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reserved(json!({\"repoCwd\":project,\"name\":params[\"label\"]}))"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reported(json!({\"repoCwd\":project,\"name\":worktree_name(&params)}),&report)"
         ]
       }
     }

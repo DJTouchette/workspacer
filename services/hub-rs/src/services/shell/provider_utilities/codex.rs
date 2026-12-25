@@ -1,6 +1,8 @@
 //! Readiness-only Codex contract pinned to the source-verified 0.153.4 CLI.
-//! No auth files, threads, package installation, or provider fallback.
+//! No auth files, threads, package installation, or provider fallback. Any
+//! other version is asked only whether it is signed in ([`login_status`]).
 use super::{
+    Checked,
     completion::{self, Outcome},
     text::{self, Failure},
 };
@@ -356,7 +358,66 @@ fn answer(output: &str) -> Outcome<()> {
         Err(Failure::Empty)
     }
 }
-pub async fn ping(binary: &Path, home: &Path) -> Outcome<()> {
+/// The connection check: a real request where the pinned contract covers this
+/// CLI, otherwise whether it is signed in.
+pub(super) async fn check(binary: &Path, home: &Path) -> Outcome<Checked> {
+    match ping(binary, home).await {
+        Ok(()) => Ok(Checked::Responding),
+        Err(Failure::Unsupported) => login_status(binary, home).await,
+        Err(failure) => Err(failure),
+    }
+}
+/// `codex login status`: exit 0 when an account or key is stored, 1 with
+/// "Not logged in" when none is. It makes no request. A Codex pointed at
+/// another provider needs no OpenAI login, so its answer would mislead.
+async fn login_status(binary: &Path, home: &Path) -> Outcome<Checked> {
+    let root = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".codex"), PathBuf::from);
+    let config = std::fs::read_to_string(root.join("config.toml")).unwrap_or_default();
+    if std::env::var_os("OPENAI_BASE_URL").is_some_and(|v| !v.is_empty()) || other_provider(&config)
+    {
+        return Err(Failure::Unsupported);
+    }
+    let output = owned_process::capture_input(
+        Command::new(binary)
+            .args(["login", "status"])
+            .current_dir(std::env::temp_dir()),
+        b"",
+        4096,
+        4096,
+        Duration::from_secs(5),
+    )
+    .await
+    .map_err(completion::process_error)?;
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Warnings can come first, so any line may be the answer.
+    if said.lines().any(|line| line.trim() == "Not logged in") {
+        return Err(Failure::Authentication);
+    }
+    if output.status.success() && said.lines().any(|line| line.starts_with("Logged in")) {
+        return Ok(Checked::SignedIn);
+    }
+    Err(Failure::Unsupported)
+}
+/// Whether config.toml's top level selects a model provider besides OpenAI.
+fn other_provider(config: &str) -> bool {
+    config
+        .lines()
+        .map(str::trim)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .any(|(key, value)| {
+            let value = value.split('#').next().unwrap_or("").trim();
+            key.trim() == "model_provider"
+                && !matches!(value.trim_matches(['"', '\'']), "openai" | "")
+        })
+}
+pub(super) async fn ping(binary: &Path, home: &Path) -> Outcome<()> {
     if cfg!(windows)
         || std::env::var_os("OPENAI_BASE_URL").is_some_and(|v| !v.is_empty())
         || std::env::var_os("CODEX_HOME")

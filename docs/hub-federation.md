@@ -195,6 +195,30 @@ Protocol 2 is the bus renames of domain model section 5a (session controls
 `sessions.*` and `hosts.*`). Bump it with any rename of a name that crosses
 between hubs.
 
+### 5. What a link says about itself
+
+`federation.peers` and `federation.peerConfig` carry, for each link:
+
+- `error`: why it is not connected, in words that name the fix: a refused
+  token, a certificate this machine does not trust, nothing listening, a name
+  that does not resolve, no answer in ten seconds, a different hub protocol. It
+  is logged once each time it changes, returned by every qualified call to that
+  peer, and cleared when the link connects.
+- `version`: the release that hub runs, from its `hello` (`version`). A release
+  before it says nothing. `workspacer --version` prints the same text, and
+  `/health` carries it only for a caller with a credential. A build without a
+  build stamp says "development build".
+
+Settings → Remote → Linked machines shows both.
+
+### 6. A Triage device and agents that don't ask
+
+A peer sees every qualified call as the link's own, so the hub the device is
+paired with decides. Before it forwards a Triage device's message it asks the
+peer for that session's row, and refuses if the session runs with permission
+checks off, or if the row does not say
+([remote-sharing-security.md §6](remote-sharing-security.md#6-scopes-and-the-default-share)).
+
 ## Constraints the existing code imposes
 
 These are the sharp edges found by reading the bus, and each one is a place a
@@ -248,9 +272,11 @@ The original Go component exposed a repeatable `-peer` development flag. The
 Rust server uses `workspacer serve --peers-file /absolute/path/peers.json`
 (default: the Workspacer configuration directory). The file is a JSON array of
 `{ "name": "work", "url": "ws://host:7895/bus", "token": "…", "dispatch": false }`;
-omitted `dispatch` means false. Edits take effect at the next hub start: the
-Electron-only peer editor (`federation.peersConfig` / `federation.savePeersConfig`)
-was dropped.
+omitted `dispatch` means false. Adding or removing a link in Settings → Remote →
+Linked machines (`federation.addPeer` / `federation.removePeer`) writes the file
+and changes the running links at once, without a restart. The file is read at
+start, so an edit made to it by hand takes effect at the next hub start, or with
+the next change made in Settings.
 The old credential-in-argv `-peer` parser is not part of the Rust CLI.
 
 In the original implementation plan, each peer gets a

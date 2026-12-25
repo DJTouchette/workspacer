@@ -82,6 +82,10 @@ pub(crate) trait LookoutObserver: Send + Sync {
     }
     /// Sessions hidden (archived) or forgotten.
     fn forget(&self, ids: &[String]);
+    /// How the Lookout stands, as `lookout.status` answers; null when unknown.
+    fn status(&self) -> Value {
+        Value::Null
+    }
     /// Whether `id` is one of the Lookout's conversations: the current one
     /// or any a reset replaced (resumed or not). A Peer reaches them only
     /// through `lookout.tell`.

@@ -19,6 +19,7 @@ mod runtime;
 pub mod server;
 pub mod services;
 mod socket;
+pub mod version;
 pub(crate) use runtime::LaunchPermit;
 pub use runtime::{Caller, Connection, Handle, Hub, Options, Registrar, Status};
 

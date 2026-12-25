@@ -13,7 +13,7 @@
 use super::*;
 use gpui::{AnyElement, Bounds, MouseButton, Pixels};
 use gpui_component::tooltip::Tooltip;
-use wks_native::launch::{ModelChoice, catalog_slot};
+use wks_native::launch::{ModelChoice, account_slot, catalog_slot};
 use wks_native::shell::navigation::FavoriteModel;
 
 /// What the open menu edits.
@@ -252,12 +252,27 @@ impl Workspace {
         let mut known = self.view.launch.known.clone();
         let current = &self.view.launch.catalog;
         if !current.models.is_empty() {
-            known.insert(
-                catalog_slot(&current.key.provider, &current.key.agent),
-                current.models.clone(),
-            );
+            known.insert(current.key.known_slot(), current.models.clone());
+        }
+        // Claude's rows are the models of the account the menu is about; its
+        // default account's until that list is in.
+        let account = known.remove(&account_slot(&self.menu_account()));
+        if let Some(models) = account {
+            known.insert(account_slot(""), models);
         }
         known
+    }
+
+    /// The launch profile whose models the open menu lists for Claude: the
+    /// session's, or the one New session will start on. Empty: the default.
+    fn menu_account(&self) -> String {
+        match self.model_menu.open {
+            Some(Target::Session) => self
+                .selected_session()
+                .map(|s| self.extras.profiles.catalog_account(&s.profile_id))
+                .unwrap_or_default(),
+            _ => self.launch_account(),
+        }
     }
 
     pub(in crate::ui) fn menu_rows(&self, cx: &App) -> Vec<Row> {
@@ -345,8 +360,12 @@ impl Workspace {
                 } else {
                     cwd.clone()
                 },
+                agent: if h.provider.is_claude() {
+                    self.menu_account()
+                } else {
+                    h.agent
+                },
                 provider: h.provider,
-                agent: h.agent,
             })
             .collect();
         self.command(Command::PrefetchModels(keys), cx);

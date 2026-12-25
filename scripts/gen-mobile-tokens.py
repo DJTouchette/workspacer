@@ -14,6 +14,9 @@ CSS custom properties, so this renders:
 Code highlighting colours come from `apps/native/src/ui/kit/syntax.rs` (the
 per-appearance `Syntax` table) as --wks-syn-<capture> in the same blocks.
 
+The type scale and the transcript's spacing come from
+`apps/native/src/ui/kit/tokens.rs` (`scale` and `chat`).
+
 Slugs are the serde (kebab-case) names native persists, so a phone's choice
 reads the same as a desktop's. The parser is strict: every enum variant must
 have a label, a palette block and every Palette field, or generation fails
@@ -32,6 +35,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(ROOT, "apps/native/src/shell/appearance.rs")
 SYNTAX = os.path.join(ROOT, "apps/native/src/ui/kit/syntax.rs")
+TOKENS = os.path.join(ROOT, "apps/native/src/ui/kit/tokens.rs")
 OUT = os.path.join(ROOT, "services/hub-rs/assets/web/m-next")
 
 
@@ -123,6 +127,26 @@ def parse_syntax(src, themes):
         t["syntax"] = [(f, consts[name][f].lower()) for f in fields]
 
 
+def parse_tokens(src):
+    """The type scale and the transcript's spacing, as px by CSS name."""
+    known = {}
+    for mod in ("control", "scale", "chat"):
+        found = re.search(rf"pub\(in crate::ui\) mod {mod}\s*\{{", src)
+        if not found:
+            fail(f"no `mod {mod}` in tokens.rs")
+        for name, value in re.findall(r"pub const (\w+): f32 = ([^;]+);", block(src, found.start())):
+            value = value.strip()
+            ref = re.fullmatch(r"super::(\w+)::(\w+)", value)
+            px = known.get(ref.groups()) if ref else float(value) if re.fullmatch(r"\d+\.\d*", value) else None
+            if px is None:
+                fail(f"{mod}::{name} is not a number of pixels: {value}")
+            known[(mod, name)] = px
+    css = lambda mod, prefix: [
+        (prefix + name.lower().replace("_", "-"), px) for (m, name), px in known.items() if m == mod
+    ]
+    return css("scale", "") + css("chat", "chat-")
+
+
 def css_value(field, kind, raw):
     if kind == "u32":
         hexv = raw[2:] if raw.lower().startswith("0x") else fail(f"{field}: {raw} is not hex")
@@ -134,7 +158,7 @@ def css_value(field, kind, raw):
     return f"{number:g}px" if field.endswith("radius") else f"{number:g}"
 
 
-def render(themes):
+def render(themes, sizes):
     head = (
         "/* GENERATED from apps/native/src/appearance.rs by scripts/gen-mobile-tokens.py.\n"
         "   Do not edit: change the native palette and regenerate (make check-hub-rust-assets\n"
@@ -146,15 +170,14 @@ def render(themes):
         lines += [f"  --wks-syn-{f}: {v};" for f, v in t.get("syntax", [])]
         lines.append(f"  color-scheme: {'dark' if t['dark'] else 'light'};")
         blocks.append(f'[data-theme="{t["slug"]}"] {{\n' + "\n".join(lines) + "\n}")
-    # The chrome type scale (ui/chrome.rs `scale`) and fixed shapes every theme
-    # shares. Anthropic clay is chrome::CLAUDE_CLAY.
+    # The type scale and the transcript's spacing (ui/kit/tokens.rs), and fixed
+    # shapes every theme shares. Anthropic clay is chrome::CLAUDE_CLAY.
     blocks.append(
         ":root {\n"
         '  --wks-font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;\n'
         '  --wks-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;\n'
-        "  --wks-title: 22px; --wks-title-short: 18px; --wks-heading: 15px; --wks-body: 13px;\n"
-        "  --wks-meta: 12px; --wks-caption: 11px; --wks-overline: 10px;\n"
-        "  --wks-island-radius: 20px; --wks-island-height: 40px; --wks-status-dot: 6px;\n"
+        + "".join(f"  --wks-{name}: {px:g}px;\n" for name, px in sizes)
+        +         "  --wks-island-radius: 20px; --wks-island-height: 40px; --wks-status-dot: 6px;\n"
         "  --wks-claude-clay: #d97757;\n"
         "}"
     )
@@ -177,13 +200,16 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--source", default=SOURCE)
     ap.add_argument("--syntax", default=SYNTAX)
+    ap.add_argument("--tokens", default=TOKENS)
     ap.add_argument("--out", default=OUT)
     args = ap.parse_args()
     with open(args.source, encoding="utf-8") as f:
         themes = parse(f.read())
     with open(args.syntax, encoding="utf-8") as f:
         parse_syntax(f.read(), themes)
-    files = render(themes)
+    with open(args.tokens, encoding="utf-8") as f:
+        sizes = parse_tokens(f.read())
+    files = render(themes, sizes)
     drift = []
     for name, text in files.items():
         path = os.path.join(args.out, name)

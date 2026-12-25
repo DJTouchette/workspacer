@@ -4,9 +4,13 @@
 //   - the shared document (`sessionTriage.get`) is read only where the token
 //     may, `sessionTriage.changed` replaces it, an older version (a stale
 //     reply or event, or a peer's) never does, and a disconnect drops it
-//   - sections match native's triage_sections: lineages stay grouped under
-//     their root, the root's mark decides first (Later > Done > Pinned), an
-//     expired Later is no mark, pins keep the user's order
+//   - the list is the hub's (`sidebar.get`, then `sidebar.changed`): drawn in
+//     its sections, order, nesting and words, a change applied only on top of
+//     the version it was made from; every case of contracts/sidebar-cases.json
+//     is drawn as the native app draws it
+//   - what the clients share is written to the hub: the view, cleared
+//     children, the first tidy's answer, a chat opened; choices an older page
+//     kept on this device are handed over once
 //   - writes carry `ifVersion`; a lost compare-and-swap re-reads and tries
 //     once more, built again from the fresh document
 //   - sending into a lineage marked Done brings it back; Later stays
@@ -18,13 +22,13 @@
 //     summaries (`lookout.status`'s `summaries`) the same way
 //   - the user's skills (`lookout.skills`) listed where the token may, and
 //     deleted only from an operator token
-//   - the Status view renders exactly what it rendered without triage
 //   - a linked machine's Lookout is read-only: no control is sent to it
 process.env.TZ = 'UTC';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sidebarOf } from './mobile-next-sidebar.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JS = path.join(ROOT, 'services/hub-rs/assets/web/m-next/js');
@@ -134,8 +138,17 @@ const t = (minAgo) => NOW - minAgo * 60000;
 const iso = (minAgo) => new Date(t(minAgo)).toISOString();
 let fleet = [];
 reply('sessions.snapshots', () => fleet);
+// The hub's sidebar of that fleet, and what clients set on it.
+let shownAs = 'status', sideVersion = 1, extra = {};
+const side = () => sidebarOf(fleet, { version: sideVersion, view: shownAs, triage: doc, ...extra });
+reply('sidebar.get', () => side());
+reply('sidebar.set', () => ({}));
+reply('sidebar.clear', () => ({}));
+/** The hub worked its list out again and says so. */
+const relist = (over = {}) => { const { menuItems, ...next } = side(); event('sidebar.changed', { ...next, base: sideVersion, version: ++sideVersion, gone: [], ...over }); };
 
 const S = await import(pathToFileURL(path.join(JS, 'store.js')).href);
+const B = await import(pathToFileURL(path.join(JS, 'sidebar.js')).href);
 const { connect } = await import(pathToFileURL(path.join(JS, 'bus.js')).href);
 const act = await import(pathToFileURL(path.join(JS, 'actions.js')).href);
 const view = await import(pathToFileURL(path.join(JS, 'views/sessions.js')).href);
@@ -143,14 +156,12 @@ const reconnect = async () => { socket.onclose && socket.onclose({ code: 1006 })
 
 // ── 1. Gated by the token's methods ───────────────────────────────────────
 helloMethods = ['sessions.snapshots', 'federation.peers', 'sessions.sendMessage'];
-localStorage.setItem('wks.mnext.sidebarView', 'triage');
 connect();
 await settle();
 check('no triage read where the token may not', callsOf('sessionTriage.get').length === 0);
 check('no lookout read where the token may not', callsOf('lookout.status').length === 0);
 check('the hub is not taken to keep triage', S.triageSupported === false && S.triage === null);
-check('the Triage view needs the document', S.triageView() === false);
-check('the subscription asks for both events', socket.topics.includes('sessionTriage.changed') && socket.topics.includes('lookout.changed'));
+check('the subscription asks for both events', socket.topics.includes('sessionTriage.changed') && socket.topics.includes('lookout.changed') && socket.topics.includes('sidebar.changed'));
 
 // ── 2. Read on connect; events replace it; stale never wins ───────────────
 helloMethods = [];
@@ -158,11 +169,11 @@ doc.version = 4;
 await reconnect();
 check('the document is read on connect', callsOf('sessionTriage.get').length === 1 && S.triage && S.triage.version === 4);
 check('the lookout status is read on connect', callsOf('lookout.status').length === 1 && S.lookout && S.lookout.state === 'off');
-check('the Triage view is on once the document is held', S.triageView() === true && S.triageSupported === true);
+check('the hub is known to keep triage', S.triageSupported === true);
 event('sessionTriage.changed', { version: 6, pinned: { x: { order: 0, at: 1 } }, later: {}, done: {}, resurfaced: {} });
-check('a newer event replaces the document', S.triage.version === 6 && S.isPinned('x'));
+check('a newer event replaces the document', S.triage.version === 6 && !!S.triage.pinned.x);
 event('sessionTriage.changed', { version: 5, pinned: {}, later: {}, done: {}, resurfaced: {} });
-check('an older event is ignored', S.triage.version === 6 && S.isPinned('x'));
+check('an older event is ignored', S.triage.version === 6 && !!S.triage.pinned.x);
 event('sessionTriage.changed', { version: 99, pinned: {}, later: {}, done: {}, resurfaced: {} }, 'peer');
 check('a peer\'s document never touches this hub\'s', S.triage.version === 6);
 // A read that left before an event lands after it: the event stands.
@@ -171,7 +182,7 @@ const read = S.loadTriage();
 event('sessionTriage.changed', { version: 8, pinned: { y: { order: 0, at: 1 } }, later: {}, done: {}, resurfaced: {} });
 await settle();
 await read;
-check('a read answered after a newer event is not applied', S.triage.version === 8 && S.isPinned('y'));
+check('a read answered after a newer event is not applied', S.triage.version === 8 && !!S.triage.pinned.y);
 // A read that returns an older version than held is not applied either.
 doc = { ...empty(), version: 3 };
 await Promise.all([S.loadTriage(), settle()]);
@@ -180,58 +191,48 @@ check('a stale read never replaces a newer document', S.triage.version === 8);
 socket.onclose({ code: 1006 });
 await settle(10);
 check('a disconnect clears the document and the lookout', S.triage === null && S.lookout === null);
-check('and the list falls back to the Status view', S.triageView() === false);
 check('but the hub is still known to keep triage (the setting stays)', S.triageSupported === true);
 doc = { ...empty(), version: 10 };
 connect();
 await settle();
 check('reconnecting reads it again', S.triage && S.triage.version === 10);
 
-// ── 3. Sections ───────────────────────────────────────────────────────────
+// ── 3. The hub's list ────────────────────────────────────────────────────
 {
-  const row = (id, extra = {}) => ({ sessionId: id, provider: 'claude', mode: 'idle', startedAt: iso(120), lastActivity: t(100), ...extra });
-  const list = [
-    row('mgr', { startedAt: iso(300), lastActivity: t(200) }),
-    row('w-old', { parentSessionId: 'mgr', startedAt: iso(250) }),
-    row('w-new', { parent_session_id: 'mgr', startedAt: iso(240), pendingApproval: { tool: 'Bash' } }),
-    row('busy', { mode: 'working', startedAt: iso(30) }),
-    row('busy2', { mode: 'working', startedAt: iso(10) }),
-    row('quiet', { lastActivity: t(50) }),
-    row('quieter', { lastActivity: t(500) }),
-    row('p1'), row('p2'),
-    row('soon'), row('open'), row('expired', { lastActivity: t(400) }),
-    row('d1'), row('d2'),
-    row('both'),
-    row('pindone'),
-  ];
-  const d = {
-    version: 1,
-    pinned: { p1: { order: 1, at: 1 }, p2: { order: 0, at: 2 }, pindone: { order: 2, at: 3 }, 'w-new': { order: 3, at: 4 } },
-    later: { soon: { until: t(-60), at: 1 }, open: { until: null, at: 1 }, expired: { until: t(5), at: 1 }, both: { until: t(-30), at: 1 } },
-    done: { d1: { at: t(90) }, d2: { at: t(20) }, both: { at: t(10) }, pindone: { at: t(10) } },
-    resurfaced: {},
-  };
-  const sections = S.triageSections(list, NOW, d);
-  const shape = sections.map((s) => `${s.id}:${s.lineages.map((l) => l.root).join(',')}`).join(' | ');
-  check('sections in native order with each lineage placed', shape ===
-    'pinned:p2,p1 | needs:mgr | working:busy2,busy | idle:expired,quiet,quieter | later:both,soon,open | done:pindone,d2,d1', shape);
-  const mgr = sections.find((s) => s.id === 'needs').lineages[0];
-  check('a child that needs you brings its whole lineage, root first, children newest first',
-    mgr.rows.map((r) => `${r.s.sessionId}@${r.depth}`).join(',') === 'mgr@0,w-new@1,w-old@1', mgr.rows.map((r) => r.s.sessionId).join(','));
-  check('a mark on a child (not a listed root) is ignored', !sections.find((s) => s.id === 'pinned').lineages.some((l) => l.root === 'w-new'));
-  check('an expired Later is no mark: it is idle, resurfaced at its time', sections.find((s) => s.id === 'idle').lineages[0].root === 'expired' &&
-    sections.find((s) => s.id === 'idle').lineages[0].resurfaced === t(5));
-  const later = sections.find((s) => s.id === 'later').lineages;
-  check('Later carries its time; until brought back is last', later[0].mark.until === t(-30) && later[2].mark.until === null);
-  check('a peer\'s session is never triaged', S.triageSections([{ sessionId: 'peerrow', hub: 'p', mode: 'idle' }], NOW, d)[0].id === 'idle');
-  // Words for time.
-  check('ages shorten with distance', [S.ageLabel(t(0.5)), S.ageLabel(t(4)), S.ageLabel(t(150)), S.ageLabel(Date.UTC(2026, 11, 15, 9)), S.ageLabel(Date.UTC(2026, 2, 3, 9))].join(',') === 'now,4m,2h,Tue,Mar 3');
-  check('Later names the clock today, then the day', S.untilLabel(Date.UTC(2026, 11, 17, 21, 30)).startsWith('until 9:30') &&
-    S.untilLabel(Date.UTC(2026, 11, 22, 9)) === 'until Tue' && S.untilLabel(Date.UTC(2027, 0, 5, 9)) === 'until Jan 5' && S.untilLabel(null) === 'until brought back');
-  const presets = S.laterPresets(NOW);
-  check('Do later presets land on native\'s times', presets.map((p) => p.id).join(',') === 'hour,evening,tomorrow,nextWeek,open' &&
-    presets[1].until === Date.UTC(2026, 11, 17, 18) && presets[2].until === Date.UTC(2026, 11, 18, 9) && presets[3].until === Date.UTC(2026, 11, 21, 9) && presets[4].until === null);
-  check('this evening is not offered once it has passed', !S.laterPresets(Date.UTC(2026, 11, 17, 19)).some((p) => p.id === 'evening'));
+  // Words for time, by this device's clock.
+  check('ages shorten with distance', [B.ageLabel(t(0.5)), B.ageLabel(t(4)), B.ageLabel(t(150)), B.ageLabel(Date.UTC(2026, 11, 15, 9)), B.ageLabel(Date.UTC(2026, 2, 3, 9))].join(',') === 'now,4m,2h,Tue,Mar 3');
+  check('Later names the clock today, then the day', B.untilLabel(Date.UTC(2026, 11, 17, 21, 30)).startsWith('until 9:30') &&
+    B.untilLabel(Date.UTC(2026, 11, 22, 9)) === 'until Tue' && B.untilLabel(Date.UTC(2027, 0, 5, 9)) === 'until Jan 5' && B.untilLabel(null) === 'until brought back');
+  check('and tags its row in the Status view', B.laterTag(null) === 'Later' && B.laterTag(Date.UTC(2026, 11, 22, 9)) === 'Later · Tue');
+  check('Do later choices land on native\'s times', B.laterUntil('later-hour') === Date.now() + 3600000 && B.laterUntil('later-evening') === Date.UTC(2026, 11, 17, 18)
+    && B.laterUntil('later-tomorrow') === Date.UTC(2026, 11, 18, 9) && B.laterUntil('later-next-week') === Date.UTC(2026, 11, 21, 9) && B.laterUntil('later-open') === null);
+  check('this evening is not offered once it has passed', B.laterUntil('later-evening', Date.UTC(2026, 11, 17, 19)) === undefined);
+
+  // A change applies on top of the version it was made from, and nothing else.
+  fleet = [{ sessionId: 'one', label: 'One', provider: 'claude', mode: 'idle' }, { sessionId: 'two', label: 'Two', provider: 'claude', mode: 'idle' }];
+  await reconnect();
+  check('the sidebar is read on connect', B.sidebar && B.sidebar.version === sideVersion && B.sidebar.total === 2);
+  let reads = callsOf('sidebar.get').length;
+  fleet[0].label = 'Uno';
+  relist({ rows: { one: { ...side().rows.one, title: 'Uno' } } });
+  check('a change replaces the rows it names and keeps the rest', B.rowOf('one').title === 'Uno' && B.rowOf('two').title === 'Two' && callsOf('sidebar.get').length === reads);
+  fleet = fleet.slice(0, 1);
+  relist({ rows: {}, gone: ['two'] });
+  check('and drops the rows that left', B.rowOf('two') === null && B.sidebar.total === 1);
+  const held = B.sidebar;
+  event('sidebar.changed', { ...side(), base: sideVersion - 1, version: sideVersion, gone: [] });
+  check('a change already held is ignored', B.sidebar === held);
+  event('sidebar.changed', { ...side(), base: sideVersion, version: sideVersion + 1, sections: [], gone: [] }, 'peer');
+  check('a linked machine\'s sidebar is not this hub\'s', B.sidebar === held);
+  // One missed: what it was made from is not held, so the list is read whole.
+  fleet[0].label = 'Eins';
+  sideVersion += 3;
+  event('sidebar.changed', { ...side(), base: sideVersion - 1, version: sideVersion, rows: {}, gone: [] });
+  await settle();
+  check('a change on top of one never seen reads the list again', callsOf('sidebar.get').length === reads + 1 && B.rowOf('one').title === 'Eins' && B.sidebar.version === sideVersion);
+  // Already up to date after a reconnect: asked with the version held.
+  await reconnect();
+  check('a reconnect says which version it holds', callsOf('sidebar.get').at(-1).params.known === sideVersion);
 }
 
 // ── 4. Writes: ifVersion, and one retry after a lost compare-and-swap ─────
@@ -246,13 +247,13 @@ doc = { ...empty(), version: 20 };
 await reconnect();
 check('the fleet is held', S.sessions.has('r1') && S.sessions.has('kid') && S.triage.version === 20);
 let err = await Promise.all([S.pinRoot('r1'), settle()]).then(([e]) => e);
-check('a pin carries the version it was made against', err === '' && callsOf('sessionTriage.pin').at(-1).params.ifVersion === 20 && S.isPinned('r1'));
+check('a pin carries the version it was made against', err === '' && callsOf('sessionTriage.pin').at(-1).params.ifVersion === 20 && !!S.triage.pinned.r1);
 doc.version += 5;  // another client changed the document; no event reached us
 const before = calls.length;
 err = await Promise.all([S.pinRoot('r2'), settle(200)]).then(([e]) => e);
 const seqd = calls.slice(before).map((c) => c.method + (c.params.ifVersion ? '@' + c.params.ifVersion : '')).join(',');
 check('a version conflict re-reads and tries once more', err === '' && seqd === 'sessionTriage.pin@21,sessionTriage.get,sessionTriage.pin@26', seqd);
-check('and the retry lands', S.isPinned('r2') && S.triage.version === 27);
+check('and the retry lands', !!S.triage.pinned.r2 && S.triage.version === 27);
 // A reorder retried is computed again from the fresh document.
 doc.pinned.r3 = { order: 0, at: 1 }; doc.pinned.r1.order = 1; doc.pinned.r2.order = 2; doc.version += 1;
 err = await Promise.all([S.movePin('r2', -1), settle(200)]).then(([e]) => e);
@@ -295,7 +296,7 @@ check('redirectedTo reads only a redirect to another session',
 reply('sessions.sendMessage', () => ({ ok: true }));
 
 // ── 6. The Lookout row ────────────────────────────────────────────────────
-check('off: informational only', JSON.stringify(S.lookoutRow()) === JSON.stringify({ id: '', name: 'Juno', state: 'off', text: 'Off' }));
+check('off: informational only', JSON.stringify(S.lookoutRow()) === JSON.stringify({ id: '', name: 'Juno', state: 'off', text: 'Off — tap to start' }));
 check('no name reads as Juno', S.assistantName() === 'Juno' && S.assistantName(null) === 'Juno' &&
   S.assistantName({ name: '   ' }) === 'Juno' && S.assistantName({ name: 7 }) === 'Juno');
 check('a name is trimmed, collapsed and capped', S.assistantName({ name: '  Iris   Two ' }) === 'Iris Two' && S.assistantName({ name: 'x'.repeat(40) }) === 'x'.repeat(24));
@@ -312,7 +313,7 @@ check('its own question outranks the fleet\'s', S.lookoutRow().text === 'Needs y
 S.upsert({ ...S.sessions.get('lk'), pendingQuestions: [] });
 event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } });
 
-// ── 7. Rendering: Triage view, and Status view untouched ─────────────────
+// ── 7. Rendering, in both views ─────────────────
 function stub() {
   const kids = new Map();
   const e = {
@@ -336,7 +337,7 @@ const render = async () => {
   const list = root.querySelector('[data-list]');
   const html = markup(list);
   v.destroy();
-  return { html, list, segHidden: root.querySelector('.segrow').hidden, v, root };
+  return { html, list, v, root };
 };
 // Click a button the list rendered: a stand-in for the event's target.
 const click = async (list, dataset) => {
@@ -350,34 +351,33 @@ fleet = [
   { sessionId: 'b', provider: 'claude', mode: 'idle', lastActivity: t(20), startedAt: iso(90) },
   { sessionId: 'c', provider: 'claude', mode: 'idle', lastActivity: t(30), startedAt: iso(90) },
 ];
+shownAs = 'triage';
+extra = { hidden: ['lk'] };
 doc = { ...empty(), version: 60, pinned: { b: { order: 0, at: 1 } }, done: { c: { at: t(2) } } };
 await reconnect();
 event('lookout.changed', { state: 'noticing', sessionId: 'lk', unread: 2, counts: { needsYou: 0, working: 1 } });
 await settle(20);
-check('the Triage view is shown', S.triageView() === true);
+check('the Triage view is shown', B.triageShown() === true);
 let tri = await render();
 const at = (s) => tri.html.indexOf(s);
-check('the filter tabs are hidden in the Triage view', tri.segHidden === true);
 check('the Lookout row comes first, with its summary', at('class="lookout"') >= 0 && at('class="lookout"') < at('data-section="pinned"') && tri.html.includes('2 new'));
 check('the Lookout\'s own session is not listed again', !tri.html.includes('data-open="lk"'));
 check('sections in order', at('data-section="pinned"') < at('data-open="b"') && at('data-open="b"') < at('data-section="working"') &&
   at('data-section="working"') < at('data-open="a"') && at('data-open="a"') < at('data-open="a-kid"') && at('data-open="a-kid"') < at('data-fold="done"'));
-check('a working child keeps its idle root in Working, nested under it', tri.html.includes('class="row d1" data-open="a-kid"'));
+check('a working child keeps its idle root in Working, nested under it', /data-id="a-kid" style="--d:1"/.test(tri.html));
 check('Done starts collapsed', at('data-fold="done"') >= 0 && !tri.html.includes('data-open="c"'));
-check('roots offer Pin/Later/Done; a pinned root Unpin', tri.html.includes('data-unpin="b"') && tri.html.includes('data-pin="a"') && tri.html.includes('data-tlater="a"') && tri.html.includes('data-tdone="a"'));
-check('children offer no triage', !tri.html.includes('data-pin="a-kid"') && !tri.html.includes('data-tdone="a-kid"'));
+check('a swipe offers native\'s hover buttons', tri.html.includes('data-tdone="a"') && tri.html.includes('data-archive="a"') && !tri.html.includes('data-tdone="a-kid"'));
 check('roots show their time', /data-open="a"[\s\S]*?<span class="when">5m<\/span>/.test(tri.html));
 await click(tri.list, { fold: 'done' });
 tri = await render();
-check('opening Done lists it with Bring back', tri.html.includes('data-open="c"') && tri.html.includes('data-trestore="c"'));
+check('opening Done lists it', tri.html.includes('data-open="c"') && !tri.html.includes('data-tdone="c"'));
 await click(tri.list, { lookout: 'lk' });
 check('tapping the Lookout opens its chat', render.went === '#/s/lk');
 event('lookout.changed', { state: 'off', unread: 0, counts: { needsYou: 0, working: 0 } });
 await settle(20);
 tri = await render();
-check('an off Lookout is a plain row, nothing to tap', tri.html.includes('class="lookout off"') && !tri.html.includes('data-lookout=') && tri.html.includes('>Off<'));
-check('with the Lookout off its session is listed like any other', tri.html.includes('data-open="lk"'));
-check('the row is called Juno when the hub sends no name', tri.html.includes('<b>Juno</b>') && tri.html.includes('aria-label="Juno, Off"') && !tri.html.includes('<b>Lookout</b>'));
+check('an off Lookout can be started from its row', tri.html.includes('class="lookout"') && tri.html.includes('data-lookout=""') && tri.html.includes('>Off — tap to start<'));
+check('the row is called Juno when the hub sends no name', tri.html.includes('<b>Juno</b>') && tri.html.includes('aria-label="Juno, Off — tap to start"') && !tri.html.includes('<b>Lookout</b>'));
 event('lookout.changed', { state: 'idle', sessionId: 'lk', name: 'Iris', unread: 0, counts: { needsYou: 0, working: 0 } });
 await settle(20);
 tri = await render();
@@ -397,35 +397,35 @@ const searched = async (text) => {
 };
 for (const q of ['iris', 'IR', 'lookout', 'Look']) check(`search "${q}" finds the row`, (await searched(q)).includes('class="lookout"'));
 check('a search for neither hides the row', !(await searched('juno')).includes('class="lookout"'));
-check('the attribution line names it', S.lookoutNote('zz') === '' &&
-  S.lookoutNote('p', NOW, { version: 1, pinned: { p: { order: 0, at: 1, by: 'lookout', reason: 'why' } }, later: {}, done: {}, resurfaced: {} }) === 'Pinned by Iris: why');
 // Renaming: an operator token that may save config; else read-only.
 check('no rename without config.save', S.canRenameAssistant() === false);
 event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } });
 // One row changing leaves every other row's element alone, in both views.
 for (const sidebar of ['triage', 'status']) {
-  localStorage.setItem('wks.mnext.sidebarView', sidebar);
+  shownAs = sidebar;
+  relist();
   const root = stub();
   const v = view.mount(root, { go() {} });
   await settle(20);
   v.update();
   const list = root.querySelector('[data-list]');
-  const was = [...list.children], b = S.sessions.get('b');
-  S.upsert({ ...b, label: 'Renamed' });
+  const was = [...list.children], b = fleet.find((x) => x.sessionId === 'b');
+  b.label = 'Renamed ' + sidebar;
+  relist();
   v.update();
   const fresh = list.children.filter((x) => !was.includes(x));
   check(`${sidebar}: a renamed session redraws its own row only`, was.length > 5 && list.children.length === was.length && fresh.length === 1 && fresh[0].outerHTML.includes('Renamed'),
     `${fresh.length} of ${list.children.length} new`);
-  S.sessions.set('b', b);
   v.destroy();
 }
-localStorage.setItem('wks.mnext.sidebarView', 'triage');
+shownAs = 'triage';
+relist();
 // An endless animation that moves anything but transform or opacity lays the
 // page out again every frame, for as long as an agent works.
 {
   const css = fs.readFileSync(path.join(JS, '../app.css'), 'utf8').replace(/\/\*[^]*?\*\//g, '');
   const endless = [...css.matchAll(/animation:\s*([\w-]+)[^;}]*\binfinite\b/g)].map((m) => m[1]);
-  check('the endless animations are found', endless.includes('bounce') && endless.includes('spin'), endless.join(','));
+  check('the endless animations are found', endless.includes('breathe') && endless.includes('spin'), endless.join(','));
   for (const name of new Set(endless)) {
     const frames = new RegExp(`@keyframes ${name}\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)`).exec(css);
     const props = [...(frames ? frames[1] : '').matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]);
@@ -437,84 +437,118 @@ n = callsOf('sessionTriage.done').length;
 await Promise.all([click(tri.list, { tdone: 'a' }), settle(100)]);
 check('Done from the row marks the root', callsOf('sessionTriage.done').length === n + 1 && callsOf('sessionTriage.done').at(-1).params.sessionId === 'a' && !!S.triage.done.a);
 
-// The Status view: identical with or without the triage document held.
-localStorage.setItem('wks.mnext.sidebarView', 'status');
-const withTriage = await render();
-check('the Status view shows the filter tabs', withTriage.segHidden === false);
-check('the Status view shows no Lookout row and no sections of its own', !withTriage.html.includes('class="lookout') && !withTriage.html.includes('data-fold') && !withTriage.html.includes('class="when"'));
-check('the Status view lists the Lookout\'s session too', withTriage.html.includes('data-open="lk"'));
-socket.onclose({ code: 1006 });
-await settle(10);
-const without = await render();
-// Only the hub line differs offline; the list itself must not.
-check('the Status view renders the same with and without triage', withTriage.html.replace(/Reconnecting…/g, '') === without.html.replace(/Reconnecting…/g, ''));
-localStorage.setItem('wks.mnext.sidebarView', 'triage');
-const fallback = await render();
-check('Triage chosen but no document held renders the Status view', fallback.html === without.html && fallback.segHidden === false);
-
-// ── 8. Rows the Lookout placed say so ─────────────────────────────────────
+// The Status view: no assistant row, and tags in place of its sections.
 {
-  const d = {
-    version: 1,
-    pinned: { p: { order: 0, at: 1, by: 'lookout', reason: '  You asked to keep it close ' }, u: { order: 1, at: 1 } },
-    later: { l: { until: null, at: 1, by: 'lookout', reason: 'x'.repeat(300) } },
-    done: { n: { at: 1, by: 'lookout' }, m: { at: 1, by: 'lookout', reason: 7 }, o: { at: 1, by: 'someone', reason: 'no' }, q: { at: 1, by: true } },
-    resurfaced: {},
-  };
-  check('a Lookout pin says so and why', S.lookoutNote('p', NOW, d, 'Juno') === 'Pinned by Juno: You asked to keep it close');
-  check('the user\'s own pin says nothing', S.lookoutNote('u', NOW, d) === '');
-  check('a Lookout Done without a reason', S.lookoutNote('n', NOW, d, 'Juno') === 'Moved by Juno');
-  check('a reason of another type is none', S.lookoutNote('m', NOW, d, 'Juno') === 'Moved by Juno');
-  check('another author, or a malformed one, says nothing', S.lookoutNote('o', NOW, d) === '' && S.lookoutNote('q', NOW, d) === '');
-  check('a long reason is cut to 200', S.lookoutNote('l', NOW, d, 'Juno') === 'Moved by Juno: ' + 'x'.repeat(200));
-  check('an unmarked root says nothing', S.lookoutNote('zz', NOW, d) === '');
+  shownAs = 'status';
+  extra = { unseen: ['b'] };
+  doc.later.c = { until: null, at: 1 };
+  relist();
+  let st = await render();
+  check('the Status view shows no assistant row and nothing folds', !st.html.includes('class="lookout') && !st.html.includes('data-fold') && !st.html.includes('class="when"'));
+  check('and lists the assistant\'s session like any other', st.html.includes('data-open="lk"'));
+  check('a finished turn nobody opened needs you', st.html.indexOf('data-section="needsYou"') < st.html.indexOf('data-open="b"') && st.html.includes('<span class="st t-success">Finished</span>'));
+  socket.onclose({ code: 1006 });
+  await settle(10);
+  st = await render();
+  check('offline: the same rows, said to be offline', st.html.includes('data-open="b"') && st.html.includes('<span class="st t-muted">Offline</span>') && !st.html.includes('Finished<') && !st.html.includes('data-archive='));
+  connect();
+  await settle();
+  // Opening a chat marks its finished turn read, once, for every client.
+  reply('sessionSeen.mark', () => ({ ok: true }));
+  B.markSeen('b'); B.markSeen('b'); B.markSeen('a');
+  await settle();
+  check('opening a chat marks its finish read', JSON.stringify(callsOf('sessionSeen.mark').map((c) => c.params)) === '[{"sessionId":"b"}]');
+  // What each client used to keep for itself goes to the hub.
+  localStorage.setItem('wks.mnext.sidebarView', 'triage');
+  localStorage.setItem('wks.mnext.firstTidy', 'moved');
+  localStorage.setItem('wks.mnext.clearedChildren', JSON.stringify(['a/sub1']));
+  n = calls.length;
+  await reconnect();
+  const given = calls.slice(n).filter((c) => /^sidebar\.(set|clear)$/.test(c.method)).map((c) => JSON.stringify(c.params)).sort().join(' ');
+  check('an older page\'s own choices are handed over once', given === '{"firstTidyDecided":true} {"keys":["agent:[\\"a\\",\\"sub1\\"]"]} {"view":"triage","ifUnset":true}', given);
+  check('and forgotten here', ['sidebarView', 'firstTidy', 'clearedChildren'].every((k) => localStorage.getItem('wks.mnext.' + k) === null));
+  await Promise.all([B.setView('triage'), settle()]);
+  check('the view is set for every client', JSON.stringify(callsOf('sidebar.set').at(-1).params) === '{"view":"triage"}');
+}
+
+// ── 8. Every shared case, drawn ───────────────────────────────────────────
+// The hub and the native app are held to the same file by their own tests.
+{
+  const cases = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts/sidebar-cases.json'), 'utf8'));
+  const { sections, rows } = cases.expected.status;
+  const held = { fleet, doc };
+  fleet = cases.rows;
+  doc = { ...empty(), version: doc.version + 1 };
+  S.sessions.clear();
+  reply('sidebar.get', () => ({ version: ++sideVersion, view: 'status', total: Object.keys(rows).length, hosts: [], menuItems: {},
+    sections: sections.map((s) => ({ id: s.id, label: s.label, collapsible: false, lineages: [{ rows: s.rows.map((r) => ({ id: r.split(' ')[0], depth: +r.split(' ')[1] })) }] })),
+    rows: Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, { root: id, cwd: '', provider: 'claude', asks: false, midTurn: false, ...r,
+      subagents: (r.subagents || []).map(([title, status, tone, provider, model], i) => ({ id: 'n' + i, title, status, tone, provider, model, working: false })) }])) }));
+  await reconnect();
+  const st = await render();
+  const text = (html) => html.replace(/<[^>]*>/g, '');
+  const drawn = [...st.html.matchAll(/data-section="(\w+)"[^]*?<span class="overline">([^<]*)<span class="n">(\d+)|data-id="([^"/]+)" style="--d:(\d+)"/g)].map((m) => (m[1] ? `# ${m[1]} ${m[2]} ${m[3]}` : `${m[4]} ${m[5]}`));
+  const wanted = sections.flatMap((s) => [`# ${s.id} ${s.label} ${s.rows.length}`, ...s.rows]);
+  check('cases: every section, order, depth and count', drawn.join('|') === wanted.join('|'), drawn.join('|'));
+  const wrong = Object.entries(rows).filter(([id, r]) => {
+    const html = st.html.slice(st.html.indexOf(`data-id="${id}"`)).split('</button>\n  </div>')[0];
+    return !(html.includes(`<span class="title">${r.title.replace(/&/g, '&amp;')}</span>`) && html.includes(`<span class="pj">${r.project}</span>`) &&
+      html.includes(`<span class="st t-${r.tone}">${r.status}</span>`) && text(html).includes(r.model || 'Provider default') && html.includes('class="spin') === r.working);
+  }).map(([id]) => id);
+  check('cases: every row\'s title, project, model, status word, tone and spinner', wrong.length === 0, wrong.join());
+  const kids = Object.values(rows).flatMap((r) => r.subagents || []);
+  check('cases: every subagent', kids.length > 0 && kids.every(([title, status, tone]) => st.html.includes(`<span class="title">${title}</span>`) && st.html.includes(`<span class="st t-${tone}">${status}</span>`)));
+  reply('sidebar.get', () => side());
+  ({ fleet, doc } = held);
+  shownAs = 'triage';
+  extra = {};
+  sideVersion++;
+  S.sessions.clear();
 }
 
 // ── 9. The first tidy ─────────────────────────────────────────────────────
-const DAY = 86400000;
-const aged = (id, days, extra = {}) => ({ sessionId: id, provider: 'claude', mode: 'stopped', startedAt: new Date(NOW - (days + 1) * DAY).toISOString(), lastActivity: NOW - days * DAY, ...extra });
+// The hub says which roots (`tidy`), until some client has answered.
 const olds = (n) => Array.from({ length: n }, (_, i) => 'old' + i).sort();
-const tidyFleet = (n) => [
-  ...olds(n).map((id, i) => aged(id, 8 + i)),
-  aged('tpin', 9), aged('tlater', 9), aged('tdone', 9),
-  aged('tasking', 9, { mode: 'idle', pendingApproval: { tool: 'Bash' } }),
-  aged('tbusy', 9, { mode: 'working' }),
-  aged('trecent', 1),
-  aged('tparent', 9), aged('tkid', 2, { parentSessionId: 'tparent' }),
-];
-const tidyDoc = () => ({ ...empty(), version: 80,
-  pinned: { tpin: { order: 0, at: 1 }, lp: { order: 1, at: 1, by: 'lookout', reason: 'Keep an eye on it' } },
-  later: { tlater: { until: null, at: 1 } }, done: { tdone: { at: 1 } } });
+const tidyFleet = (n) => [...olds(n), 'tpin'].map((id) => ({ sessionId: id, provider: 'claude', mode: 'idle', lastActivity: t(20000) }));
+const tidyDoc = () => ({ ...empty(), version: 80, pinned: { tpin: { order: 0, at: 1 } } });
 let skip = new Set();
 reply('sessionTriage.doneMany', (p) => {
   const out = mutate(p, () => { for (const id of p.sessionIds) if (!skip.has(id)) doc.done[id] = { at: Date.now() }; });
   return { ...out, applied: p.sessionIds.filter((id) => !skip.has(id)), skipped: p.sessionIds.filter((id) => skip.has(id)).map((id) => ({ sessionId: id, reason: 'pinned' })) };
 });
 reply('sessionTriage.restoreMany', (p) => mutate(p, () => { for (const id of p.sessionIds) { delete doc.done[id]; delete doc.later[id]; } }));
-const listed = () => [...S.sessions.values()].filter((s) => !S.isArchived(s.sessionId));
-const offered = () => { const r = S.firstTidyOffer(listed()); return r ? [...r].sort().join(',') : null; };
-localStorage.removeItem('wks.mnext.firstTidy');
-localStorage.setItem('wks.mnext.sidebarView', 'triage');
+const offered = () => (B.tidyOffer() || []).join(',') || null;
 S.sessions.clear();
-fleet = [...tidyFleet(5), aged('lp', 0)];
+fleet = tidyFleet(5);
 doc = tidyDoc();
+extra = { tidy: olds(5) };
+const decided = () => callsOf('sidebar.set').filter((c) => c.params.firstTidyDecided).length;
+const already = decided(), answered_ = () => decided() - already;
+reply('sidebar.set', (p) => { if (p.firstTidyDecided) { extra = {}; setTimeout(relist, 0); } return {}; });
 // A token whose tier lacks the bulk move: not offered.
-helloMethods = ['sessions.snapshots', 'federation.peers', 'sessionTriage.get', 'sessionTriage.done', 'lookout.status'];
+helloMethods = ['sessions.snapshots', 'federation.peers', 'sidebar.get', 'sessionTriage.get', 'sessionTriage.done', 'lookout.status'];
 await reconnect();
 check('tidy: the fleet and document are held', S.sessions.has('old0') && S.triage && S.triage.version === 80);
 check('tidy: not offered without sessionTriage.doneMany in the tier', offered() === null);
 helloMethods = [];
 await reconnect();
-check('tidy: five week-old idle lineages are offered, nothing else', offered() === olds(5).join(','), String(offered()));
+check('tidy: what the hub names is offered', offered() === olds(5).join(','), String(offered()));
 tri = await render();
 check('tidy: the card sits below the Lookout row', tri.html.includes('data-first-tidy') && tri.html.includes('5 sessions have been idle for more than a week. Move them to Done?') &&
   (tri.html.indexOf('class="lookout') < 0 || tri.html.indexOf('class="lookout') < tri.html.indexOf('data-first-tidy')));
-check('tidy: a root the Lookout pinned says why on its row', /data-open="lp"[\s\S]*?<span class="l3" data-lookout-note>Pinned by Juno: Keep an eye on it<\/span>/.test(tri.html));
-check('tidy: the user\'s own pin has no such line', !/data-open="tpin"[^]*?<\/button>/.exec(tri.html)[0].includes('data-lookout-note'));
-check('tidy: four are not enough', S.firstTidyOffer(listed().filter((s) => s.sessionId !== 'old0')) === null);
-S.setSidebarView('status');
+shownAs = 'status';
+relist();
 check('tidy: not in the Status view', offered() === null && !(await render()).html.includes('data-first-tidy'));
-S.setSidebarView('triage');
+shownAs = 'triage';
+relist();
+// Rows an assistant placed say by whom, and why to a screen reader.
+{
+  const rows = side().rows;
+  relist({ rows: { ...rows, tpin: { ...rows.tpin, by: 'Juno', why: 'Pinned by Juno: Keep an eye on it' } } });
+  const noted = await render();
+  check('a root the assistant placed is tagged with its name', /data-open="tpin"[^>]*aria-label="[^"]*Pinned by Juno: Keep an eye on it[^"]*"[^]*?<span class="tag">by Juno<\/span>/.test(noted.html));
+  relist();
+}
 socket.onclose({ code: 1006 });
 await settle(10);
 check('tidy: not while disconnected', offered() === null);
@@ -528,48 +562,36 @@ await Promise.all([click(tri.list, { tidy: '' }), settle(100)]);
 const many = callsOf('sessionTriage.doneMany');
 check('tidy: Move sends doneMany with the root ids', many.length === 1 && [...many[0].params.sessionIds].sort().join(',') === olds(5).join(','), JSON.stringify(many.map((c) => c.params)));
 check('tidy: the document the hub answers is applied', !!S.triage.done.old0 && !S.triage.done.old4);
-check('tidy: the Undo names what moved', S.tidyUndo && S.tidyUndo.ids.join(',') === 'old0,old1,old2,old3' && S.movedText(S.tidyUndo.ids.length, S.tidyUndo.skipped) === 'Moved 4 (1 skipped)');
-check('tidy: without skips it says to Done', S.movedText(6, 0) === 'Moved 6 to Done');
-check('tidy: remembered on this device', localStorage.getItem('wks.mnext.firstTidy') === 'moved' && offered() === null);
+check('tidy: the Undo names what moved', B.tidyUndo && B.tidyUndo.ids.join(',') === 'old0,old1,old2,old3' && B.movedText(B.tidyUndo.ids.length, B.tidyUndo.skipped) === 'Moved 4 (1 skipped)');
+check('tidy: without skips it says to Done', B.movedText(6, 0) === 'Moved 6 to Done');
+check('tidy: answered for every client', answered_() === 1 && offered() === null);
 tri = await render();
 check('tidy: the Undo replaces the card', tri.html.includes('data-first-tidy-undo') && tri.html.includes('Moved 4 (1 skipped)') && !tri.html.includes('data-tidy-not-now'));
 await Promise.all([click(tri.list, { undoTidy: '' }), settle(100)]);
 const back = callsOf('sessionTriage.restoreMany');
-check('tidy: Undo sends restoreMany with the applied ids', back.length === 1 && back[0].params.sessionIds.join(',') === 'old0,old1,old2,old3' && !S.triage.done.old0 && S.tidyUndo === null);
+check('tidy: Undo sends restoreMany with the applied ids', back.length === 1 && back[0].params.sessionIds.join(',') === 'old0,old1,old2,old3' && !S.triage.done.old0 && B.tidyUndo === null);
 // The Undo lapses on its own.
-localStorage.removeItem('wks.mnext.firstTidy');
 skip = new Set();
 doc.done = { tdone: { at: 1 } }; doc.version++;
 await Promise.all([S.loadTriage(), settle()]);
-await Promise.all([S.runFirstTidy(olds(5)), settle(50)]);
-check('tidy: an Undo is offered', !!S.tidyUndo);
+await Promise.all([B.runTidy(olds(5)), settle(50)]);
+check('tidy: an Undo is offered', !!B.tidyUndo);
 await settle(10100);
-check('tidy: and lapses after ten seconds', S.tidyUndo === null);
-// Once per device: even with more to move, never again.
-fleet = [...tidyFleet(8), aged('lp', 0)];
-await reconnect();
-check('tidy: offered once per device', offered() === null);
-// Not now: remembered, and nothing sent.
-localStorage.removeItem('wks.mnext.firstTidy');
-doc = { ...tidyDoc(), version: S.triage.version + 1 };
-await Promise.all([S.loadTriage(), settle()]);
-check('tidy: offered again once forgotten', offered() === olds(8).join(','), String(offered()));
+check('tidy: and lapses after ten seconds', B.tidyUndo === null);
+// Not now: answered for every client, and nothing moved.
+extra = { tidy: olds(5) };
+relist();
+check('tidy: offered while no client has answered', offered() === olds(5).join(','), String(offered()));
 n = calls.length;
 tri = await render();
-await click(tri.list, { tidyNotNow: '' });
-check('tidy: Not now is remembered and sends nothing', localStorage.getItem('wks.mnext.firstTidy') === 'dismissed' && offered() === null &&
-  !calls.slice(n).some((c) => /Many$/.test(c.method)));
-// A hub without the method: hidden for this connection, not remembered.
-localStorage.removeItem('wks.mnext.firstTidy');
-reply('sessionTriage.doneMany', () => { throw new Error('unknown method: sessionTriage.doneMany'); });
-const failed = await Promise.all([S.runFirstTidy(olds(8)), settle(50)]).then(([r]) => r);
-check('tidy: an older hub is reported and the offer leaves', /cannot move sessions to Done in bulk/.test(failed.err) && offered() === null && !localStorage.getItem('wks.mnext.firstTidy'));
-await reconnect();
-check('tidy: a reconnect asks again', offered() === olds(8).join(','));
-// Another failure says why and keeps the offer.
+await Promise.all([click(tri.list, { tidyNotNow: '' }), settle(50)]);
+check('tidy: Not now is told to the hub and moves nothing', answered_() === 3 && offered() === null && !calls.slice(n).some((c) => /Many$/.test(c.method)), String(answered_()));
+// A failure says why and keeps the offer.
+extra = { tidy: olds(5) };
+relist();
 reply('sessionTriage.doneMany', () => { throw new Error('the hub is busy'); });
-const busy = await Promise.all([S.runFirstTidy(olds(8)), settle(50)]).then(([r]) => r);
-check('tidy: a failed move says why and keeps the offer', busy.err === 'the hub is busy' && offered() === olds(8).join(','));
+const busy = await Promise.all([B.runTidy(olds(5)), settle(50)]).then(([r]) => r);
+check('tidy: a failed move says why and keeps the offer', busy.err === 'the hub is busy' && offered() === olds(5).join(',') && answered_() === 3);
 
 // ── 10. Renaming the assistant ────────────────────────────────────────────
 let config = { agents: { lookout: { name: 'Juno' } } };
@@ -844,5 +866,5 @@ check('simple: a token that may not save keeps its own', simple.simpleChat() ===
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simplified chat shared through the hub`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, the hub's sidebar and every shared case of it, compare-and-swap retry, restore on send, Lookout row and name, both views, attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording, Simplified chat shared through the hub`);
 process.exit(0);

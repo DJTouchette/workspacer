@@ -89,18 +89,50 @@ fn compose(input: &Value, snapshot: &Value, conversation: &Value, session: &str)
             .unwrap()
             .remove("retrySourceSessionId");
     }
-    params["skipPermissions"] = matches!(
-        first(&[
-            text(snapshot, "livePermissionMode"),
-            text(&snapshot["settings"], "permissionMode")
-        ]),
-        "bypassPermissions" | "yolo"
-    )
-    .into();
+    // The access it runs with now, else the one it was started with. The host
+    // still clamps what the calling token may hand on.
+    let mode = first(&[
+        text(snapshot, "livePermissionMode"),
+        text(&snapshot["settings"], "permissionMode"),
+    ]);
+    let full = matches!(mode, "bypassPermissions" | "yolo");
+    params["skipPermissions"] = full.into();
+    if !mode.is_empty() && !full {
+        params["permissionMode"] = mode.into();
+    }
+    // The same account (the host reads the profile the source recorded) and,
+    // for an ACP worker, the same configured agent.
+    params["accountFrom"] = source.into();
+    let agent = text(&snapshot["settings"], "acpAgent");
+    if !agent.is_empty() {
+        params["acpAgent"] = agent.into();
+    }
     // These values are settings on an immutable launch selection, not a copy of
     // caller-supplied host authority.
     super::spawn::prepare(&mut params, session)?;
     Ok(params)
+}
+/// What became of the worker's access, from what the launch answered rather
+/// than what was asked: the host may start it with less.
+fn access_note(params: &Value, receipt: &Value) -> String {
+    const SENT: &str = "The successor was sent the original task plus your correction.";
+    let asked_full = params["skipPermissions"] == true;
+    let access = match receipt["fullAccess"].as_bool() {
+        Some(false) if asked_full => {
+            "The original had full access; the successor was started without it.".to_owned()
+        }
+        Some(true) if !asked_full => {
+            "The successor was started with full access, which the original did not have."
+                .to_owned()
+        }
+        _ if asked_full => "It keeps the original's full access.".to_owned(),
+        _ => match text(params, "permissionMode") {
+            "" => "The original reported no permission mode, so it starts on the default one."
+                .to_owned(),
+            mode => format!("It keeps the original's permission mode ({mode})."),
+        },
+    };
+    format!("{SENT} {access}")
 }
 pub(super) async fn call(client: &Client, input: Value, session: &str) -> Result<Value> {
     let source = text(&input, "sessionId");
@@ -138,7 +170,7 @@ pub(super) async fn call(client: &Client, input: Value, session: &str) -> Result
     for key in ["cwd", "label"] {
         receipt[key] = params[key].clone();
     }
-    receipt["note"]="The successor was sent the original task plus your correction. Its live provider permission mode was preserved explicitly.".into();
+    receipt["note"] = access_note(&params, &receipt).into();
     if input["trackTask"] == false {
         receipt["taskTracking"] = false.into();
     }
@@ -177,6 +209,32 @@ mod tests {
         assert_eq!(result["retrySourceSessionId"], "old");
         assert_eq!(result["resultSchema"]["type"], "object");
         assert_eq!(result["label"], "fix (redispatch)");
+    }
+    #[test]
+    fn a_clone_keeps_the_mode_account_and_agent() {
+        let mut worker = snapshot();
+        let input = json!({"sessionId":"old","amendment":"redo"});
+        for mode in ["auto", "acceptEdits", "plan"] {
+            worker["livePermissionMode"] = mode.into();
+            let params = compose(&input, &worker, &conversation(), "manager").unwrap();
+            assert_eq!(params["permissionMode"], mode);
+            assert_eq!(params["skipPermissions"], false);
+        }
+        worker["provider"] = "acp".into();
+        worker["settings"]["acpAgent"] = "gemini".into();
+        let params = compose(&input, &worker, &conversation(), "manager").unwrap();
+        assert_eq!(params["accountFrom"], "old");
+        assert_eq!(params["acpAgent"], "gemini");
+    }
+    #[test]
+    fn the_note_says_what_the_launch_answered() {
+        let note = |params: Value, receipt: Value| access_note(&params, &receipt);
+        let auto = json!({"skipPermissions":false,"permissionMode":"auto"});
+        assert!(note(auto.clone(), json!({"fullAccess":false})).contains("mode (auto)"));
+        assert!(note(auto, json!({"fullAccess":true})).contains("started with full access"));
+        let full = json!({"skipPermissions":true});
+        assert!(note(full.clone(), json!({"fullAccess":false})).contains("without it"));
+        assert!(note(full, json!({"fullAccess":true})).contains("keeps the original's full"));
     }
     #[test]
     fn explicit_model_and_untracked_retry_do_not_inherit_stale_links() {

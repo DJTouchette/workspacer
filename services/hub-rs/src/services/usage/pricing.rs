@@ -24,14 +24,21 @@ impl Pricing {
         Self::turn_cost_with(&self.overrides(), model, usage)
     }
     pub fn turn_cost_with(overrides: &Value, model: Option<&str>, usage: &Value) -> f64 {
+        let n = |v: &Value| {
+            v.as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.)
+                .unwrap_or(0.)
+        };
+        // The whole prompt, cache included: what a length-tiered price reads.
+        let prompt = n(&usage["input_tokens"])
+            + n(&usage["cache_creation_input_tokens"])
+            + n(&usage["cache_read_input_tokens"]);
         let mut rates = (3., 15., None);
         let mut longest = None;
         if let Some(model) = model.filter(|m| !m.is_empty()) {
-            for (prefix, r) in pricing::builtin_rates() {
-                if model.starts_with(prefix) && longest.is_none_or(|n| prefix.len() > n) {
-                    rates = (r.input, r.output, r.cached_input);
-                    longest = Some(prefix.len());
-                }
+            if let Some((r, matched)) = pricing::builtin_match(model, prompt as u64) {
+                rates = (r.input, r.output, r.cached_input);
+                longest = Some(matched);
             }
             if let Some(overrides) = overrides.as_object() {
                 for (prefix, r) in overrides {
@@ -45,11 +52,6 @@ impl Pricing {
                 }
             }
         }
-        let n = |v: &Value| {
-            v.as_f64()
-                .filter(|n| n.is_finite() && *n >= 0.)
-                .unwrap_or(0.)
-        };
         let write = n(&usage["cache_creation_input_tokens"]);
         let five = &usage["cache_creation"]["ephemeral_5m_input_tokens"];
         let hour = &usage["cache_creation"]["ephemeral_1h_input_tokens"];

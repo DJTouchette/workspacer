@@ -435,183 +435,20 @@ pub fn overview_anchor<'a>(
     timed.then(|| anchor.unwrap_or(0))
 }
 
-/// Most cleared children remembered per hub; the oldest marks go first.
-pub const MAX_CLEARED: usize = 512;
-pub const MAX_PROVIDER_CHILDREN: usize = 32;
+/// The rules a child's row follows are the shared kernel's.
+pub use crate::kernel::sidebar::{
+    ClearMark, Delegated, MAX_CLEARED, MAX_PROVIDER_CHILDREN, clear_key_provider,
+    clear_key_session, delegated, provider_active, provider_terminal, remember_clear,
+    session_finished,
+};
 
-/// Only explicit terminal statuses are safe to clear or deprioritize.
-pub fn provider_terminal(status: &str) -> bool {
-    matches!(
-        status,
-        "complete" | "completed" | "done" | "stopped" | "ended" | "failed" | "error" | "lost"
+/// The mark a clear of this provider-native subagent leaves.
+pub fn clear_mark(child: &ChildAgent, now_ms: i64) -> ClearMark {
+    ClearMark::of_subagent(
+        child.telemetry.started_at_ms,
+        child.telemetry.completed_at_ms,
+        now_ms,
     )
-}
-
-/// Positive evidence of live work or a pending decision, not an unknown replay.
-pub fn provider_active(status: &str) -> bool {
-    matches!(
-        status,
-        "running"
-            | "responding"
-            | "streaming"
-            | "working"
-            | "thinking"
-            | "background"
-            | "approval"
-            | "question"
-            | "waiting_approval"
-            | "waiting_input"
-    )
-}
-
-/// A finished child the user cleared from the sidebar. Only a device-local
-/// visibility mark: nothing is stopped, closed, archived or forgotten, and the
-/// session, transcript and history stay where they were. The work evidence
-/// seen when clearing separates a replay of that same finish (stays cleared)
-/// from the child working again (shown again).
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ClearMark {
-    pub cleared_at_ms: i64,
-    pub started_at_ms: Option<i64>,
-    pub completed_at_ms: Option<i64>,
-    pub tool_calls: Option<u64>,
-}
-impl ClearMark {
-    /// A provider-native run is its start and finish. Tool counts are left
-    /// out: artifact scans backfill them after the finish.
-    pub fn provider(child: &ChildAgent, now_ms: i64) -> Self {
-        Self {
-            cleared_at_ms: now_ms,
-            started_at_ms: child.telemetry.started_at_ms,
-            completed_at_ms: child.telemetry.completed_at_ms,
-            tool_calls: None,
-        }
-    }
-    /// A session's timestamps move with non-work updates; its tool count only
-    /// moves when it works.
-    pub fn session(session: &Session, now_ms: i64) -> Self {
-        Self {
-            cleared_at_ms: now_ms,
-            tool_calls: session.telemetry.tool_calls,
-            ..Default::default()
-        }
-    }
-    /// `current` still describes the work this mark was taken on. A value
-    /// unknown on either side is not evidence of new work, so late telemetry
-    /// for the same finish never brings a cleared child back.
-    pub fn covers(&self, current: &Self) -> bool {
-        fn newer<T: PartialOrd>(marked: Option<T>, now: Option<T>) -> bool {
-            matches!((marked, now), (Some(marked), Some(now)) if now > marked)
-        }
-        !(newer(self.started_at_ms, current.started_at_ms)
-            || newer(self.completed_at_ms, current.completed_at_ms)
-            || newer(self.tool_calls, current.tool_calls))
-    }
-}
-pub fn clear_key_provider(parent: &str, agent: &str) -> String {
-    format!("agent:{}", serde_json::json!([parent, agent]))
-}
-pub fn clear_key_session(id: &str) -> String {
-    format!("session:{id}")
-}
-/// A Workspacer child session that has finished its work: back at its prompt
-/// or ended, nothing pending, and none of its own provider-native children
-/// still running.
-pub fn session_finished(session: &Session) -> bool {
-    (session.at_prompt() || session.stopped())
-        && session.approval.is_none()
-        && session.questions.is_none()
-        && !session
-            .subagents
-            .iter()
-            .any(|child| !provider_terminal(child.status()))
-}
-/// Work still running on a session's behalf after its own turn ended. The
-/// daemon keeps such a session's mode at `input` (a mode held busy by a
-/// background shell never clears), so the roll-up is derived here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Delegated {
-    /// Other agents are doing this session's work: Workspacer sessions it
-    /// spawned, provider subagents, teammates, cloud agents or workflows.
-    Agents,
-    /// Only background tasks that are not agents (a shell, a watcher).
-    Tasks,
-}
-impl Delegated {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Agents => "Agents working",
-            Self::Tasks => "Background task",
-        }
-    }
-}
-/// How deep a chain of waiting managers is followed.
-const MAX_DELEGATION_DEPTH: usize = 8;
-/// What `session` is waiting on while it is not mid-turn itself. `None` for a
-/// session that is working, starting, stopped or waiting on the user: those
-/// states speak for themselves.
-pub fn delegated(session: &Session, fleet: &[Session]) -> Option<Delegated> {
-    delegated_within(session, fleet, MAX_DELEGATION_DEPTH)
-}
-fn delegated_within(session: &Session, fleet: &[Session], depth: usize) -> Option<Delegated> {
-    use crate::sessions::background_tasks::Kind;
-    if session.stopped()
-        || session.working()
-        || session.starting()
-        || session.approval.is_some()
-        || session.questions.is_some()
-    {
-        return None;
-    }
-    let agent_task = |task: &crate::sessions::background_tasks::Task| {
-        task.running()
-            && matches!(
-                task.kind,
-                Kind::Agent | Kind::Teammate | Kind::Remote | Kind::Workflow
-            )
-    };
-    let subagent = session.subagents.iter().any(|c| {
-        matches!(
-            c.status(),
-            "running" | "responding" | "streaming" | "working" | "thinking" | "background"
-        )
-    });
-    // A child waiting on the user is not working; it shows that itself.
-    let spawned = || {
-        !session.id.is_empty()
-            && fleet.iter().any(|child| {
-                child.parent_session_id == session.id
-                    && child.id != session.id
-                    && (child.working()
-                        || child.starting()
-                        || depth > 0
-                            && delegated_within(child, fleet, depth - 1) == Some(Delegated::Agents))
-            })
-    };
-    if subagent || session.tasks.iter().any(agent_task) || spawned() {
-        Some(Delegated::Agents)
-    } else if session.background_tasks > 0
-        || crate::sessions::background_tasks::running(&session.tasks) > 0
-    {
-        Some(Delegated::Tasks)
-    } else {
-        None
-    }
-}
-/// Remember a clear, keeping the newest `MAX_CLEARED`.
-pub fn remember_clear(marks: &mut BTreeMap<String, ClearMark>, key: String, mark: ClearMark) {
-    marks.insert(key, mark);
-    while marks.len() > MAX_CLEARED {
-        let Some(oldest) = marks
-            .iter()
-            .min_by_key(|(_, mark)| mark.cleared_at_ms)
-            .map(|(key, _)| key.clone())
-        else {
-            break;
-        };
-        marks.remove(&oldest);
-    }
 }
 
 #[cfg(test)]
@@ -889,34 +726,34 @@ mod tests {
                 .unanchored
                 .remove(0)
         };
-        let mark = ClearMark::provider(&child(&parent), 5000);
+        let mark = clear_mark(&child(&parent), 5000);
         assert_eq!(
             (mark.started_at_ms, mark.completed_at_ms),
             (Some(1000), Some(2000))
         );
         // The same finish replayed, or backfilled with tool counts and usage.
         parent.merge(&json!({"subagents":[{"id":"a","status":"complete","startedAt":1000,"completedAt":2000,"toolCalls":7,"tokens":9}]}));
-        assert!(mark.covers(&ClearMark::provider(&child(&parent), 6000)));
+        assert!(mark.covers(&clear_mark(&child(&parent), 6000)));
         // Reused for a second run: a later finish is new work.
         parent.merge(&json!({"subagents":[{"id":"a","status":"complete","startedAt":1000,"completedAt":9000}]}));
-        assert!(!mark.covers(&ClearMark::provider(&child(&parent), 9500)));
+        assert!(!mark.covers(&clear_mark(&child(&parent), 9500)));
         // A finish time that was unknown when cleared stays the same finish.
         let unknown = ClearMark {
             completed_at_ms: None,
             ..mark.clone()
         };
-        assert!(unknown.covers(&ClearMark::provider(&child(&parent), 9500)));
+        assert!(unknown.covers(&clear_mark(&child(&parent), 9500)));
 
         let mut session = Session::default();
         session.merge(&json!({"sessionId":"c","mode":"input","totalToolCalls":3}));
-        let mark = ClearMark::session(&session, 1);
+        let mark = ClearMark::of_session(&session, 1);
         session.merge(&json!({"lastActivity":99,"updated_at":"2026-10-05T00:00:00Z"}));
         assert!(
-            mark.covers(&ClearMark::session(&session, 2)),
+            mark.covers(&ClearMark::of_session(&session, 2)),
             "activity alone is not work"
         );
         session.merge(&json!({"totalToolCalls":4}));
-        assert!(!mark.covers(&ClearMark::session(&session, 2)));
+        assert!(!mark.covers(&ClearMark::of_session(&session, 2)));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::kernel::SessionId;
-use crate::sessions::sets::{ArchiveSet, Later, OpenSet, Pin, TriageSet, UnseenSet};
+use crate::sessions::sets::{ArchiveSet, Later, OpenSet, Pin, SidebarSet, TriageSet, UnseenSet};
 use crate::sessions::state::{HiddenSessions, Tidied, Uploaded};
 
 /// `{id: ms}` as a map. A value that is not an integer still lists the id
@@ -71,6 +71,33 @@ pub fn unseen_set(value: &Value) -> Result<UnseenSet> {
             .into_iter()
             .flatten()
             .filter_map(|(id, at)| Some((SessionId::from(id.as_str()), at.as_i64()?)))
+            .collect(),
+    })
+}
+
+/// A `sidebar.settings` document: `{version, view, firstTidyDecided,
+/// cleared: {key: mark}}`. A malformed mark is skipped.
+pub fn sidebar_set(value: &Value) -> Result<SidebarSet> {
+    use crate::shell::navigation::SidebarView;
+    ensure!(
+        value["version"].as_i64().is_some() && value["cleared"].is_object(),
+        "The hub returned no sidebar settings."
+    );
+    Ok(SidebarSet {
+        version: value["version"].as_i64().unwrap_or(0),
+        view: match value["view"].as_str() {
+            Some("status") => Some(SidebarView::Status),
+            Some("triage") => Some(SidebarView::Triage),
+            _ => None,
+        },
+        first_tidy_decided: value["firstTidyDecided"] == true,
+        cleared: value["cleared"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, mark)| {
+                Some((key.clone(), serde_json::from_value(mark.clone()).ok()?))
+            })
             .collect(),
     })
 }

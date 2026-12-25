@@ -1,5 +1,7 @@
 //! Standalone administration and the in-process Rust launcher.
 mod admin;
+mod agents;
+mod background;
 mod cleanup;
 mod compat;
 mod dev_watch;
@@ -9,6 +11,10 @@ mod launcher_paths;
 mod parent;
 mod presentation;
 mod serve;
+mod target;
+mod token_store;
+mod transcript;
+mod watch;
 pub use serve::plain_listen_allowed;
 mod usage;
 use anyhow::Result;
@@ -23,19 +29,30 @@ use std::{io::Write, path::PathBuf};
 #[derive(Parser, Debug)]
 #[command(
     name = "workspacer",
-    about = "Workspacer Rust launcher and host administration"
+    version = crate::version::current(),
+    about = "Run coding agents, and the hub they live in, from the command line"
 )]
 pub struct CommandLine {
+    /// Workspacer's config directory
     #[arg(long, global = true)]
     pub config_dir: Option<PathBuf>,
+    /// The hub to use, by the address it is shared at (ws, wss, http or
+    /// https). For the agent commands
+    #[arg(long, global = true, value_name = "URL")]
+    pub hub: Option<String>,
+    /// The hub's host: where to listen (serve) or connect
     #[arg(long, global = true, default_value = "127.0.0.1")]
     pub host: String,
+    /// The hub's port
     #[arg(long, global = true, default_value_t = 7895)]
     pub hub_port: u16,
+    /// The hub's credential (default: HUB_TOKEN, else the config directory's)
     #[arg(long, global = true, allow_hyphen_values = true)]
     pub token: Option<String>,
+    /// The scoped token store (default: tokens.json in the config directory)
     #[arg(long, global = true)]
     pub tokens_file: Option<PathBuf>,
+    /// Print JSON
     #[arg(long,global=true,action=clap::ArgAction::Set,num_args=0..=1,default_missing_value="true",require_equals=true,default_value_t=false,value_parser=compat::boolean)]
     pub json: bool,
     #[command(subcommand)]
@@ -43,30 +60,86 @@ pub struct CommandLine {
 }
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Start an agent on a prompt. Prints its id and returns
+    Run(Box<agents::RunArgs>),
+    /// List agents
+    Ps {
+        /// Ended ones too
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Print an agent's transcript
+    Logs(agents::LogsArgs),
+    /// Send an agent a message
+    Send(agents::SendArgs),
+    /// Wait until agents finish or need you
+    Wait(agents::WaitArgs),
+    /// Approve what an agent is waiting to do
+    Approve(agents::ApproveArgs),
+    /// Deny what an agent is waiting to do
+    Deny {
+        /// Id, unique id prefix, or name
+        agent: String,
+        /// Told to the agent
+        #[arg(value_name = "REASON")]
+        reason: Vec<String>,
+    },
+    /// Answer an agent's question
+    Answer {
+        /// Id, unique id prefix, or name
+        agent: String,
+        /// One per question: an option's number, or text
+        #[arg(required = true, value_name = "ANSWER")]
+        answers: Vec<String>,
+    },
+    /// End agents
+    Stop {
+        /// Ids, unique id prefixes, or names
+        #[arg(required = true, value_name = "AGENT")]
+        agents: Vec<String>,
+        /// End only the current turn; the agent stays
+        #[arg(long)]
+        interrupt: bool,
+    },
+    /// Run the hub, in this terminal or with --detach in the background
     Serve(ServeArgs),
+    /// Stop the background hub (serve --detach)
+    Shutdown {
+        /// Even while agents are working
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show the background hub's agents in the desktop app
+    LinkApp,
     /// Reclaim generated artifacts from stopped agent worktrees (dry run
     /// unless --apply); prints a JSON report.
     CleanupAgents(cleanup::CleanupArgs),
+    /// Check whether the hub and the session engine answer
     Status {
         #[arg(long, default_value_t = 7891)]
         claudemon_api_port: u16,
     },
+    /// Manage credentials for the hub
     Token {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Manage scheduled jobs
     Jobs {
         #[command(subcommand)]
         command: JobsCommand,
     },
+    /// Ask whether every agent is at rest
     Fleet {
         #[command(subcommand)]
         command: FleetCommand,
     },
+    /// Put this command on your PATH
     InstallCli {
         #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
         dir: Option<PathBuf>,
     },
+    /// Develop a plugin
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
@@ -74,6 +147,16 @@ pub enum Command {
 }
 #[derive(Args, Debug)]
 pub struct ServeArgs {
+    /// Run in the background and return once ready; `shutdown` stops it
+    #[arg(long)]
+    pub detach: bool,
+    /// Set by `--detach` on the process it starts.
+    #[arg(long, hide = true)]
+    pub background_child: bool,
+    /// Set with it when the config directory held nothing before `--detach`
+    /// wrote there.
+    #[arg(long, hide = true)]
+    pub new_install: bool,
     #[arg(long, conflicts_with = "upstream")]
     pub hub_only: bool,
     #[arg(long)]
@@ -164,6 +247,9 @@ pub struct ServeArgs {
 impl Default for ServeArgs {
     fn default() -> Self {
         Self {
+            detach: false,
+            background_child: false,
+            new_install: false,
             hub_only: false,
             quiet: false,
             upstream: None,
@@ -228,6 +314,10 @@ pub enum TokenCommand {
         label: String,
         #[arg(long,hide=true,num_args=0..=1,default_missing_value="true",require_equals=true,value_parser=compat::boolean)]
         full_access: Option<bool>,
+        /// With `--scope triage`: let it message agents that run without
+        /// asking for permission, which is refused otherwise.
+        #[arg(long)]
+        drives_full_access: bool,
         /// The hub this credential is for, by the name of this hub's own link
         /// to it (`peers.json`): see `token bind-peer`.
         #[arg(long)]
@@ -256,6 +346,10 @@ pub enum TokenCommand {
     Pair {
         #[arg(long, default_value = "triage")]
         scope: String,
+        /// With `--scope triage`: let the device message agents that run
+        /// without asking for permission, which is refused otherwise.
+        #[arg(long)]
+        drives_full_access: bool,
         /// The hub's HTTPS address (for example the `tailscale serve` URL);
         /// with it, prints a ready-to-open `/m-next/#pair=` link.
         #[arg(long)]
@@ -347,10 +441,12 @@ impl CommandLine {
             .unwrap_or_else(config_directory)
     }
     pub fn tokens_path(&self) -> Result<PathBuf> {
-        match &self.tokens_file {
-            Some(path) => Ok(path.clone()),
-            None => Ok(self.directory()?.join("tokens.json")),
-        }
+        Ok(self.tokens_path_in(&self.directory()?))
+    }
+    fn tokens_path_in(&self, directory: &std::path::Path) -> PathBuf {
+        self.tokens_file
+            .clone()
+            .unwrap_or_else(|| directory.join("tokens.json"))
     }
     pub fn credential(&self) -> Result<String> {
         if let Some(token) = self.token.as_ref().filter(|s| !s.is_empty()) {
@@ -390,10 +486,87 @@ impl CommandLine {
     }
 }
 pub async fn run(args: CommandLine) -> Result<i32> {
-    execute(&args, &mut std::io::stdout(), &mut std::io::stderr()).await
+    match execute(&args, &mut std::io::stdout(), &mut std::io::stderr()).await {
+        // `workspacer logs … | head`: the reader has what it wanted.
+        Err(error)
+            if error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+            }) =>
+        {
+            Ok(0)
+        }
+        result => result,
+    }
+}
+/// An agent command's own failure: said once, with its exit code.
+fn settle(result: Result<i32>, err: &mut dyn Write) -> Result<i32> {
+    let error = match result {
+        Ok(code) => return Ok(code),
+        Err(error) => error,
+    };
+    if error
+        .chain()
+        .any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+    {
+        return Err(error);
+    }
+    writeln!(err, "workspacer: {error:#}")?;
+    Ok(error
+        .downcast_ref::<target::Stop>()
+        .map_or(target::exit::FAILED, |stop| stop.code))
+}
+/// Starting, stopping and linking the machine's hub is the user's: an agent
+/// told to "clean up" must not take down the hub that runs it.
+fn refuse_in_session(args: &CommandLine) -> Result<()> {
+    if target::current_session(args).is_some() {
+        return Err(target::stop(
+            target::exit::FAILED,
+            "not available inside an agent's session: this hub is the user's to start and stop",
+        ));
+    }
+    Ok(())
 }
 pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32> {
     match &args.command {
+        Command::Run(run) => settle(agents::run(args, run, out, err).await, err),
+        Command::Ps { all } => settle(agents::ps(args, *all, out).await, err),
+        Command::Logs(logs) => settle(agents::logs(args, logs, out, err).await, err),
+        Command::Send(send) => settle(agents::send(args, send, out, err).await, err),
+        Command::Wait(wait) => settle(agents::wait(args, wait, out, err).await, err),
+        Command::Approve(approve) => settle(agents::approve(args, approve, out).await, err),
+        Command::Deny { agent, reason } => {
+            settle(agents::deny(args, agent, reason, out).await, err)
+        }
+        Command::Answer { agent, answers } => {
+            settle(agents::answer(args, agent, answers, out).await, err)
+        }
+        Command::Stop { agents, interrupt } => settle(
+            agents::stop_all(args, agents, *interrupt, out, err).await,
+            err,
+        ),
+        Command::Shutdown { force } => {
+            let result = match refuse_in_session(args) {
+                Ok(()) => background::shutdown(args, *force, out).await,
+                Err(error) => Err(error),
+            };
+            settle(result, err)
+        }
+        Command::LinkApp => {
+            let result = match refuse_in_session(args) {
+                Ok(()) => background::link_app(args, out).await,
+                Err(error) => Err(error),
+            };
+            settle(result, err)
+        }
+        Command::Serve(serve) if serve.detach && !serve.background_child => {
+            let result = match refuse_in_session(args) {
+                Ok(()) => background::run_detached(args, serve, out, err).await,
+                Err(error) => Err(error),
+            };
+            settle(result, err)
+        }
         Command::Serve(serve) => serve::run(args, serve, None, out, err).await,
         Command::Plugin {
             command:
@@ -432,7 +605,14 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
                 Ok(1)
             }
         },
-        Command::Token { command } => identity::token(args, command, out),
+        Command::Token { command } => {
+            // The first identity is made where it is asked for.
+            let directory = match command {
+                TokenCommand::InitHost { .. } => args.directory()?,
+                _ => token_store::locate(args, err).await?,
+            };
+            identity::token(args, &directory, command, out)
+        }
         Command::Status { claudemon_api_port } => {
             admin::status(args, *claudemon_api_port, out).await
         }
@@ -448,7 +628,7 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
     }
 }
 pub(super) fn print_json(out: &mut dyn Write, value: &serde_json::Value) -> Result<()> {
-    serde_json::to_writer(&mut *out, value)?;
-    writeln!(out)?;
+    // Written as one piece, so a closed pipe is an I/O error like any other.
+    writeln!(out, "{value}")?;
     Ok(())
 }

@@ -122,6 +122,25 @@ pub fn canonicalize(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Drop a Windows path's verbatim (`\\?\`) prefix, for a path that is shown,
+/// or compared with one a person wrote. Only where it adds nothing: a drive
+/// path or a UNC share. Device namespaces (`\\?\GLOBALROOT`, `\\?\Volume{..}`) keep it,
+/// because they have no other spelling.
+pub fn plain_path(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest)
+            if rest.as_bytes().get(1) == Some(&b':')
+                && rest.as_bytes()[0].is_ascii_alphabetic() =>
+        {
+            rest.to_owned()
+        }
+        _ => path.to_owned(),
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -256,5 +275,22 @@ mod git_argument_tests {
         );
         assert!(git_argument(Path::new(r"\\?\GLOBALROOT\Device\HarddiskVolume1")).is_err());
         assert!(git_argument(Path::new(r"\\.\pipe\fixture")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod plain_path_tests {
+    use super::plain_path;
+
+    #[test]
+    fn only_drive_and_unc_verbatim_prefixes_are_dropped() {
+        assert_eq!(plain_path(r"\\?\C:\work"), r"C:\work");
+        assert_eq!(plain_path(r"\\?\UNC\server\share\x"), r"\\server\share\x");
+        assert_eq!(
+            plain_path(r"\\?\GLOBALROOT\Device\HarddiskVolume1"),
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1"
+        );
+        assert_eq!(plain_path(r"C:\work"), r"C:\work");
+        assert_eq!(plain_path("/home/me"), "/home/me");
     }
 }

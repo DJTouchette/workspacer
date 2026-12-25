@@ -12,6 +12,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sidebarOf } from './mobile-next-sidebar.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.resolve(process.env.WKS_WEB_DIR || path.join(ROOT, 'services/hub-rs/assets/web'));
@@ -23,7 +24,8 @@ const failures = [];
 let checks = 0;
 const check = (ok, what, detail = '') => { checks++; if (!ok) failures.push(what + (detail === '' ? '' : ': ' + detail)); };
 
-function fakeBus() {
+function fakeBus({ view, source }) {
+  const sidebarOf = new Function('return ' + source)();
   const now = Date.now();
   const row = (id, extra = {}) => ({
     sessionId: id, cwd: '/w/' + id, label: 'Agent ' + id, provider: 'claude', transport: 'stream', status: 'active', mode: 'input',
@@ -34,12 +36,18 @@ function fakeBus() {
     row('kid', { parentSessionId: 's1' }),
   ];
   const triage = { version: 1, pinned: { s5: { order: 0, at: now } }, later: {}, done: { s7: { at: now } }, resurfaced: {} };
-  const answer = (method) => {
+  window.__calls = [];
+  let version = 1;
+  const side = () => sidebarOf(window.__fleet, { version, view, triage });
+  const answer = (method, params) => {
+    window.__calls.push({ method, params });
+    if (method === 'sidebar.get') return side();
+    if (method === 'sidebar.clear' || method === 'sidebar.set') return {};
     if (method === 'sessions.snapshots') return { rows: window.__fleet, same: [], hashes: {} };
     if (method === 'sessionTriage.get') return triage;
     if (method === 'sessionArchive.get') return { version: 1, archived: {} };
     if (method === 'sessionOpen.get') return { version: 1, open: Object.fromEntries(window.__fleet.map((r) => [r.sessionId, now])), ended: {} };
-    if (method === 'lookout.status') return { state: 'idle', sessionId: 's23', unread: 0, counts: { needsYou: 0, working: 0 } };
+    if (method === 'lookout.status') return { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } };
     if (method === 'federation.peers' || method === 'nodes.list') return [];
     if (method === 'usage.report') return { providers: [] };
     return {};
@@ -66,6 +74,8 @@ function fakeBus() {
     const at = window.__fleet.findIndex((r) => r.sessionId === id);
     if (at < 0) window.__fleet.push(row(id, change)); else Object.assign(window.__fleet[at], change);
     window.__event('sessions.snapshot', window.__fleet.find((r) => r.sessionId === id));
+    const { menuItems, ...next } = side();
+    window.__event('sidebar.changed', { ...next, base: version, version: ++version, gone: [] });
   };
   let n = 0;
   /** Every row's changes, for as long as it runs. */
@@ -96,11 +106,10 @@ async function open(view) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(fakeBus);
-  await page.addInitScript((v) => localStorage.setItem('wks.mnext.sidebarView', v), view);
+  await page.addInitScript(fakeBus, { view, source: sidebarOf.toString() });
   await page.goto(base);
   await page.waitForSelector('[data-open="s1"]');
-  await page.waitForSelector(view === 'triage' ? '[data-section]' : '.seg [data-filter]');
+  await page.waitForSelector('[data-section]');
   await sleep(100);
   const cdp = await context.newCDPSession(page);
   const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
@@ -112,7 +121,7 @@ async function open(view) {
     if (hold) await hold();
     await touch('touchEnd');
   };
-  return { context, page, cdp, swipe };
+  return { context, page, cdp, swipe, touch, at };
 }
 const row = (page, id) => page.evaluate((id) => {
   const w = document.querySelector(`[data-id="${id}"]`);
@@ -121,7 +130,7 @@ const row = (page, id) => page.evaluate((id) => {
 const order = (page) => page.evaluate(() => [...document.querySelectorAll('[data-list] [data-id], [data-list] .secthead')].map((e) => e.dataset.id || e.textContent));
 
 for (const view of ['status', 'triage']) {
-  const { context, page, cdp, swipe } = await open(view);
+  const { context, page, cdp, swipe, touch, at } = await open(view);
   const say = (what) => `${view}: ${what}`;
 
   // ── elements, focus and scroll outlive other rows' and their own changes ──
@@ -174,7 +183,7 @@ for (const view of ['status', 'triage']) {
   await page.evaluate(() => { window.__row('s8', { pendingApproval: { tool: 'Bash' } }); window.__row('fresh', { mode: 'responding', ambientState: 'streaming' }); });
   await sleep(100);
   const after = await order(page);
-  check(after.includes('fresh') && new Set(after).size === after.length && before.every((x) => after.includes(x) || !/^s\d+$/.test(x)), say('a new session appears once and nobody is lost'), after.join());
+  check(after.includes('fresh') && new Set(after).size === after.length && before.every((x) => after.includes(x) || !/^(s\d+|kid)$/.test(x)), say('a new session appears once and nobody is lost'), after.join());
   // What patching left is what drawing it from nothing gives.
   const markup = () => page.evaluate(() => document.querySelector('[data-list]').innerHTML.replace(/ style="[^"]*"/g, ''));
   const patched = await markup();
@@ -183,23 +192,56 @@ for (const view of ['status', 'triage']) {
   check(patched === await markup(), say('the updated list reads as one drawn from nothing'));
   if (view === 'triage') {
     const s = after.join('|');
-    check(/Pinned1\|s5\|/.test(s) && /Needs you1\|s8\|/.test(s) && /Done1$/.test(s), say('sections follow the fleet'), s);
+    check(/PINNED1\|s5\|/.test(s) && /NEEDS YOU1\|s8\|/.test(s) && /DONE1$/.test(s), say('sections follow the fleet'), s);
     await page.evaluate(() => document.querySelector('[data-fold="done"]').focus());
     await page.keyboard.press('Enter');
     await sleep(60);
     check((await order(page)).at(-1) === 's7' && await page.evaluate(() => document.activeElement.dataset.fold === 'done' && document.activeElement.getAttribute('aria-expanded') === 'true'), say('a section opens and keeps the focus'));
   } else {
-    await page.tap('[data-filter="needs"]');
-    await sleep(60);
-    check((await order(page)).join('|') === 'Needs you1|s8', say('a filter shows its rows only'), (await order(page)).join('|'));
-    await page.tap('[data-filter="paused"]');
-    await sleep(60);
-    check(await page.evaluate(() => document.querySelector('[data-list]').textContent.includes('No paused sessions') && !document.querySelector('[data-list] [data-id]')), say('an empty filter says so'));
-    await page.tap('[data-filter="all"]');
+    const s = after.join('|');
+    check(/^NEEDS YOU1\|s8\|WORKING/.test(s) && /\|INACTIVE\d+\|/.test(s), say('sections follow the fleet'), s);
+    const heading = () => page.evaluate(() => document.querySelector('[data-count]').textContent);
+    check(await heading() === '26', say('the heading counts the sessions'), await heading());
     await page.fill('input[type=search]', 'agent s1');
     await sleep(60);
-    check((await order(page)).slice(1, 4).join() === 's1,kid,s10', say('a search finds its rows, with their children'), (await order(page)).join());
-    await page.fill('input[type=search]', '');
+    check((await order(page)).join() === 'WORKING3,s12,s15,s18,INACTIVE9,s1,kid,s10,s11,s13,s14,s16,s17,s19', say('a search finds its rows, with their children'), (await order(page)).join());
+    check(await heading() === '12 / 26', say('and the heading says how many of them'), await heading());
+    await page.fill('input[type=search]', 'nothing like it');
+    await sleep(60);
+    check(await page.evaluate(() => document.querySelector('[data-list]').textContent.includes('No matching sessions') && !document.querySelector('[data-list] [data-id]')), say('a search for nothing says so'));
+    await page.tap('[data-clear-filters]');
+    await sleep(60);
+    check((await order(page)).length === after.length && await page.inputValue('input[type=search]') === '', say('Clear filters lists them all again'));
+
+    // ── the menu on a long press ───────────────────────────────────────────
+    const press = async (id, move = 0) => {
+      const { x, y } = await at(id);
+      await touch('touchStart', x, y);
+      if (move) await touch('touchMove', x, y + move);
+      await sleep(600);
+      await touch('touchEnd');
+      await sleep(300);
+    };
+    const menu = () => page.evaluate(() => [...document.querySelectorAll('#overlay .sheet [data-item]')].map((b) => b.textContent));
+    await press('s2');
+    check((await menu()).join() === 'Open,Rename…,New session in this folder,Show only this project,Copy folder path,Copy session ID,Archive', say('a long press opens the menu the hub gives the row'), (await menu()).join());
+    check(!(await page.evaluate(() => location.hash)).includes('/s/'), say('and does not open the chat'));
+    await page.tap('#overlay [data-item="filter-project"]');
+    await sleep(400);
+    check((await order(page)).join() === 'INACTIVE1,s2' && await page.evaluate(() => document.querySelector('[data-project-filter] b').textContent) === 's2', say('Show only this project filters the list'), (await order(page)).join());
+    await page.tap('[data-all-projects]');
+    await sleep(60);
+    check((await order(page)).length === after.length, say('All lists every project again'));
+    await press('s4', 30);
+    check((await menu()).length === 0, say('a finger that moves opens no menu'));
+
+    // ── clearing a finished child, for every client ─────────────────────────
+    await swipe('kid');
+    await sleep(350);
+    await page.tap('[data-id="kid"] [data-clear]');
+    await sleep(60);
+    const clears = await page.evaluate(() => window.__calls.filter((c) => c.method === 'sidebar.clear').map((c) => c.params));
+    check(JSON.stringify(clears) === '[{"keys":["session:kid"]}]', say('Clear hides a finished child on the hub'), JSON.stringify(clears));
   }
 
   // ── tapping a row after it moved and changed ─────────────────────────────
@@ -221,8 +263,8 @@ for (const view of ['status', 'triage']) {
   check(ran < 10, say('an idle list with working agents is not laid out every frame'), ran + ' layouts in a second');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await sleep(50);
-  const still = await page.evaluate(() => { const i = document.querySelector('.spin i'), t = i.parentElement; return i.getBoundingClientRect().x - t.getBoundingClientRect().x; });
-  check(still === 0, say('with reduced motion the bar rests at its start'), still);
+  const still = await page.evaluate(() => { const i = document.querySelector('.spin i'), b = i.getBoundingClientRect(), t = i.parentElement.getBoundingClientRect(); return { off: b.x + b.width / 2 - t.x - t.width / 2, opacity: getComputedStyle(i).opacity }; });
+  check(Math.abs(still.off) < 0.1 && still.opacity === '1', say('with reduced motion the bar rests in the centre at full strength'), JSON.stringify(still));
   await context.close();
 }
 await browser.close();

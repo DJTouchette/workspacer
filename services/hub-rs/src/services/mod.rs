@@ -317,6 +317,7 @@ impl Services {
                         .map(|lineage| lineage.state.clone())
                         .expect("replacement state opens with the config directory"),
                 )));
+                coordinator.set_events(handle.clone());
                 if let Some(preparation) = launch_preparation.clone() {
                     coordinator.set_launch_integrations(handle.clone(), preparation);
                 }

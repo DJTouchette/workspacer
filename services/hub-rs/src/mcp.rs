@@ -11,6 +11,7 @@ mod help;
 mod layouts;
 mod legacy_sse;
 mod manager_context;
+mod pending;
 mod plugin_catalog;
 #[cfg(test)]
 mod presentation;
@@ -18,7 +19,7 @@ mod project_status;
 mod pull_request;
 mod references;
 mod respawn;
-mod spawn;
+pub(crate) mod spawn;
 mod tickets;
 mod ui;
 mod wire;
@@ -551,9 +552,34 @@ impl ServerHandler for Adapter {
         let conversation = request.name == "get_conversation";
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
+        // `limit` counts what the caller gets back, so for `textOnly` it is
+        // applied after the tool calls are gone; one message needs none.
+        let newest = (text_only && !last_message)
+            .then(|| params["limit"].as_u64())
+            .flatten();
         if conversation {
             params.as_object_mut().unwrap().remove("lastMessage");
             params.as_object_mut().unwrap().remove("textOnly");
+            if last_message || text_only {
+                params.as_object_mut().unwrap().remove("limit");
+            }
+        }
+        let include_ended = request.name == "list_agents"
+            && params
+                .as_object_mut()
+                .and_then(|params| params.remove("includeEnded"))
+                == Some(Value::Bool(true));
+        if request.name == "answer"
+            && let Err(error) = pending::answer_kinds(&mut params)
+        {
+            return Ok(CallToolResult::error(vec![Content::text(error)]).into());
+        }
+        // A watch an agent arms wakes that agent, unless it names another.
+        if request.name == "notify_when"
+            && !identity.session_id.is_empty()
+            && params["notifySessionId"].is_null()
+        {
+            params["notifySessionId"] = identity.session_id.clone().into();
         }
         let fleet = matches!(request.name.as_ref(), "list_agents" | "list_snapshots");
         let routed = matches!(
@@ -713,6 +739,9 @@ impl ServerHandler for Adapter {
                 }
                 spawn::call(&client, &method, params.clone()).await?
             } else {
+                if pending::handles(&request.name) {
+                    pending::named(&client, &request.name, &method, &params).await?;
+                }
                 // An agent's message (stamped with its session) never
                 // starts the Lookout's fresh conversation, only the user's
                 // own does: it keeps the base budget the hub holds every
@@ -732,7 +761,7 @@ impl ServerHandler for Adapter {
                 value
             };
             let value = if request.name == "list_agents" {
-                agent_rows::overview(value)
+                agent_rows::overview(value, include_ended)
             } else {
                 value
             };
@@ -741,7 +770,7 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            Ok::<_, anyhow::Error>(conversation::reduce(value, last_message, text_only))
+            Ok::<_, anyhow::Error>(conversation::reduce(value, last_message, text_only, newest))
         }
         .await;
         let result = match result {

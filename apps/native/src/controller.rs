@@ -27,8 +27,8 @@ pub use crate::wire::bus::{hello_methods, method_matches};
 pub use crate::workspace::state::ProjectTouchReceipt;
 
 use crate::requests::{
-    ContextRequest, ConversationRequest, FollowUp, Policy, SessionsRequest, Settled, ShellRequest,
-    TopologyRequest, WorkspaceRequest,
+    ContextRequest, ConversationRequest, FleetRequest, FollowUp, Policy, SessionsRequest, Settled,
+    ShellRequest, TopologyRequest, WorkspaceRequest,
 };
 use crate::{
     conversation::transcript::Delta,
@@ -250,8 +250,9 @@ pub(crate) enum Completion {
     /// (call number, session, whether it was a discard, the reply).
     Prewarm(u64, SessionId, bool, Result<Value>),
     Fleet(u64, Result<Value>),
-    /// The connected hub's links (`federation.peers`).
-    Peers(u64, Result<Value>),
+    /// (epoch, `peers_news` when asked, the connected hub's links from
+    /// `federation.peers`).
+    Peers(u64, u64, Result<Value>),
     /// (epoch, peer, its `sessions.snapshots`).
     PeerFleet(u64, String, Result<Value>),
     Usage(u64, Result<Value>),
@@ -288,6 +289,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Counts what events said of the links, so a `federation.peers` answer
+    /// can tell that it is older than some of it.
+    pub(crate) peers_news: u64,
     /// Resumes whose message is not yet known read or not, oldest first.
     pub(crate) resumes: Vec<crate::sessions::resumes::Resume>,
     pub(crate) conversation_pending: bool,
@@ -413,6 +417,11 @@ pub(crate) struct ControllerLoop {
     pub(crate) awaiting_shown: BTreeSet<SessionId>,
     /// The new session shown ahead of its launch's receipt, if any.
     pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
+    /// Launches shown whose worktree is being set up, by number: still out,
+    /// but nothing waits for them (see `launch_progress`).
+    pub(crate) background: BTreeMap<u64, crate::launch::launch_controller::LaunchShown>,
+    /// The default launch profile the hub last named.
+    pub(crate) default_account: Option<String>,
     /// Reads about that session, by slot, settled as still starting: made
     /// once its receipt confirms it.
     /// (`true`: its slot says so; `false`: the slot held a write on its
@@ -474,6 +483,7 @@ impl ControllerLoop {
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
+            peers_news: 0,
             resumes: Vec::new(),
             conversation_pending: false,
             conversation_since: None,
@@ -519,6 +529,8 @@ impl ControllerLoop {
             seen_at_work: BTreeSet::new(),
             awaiting_shown: BTreeSet::new(),
             launch_shown: None,
+            background: BTreeMap::new(),
+            default_account: None,
             starting_reads: BTreeMap::new(),
             after_write: BTreeMap::new(),
             last_fleet: Instant::now(),
@@ -811,6 +823,7 @@ impl ControllerLoop {
             self.fetch_conversation();
         }
         self.read_shared_documents();
+        self.reread_jobs();
         self.read_hub_settings();
         if self.view.status("project-groups").is_some() {
             self.request(WorkspaceRequest::ProjectGroups);
@@ -842,6 +855,13 @@ impl ControllerLoop {
         self.request(SessionsRequest::OpenSessions);
         // And the finished-turn marks another client may have cleared.
         self.request(SessionsRequest::Unseen);
+        // And the sidebar's own shared choices. A hub without them leaves
+        // this device its own, never another hub's.
+        if self.view.may_call(methods::SIDEBAR_SETTINGS) {
+            self.request(SessionsRequest::Sidebar);
+        } else {
+            self.view.sessions.set_sidebar(None);
+        }
         // And the pins and Later/Done marks (the Triage view's). A hub
         // without them shows none: never another hub's, held from
         // before this connection.
@@ -859,6 +879,26 @@ impl ControllerLoop {
         // hidden.
         if self.view.may_call(methods::LOOKOUT_STATUS) {
             self.request(SessionsRequest::Lookout);
+        }
+    }
+
+    /// The hub's jobs or their runs changed: read again what this client has
+    /// read before. The runs, and one job's own, only once a page showed them.
+    fn reread_jobs(&mut self) {
+        // A hub that refused the first read refuses every one.
+        let refused = self
+            .view
+            .status("jobs")
+            .is_some_and(|s| !s.loading && s.error.is_some());
+        if refused || !self.view.may_call(methods::JOBS_LIST) {
+            return;
+        }
+        self.request(FleetRequest::Jobs);
+        let fleet = &self.view.fleet;
+        let runs = fleet.runs.request.clone();
+        let history = fleet.history.request.clone();
+        for request in [runs, history].into_iter().flatten() {
+            self.request(request);
         }
     }
 
@@ -966,15 +1006,18 @@ impl ControllerLoop {
         // instead of staying empty, and is made once the receipt confirms
         // the session (`replay_starting_reads`). The mark that the user
         // looked is simply not made.
-        if let Some(shown) = &self.launch_shown
-            && request.sessions().contains(&shown.session.as_str())
-        {
+        let starting: Vec<SessionId> = self
+            .launches_shown()
+            .map(|shown| shown.session.clone())
+            .filter(|id| request.sessions().contains(&id.as_str()))
+            .collect();
+        for shown in starting {
             let seen = matches!(
                 request,
                 ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
             );
             let asked = request.never_superseded() || request.queued();
-            match request.clone().without_session(shown.session.as_str()) {
+            match request.clone().without_session(shown.as_str()) {
                 Some(rest) => request = rest,
                 None => {
                     if !seen {
@@ -1317,6 +1360,11 @@ impl ControllerLoop {
                     self.view_child(child).await;
                 }
                 self.reopen_terminals().await;
+                // Last, being the least pressing: agents' proposed jobs wait
+                // for the owner too, and the menu counts them.
+                if self.view.may_call(methods::JOBS_LIST) {
+                    self.request(FleetRequest::Jobs);
+                }
             }
             Event::Disconnected(reason) => self.disconnected(reason, false),
             Event::PowerPaused => self.disconnected(String::new(), true),
@@ -1409,6 +1457,8 @@ impl ControllerLoop {
                     if !refused && self.view.may_call(methods::TICKETS_PROPOSALS) {
                         self.request(WorkspaceRequest::TicketProposals);
                     }
+                } else if topic == events::JOBS_CHANGED {
+                    self.reread_jobs();
                 } else if topic == events::SESSION_OPEN_CHANGED {
                     if self.view.sessions.adopt_open_document(&data) {
                         self.dirty = true;
@@ -1417,10 +1467,16 @@ impl ControllerLoop {
                     if self.view.sessions.adopt_unseen_document(&data) {
                         self.dirty = true;
                     }
+                } else if topic == events::SIDEBAR_SETTINGS_CHANGED {
+                    if self.view.sessions.adopt_sidebar_document(&data) {
+                        self.dirty = true;
+                    }
                 } else if topic == events::SESSION_TRIAGE_CHANGED {
                     if self.view.sessions.adopt_triage_document(&data) {
                         self.dirty = true;
                     }
+                } else if topic == events::LAUNCH_PROGRESS {
+                    self.launch_progress(&data);
                 } else if topic == events::CONFIG_CHANGED {
                     self.read_hub_settings();
                 } else if topic == events::LOOKOUT_CHANGED {
@@ -1487,6 +1543,9 @@ impl ControllerLoop {
                 let follow_up = request.apply(&settled, &mut self.view);
                 if let Some(slot) = self.view.slot_mut(key) {
                     slot.finish(number, request, &value, error);
+                }
+                if key == "claude-profiles" {
+                    self.default_account_read();
                 }
                 // A read about a launch confirmed meanwhile waited for this.
                 if self
@@ -1555,9 +1614,14 @@ impl ControllerLoop {
                     return;
                 }
             }
-            Completion::Peers(epoch, result) if epoch == self.epoch => {
+            Completion::Peers(epoch, news, result) if epoch == self.epoch => {
                 if !self.peers_read(result) {
                     return;
+                }
+                if news != self.peers_news {
+                    // A link changed while the list was on its way, and the
+                    // answer may be from before that: ask again.
+                    self.fetch_peers();
                 }
             }
             Completion::PeerFleet(epoch, host, result) => {
@@ -1624,9 +1688,12 @@ impl ControllerLoop {
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
+            events::SIDEBAR_SETTINGS_CHANGED.into(),
             events::LOOKOUT_CHANGED.into(),
+            events::LAUNCH_PROGRESS.into(),
             events::CONFIG_CHANGED.into(),
             events::TICKETS_PROPOSALS_CHANGED.into(),
+            events::JOBS_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);

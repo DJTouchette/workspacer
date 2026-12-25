@@ -133,11 +133,13 @@ async fn list(
         return denied();
     }
     let manager = s.manager.lock().await;
-    let manifests = manager.list();
     if authorized(&s, &h, &q) {
-        answer(serde_json::to_value(manifests).map_err(Into::into))
+        answer(manager.report().map(|rows| json!(rows)))
     } else {
-        Json(json!(manifests.into_iter().map(public).collect::<Vec<_>>())).into_response()
+        Json(json!(
+            manager.list().into_iter().map(public).collect::<Vec<_>>()
+        ))
+        .into_response()
     }
 }
 async fn tokens(

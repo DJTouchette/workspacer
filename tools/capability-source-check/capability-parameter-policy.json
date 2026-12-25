@@ -138,6 +138,8 @@
     "sessionOpen.snoozeCleanup": "no caller values; records the current ended count as the snooze point in the hub's own session-open.json so the cleanup prompt waits for more sessions to end. Never a path, argv or policy input, and never a lifecycle action",
     "sessionArchive.setMany": "the only caller values are `sessionIds`, a capped list (1,000) of opaque bounded ids, and the boolean `archived`. It adds or removes those ids in the hub's own session-archive.json in one change, exactly as sessionArchive.set does for one id. Never a path, argv or policy input, and never a lifecycle action: nothing is stopped, signalled, closed or deleted",
     "sessionSeen.mark": "the only caller value is `sessionId`, an opaque bounded id. It removes that id's finished-turn mark from the hub's own session-seen.json, which clients read only to decide which sidebar rows to flag as finished but not opened. Never a path, argv or policy input, and never a lifecycle action: nothing is started, stopped, signalled, closed or deleted",
+    "sidebar.set": "the only caller values are `view`, one of status or triage, the boolean `firstTidyDecided`, and the boolean `ifUnset`, which applies `view` only while no client has chosen one. It changes only the hub's own sidebar.json, which clients read only to decide how to list sidebar rows. Never a path, argv or policy input, and never a lifecycle action: nothing is started, stopped, signalled, closed or deleted",
+    "sidebar.clear": "the only caller values are `keys`, a capped list (1,000) of bounded keys (1,024 bytes, no control characters) that name a session or a provider subagent of one, and the boolean `cleared`. Keys to hide are matched against the finished children this hub itself lists and any other is ignored; keys to bring back are only removed. It changes only the hub's own sidebar.json, which clients read only to decide which finished children to list. Never a path, argv or policy input, and never a lifecycle action: nothing is started, stopped, signalled, closed or deleted",
     "lookout.triage": "callable only by the current Lookout session, named by the `callerSessionId` the MCP facade stamps from the session credential (the bus strips it from every caller that may not assert a session, so an operator token or a Peer cannot forge it). The other caller values are `action`, one of pin, unpin, later, done or restore; `sessionId` or `rootId` (exactly one, or both naming the same session), an opaque bounded id on this hub (a Peer's qualified id and the Lookout's own session are refused), which the hub resolves to its lineage root; `until`, a future epoch-millisecond integer or null, for later only; and `reason`, at most 200 characters of text that is only logged. It applies the same change to the hub's own session-triage.json as the sessionTriage method of that name, at most 60 times an hour, refuses done and later on a lineage that waits on the user, and logs a triaged event marked by the Lookout. Never a path, argv or policy input, and never a lifecycle action: nothing is started, stopped, signalled, closed or deleted",
     "lookout.askFork": "callable only by the current Lookout session, named by the `callerSessionId` the MCP facade stamps from the session credential (the bus strips it from every caller that may not assert a session, so an operator token or a Peer cannot forge it). The other caller values are `sessionId`, an opaque bounded id of a running Claude stream session this hub has (a Peer's qualified id, an unknown id, the Lookout's own session, any session ever recorded as the Lookout, an ended session and another Provider's are refused), and `question`, text of at most 16,384 bytes that is only ever the user message of the fork. The engine starts one CLI for it, a fork of that session's conversation with every launch value taken from the session's own live launch configuration, never from the caller; it is held read-only by an in-process PreToolUse hook that denies all but Read, Grep and Glob, which the CLI must accept before the question is sent, and by permission mode dontAsk in place of the session's own, it is bounded to 8 requests and 180 seconds, one per session and two at once, writes no transcript and is killed when it answers. Never a path, argv or policy input: the session itself is not messaged, interrupted, signalled, closed or deleted",
     "lookout.react": "callable only by the current Lookout session, named by the `callerSessionId` the MCP facade stamps from the session credential (the bus strips it from every caller that may not assert a session). There are no other caller values: the hub finds the user's latest message in that session itself, and the emoji is fixed. It leaves a mark in the engine's store beside that message: nothing is sent, started, approved or answered",
@@ -249,7 +251,7 @@
     "agents.orphans": "no caller params at all. It returns the DEAD parents that still have live children — the `fromSessionId` agents.reparent needs when the manager it replaces crashed and wrote no handoff file. What it discloses about each is a label, a cwd, a time of death and the ids of its live children, and every one of those is on the caller's own agents.list already for a session that is still running: the tombstone only makes them outlive the row by as long as something it dispatched is still alive. It performs no move and names no destination — an id it hands back is an ARGUMENT for a separate, refusable call, which is precisely why the discovery is a read rather than a no-argument mode on agents.reparent (the host would have to guess which dead manager the caller is replacing, and a wrong guess re-points a live worker's wakes silently)",
     "agents.dispatchReplay": "one opaque dispatch id, minted by the hub that DISPATCHED the work and known only to the two machines. It selects a record this node already holds and RE-PUBLISHES the terminal update this node itself composed, with its original sequence number — a re-send, never a re-derivation, so an origin whose federation link was down reconciles instead of polling and a replay of an update that already arrived is deduped into a no-op. Nothing in the answer comes from the caller: the update body is host-composed from the worker's own output (the same finishEntry the local wake path uses), and the three states it discloses are 'running', 'replayed' and 'unknown' about an id the caller already had. It starts nothing, moves nothing and names no recipient — a peer cannot address a callback at a dispatch it was not given the id for, and an unknown id is answered rather than guessed at",
     "fleet.dispatchCapabilities": "no caller params at all. It is the READINESS answer a machine reads before dispatching work here: the remote-dispatch protocol number, whether this node can execute dispatched work at all, its registration scope, each managed provider's installed/signed-in state on THIS machine, and the absolute directories on THIS filesystem a dispatched worker may be pointed at (the projects this node has configured plus the cwds its live agents already hold). Every field is measured locally, which is the entire point — the alternative is a dispatching machine inferring a peer's Claude login from its own and sending work to a harness that is installed but not authenticated. It reads credential files for PRESENCE only and returns no token, no account, no address and no path outside the two committed sources; each cwd it names is already on that node's own agents.list rows",
-    "agents.notifyWhen": "two session ids selecting existing rows plus four NUMBERS (tokens, usd, idleSeconds, contextUsedPct), each finite/range-checked before it is stored. Nothing composes a path, an argv or a query, and the call starts nothing: it records an intention to send a message LATER, and the message body is composed entirely by the host (buildFleetMessage over the provider's own snapshot fields) with no caller text in it. Everything it can ever report — cumulative throughput, cost, idle time, runtime-confirmed active context occupancy — is already in the sessions.snapshot the VIEW tier reads, so it discloses nothing new; what it removes is the caller's need to poll for it",
+    "agents.notifyWhen": "two session ids selecting existing rows, four NUMBERS (tokens, usd, idleSeconds, contextUsedPct), each finite/range-checked before it is stored, and `on`, a list of three fixed words (finished, blocked, ended). Nothing composes a path, an argv or a query, and the call starts nothing: it records an intention to send a message LATER, and the message body is composed entirely by the host (buildFleetMessage over the provider's own snapshot fields) with no caller text in it. Everything it can ever report — cumulative throughput, cost, idle time, runtime-confirmed active context occupancy, whether it finished, waits or ended — is already in the sessions.snapshot the VIEW tier reads, so it discloses nothing new; what it removes is the caller's need to poll for it",
     "analytics.recent": "the only params are a row limit and a time window, both coerced to numbers before they reach the store; nothing composes a path, an argv or a query the host runs",
     "analytics.summary": "same as analytics.recent — numeric window only",
     "app.getCwd": "no params; returns the provider's own working directory",
@@ -286,6 +288,8 @@
     "remote.sharingInfo": "No caller parameters; reports configured sharing state and caller manageability without changing the listener.",
     "sessionOpen.get": "no params; returns the hub's shared open-session document (session ids and when each became open). Discloses only ids the agent.snapshot feed already carries",
     "sessionSeen.get": "no params; returns the hub's finished-turn document (session ids and when each ended a turn no client has opened since). Discloses only ids and turn ends the agent.snapshot feed already carries",
+    "sidebar.get": "`known` only, an integer compared with the version of the list the hub holds. Returns the session list as every client draws it, worked out from what the agent.snapshot feed and the view-tier set documents already carry",
+    "sidebar.settings": "no params; returns the hub's shared sidebar document (the chosen view, whether the first tidy was answered, and the keys of cleared finished children). Discloses only ids the agent.snapshot feed already carries",
     "sessionTriage.get": "no params; returns the hub's triage document (session ids pinned, set aside until a time or marked Done, with when, and when each last came back). Discloses only ids the agent.snapshot feed already carries",
     "sessionArchive.get": "no params; returns the hub's archived-session document (session ids and archive times). Discloses only ids the agent.snapshot feed already carries",
     "sessions.kept": "no params; returns the hub's shared open-session set (session-open.json, seeded once from the native client's legacy native-settings.json) in its legacy shape: session ids and when each became open. Discloses only ids the agent.snapshot feed already carries",
@@ -550,6 +554,10 @@
       "path": {
         "kind": "path",
         "reason": "an optional pathspec contained to the work-tree root git will actually resolve it in (workRoot via anchorGitPathspec), not the raw cwd spelling"
+      },
+      "oldPath": {
+        "kind": "path",
+        "reason": "a staged rename's former name: contained by operand within the selected work-tree root exactly as path is, and passed beside it after --; never opened by name, because the untracked --no-index form does not use it"
       }
     },
     "git.numstat": {
@@ -1299,6 +1307,12 @@
         "reason": "plain words of at most 100 characters, never a pattern: one URL-encoded query value to Jira Cloud's project search, or a lowercase substring compared with Jira Server's own project list; never a path, argv or JQL"
       }
     },
+    "launch.models": {
+      "profileId": {
+        "kind": "id",
+        "reason": "names a stored launch profile whose account's model list to read. An unknown id lists the default login's models; the reply carries model ids and names, never the profile's folder, arguments or environment"
+      }
+    },
     "launch.prewarm": {
       "launchIntegrationId": {
         "kind": "id",
@@ -1438,6 +1452,9 @@
     "brief."
   ],
   "opaqueDecisions": {
+    "fleet.notifyWhen": {
+      "on": "A list read whole by thresholds::moments, which accepts only the strings finished, blocked and ended, drops repeats and refuses the call on anything else. The words are stored in memory and compared; none becomes a path, URL, argv, file or message text"
+    },
     "pr.inbox": {
       "projects": "A list of strings, at most 300 with config.yaml's own projects. Entries that are not absolute are dropped; each other one is only the working directory of pr.detect's fixed read-only git commands, whose remotes choose the repositories asked about. Never an executable, argument or policy value."
     },
@@ -1506,6 +1523,12 @@
     }
   },
   "sourceParameterDecisions": {
+    "fleet.notifyWhen": {
+      "on": {
+        "kind": "inert",
+        "reason": "which moments of the watched session to report (finished, blocked, ended), a closed list checked by thresholds::moments. It is not a switch and grants nothing: it only chooses when the host sends its own one-line notice, about states the session rows already show the VIEW tier"
+      }
+    },
     "fs.compareWrite": {
       "contents": {
         "kind": "inert",

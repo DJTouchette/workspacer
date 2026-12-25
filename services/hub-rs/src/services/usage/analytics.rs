@@ -341,6 +341,12 @@ impl Analytics {
                         self.unread.lock().unwrap().remove(id);
                     }
                 }
+                // Claude's own total covers calls its transcript never
+                // shows; it restarts at zero after a kill, so it only raises.
+                let own = n(&[&sl["costUSD"], &sl["cost_usd"]]);
+                if own > n(&[&record["costUSD"]]) {
+                    record["costUSD"] = own.into();
+                }
             } else if !model.is_empty() {
                 models = Some(serde_json::Map::from_iter([(
                     model.to_string(),

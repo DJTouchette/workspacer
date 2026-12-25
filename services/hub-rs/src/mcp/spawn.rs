@@ -138,7 +138,7 @@ fn fill_permission_default(params: &mut Value, config: &Value) {
         );
     }
 }
-pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Result<Value> {
+pub(crate) async fn call(client: &Client, method: &str, mut params: Value) -> Result<Value> {
     let config = if needs_config(&params) {
         client
             .call(methods::CONFIG_GET, json!({}))

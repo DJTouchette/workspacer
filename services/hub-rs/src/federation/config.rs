@@ -258,6 +258,9 @@ impl Editor {
                     Some(info) => {
                         out["linked"] = json!(true);
                         out["connected"] = json!(info.connected);
+                        if let Some(version) = &info.version {
+                            out["version"] = json!(version);
+                        }
                         if let Some(error) = &info.error {
                             out["error"] = json!(error);
                         }

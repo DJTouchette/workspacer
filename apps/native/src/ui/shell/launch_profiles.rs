@@ -53,6 +53,8 @@ pub(in crate::ui) struct ProfilePane {
     pub sign_in_error: String,
     /// What the last add could not share, said once it is listed.
     pub(in crate::ui) share_note: String,
+    /// The account picked on the New session form, for this launch only.
+    pub(in crate::ui) launch: Option<String>,
     _watch: Vec<Subscription>,
 }
 
@@ -122,16 +124,31 @@ impl ProfilePane {
             sign_in_after_add: None,
             sign_in_error: String::new(),
             share_note: String::new(),
+            launch: None,
             _watch,
         }
     }
 
-    /// The profile new Claude launches use: the hub's default one, once read.
+    /// The profile the next Claude launch uses: the one picked for it while
+    /// the hub still has it, else the hub's default one, once read.
     pub fn launch_profile_id(&self) -> Option<String> {
-        self.profiles
-            .as_ref()?
-            .default_profile()
+        let profiles = self.profiles.as_ref()?;
+        self.launch
+            .as_deref()
+            .and_then(|id| profiles.get(id))
+            .or_else(|| profiles.default_profile())
             .map(|p| p.id.clone())
+    }
+
+    /// `profile` as a model list's account: empty for the default one, whose
+    /// list is the one read first (`CatalogKey::agent`).
+    pub fn catalog_account(&self, profile: &str) -> String {
+        let default = self.profiles.as_ref().and_then(|p| p.default_profile());
+        if profile.is_empty() || default.is_none_or(|d| d.id == profile) {
+            String::new()
+        } else {
+            profile.to_owned()
+        }
     }
 }
 
@@ -353,7 +370,7 @@ impl Workspace {
     }
 
     /// Whether this connection may open a sign-in terminal on the hub.
-    fn sign_in_available(&self) -> bool {
+    pub(in crate::ui) fn sign_in_available(&self) -> bool {
         self.view.shell.connected
             && !self.demo
             && self

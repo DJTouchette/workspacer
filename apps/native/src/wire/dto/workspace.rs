@@ -146,6 +146,7 @@ impl Reply for GitStatus {
                 .filter_map(|file| {
                     Some(StatusFile {
                         path: text(&file["path"])?,
+                        old_path: text(&file["orig_path"]).filter(|p| !p.is_empty()),
                         staged: text(&file["staged"]).unwrap_or_else(|| " ".into()),
                         unstaged: text(&file["unstaged"]).unwrap_or_else(|| " ".into()),
                     })
@@ -202,11 +203,14 @@ impl Reply for BranchChanges {
     }
 }
 
-/// `git.diff` / `git.commitDiff` / `git.branchDiff`: `{diff}` (missing reads
-/// as empty).
+/// `git.diff` / `git.commitDiff` / `git.branchDiff`: `{diff, truncated?}`
+/// (missing reads as empty).
 impl Reply for DiffText {
     fn parse(reply: &Value) -> Option<Self> {
-        Some(DiffText(text(&reply["diff"]).unwrap_or_default()))
+        Some(DiffText {
+            text: text(&reply["diff"]).unwrap_or_default(),
+            truncated: reply["truncated"] == true,
+        })
     }
 }
 
@@ -609,5 +613,24 @@ impl Reply for crate::workspace::tickets::AttachmentContent {
 impl Reply for crate::workspace::tickets::SavedAttachment {
     fn parse(reply: &Value) -> Option<Self> {
         Self::parse(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_rename_and_a_cut_patch_are_read() {
+        let status = GitStatus::parse(&json!({"branch": "main", "files": [
+            {"path": "new.rs", "orig_path": "old.rs", "staged": "R", "unstaged": " "},
+            {"path": "a.rs", "staged": " ", "unstaged": "M"}]}))
+        .unwrap();
+        assert_eq!(status.files[0].old_path.as_deref(), Some("old.rs"));
+        assert_eq!(status.files[1].old_path, None);
+        let cut = |reply| DiffText::parse(&reply).unwrap().truncated;
+        assert!(cut(json!({"diff": "+a", "truncated": true})));
+        assert!(!cut(json!({"diff": "+a"})));
     }
 }

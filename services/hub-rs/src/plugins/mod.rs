@@ -16,7 +16,62 @@ use std::{
     sync::Arc,
 };
 use supervisor::{Factory, NativeFactory, Spec, Supervisor, Timing};
+/// How a plugin's sidecar is doing: what `plugins.list` shows the host.
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Health {
+    /// `starting`, `running`, `healthy`, `unhealthy`, `crashed` or `stopped`;
+    /// `failed` for a folder whose plugin could not be loaded.
+    state: &'static str,
+    /// Times the sidecar stopped by itself since it was loaded.
+    #[serde(skip_serializing_if = "is_zero")]
+    crashes: u32,
+    /// Why it last stopped by itself, kept once it runs again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    last_error: String,
+    /// The last lines it wrote to stderr.
+    #[serde(skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    output: std::collections::VecDeque<String>,
+}
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+/// Lines of a sidecar's stderr kept, and how long each may be.
+const OUTPUT_LINES: usize = 20;
+const OUTPUT_LINE_CHARS: usize = 500;
+impl Health {
+    fn said(&mut self, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        if self.output.len() == OUTPUT_LINES {
+            self.output.pop_front();
+        }
+        self.output
+            .push_back(line.chars().take(OUTPUT_LINE_CHARS).collect());
+    }
+    /// Take a new state. A stop for a new reason is returned, for the log.
+    fn moved(&mut self, status: &supervisor::Status) -> Option<String> {
+        self.state = status.state.name();
+        if status.state != supervisor::State::Crashed {
+            return None;
+        }
+        self.crashes = self.crashes.saturating_add(1);
+        let mut error = if status.err.is_empty() {
+            "exited".to_owned()
+        } else {
+            status.err.clone()
+        };
+        if let Some(line) = self.output.back() {
+            error = format!("{error}: {line}");
+        }
+        let new = error != self.last_error;
+        self.last_error.clone_from(&error);
+        new.then_some(error)
+    }
+}
 struct Loaded {
+    health: Arc<std::sync::Mutex<Health>>,
     manifest: Manifest,
     token: String,
     panes: Vec<String>,
@@ -27,6 +82,8 @@ pub struct Manager {
     hub: Handle,
     bus_url: String,
     plugins: BTreeMap<String, Loaded>,
+    /// Folders whose plugin could not be loaded, and why.
+    failed: BTreeMap<PathBuf, String>,
     factory: Arc<dyn Factory>,
     stream_logs: bool,
     sidecar_node: Option<String>,
@@ -38,6 +95,7 @@ impl Manager {
             hub,
             bus_url,
             plugins: BTreeMap::new(),
+            failed: BTreeMap::new(),
             factory: Arc::new(NativeFactory),
             stream_logs: false,
             sidecar_node: None,
@@ -61,20 +119,22 @@ impl Manager {
         };
         let mut errors = vec![];
         for entry in entries {
-            let result = async {
-                let e = entry?;
-                if e.file_name().to_string_lossy().starts_with('.') {
-                    return Ok(());
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    errors.push(e.to_string());
+                    continue;
                 }
-                let p = e.path().join("plugin.json");
-                if !p.exists() {
-                    return Ok(());
-                }
-                self.add(Manifest::load(&p)?).await
+            };
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = e.path().join("plugin.json");
+            if name.starts_with('.') || !p.exists() {
+                continue;
             }
-            .await;
-            if let Err(e) = result {
-                errors.push(format!("{e:#}"));
+            let result = async { self.add(Manifest::load(&p)?).await }.await;
+            if let Err(error) = result {
+                errors.push(format!("{name}: {error:#}"));
+                self.failed.insert(e.path(), format!("{error:#}"));
             }
         }
         errors
@@ -99,7 +159,17 @@ impl Manager {
         }
         // Same-id reload publishes loaded only, matching the legacy event API.
         self.remove_internal(&m.id, false).await?;
+        self.failed.remove(&m.dir);
+        let health = Arc::new(std::sync::Mutex::new(Health {
+            state: if m.server.is_some() && !m.disabled {
+                supervisor::State::Starting.name()
+            } else {
+                ""
+            },
+            ..Default::default()
+        }));
         let loaded = Loaded {
+            health: health.clone(),
             manifest: m.clone(),
             token: if m.disabled {
                 String::new()
@@ -149,10 +219,18 @@ impl Manager {
                                 ));
                             }) as supervisor::LogSink
                         }),
+                        errors: Some({
+                            let health = health.clone();
+                            Arc::new(move |_: &str, line: &str| health.lock().unwrap().said(line))
+                        }),
                     },
                     self.factory.clone(),
                     Timing::default(),
                     Arc::new(move |status| {
+                        let stopped = health.lock().unwrap().moved(&status);
+                        if let Some(error) = stopped {
+                            eprintln!("plugin {id}: stopped by itself ({error}); restarting it");
+                        }
                         let topic = format!("sidecar.{}", status.state.name());
                         let mut data = serde_json::to_value(status).expect("supervisor status");
                         data["name"] = id.clone().into();
@@ -208,6 +286,36 @@ impl Manager {
     }
     pub fn list(&self) -> Vec<Manifest> {
         self.plugins.values().map(|l| l.manifest.clone()).collect()
+    }
+    /// `plugins.list` for the host: every manifest with its sidecar's
+    /// `status`, then the folders whose plugin could not be loaded.
+    pub fn report(&self) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        for loaded in self.plugins.values() {
+            let mut row = serde_json::to_value(&loaded.manifest)?;
+            let health = loaded.health.lock().unwrap();
+            if !health.state.is_empty() {
+                row["status"] = json!(*health);
+            }
+            rows.push(row);
+        }
+        for (directory, error) in &self.failed {
+            // The user may have fixed or deleted the folder since.
+            if !directory.join("plugin.json").exists() {
+                continue;
+            }
+            let name = directory.file_name().unwrap_or_default().to_string_lossy();
+            rows.push(json!({
+                "id": name,
+                "name": name,
+                "status": Health {
+                    state: "failed",
+                    last_error: error.clone(),
+                    ..Default::default()
+                },
+            }));
+        }
+        Ok(rows)
     }
     fn manifest(&self, id: &str) -> Result<Manifest> {
         self.plugins
@@ -394,7 +502,12 @@ pub fn handlers(registrar: &mut crate::Registrar, manager: SharedManager) {
                 if !caller.authenticated_host {
                     bail!("full plugin manifests require host identity");
                 }
-                Ok(serde_json::to_value(m.list())?)
+                // `plugins.manifests` is what launches read: loaded ones only.
+                Ok(if method == "plugins.list" {
+                    json!(m.report()?)
+                } else {
+                    serde_json::to_value(m.list())?
+                })
             }
         });
     }

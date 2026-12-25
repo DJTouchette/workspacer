@@ -71,6 +71,18 @@ child tiers are advisory/legacy. Preserve plugin identity, provider ownership,
 result correlation, webview origin/CSP/navigation and asset-root containment,
 settings secrecy, exact pending-spawn ownership and lifecycle cleanup.
 
+## Sidebar row, section, word or menu item
+
+1. Change the rule in `crates/workspacer-kernel/src/sidebar` (or
+   `model_name.rs`), never in a client.
+2. A new fact goes through `Row`: native's (`sessions/session.rs`) and the hub's
+   `sessions/sidebar/row.rs` both read it off the session row.
+3. A new menu `Item`: `Item::ALL`, native `session_menu.rs` (icon and action),
+   `/m-next` `views/sessionmenu.js` (`offered`, `runItem`) and its icon in
+   `scripts/build-mobile-icons.mjs`.
+4. Rewrite the cases (`UPDATE_SIDEBAR_CASES=1`, `contracts/README.md`) and read
+   the diff. The hub, native and `/m-next` tests then hold to them.
+
 ## Notifications
 
 Update the shared shape, serializers, renderer store, delivery transports and

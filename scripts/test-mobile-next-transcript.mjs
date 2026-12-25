@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { renderMarkdown } from '../services/hub-rs/assets/web/m-next/js/markdown.js';
+
 const store = new Map();
 globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
 globalThis.location = { search: '', pathname: '/m-next/', origin: 'http://localhost', host: 'localhost', protocol: 'http:', hash: '' };
@@ -43,8 +45,9 @@ const plain = render(turn, { simple: false });
 assert.equal(lines(plain).length, 0);
 out = render(turn, { open: new Set(['s:t:r']) });
 assert.match(out[1], /^<div class="workline open"/);
-assert.deepEqual([out[0], ...out.slice(2, -1)], plain.slice(0, -1));
-assert.ok(plain.at(-1).includes('Took') && !out.at(-1).includes('Took'), 'the line says how long');
+const time = (blocks) => blocks.find((b) => b.startsWith('<div class="meta-line'));
+assert.deepEqual([out[0], ...out.slice(2)].filter((b) => b !== time(out)), plain.filter((b) => b !== time(plain)));
+assert.ok(time(plain).includes('Took') && !time(out).includes('Took'), 'the line says how long');
 // It stays open when an earlier page puts another call first.
 assert.match(lines(render([user, says('', call('z', 'Read', {})), ...turn.slice(1)], { open: new Set(['s:t:r']) }))[0], /data-toggle="s:t:r" aria-expanded="true"/);
 
@@ -180,5 +183,29 @@ const planned = fold([{ kind: 'tool_use', id: 'p', name: 'ExitPlanMode', input: 
   { kind: 'decision', subject: 'plan', outcome: 'denied', tool_use_id: 'p', note: 'Split it' }]);
 assert.match(render(planned).join(''), /Kept planning.*Move it.*Split it/s);
 assert.match(render(planned, { open: new Set(['s:d:p']) }).join(''), /Hide plan.*Steps/s);
+
+// Your message: its words, what it carries, and the time under it.
+const sent = (content, more) => render([{ ...user, content, ...more }])[0];
+assert.match(sent('Hi'), /^<div class="you"><div class="bub"><div class="tx">Hi<\/div><\/div><div class="under"><span>[^<]+<\/span><\/div><\/div>$/);
+assert.ok(!sent('Hi', { timestamp: 0 }).includes('under'), 'no time, no line');
+const code = sent('Fails:\n\n```rust\n  a < b\n\n```\nWhat does **that** mean?');
+assert.ok(code.includes('<div class="tx">Fails:</div><pre class="uc">  a &lt; b</pre><div class="tx">What does **that** mean?</div>'), code);
+assert.ok(sent('```\nleft open').includes('<div class="tx">```\nleft open</div>'), 'a fence left open stays as typed');
+const quoted = sent('> one\n> two\n\n> three\n\nYes. > no quote');
+assert.ok(quoted.includes('<div class="uq">one\ntwo</div><div class="uq">three</div><div class="tx">Yes. &gt; no quote</div>'), quoted);
+assert.match(sent('[Image: /a/shot.png]\nSee'), /class="atts">.*shot\.png<\/span><\/div><div class="tx">See</);
+// What a command printed is a card of its own, below it.
+const ran = render([{ ...user, content: '', command: { name: 'cost', args: '', output: '$0.42' } }]);
+assert.ok(ran.length === 1 && /<div class="you">.*\/cost.*<div class="cmdout">.*\$0\.42/s.test(ran[0]));
+// One line under a reply: its time, then your reaction; the files come after.
+const line = render([user, says('Now.', edit), { ...says('Done.'), messageId: 'm', timestamp: 9000 }], { canReact: true }).slice(-2);
+assert.match(line[0], /^<div class="meta-line"><span>[^<]+<\/span><div class="react"><button data-react-pick="m"/);
+assert.ok(line[1].startsWith('<button class="files"'));
+// The words of a quiet line come first, then its arrow.
+assert.ok(lines(out)[0].indexOf('class="h"') < lines(out)[0].indexOf('<svg'));
+// The agent's program speaking is no reply.
+turns = fold([{ kind: 'assistant_text', notice: true, text: 'Reconnected.' }, { kind: 'assistant_text', text: 'Done.' }]);
+assert.match(render(turns).join(''), /class="noticeline".*Reconnected\..*class="prose".*Done\./s);
+assert.ok(renderMarkdown('| a | b |\n|-|:-:|\n| 1 | 2 |').includes('<table>'), 'one dash makes a table');
 
 console.log('test-mobile-next-transcript: Simplified chat folds work and nothing else, settled cards read as chips, lines and receipts');

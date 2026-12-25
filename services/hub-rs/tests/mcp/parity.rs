@@ -890,6 +890,7 @@ async fn typed_legacy_wire_omits_value_zeros_but_keeps_pointer_values_and_opaque
             "sessions.terminalResize",
             "sessions.terminalInput",
             "sessions.answer",
+            "sessions.snapshot",
             "config.save",
             "library.save",
         ],

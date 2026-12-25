@@ -48,6 +48,7 @@ fn graceful_stop_drains_shutdown_output() {
             directory: root.path().into(),
             env: [(FIXTURE.into(), root.path().to_string_lossy().into_owned())].into(),
             health_url: None,
+            errors: None,
             log: Some(Arc::new(move |stream, line| {
                 if stream == "stdout" {
                     sink.fetch_add(

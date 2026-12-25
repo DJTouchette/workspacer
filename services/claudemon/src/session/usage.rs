@@ -95,11 +95,11 @@ const DEFAULT_RATES: Rates = Rates {
 /// Longest-prefix match on the transcript `model` id, via the shared pricing
 /// table (built-ins + the user's ~/.workspacer/model-rates.json overrides).
 /// Unknown models fall back to Sonnet-tier defaults, as before.
-fn rates_for(model: Option<&str>) -> Rates {
+fn rates_for(model: Option<&str>, prompt_tokens: u64) -> Rates {
     let Some(model) = model else {
         return DEFAULT_RATES;
     };
-    match super::pricing::rates_for(model) {
+    match super::pricing::rates_for_prompt(model, prompt_tokens) {
         Some(r) => Rates {
             input: r.input,
             output: r.output,
@@ -187,6 +187,13 @@ pub fn usage_for_session(state: &super::state::SessionState) -> Usage {
             .and_then(super::pricing::override_window_for),
         u.peak_context,
     );
+    // Claude's own total also covers calls its transcript never shows
+    // (background Haiku calls, compaction), and prices models this build does
+    // not know. It restarts at zero when the process is killed, so it only
+    // ever raises the folded figure.
+    if let Some(own) = state.status_line.as_ref().and_then(|sl| sl.cost_usd) {
+        u.cost_usd = u.cost_usd.max(own);
+    }
     u
 }
 
@@ -284,7 +291,7 @@ fn cache_split_of(usage: &Value) -> Option<CacheSplit> {
 /// USD cost of one turn. Cache writes bill per TTL (see
 /// [`cache_write_cost_usd`]), reads 0.1×.
 fn turn_cost_usd(model: Option<&str>, usage: &Value) -> f64 {
-    let r = rates_for(model);
+    let r = rates_for(model, context_tokens_of(usage));
     let n = |k: &str| usage_u64(usage, k) as f64;
     let dollars = n("input_tokens") * r.input
         + cache_write_cost_usd(r.input, usage)
@@ -299,7 +306,7 @@ fn turn_cost_usd(model: Option<&str>, usage: &Value) -> f64 {
 /// multipliers as [`turn_cost_usd`], so a cold-resume estimate can never
 /// disagree with the cost the turn is later billed at.
 pub fn claude_resend_costs(model: Option<&str>, tokens: u64, ttl_seconds: u64) -> (f64, f64) {
-    let r = rates_for(model);
+    let r = rates_for(model, tokens);
     let write = if ttl_seconds >= 3600 {
         CACHE_WRITE_1H_MULTIPLIER
     } else {

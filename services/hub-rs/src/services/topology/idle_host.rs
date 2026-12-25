@@ -6,8 +6,9 @@
 //!
 //! The host controls sleep by controlling its own traffic. Four phases:
 //!
-//! - `ACTIVE`: an agent is mid-turn, a client is attached, a job is due or
-//!   running. Agents make their own traffic; nothing extra is sent.
+//! - `ACTIVE`: an agent is mid-turn, a client is attached, a job is running
+//!   or has a next run (nothing would wake the host for it). Agents make
+//!   their own traffic; nothing extra is sent.
 //! - `WAITING_ON_USER`: the only thing outstanding is a permission prompt or
 //!   a question. With `keepAwakeWhileWaiting` a tiny HTTPS heartbeat goes
 //!   out every few minutes; without it this counts as idle.
@@ -22,7 +23,8 @@
 //! resumes on its next message.
 //!
 //! Quiesce does not trust the agent CLI to stay quiet: once every session is
-//! paused it removes any agent process left over. A session it cannot pause
+//! paused it removes any agent process left over that the hub started, and on
+//! a machine given over to it (`WKS_DEDICATED_HOST`) any at all. A session it cannot pause
 //! (mid-turn, engine-bound, a terminal attached) keeps the host awake
 //! instead, and an inbound request during the quiesce cancels it. Connected
 //! clients already keep the host ACTIVE, so quiesce never disconnects one.
@@ -58,6 +60,10 @@ pub struct Config {
     /// Where the last quiesce is recorded, so a cold start can say what it
     /// came back from. Set by the runtime from the hub's data directory.
     pub state_file: Option<PathBuf>,
+    /// The machine runs nothing but this hub (a container image of its own),
+    /// so a quiesce may remove every agent process on it. Otherwise only the
+    /// hub's own descendants: a person's `claude` in a terminal is not ours.
+    pub dedicated_host: bool,
 }
 
 impl Default for Config {
@@ -66,6 +72,7 @@ impl Default for Config {
             sample: Duration::from_secs(15),
             kill_grace: Duration::from_secs(10),
             state_file: None,
+            dedicated_host: false,
         }
     }
 }
@@ -74,13 +81,19 @@ impl Config {
     /// Server mode from the launcher's flag or `WKS_SERVER_MODE`. Call only
     /// from a standalone launcher.
     pub fn server_mode(flag: bool) -> Result<Option<Self>> {
-        let raw = std::env::var("WKS_SERVER_MODE").unwrap_or_default();
-        let env = if raw.trim().is_empty() {
-            false
-        } else {
-            truthy(&raw).ok_or_else(|| anyhow::anyhow!("WKS_SERVER_MODE must be true or false"))?
+        let read = |name: &str| {
+            let raw = std::env::var(name).unwrap_or_default();
+            if raw.trim().is_empty() {
+                return Ok(false);
+            }
+            truthy(&raw).ok_or_else(|| anyhow::anyhow!("{name} must be true or false"))
         };
-        Ok((flag || env).then(Self::default))
+        let on = flag || read("WKS_SERVER_MODE")?;
+        let dedicated_host = read("WKS_DEDICATED_HOST")?;
+        Ok(on.then(|| Self {
+            dedicated_host,
+            ..Self::default()
+        }))
     }
 }
 
@@ -290,9 +303,14 @@ const IGNORED: [&str; 1] = ["peer-unreachable"];
 /// Every connected interactive client blocks sleep, however long it has
 /// been quiet: its open socket means our replies are outbound traffic, and
 /// clients detach themselves when backgrounded.
+///
+/// A job with a next run blocks it too, however far off: jobs run only while
+/// this process does, and nothing here can ask the platform to wake it at a
+/// time, so a job due while the host sleeps would not run.
 fn tunables() -> Tunables {
     Tunables {
         client_idle_ms: i64::MAX / 4,
+        keep_jobs_awake: true,
         ..Tunables::default()
     }
 }
@@ -773,6 +791,8 @@ impl IdleHost {
 
 pub struct HostEffects {
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
+    /// [`Config::dedicated_host`].
+    pub dedicated_host: bool,
 }
 
 impl Effects for HostEffects {
@@ -783,7 +803,7 @@ impl Effects for HostEffects {
         }
     }
     fn reap_agents(&self, grace: Duration) -> BoxFuture<'_, Reaped> {
-        Box::pin(reap(grace))
+        Box::pin(reap(grace, self.dedicated_host))
     }
     fn held_sessions(&self) -> Result<Vec<String>> {
         match &self.engine {
@@ -818,9 +838,39 @@ fn is_agent(comm: &str, argv: &[String]) -> bool {
             .any(|a| a.contains("@anthropic-ai/claude-code/"))
 }
 
+/// An agent process and the process that started it (its parent now).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Running {
+    pid: u32,
+    agent: bool,
+    parent: u32,
+}
+
+/// The agents a quiesce may remove: `me`'s descendants, or every one on a
+/// machine given over to this hub.
+fn reapable(running: &[Running], me: u32, dedicated: bool) -> Vec<u32> {
+    let parents: BTreeMap<u32, u32> = running.iter().map(|r| (r.pid, r.parent)).collect();
+    let ours = |mut pid: u32| {
+        // Bounded: a table read while processes come and go could loop.
+        for _ in 0..running.len() {
+            match parents.get(&pid) {
+                Some(parent) if *parent == me => return true,
+                Some(parent) => pid = *parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    running
+        .iter()
+        .filter(|r| r.agent && r.pid != me && (dedicated || ours(r.pid)))
+        .map(|r| r.pid)
+        .collect()
+}
+
+/// This user's processes (everyone's for root).
 #[cfg(target_os = "linux")]
-fn agent_pids() -> Vec<u32> {
-    let me = std::process::id();
+fn processes() -> Vec<Running> {
     let uid = unsafe { libc::geteuid() };
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return vec![];
@@ -834,9 +884,6 @@ fn agent_pids() -> Vec<u32> {
         else {
             continue;
         };
-        if pid == me {
-            continue;
-        }
         let dir = entry.path();
         let Ok(status) = std::fs::read_to_string(dir.join("status")) else {
             continue;
@@ -863,14 +910,21 @@ fn agent_pids() -> Vec<u32> {
             .filter(|s| !s.is_empty())
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .collect();
-        if is_agent(comm.trim(), &argv) {
-            out.push(pid);
-        }
+        let parent = status
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:"))
+            .and_then(|l| l.trim().parse().ok())
+            .unwrap_or(0);
+        out.push(Running {
+            pid,
+            agent: is_agent(comm.trim(), &argv),
+            parent,
+        });
     }
     out
 }
 #[cfg(not(target_os = "linux"))]
-fn agent_pids() -> Vec<u32> {
+fn processes() -> Vec<Running> {
     vec![]
 }
 
@@ -882,8 +936,8 @@ fn signal(pid: u32, sig: i32) {
 }
 
 #[cfg(unix)]
-async fn reap(grace: Duration) -> Reaped {
-    let terminated = agent_pids();
+async fn reap(grace: Duration, dedicated: bool) -> Reaped {
+    let terminated = reapable(&processes(), std::process::id(), dedicated);
     for pid in &terminated {
         signal(*pid, libc::SIGTERM);
     }
@@ -891,7 +945,12 @@ async fn reap(grace: Duration) -> Reaped {
     let mut left = terminated.clone();
     while !left.is_empty() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let live: BTreeSet<u32> = agent_pids().into_iter().collect();
+        // By pid alone: one whose parent has gone is still the same process.
+        let live: BTreeSet<u32> = processes()
+            .iter()
+            .filter(|r| r.agent)
+            .map(|r| r.pid)
+            .collect();
         left.retain(|pid| live.contains(pid));
     }
     for pid in &left {
@@ -903,7 +962,7 @@ async fn reap(grace: Duration) -> Reaped {
     }
 }
 #[cfg(not(unix))]
-async fn reap(_grace: Duration) -> Reaped {
+async fn reap(_grace: Duration, _dedicated: bool) -> Reaped {
     Reaped::default()
 }
 

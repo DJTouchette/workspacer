@@ -8,7 +8,10 @@
 //! offers "Open pull request #N" for an open one, or "Create pull request"
 //! when the draft names no problem (a detached HEAD, the default branch,
 //! nothing to propose). The form replaces the diff: title, description,
-//! base (the default branch unless changed) and draft. Submitting calls
+//! base (the default branch unless changed) and draft. "Write with AI" asks
+//! the hub's model for the title and description, and Undo brings back what
+//! they replaced. What the user wrote is kept per branch until the pull
+//! request is opened. Submitting calls
 //! `pr.create`, which publishes the branch first when its remote lacks
 //! commits and links the selected session when it works in this folder.
 //! Nothing is asked or shown unless the connection may call `pr.create`.
@@ -18,6 +21,7 @@
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::kernel::methods;
+use wks_native::workspace::pr_review::Item;
 use wks_native::workspace::pull_requests::{Link, Opened, Proposal};
 use wks_native::workspace::requests::PrCreate;
 
@@ -30,6 +34,17 @@ pub(in crate::ui) const LOOKUP_EVERY: std::time::Duration = std::time::Duration:
 /// file count does not.
 type Asked = (String, String, Option<String>, u64, u64, Option<String>);
 
+/// A title and a description.
+type Words = (String, String);
+
+/// What the form's boxes hold.
+struct Filled {
+    /// The folder and branch they are for.
+    branch: (String, String),
+    /// What was put there; anything else is the user's own.
+    words: Words,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct PrUi {
     asked: Option<Asked>,
@@ -37,6 +52,15 @@ pub(in crate::ui) struct PrUi {
     pub open: Option<(String, String)>,
     /// Open the pull request as a draft.
     pub draft: bool,
+    filled: Option<Filled>,
+    /// What the user wrote for branches the form is not showing.
+    kept: std::collections::HashMap<(String, String), Words>,
+    /// Asked the model to write it, over these words.
+    writing: Option<Words>,
+    /// The last `pr-write` answer acted on.
+    write_seen: u64,
+    /// What the model's words replaced.
+    replaced: Option<Words>,
     /// The last `pr-create` answer acted on.
     create_seen: u64,
     /// The pull request the last create opened or found: its folder,
@@ -206,12 +230,22 @@ impl Workspace {
             .clone()
             .or(draft.base.clone())
             .unwrap_or_default();
-        self.extras.pr_title.update(cx, |input, cx| {
-            input.set_value(draft.title.clone(), window, cx)
+        self.keep_pr_words(cx);
+        let words = (draft.title.clone(), draft.body.clone());
+        let shown = self.review.pr.kept.remove(&branch);
+        self.set_pr_words(shown.as_ref().unwrap_or(&words), window, cx);
+        // As the box holds it, which may have normalized it.
+        let words = if shown.is_some() {
+            words
+        } else {
+            self.pr_words(cx)
+        };
+        self.review.pr.filled = Some(Filled {
+            branch: branch.clone(),
+            words,
         });
-        self.extras.pr_body.update(cx, |input, cx| {
-            input.set_value(draft.body.clone(), window, cx)
-        });
+        self.review.pr.writing = None;
+        self.review.pr.replaced = None;
         self.extras.pr_base.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.set_placeholder(base, window, cx);
@@ -221,6 +255,88 @@ impl Workspace {
         self.extras
             .pr_title
             .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn pr_words(&self, cx: &App) -> Words {
+        (
+            self.extras.pr_title.read(cx).value().to_string(),
+            self.extras.pr_body.read(cx).value().to_string(),
+        )
+    }
+
+    fn set_pr_words(&mut self, words: &Words, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, text) in [
+            (&self.extras.pr_title, &words.0),
+            (&self.extras.pr_body, &words.1),
+        ] {
+            input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        }
+    }
+
+    /// Put away what the user wrote in the form, if they did.
+    fn keep_pr_words(&mut self, cx: &mut Context<Self>) {
+        let words = self.pr_words(cx);
+        if let Some(filled) = self.review.pr.filled.take()
+            && filled.words != words
+        {
+            self.review.pr.kept.insert(filled.branch, words);
+        }
+    }
+
+    /// Have the hub's model write the title and description.
+    fn write_pr(&mut self, cx: &mut Context<Self>) {
+        let Some((cwd, _)) = self.review.pr.open.clone() else {
+            return;
+        };
+        if self.view.loading("pr-write") {
+            return;
+        }
+        let base = self.extras.pr_base.read(cx).value().trim().to_owned();
+        self.review.pr.writing = Some(self.pr_words(cx));
+        self.request(
+            WorkspaceRequest::PrWrite {
+                cwd,
+                base: (!base.is_empty()).then_some(base),
+            },
+            cx,
+        );
+    }
+
+    /// The model answered: its words go in the form it was asked from, unless
+    /// the user has been writing there meanwhile.
+    pub(super) fn finish_pr_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = &self.view.workspace.pr_write;
+        if slot.loading || slot.number <= self.review.pr.write_seen {
+            return;
+        }
+        self.review.pr.write_seen = slot.number;
+        let answer = slot.value.clone().filter(|_| slot.error.is_none());
+        // Closed, or opened again, since: nobody waits for it.
+        let Some(asked) = self.review.pr.writing.take() else {
+            return;
+        };
+        let (Some(answer), Some((_, branch))) = (answer, self.review.pr.open.clone()) else {
+            return;
+        };
+        if let Some(why) = answer.model_error.as_ref().or(answer.problem.as_ref()) {
+            self.extras.notice = format!("The description could not be written: {why}");
+        } else if answer.branch.as_deref() != Some(branch.as_str()) {
+            self.extras.notice =
+                "The description could not be written: another branch is checked out.".into();
+        } else if self.pr_words(cx) != asked {
+            self.extras.notice = "Your edits were kept, so the AI’s text was not used.".into();
+        } else {
+            self.set_pr_words(&(answer.title.clone(), answer.body.clone()), window, cx);
+            self.review.pr.replaced = Some(asked);
+        }
+        cx.notify();
+    }
+
+    fn undo_pr_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(words) = self.review.pr.replaced.take() {
+            self.set_pr_words(&words, window, cx);
+        }
         cx.notify();
     }
 
@@ -291,10 +407,21 @@ impl Workspace {
             .map(|o| o.pull_request.source_branch.clone())
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| create.branch.clone());
-        // A form since opened on another branch stays open.
-        if self.review.pr.open == Some((create.cwd.clone(), create.branch.clone())) {
+        // A form since opened on another branch stays open, with its words.
+        let from = (create.cwd.clone(), create.branch.clone());
+        if self.review.pr.open.as_ref() == Some(&from) {
             self.review.pr.open = None;
         }
+        if self
+            .review
+            .pr
+            .filled
+            .as_ref()
+            .is_some_and(|f| f.branch == from)
+        {
+            self.review.pr.filled = None;
+        }
+        self.review.pr.kept.remove(&from);
         self.reread_review(&create.cwd, cx);
         let Some(opened) = opened else {
             self.extras.notice = "The hub opened the pull request but did not say which.".into();
@@ -318,21 +445,50 @@ impl Workspace {
         }
     }
 
+    /// The branch's pull request, in the app: the session's own page when it
+    /// is linked to it, else as the Pull requests page shows one.
+    fn open_branch_pull_request(
+        &mut self,
+        link: &Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let linked = self
+            .selected_session()
+            .and_then(|session| session.pull_request.as_ref())
+            .is_some_and(|linked| linked.url == link.url);
+        if linked {
+            self.open_feature(Screen::PullRequest, window, cx);
+        } else if self.view.may_call(methods::PR_GET) && self.view.may_call(methods::PR_THREADS) {
+            self.reviews.selected = Some(Item {
+                link: link.clone(),
+                created_at: 0,
+                projects: self
+                    .reviewed_branch()
+                    .map(|(cwd, _)| cwd)
+                    .into_iter()
+                    .collect(),
+            });
+            self.open_feature(Screen::PullRequests, window, cx);
+        } else {
+            cx.open_url(&link.url);
+        }
+    }
+
     /// The header's pull request action, when there is one.
     pub(super) fn render_pr_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         match self.pr_offer()? {
-            PrOffer::Open(link) => {
-                let url = link.url.clone();
-                Some(
-                    self.button(
-                        "review-open-pr",
-                        format!("Open pull request {}", link.short()),
-                        true,
-                    )
-                    .debug_selector(|| "review-open-pr".into())
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            PrOffer::Open(link) => Some(
+                self.button(
+                    "review-open-pr",
+                    format!("Open pull request {}", link.short()),
+                    true,
                 )
-            }
+                .debug_selector(|| "review-open-pr".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_branch_pull_request(&link, window, cx)
+                })),
+            ),
             PrOffer::Create => {
                 let enabled = self.view.shell.connected && !self.pr_form_open();
                 Some(
@@ -370,6 +526,9 @@ impl Workspace {
         let (_, branch) = self.review.pr.open.clone().unwrap_or_default();
         let draft = self.pr_proposal();
         let creating = self.view.loading("pr-create");
+        let writing = self.view.loading("pr-write");
+        let can_write = self.view.shell.connected && !creating && !writing;
+        let can_undo = self.review.pr.replaced.is_some() && !creating && !writing;
         let remote = draft
             .and_then(|d| d.remote.clone())
             .unwrap_or_else(|| "its remote".into());
@@ -419,6 +578,49 @@ impl Workspace {
                         "review-pr-body",
                         Input::new(&self.extras.pr_body).small(),
                     ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                self.quiet_button(
+                                    "review-pr-write",
+                                    if writing {
+                                        "Writing…"
+                                    } else {
+                                        "Write with AI"
+                                    },
+                                    IconName::Bot,
+                                    can_write,
+                                )
+                                .debug_selector(|| "review-pr-write".into())
+                                .when(can_write, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| this.write_pr(cx)))
+                                }),
+                            )
+                            .when(can_undo, |d| {
+                                d.child(
+                                    self.quiet_button(
+                                        "review-pr-write-undo",
+                                        "Undo",
+                                        IconName::Undo,
+                                        true,
+                                    )
+                                    .debug_selector(|| "review-pr-write-undo".into())
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.undo_pr_write(window, cx),
+                                    )),
+                                )
+                            }),
+                    )
+                    .children(
+                        self.view
+                            .workspace
+                            .pr_write
+                            .failure()
+                            .map(|_| self.feature_message("pr-write")),
+                    )
                     .child(self.pr_field(
                         "Base branch",
                         "review-pr-base",

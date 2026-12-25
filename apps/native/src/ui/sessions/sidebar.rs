@@ -6,13 +6,14 @@ use crate::ui::usage::cache;
 use gpui_component::tooltip::Tooltip;
 use std::collections::BTreeMap;
 use wks_native::kernel::Provider;
+use wks_native::requests::SessionsRequest;
 use wks_native::sessions::child_agents::{
-    ChildAgent, ClearMark, clear_key_provider, clear_key_session,
+    ChildAgent, ClearMark, clear_key_provider, clear_key_session, clear_mark,
 };
 
-const CLEAR_CHILD: &str = "Clear · hide this finished child here on this device · not archived or stopped · still in Session history";
-const CLEAR_SUBAGENT: &str = "Clear · hide this finished subagent here on this device · nothing is stopped · the parent chat keeps its record";
-const CLEAR_FINISHED: &str = "Clear finished children · hide them here on this device · running children stay · nothing is archived or stopped";
+const CLEAR_CHILD: &str = "Clear · hide this finished child from every sidebar on this hub · not archived or stopped · still in Session history";
+const CLEAR_SUBAGENT: &str = "Clear · hide this finished subagent from every sidebar on this hub · nothing is stopped · the parent chat keeps its record";
+const CLEAR_FINISHED: &str = "Clear finished children · hide them from every sidebar on this hub · running children stay · nothing is archived or stopped";
 
 fn child_limit_note(session: &Session) -> &'static str {
     if session.subagents.len() == wks_native::sessions::child_agents::MAX_PROVIDER_CHILDREN {
@@ -25,14 +26,14 @@ fn child_limit_note(session: &Session) -> &'static str {
 fn provider_clear(parent: &str, child: &ChildAgent) -> (String, ClearMark) {
     (
         clear_key_provider(parent, &child.id),
-        ClearMark::provider(child, super::timing::now_ms()),
+        clear_mark(child, super::timing::now_ms()),
     )
 }
 
 pub(in crate::ui) fn session_clear(session: &Session) -> (String, ClearMark) {
     (
         clear_key_session(session.id.as_str()),
-        ClearMark::session(session, super::timing::now_ms()),
+        ClearMark::of_session(session, super::timing::now_ms()),
     )
 }
 
@@ -172,10 +173,7 @@ fn initials(title: &str) -> String {
         .collect()
 }
 
-/// Triage view: Done lists this many lineages at first.
-pub(in crate::ui) const DONE_PAGE: usize = 10;
-/// Each "Show more" lists this many more.
-pub(in crate::ui) const DONE_MORE: usize = 25;
+pub(in crate::ui) use wks_native::kernel::sidebar::list::{DONE_MORE, DONE_PAGE};
 
 /// The time a Triage row shows on its first line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,20 +495,13 @@ impl Workspace {
         });
         let parent = parent.to_owned();
         let agent = child.id.clone();
-        let title = if child.description.is_empty() {
-            child.label.clone()
+        let title = wks_native::kernel::sidebar::subagent_title(&child.description, &child.label)
+            .to_owned();
+        let word = wks_native::kernel::sidebar::status::subagent(&child.status);
+        let state = if self.view.shell.connected {
+            word.label
         } else {
-            child.description.clone()
-        };
-        let title = if title.is_empty() {
-            "Subagent".into()
-        } else {
-            title
-        };
-        let state = if !self.view.shell.connected {
             "Offline"
-        } else {
-            super::children::status(child, true)
         };
         if rail {
             let ring = if !self.view.shell.connected {
@@ -658,16 +649,8 @@ impl Workspace {
                                     .flex_shrink_0()
                                     .text_color(rgb(if !self.view.shell.connected {
                                         p.muted
-                                    } else if child.failed() {
-                                        p.error
-                                    } else if child.settled() {
-                                        p.success
-                                    } else if wks_native::sessions::child_agents::provider_active(
-                                        &child.status,
-                                    ) {
-                                        p.warning
                                     } else {
-                                        p.muted
+                                        tone_color(word.tone, p)
                                     }))
                                     .child(state),
                             )
@@ -684,6 +667,9 @@ impl Workspace {
     }
 
     fn child_clears(&self) -> Option<&BTreeMap<String, ClearMark>> {
+        if let Some(shared) = self.view.sessions.sidebar_settings() {
+            return Some(&shared.cleared);
+        }
         self.settings.cleared_children.get(&self.project_scope)
     }
 
@@ -694,20 +680,18 @@ impl Workspace {
             && self
                 .child_clears()
                 .and_then(|marks| marks.get(&clear_key_provider(parent, &child.id)))
-                .is_some_and(|mark| mark.covers(&ClearMark::provider(child, 0)))
+                .is_some_and(|mark| mark.covers(&clear_mark(child, 0)))
     }
 
     /// A finished Workspacer child session the user cleared.
     pub(in crate::ui) fn session_cleared(&self, session: &Session) -> bool {
-        !session.parent_session_id.is_empty()
-            && wks_native::sessions::child_agents::session_finished(session)
-            && self
-                .child_clears()
-                .and_then(|marks| marks.get(&clear_key_session(session.id.as_str())))
-                .is_some_and(|mark| mark.covers(&ClearMark::session(session, 0)))
+        let mark = self
+            .child_clears()
+            .and_then(|marks| marks.get(&clear_key_session(session.id.as_str())));
+        wks_native::kernel::sidebar::list::session_cleared(session, mark)
     }
 
-    /// Cleared on this device (whether or not it has worked since).
+    /// Cleared by the user (whether or not it has worked since).
     pub(in crate::ui) fn clear_marked(&self, id: &str) -> bool {
         self.child_clears()
             .is_some_and(|marks| marks.contains_key(&clear_key_session(id)))
@@ -721,12 +705,17 @@ impl Workspace {
             s.parent_session_id == parent.id
                 && s.id != parent.id
                 && !self.archived(s.id.as_str())
-                && wks_native::sessions::child_agents::session_finished(s)
+                && wks_native::sessions::child_agents::session_finished(*s)
                 && !self.session_cleared(s)
         });
         let native = wks_native::sessions::child_agents::project(parent, &[], std::iter::empty());
         sessions
-            .map(|s| (clear_key_session(s.id.as_str()), ClearMark::session(s, now)))
+            .map(|s| {
+                (
+                    clear_key_session(s.id.as_str()),
+                    ClearMark::of_session(s, now),
+                )
+            })
             .chain(
                 native
                     .unanchored
@@ -737,8 +726,8 @@ impl Workspace {
             .collect()
     }
 
-    /// Hide finished children from this device's sidebar. A visibility mark
-    /// only: no stop, close, archive, forget or selection change is sent, and
+    /// Hide finished children from every sidebar on this hub (from this
+    /// device's, where the hub cannot keep the marks). A visibility mark only: no stop, close, archive, forget or selection change is sent, and
     /// the session, transcript and history stay available.
     pub(in crate::ui) fn clear_children(
         &mut self,
@@ -766,6 +755,16 @@ impl Workspace {
         if marks.is_empty() {
             return;
         }
+        if self.view.sessions.sidebar_settings().is_some() {
+            let keys = marks.into_iter().map(|(key, _)| key).collect();
+            return self.request(
+                SessionsRequest::ClearChildren {
+                    keys,
+                    cleared: true,
+                },
+                cx,
+            );
+        }
         let scope = self
             .settings
             .cleared_children
@@ -780,6 +779,15 @@ impl Workspace {
     /// Show a cleared child session in the sidebar again.
     pub(in crate::ui) fn unclear_session(&mut self, id: &str, cx: &mut Context<Self>) {
         let key = clear_key_session(id);
+        if self.view.sessions.sidebar_settings().is_some() {
+            return self.request(
+                SessionsRequest::ClearChildren {
+                    keys: vec![key],
+                    cleared: false,
+                },
+                cx,
+            );
+        }
         if let Some(marks) = self.settings.cleared_children.get_mut(&self.project_scope)
             && marks.remove(&key).is_some()
         {
@@ -793,7 +801,8 @@ impl Workspace {
     /// A cleared child that is seen working again comes back and stays back
     /// once it finishes; the clear was for the work it had done.
     pub(in crate::ui) fn lift_child_clears(&mut self, cx: &mut Context<Self>) {
-        if !self.view.shell.connected {
+        // The hub lifts the marks it keeps.
+        if !self.view.shell.connected || self.view.sessions.sidebar_settings().is_some() {
             return;
         }
         let Some(marks) = self.settings.cleared_children.get(&self.project_scope) else {
@@ -814,7 +823,7 @@ impl Workspace {
                 )
                 || marks
                     .get(&key)
-                    .is_some_and(|mark| !mark.covers(&ClearMark::session(s, 0)))
+                    .is_some_and(|mark| !mark.covers(&ClearMark::of_session(s, 0)))
             {
                 working.insert(key);
             }
@@ -829,7 +838,7 @@ impl Workspace {
                     )
                     || marks
                         .get(&key)
-                        .is_some_and(|mark| !mark.covers(&ClearMark::provider(&child, 0)))
+                        .is_some_and(|mark| !mark.covers(&clear_mark(&child, 0)))
                 {
                     working.insert(key);
                 }
@@ -1765,7 +1774,7 @@ impl Workspace {
                                                         .flex_shrink_0(),
                                                 )
                                                 .child(div().flex_1().min_w_0().truncate().child(
-                                                    this.project_name(session.cwd.as_str()),
+                                                    this.session_project_name(session),
                                                 ))
                                                 .when(cold.is_some(), |d| {
                                                     d.child(
@@ -1787,7 +1796,7 @@ impl Workspace {
                                                         div()
                                                             .flex_shrink_0()
                                                             .text_color(rgb(color))
-                                                            .child(if !child_limit_note(session).is_empty() { format!("{status} · Child list capped") } else { status.to_owned() }),
+                                                            .child(if !child_limit_note(session).is_empty() { format!("{status} · {}", wks_native::kernel::sidebar::CHILDREN_CAPPED) } else { status.to_owned() }),
                                                     )
                                                 }),
                                         )
@@ -2144,7 +2153,8 @@ impl Workspace {
     ) -> Option<gpui::AnyElement> {
         let at = self.nav_menu?;
         let p = self.palette();
-        let waiting = self.proposals_waiting();
+        let tickets = self.proposals_waiting();
+        let jobs = self.jobs_waiting();
         let hints = self.settings.vim_navigation;
         let workspace = cx.entity().downgrade();
         let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -2183,6 +2193,11 @@ impl Workspace {
                     })
                     .map(|(screen, id, label, icon, chord)| {
                         let current = !self.new_session && self.screen == screen;
+                        let waiting = match screen {
+                            Screen::Tickets => tickets,
+                            Screen::Jobs => jobs,
+                            _ => 0,
+                        };
                         chrome::interactive_control(div().id(id), p, true)
                             .debug_selector(move || id.into())
                             .px_2()
@@ -2202,10 +2217,10 @@ impl Workspace {
                                     .text_color(rgb(p.muted)),
                             )
                             .child(div().flex_1().child(label))
-                            .when(screen == Screen::Tickets && waiting > 0, |d| {
+                            .when(waiting > 0, |d| {
                                 d.child(
                                     div()
-                                        .debug_selector(|| "nav-tickets-waiting".into())
+                                        .debug_selector(move || format!("{id}-waiting"))
                                         .text_size(px(chrome::scale::CAPTION))
                                         .text_color(rgb(p.warning))
                                         .child(format!("{waiting} to approve")),

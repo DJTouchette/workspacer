@@ -137,6 +137,11 @@ impl Record {
 /// (`remote.setTicketApprovals`); no credential is ever minted with it, and
 /// none inherits it from the device that asked for it.
 const APPROVES_TICKETS: &str = "approvesTickets";
+/// The token-store key of a Triage credential's right to message sessions that
+/// run with their permission checks off (`sessions::full_access`). The owner
+/// gives it when pairing; without it, as on every device paired before it
+/// existed, those messages are refused.
+const DRIVES_FULL_ACCESS: &str = "drivesFullAccess";
 /// The token-store key of what kind of device a session was paired from.
 const DEVICE: &str = "device";
 /// What [`device_kind`] can answer, and so all a name is ever built from.
@@ -218,6 +223,25 @@ impl Record {
     pub fn decides_ticket_changes(&self) -> bool {
         self.may_be_ticket_decider()
             && self.metadata.get(APPROVES_TICKETS) == Some(&Value::Bool(true))
+    }
+
+    /// Whether the owner let this Triage credential message sessions that run
+    /// with their permission checks off. Says nothing of the other scopes:
+    /// Full control always may, View never sends anything.
+    pub fn drives_full_access(&self) -> bool {
+        self.scope() == Some(Scope::Triage)
+            && self.metadata.get(DRIVES_FULL_ACCESS) == Some(&Value::Bool(true))
+    }
+
+    /// This record with that right, or refused: only Triage can hold it.
+    pub fn allow_full_access(&mut self) -> Result<()> {
+        if self.scope() != Some(Scope::Triage) {
+            bail!(
+                "only Triage access can be allowed to message agents that don't ask for permission: Full control already may, and Read-only sends nothing"
+            );
+        }
+        self.metadata.insert(DRIVES_FULL_ACCESS.into(), true.into());
+        Ok(())
     }
 
     /// "iPhone (paired 3 Dec 2026)": how the owner knows a paired device.
@@ -440,7 +464,17 @@ pub(crate) fn new_session(scope: Scope, parent: &str) -> Result<(String, Record)
 }
 /// Store a new device session (see [`new_session`]) and return its secret.
 pub fn mint_session(path: &Path, scope: Scope, parent: &str) -> Result<(String, Record)> {
-    let (secret, record) = new_session(scope, parent)?;
+    store_session(path, new_session(scope, parent)?)
+}
+/// The device session a redeemed pairing code buys.
+pub(crate) fn mint_paired(path: &Path, grant: crate::pairing::Grant) -> Result<(String, Record)> {
+    let (secret, mut record) = new_session(grant.scope, "")?;
+    if grant.drives_full_access {
+        record.allow_full_access()?;
+    }
+    store_session(path, (secret, record))
+}
+fn store_session(path: &Path, (secret, record): (String, Record)) -> Result<(String, Record)> {
     update_records(path, |records| {
         prune_dead_sessions(records, chrono::Utc::now());
         records.push(record.clone());
@@ -461,6 +495,19 @@ pub(crate) fn prune_dead_sessions(records: &mut Vec<Record>, now: chrono::DateTi
         !r.is_session()
             || (!r.expired(now) && (r.parent.is_empty() || live_parents.contains(&r.parent)))
     });
+}
+/// Whether the credential `token` may message sessions that run with their
+/// permission checks off: its own record says so, or, for a device session
+/// exchanged from a link, the link's does.
+pub(crate) fn drives_full_access(records: &[Record], token: &str) -> bool {
+    find(records, token).is_some_and(|record| {
+        record.drives_full_access()
+            || (record.scope() == Some(Scope::Triage)
+                && !record.parent.is_empty()
+                && records
+                    .iter()
+                    .any(|r| credential_eq(&r.id(), &record.parent) && r.drives_full_access()))
+    })
 }
 /// Slide a live device session's expiry forward. Writes at most once a day
 /// per session; answers the record as it now stands, or `None` when the
@@ -655,8 +702,12 @@ pub fn mint_bound(
     scope: Scope,
     label: &str,
     link: Option<PeerLink>,
+    drives_full_access: bool,
 ) -> Result<Record> {
     let mut record = new_record(scope, label)?;
+    if drives_full_access {
+        record.allow_full_access()?;
+    }
     if link.is_some()
         && let Some(reason) = record.unbindable(chrono::Utc::now())
     {
@@ -916,6 +967,7 @@ impl Identity {
             may_assert_session: self.may_assert_session(),
             // Set by the broker, for the calls it verified it for.
             ticket_decider: String::new(),
+            drives_full_access: None,
         }
     }
     /// Called only by the host-owned authenticated provider relay. There is no
@@ -946,6 +998,10 @@ impl Identity {
                     && !proof.ticket_decider.chars().any(char::is_control)),
             "invalid ticket decision authority"
         );
+        anyhow::ensure!(
+            proof.drives_full_access.is_none() || proof.scope == "triage",
+            "invalid full access authority"
+        );
         let kind = if !proof.plugin_id.is_empty() {
             anyhow::ensure!(
                 proof.plugin_id.len() <= 200
@@ -975,11 +1031,16 @@ impl Identity {
                     !proof.may_assert_session || (scope == Scope::Operator && !proof.federated),
                     "invalid session attribution authority"
                 );
-                Kind::Scoped(Record {
+                let mut record = Record {
                     scope: proof.scope.clone(),
                     facade_authority: proof.may_assert_session,
                     ..Record::default()
-                })
+                };
+                // The hub that holds the device's record read it for this call.
+                if proof.drives_full_access == Some(true) {
+                    record.allow_full_access()?;
+                }
+                Kind::Scoped(record)
             }
         };
         let identity = Self {
@@ -1367,12 +1428,12 @@ mod peer_binding_tests {
         // Minting bound refuses what binding refuses, and writes nothing.
         let before = load(&path).unwrap().len();
         assert!(
-            mint_bound(&path, Scope::Provider, "relay 2", Some(link()))
+            mint_bound(&path, Scope::Provider, "relay 2", Some(link()), false)
                 .map(|_| ())
                 .is_err()
         );
         assert_eq!(load(&path).unwrap().len(), before);
-        let minted = mint_bound(&path, Scope::Operator, "for desk 2", Some(link())).unwrap();
+        let minted = mint_bound(&path, Scope::Operator, "for desk 2", Some(link()), false).unwrap();
         let stored = load(&path)
             .unwrap()
             .into_iter()

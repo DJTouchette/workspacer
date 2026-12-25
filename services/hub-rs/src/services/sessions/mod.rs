@@ -19,6 +19,7 @@
 pub mod agent_ops;
 pub mod discovery;
 pub(crate) mod fleet_hooks;
+pub(crate) mod full_access;
 pub mod image_preview;
 pub mod kept_sessions;
 pub(crate) mod link_updates;
@@ -34,6 +35,7 @@ pub mod session_open;
 pub mod session_references;
 pub mod session_seen;
 pub mod session_triage;
+mod sidebar;
 pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
@@ -54,6 +56,8 @@ pub(crate) struct ViewSets {
     pub unseen: Arc<session_seen::SessionSeen>,
     /// Pinned, Later and Done lineages, and when the hub brought one back.
     pub triage: Arc<session_triage::SessionTriage>,
+    /// What clients share about their sidebar beside those sets.
+    pub sidebar: Arc<sidebar::Shared>,
     /// Tickets, pull requests and links attached to sessions.
     pub references: Arc<session_references::SessionReferences>,
 }
@@ -86,6 +90,10 @@ impl ViewSets {
             Some(handle.clone()),
         ));
         open.set_triage(triage.clone());
+        let sidebar = Arc::new(sidebar::Shared::open(
+            Some(directory.join("sidebar.json")),
+            Some(handle.clone()),
+        ));
         let references = Arc::new(session_references::SessionReferences::open(
             directory.join("session-references.json"),
         ));
@@ -94,6 +102,7 @@ impl ViewSets {
             open,
             unseen,
             triage,
+            sidebar,
             references,
         }
     }
@@ -112,6 +121,7 @@ pub(crate) async fn install(
     uploads::install_front(registrar, host.uploads_to_worker, handle.clone());
     if let Some(sets) = &services.view_sets {
         install_view_sets(registrar, sets, services);
+        sidebar::install(registrar, sets, services);
     }
     if let (Some(_), Some(config)) = (services.configured_dir(), services.config.clone()) {
         uploads::install(registrar);

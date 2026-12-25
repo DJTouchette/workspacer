@@ -25,7 +25,7 @@ use kit::{
     chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
     typography, window_destroy,
 };
-use tokens::{alpha, control, icon_size, radius, scale};
+use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.
 use conversation::{island, plan, tools, transcript};
 use sessions::{
@@ -303,13 +303,15 @@ fn rows_signature(view: &View) -> RowsSignature {
     )
 }
 
-// Electron BrandSpinner: an 0.8s eased journey in each direction.
+/// The working indicator, `{ | }`: still, muted braces around a centred accent
+/// bar that fades down and back every 2.4s. Nothing travels, so many at once
+/// stay calm. Under reduced motion the bar rests at full strength.
 fn brand_spinner(size: f32, p: Palette) -> Div {
-    let bar_width = (size * 0.18).max(2.);
+    let bar_width = (size * 0.18).round().max(2.);
     let track_width = (size * 0.85).round();
-    let progress = gpui::bounce(gpui::ease_in_out)(motion::looping(
-        std::time::Duration::from_millis(1600),
-        0.25,
+    let faded = gpui::bounce(gpui::ease_in_out)(motion::breathing(
+        std::time::Duration::from_millis(2400),
+        0.,
     ));
     div()
         .flex()
@@ -319,7 +321,7 @@ fn brand_spinner(size: f32, p: Palette) -> Div {
         .font_family(mono_font())
         .text_size(px(size))
         .font_weight(FontWeight::BOLD)
-        .text_color(rgb(p.accent))
+        .text_color(rgb(p.muted))
         .child("{")
         .child(
             div()
@@ -334,7 +336,8 @@ fn brand_spinner(size: f32, p: Palette) -> Div {
                         .h_full()
                         .rounded(px((size * 0.05).max(1.)))
                         .bg(rgb(p.accent))
-                        .left(px((track_width - bar_width) * progress)),
+                        .left(px((track_width - bar_width) / 2.))
+                        .opacity(1. - 0.8 * faded),
                 ),
         )
         .child("}")
@@ -373,23 +376,24 @@ fn session_status(session: &Session, p: Palette) -> (&str, u32) {
     state_label(session.display_state(Overlays::NONE), p)
 }
 
-/// The label and colour a Display state reads as. Archived is a list
-/// filter, not a label: an archived session reads Ended.
-fn state_label(state: DisplayState<'_>, p: Palette) -> (&str, u32) {
-    match state {
-        DisplayState::Paused => ("Paused", p.accent),
-        DisplayState::Archived | DisplayState::Ended => ("Ended", p.muted),
-        DisplayState::Approval => ("Needs approval", p.warning),
-        DisplayState::Question => ("Needs your input", p.warning),
-        DisplayState::Starting => ("Starting", p.muted),
-        DisplayState::Responding => ("Working", p.busy),
-        DisplayState::Background => ("Background", p.muted),
-        // Seen and waiting for the next message; a turn nobody has opened
-        // reads as Finished (`Workspace::status_of`).
-        DisplayState::Input => ("Idle", p.muted),
-        DisplayState::Unreported => ("Session", p.muted),
-        DisplayState::Other(mode) => (mode, p.muted),
+/// The palette colour of a shared status tone.
+fn tone_color(tone: wks_native::kernel::sidebar::status::Tone, p: Palette) -> u32 {
+    use wks_native::kernel::sidebar::status::Tone;
+    match tone {
+        Tone::Muted => p.muted,
+        Tone::Disabled => p.disabled,
+        Tone::Busy => p.busy,
+        Tone::Warning => p.warning,
+        Tone::Success => p.success,
+        Tone::Error => p.error,
+        Tone::Accent => p.accent,
     }
+}
+
+/// The label and colour a Display state reads as.
+fn state_label(state: DisplayState<'_>, p: Palette) -> (&str, u32) {
+    let word = wks_native::kernel::sidebar::status::display(state);
+    (word.label, tone_color(word.tone, p))
 }
 
 fn session_badge(session: &Session, p: Palette, connected: bool) -> Div {
@@ -438,6 +442,9 @@ actions!(
         CreateSession,
         NextSession,
         PreviousSession,
+        NextWaiting,
+        AllowPending,
+        DenyPending,
         FocusComposer,
         QuoteSelection,
         Refresh,
@@ -622,6 +629,11 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("alt-down", NextSession, Some("Workspace")),
         KeyBinding::new("alt-up", PreviousSession, Some("Workspace")),
+        KeyBinding::new("ctrl-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("cmd-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("g n", NextWaiting, Some("VimNormal")),
+        KeyBinding::new("y", AllowPending, Some("Deciding")),
+        KeyBinding::new("x", DenyPending, Some("Deciding")),
         KeyBinding::new("ctrl-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("cmd-l", FocusComposer, Some("Workspace")),
         KeyBinding::new("ctrl-r", Refresh, Some("Workspace")),
@@ -770,6 +782,7 @@ pub struct Workspace {
     lookout: sessions::lookout::LookoutUi,
     /// The Triage view's one-time tidy offer: its Undo, and the answers
     /// already handled.
+    shared_sidebar: sessions::shared_sidebar::SharedSidebar,
     first_tidy: sessions::first_tidy::FirstTidyUi,
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
@@ -1287,6 +1300,7 @@ impl Workspace {
             sidebar_shape: Default::default(),
             triage: Default::default(),
             lookout: Default::default(),
+            shared_sidebar: Default::default(),
             first_tidy: Default::default(),
             seen_sent: None,
             seen_failed: (0, None),
@@ -1482,6 +1496,66 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value(prompt, window, cx));
     }
 
+    /// This window's launches that went on in the background and have now
+    /// ended. A message the hub did not take is the session's draft again;
+    /// one whose session never started is back on the New session form with
+    /// what was typed to it since, beside anything typed there meanwhile.
+    fn settle_late_launches(&mut self, view: &View, window: &mut Window, cx: &mut Context<Self>) {
+        for late in &view.launch.late {
+            if !self.extras.background.remove(&late.number) {
+                continue;
+            }
+            if late.unsent_message.is_none() && late.error.is_none() {
+                continue;
+            }
+            self.extras.resumed.remove(&late.number);
+            let id = late.session.as_str();
+            let open = self.view.is_selected(id);
+            let typed = if open {
+                self.composer.read(cx).value().to_string()
+            } else {
+                self.drafts.remove(id).unwrap_or_default()
+            };
+            let mut words = late.unsent_message.clone().unwrap_or_default();
+            if !typed.trim().is_empty() {
+                if !words.is_empty() {
+                    words.push('\n');
+                }
+                words.push_str(&typed);
+            }
+            let Some(error) = &late.error else {
+                if open {
+                    self.composer
+                        .update(cx, |input, cx| input.set_value(words.clone(), window, cx));
+                }
+                self.drafts.insert(id.to_owned(), words);
+                continue;
+            };
+            if open {
+                // Its row is gone: nothing is saved under the id it had.
+                Arc::make_mut(&mut self.view).sessions.selected = None;
+            }
+            // The form as it was sent, unless it is being filled in again.
+            let idle = !self.new_session
+                && !self.spawn_pending
+                && self.prompt.read(cx).value().trim().is_empty();
+            self.return_launch_draft(&words, window, cx);
+            if idle {
+                self.seed_project(&late.cwd, cx);
+                let label = late.label.clone();
+                self.label
+                    .update(cx, |input, cx| input.set_value(label, window, cx));
+                self.spawn_error = error.clone();
+                if open && self.screen == Screen::Conversation {
+                    self.new_session = true;
+                }
+            }
+            self.extras.notice = format!(
+                "The new session could not start: {error}. Its task is back in New session."
+            );
+        }
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
@@ -1594,7 +1668,9 @@ impl Workspace {
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
+        self.note_pending(&view);
         self.sync_message_action(&view, cx);
+        self.sync_message_fork(&view, window, cx);
         self.sync_turn_changes(&view, cx);
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);
@@ -1666,6 +1742,13 @@ impl Workspace {
             // ride along on another window's success.
             let launched = std::mem::take(&mut self.launched_cwd);
             let own_launch = std::mem::replace(&mut self.spawn_pending, false);
+            if own_launch
+                && let Some(id) = &receipt.session
+                && (view.launch.setting_up.contains_key(id)
+                    || view.launch.late.iter().any(|l| l.number == receipt.number))
+            {
+                self.extras.background.insert(receipt.number);
+            }
             // Only the window that asked was waiting.
             self.spawn_wait.finish(&wks_native::shell::perf::SPAWN);
             self.spawn_error = receipt.error.clone().unwrap_or_default();
@@ -1735,6 +1818,7 @@ impl Workspace {
                     .update(cx, |input, cx| input.focus(window, cx));
             }
         }
+        self.settle_late_launches(&view, window, cx);
         if let Some(id) = &self.requested_session {
             if view.is_selected(id) {
                 self.selection_requested = false;
@@ -2043,6 +2127,8 @@ impl Workspace {
         self.mark_viewed_seen(window, cx);
         self.note_conversation_read();
         self.settle_resumes(window, cx);
+        self.sync_shared_sidebar(reconnected, cx);
+        self.drop_shared_names(cx);
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);
@@ -2057,6 +2143,7 @@ impl Workspace {
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
         self.sync_review(window, cx);
+        self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
         self.land_on_latest();
         if self.open_wait.1.pending() {
@@ -2564,6 +2651,7 @@ impl Workspace {
         let fresh = !self.new_session;
         if fresh {
             self.launch_details_open = false;
+            self.extras.profiles.launch = None;
             if self.view.shell.connected && !self.view.loading("hub-settings") {
                 self.command(
                     Command::Request(wks_native::requests::ContextRequest::Shell(
@@ -2684,7 +2772,8 @@ impl Workspace {
             resume_session_id: self.extras.resume.clone(),
             acp_agent: self.acp_agent.clone(),
             worktree: self.worktree_requested(),
-            profile_id: self.extras.profiles.launch_profile_id(),
+            profile_id: self.launch_profile_id(),
+            account_from: None,
             continues_from: None,
             references: self.launch_references(),
             review: self.launch_review(),

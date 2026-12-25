@@ -80,6 +80,11 @@ When the app attaches to an existing hub instead of owning one
 
 - The hub URL must be `ws://` or `wss://` and may not carry credentials, a
   query or a fragment. The token travels only in the `Authorization` header.
+- With no `--bus`, `--token-file` or `HUB_TOKEN`, it joins the app running from
+  the default data folder with that install's `config/remote-token`, at the port
+  in `config/running-ports.json`. Both that hub port and the window port in
+  `instance.json` must answer, so a crashed run's files alone never send the
+  token anywhere. `wks-tui` does the same.
 - Token resolution order: `--token-file`, then `HUB_TOKEN`, then
   `<config dir>/workspacer/remote-token`. The last one is read **only when the
   hub URL's host is `127.0.0.1`, `localhost` or `[::1]`**, so the local

@@ -284,3 +284,10 @@ The web renderer can fold sparse updates, but its current `withPeerFleets` seed
 explicitly skips sparse peer rows. That discovery limitation also affects desktop
 bridged mode when it uses the web backend; do not claim complete headless-peer
 visibility parity from the main bridge's support alone.
+
+A Triage device's message to a session with permission checks off is refused by
+the hub the device is paired with, never by the peer, which sees only the link's
+credential. The guard (`services/sessions/full_access.rs`, wrapped round the
+handler in `runtime/broker.rs`) covers three routes: local handlers, `hub:<peer>/`
+(asks the peer for the row first) and Nodes (the proof carries
+`drivesFullAccess`). A new method that hands a session words belongs in `guards`.

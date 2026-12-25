@@ -23,19 +23,7 @@ pub(in crate::ui) fn status(child: &ChildAgent, connected: bool) -> &'static str
     if !connected {
         return "Offline";
     }
-    match child.status.as_str() {
-        "running" | "working" | "thinking" | "responding" | "streaming" => "Working",
-        "complete" | "completed" | "done" => "Completed",
-        "stopped" | "ended" => "Ended",
-        "failed" | "error" => "Failed",
-        "lost" => "Unavailable",
-        "approval" | "waiting_approval" => "Needs approval",
-        "question" | "waiting_input" => "Needs input",
-        "input" | "idle" => "Idle",
-        "starting" | "initializing" => "Starting",
-        "background" => "Background",
-        _ => "Status unavailable",
-    }
+    wks_native::kernel::sidebar::status::subagent(&child.status).label
 }
 fn count(value: u64) -> String {
     if value >= 1_000_000 {
@@ -893,18 +881,10 @@ impl Workspace {
                 .child(text)
         };
         let toggle = key.clone();
-        div()
+        chrome::chat_card(p)
             .id(SharedString::from(format!("{key}-card")))
             .debug_selector(|| "subagent-overview".into())
             .mt_2()
-            .w_full()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .id(SharedString::from(format!("{key}-toggle")))

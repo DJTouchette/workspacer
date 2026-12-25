@@ -281,13 +281,16 @@ pub(in crate::ui) fn notice_tone(text: &str) -> Tone {
         Tone::Info
     } else if lower.contains("saved")
         || lower == "session created"
+        || lower.starts_with("session created in an isolated worktree")
         || lower.starts_with("handoff ready:")
         || lower.starts_with("switched to ")
         || lower.starts_with("pinned")
         || lower.starts_with("unpinned")
         || lower.ends_with(" applied")
         || lower == "committed."
-        || lower == "pushed."
+        || lower.starts_with("pushed.")
+        || lower.starts_with("opened pull request")
+        || lower.starts_with("removed from ")
         || lower == "pulled."
         || lower.starts_with("discarded changes to ")
         || lower.contains(" change accepted:")
@@ -315,6 +318,20 @@ pub(in crate::ui) fn chat_column() -> Div {
 /// child carries them (and so keeps them inside its own clip).
 pub(in crate::ui) fn chat_frame() -> Div {
     div().w_full().max_w(px(CHAT_WIDTH + 40.)).mx_auto()
+}
+
+/// The surface of every card in the transcript: work, receipts, file changes,
+/// wakes and updates.
+pub(in crate::ui) fn chat_card(p: Palette) -> Div {
+    div()
+        .w_full()
+        .rounded(px(p.panel_radius))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
 }
 
 /// A glow around the island in a notice's tone; `strength` 1 is a new
@@ -368,11 +385,7 @@ pub(in crate::ui) fn measure<T: 'static>(
     .size_full()
 }
 
-pub(in crate::ui) fn project_label(path: &str) -> &str {
-    path.rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or("Workspace")
-}
+pub(in crate::ui) use wks_native::kernel::sidebar::project_label;
 
 impl Workspace {
     /// Compact floating title pill: status, project / title, model chip and
@@ -422,7 +435,8 @@ impl Workspace {
             .filter_map(|s| context_notice(s).map(|n| n.key))
             .collect();
         // Turn checkpoints that keep being skipped for this chat: said
-        // once (dismissible), so the feature does not go quietly off.
+        // once (dismissible), so the feature does not go quietly off. The
+        // assistant works in a folder of its own that is no repository.
         let checkpoints = self
             .view
             .sessions
@@ -430,6 +444,9 @@ impl Workspace {
             .ready()
             .filter(|list| {
                 self.view.sessions.child.is_none()
+                    && self
+                        .lookout_session()
+                        .is_none_or(|s| s.id.as_str() != list.session)
                     && self
                         .view
                         .sessions
@@ -449,6 +466,7 @@ impl Workspace {
                 "omitted" => text == omitted,
                 "context" => bands.contains(text),
                 "checkpoints" => *text == checkpoints,
+                "settings" => *text == self.extras.settings_problem,
                 _ => false,
             });
         let shown = |slot: &str, text: &str| {
@@ -586,6 +604,30 @@ impl Workspace {
                     slot: "checkpoints",
                     key: checkpoints.clone(),
                     text: checkpoints,
+                    tone: Tone::Warning,
+                    dismissible: true,
+                },
+                row,
+            ));
+        }
+        // The saved settings did not load whole: said until dismissed,
+        // whatever is opened meanwhile.
+        let problem = self.extras.settings_problem.clone();
+        if shown("settings", &problem) {
+            let row = self.island_notice(
+                "settings",
+                problem.clone(),
+                Tone::Warning,
+                None,
+                Some(problem.clone()),
+                compact,
+                cx,
+            );
+            rows.push((
+                Notice {
+                    slot: "settings",
+                    key: problem.clone(),
+                    text: problem,
                     tone: Tone::Warning,
                     dismissible: true,
                 },
@@ -1009,7 +1051,7 @@ impl Workspace {
                             .truncate()
                             .text_size(px(scale::META))
                             .text_color(rgb(p.muted))
-                            .child(self.project_name(session.cwd.as_str())),
+                            .child(self.session_project_name(session)),
                     )
                     .child(
                         div()
@@ -1362,6 +1404,20 @@ impl Workspace {
         enabled: bool,
     ) -> Stateful<Div> {
         self.icon_button_style(id, label, icon, enabled, false)
+    }
+
+    /// An action on a message or a card in the chat, there while the pointer is
+    /// on it (the row is the "message" group).
+    pub(in crate::ui) fn message_icon_button(
+        &self,
+        id: impl Into<SharedString>,
+        label: &'static str,
+        icon: impl Into<Icon>,
+    ) -> Stateful<Div> {
+        self.icon_button(id, label, icon, true)
+            .size(px(control::HEIGHT_XS))
+            .opacity(0.)
+            .group_hover("message", |style| style.opacity(1.))
     }
 
     pub(in crate::ui) fn primary_icon_button(
@@ -1765,10 +1821,25 @@ mod tests {
     fn notices_read_by_what_they_say() {
         assert_eq!(notice_tone("Name saved"), Tone::Success);
         assert_eq!(
+            notice_tone("Session created in an isolated worktree on wks/fix-login"),
+            Tone::Success
+        );
+        assert_eq!(
+            notice_tone(
+                "Session created in the project folder: no isolated worktree (not a git repository)"
+            ),
+            Tone::Warning
+        );
+        assert_eq!(
             notice_tone("Switched to Codex: it picks up from a summary of the conversation"),
             Tone::Success
         );
         assert_eq!(notice_tone("Pinned /work/api"), Tone::Success);
+        assert_eq!(
+            notice_tone("Pushed. Now tracking origin/fix-login."),
+            Tone::Success
+        );
+        assert_eq!(notice_tone("Opened pull request #12."), Tone::Success);
         assert_eq!(notice_tone("Saving project…"), Tone::Loading);
         assert_eq!(notice_tone("Attachment failed: too large"), Tone::Error);
         assert_eq!(

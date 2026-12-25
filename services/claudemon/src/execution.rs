@@ -151,6 +151,34 @@ pub(crate) trait ExecutionEngineV1: Send + Sync {
     }
     fn dispose(&self, _id: &str) {}
 }
+/// The provider's program is not there to run: refused before anything
+/// started, so trying again after installing it is safe.
+#[derive(Debug)]
+pub struct MissingCli(String);
+impl MissingCli {
+    fn new(provider: &workspacer_kernel::Provider, bin: &str) -> Self {
+        let name = match provider.as_str() {
+            "" | "claude" => "Claude Code",
+            "codex" => "Codex",
+            "antigravity" => "Antigravity",
+            "copilot" => "GitHub Copilot",
+            _ => bin,
+        };
+        Self(if std::path::Path::new(bin).components().count() > 1 {
+            format!("{name} can't start: there is no program to run at {bin}")
+        } else {
+            format!(
+                "{name} isn't installed where Workspacer can find it: no `{bin}` on its PATH. Install it, or set its path in Settings"
+            )
+        })
+    }
+}
+impl std::fmt::Display for MissingCli {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for MissingCli {}
 struct ClaudemonEngine;
 impl ExecutionEngineV1 for ClaudemonEngine {
     fn describe(&self) -> EngineRef {
@@ -194,7 +222,7 @@ impl ExecutionEngineV1 for ClaudemonEngine {
             })
         };
         if !found {
-            bail!("execution engine unavailable: provider executable not found or not executable");
+            return Err(MissingCli::new(&request.provider, bin).into());
         }
         Ok(())
     }
@@ -660,6 +688,25 @@ impl EngineRegistry {
             .unwrap()
             .get(id)
             .map(|b| Arc::new(BoundEngine(b.clone())) as Arc<dyn ExecutionEngineV1>)
+    }
+    /// Whether an idle or quiesce stop may end this session. Every session
+    /// spawned through the API is bound, so only an engine other than the
+    /// compiled one, whose process this daemon does not own, is off limits.
+    pub(crate) fn pausable(&self, id: &str) -> bool {
+        self.bindings
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_none_or(|b| b.lease.engine == EngineRef::default())
+    }
+    /// The session's process is being stopped from this side (an idle stop):
+    /// a resume of the same id may take the lease without waiting for the old
+    /// driver to finish, exactly as after an explicit stop.
+    pub(crate) fn mark_draining(&self, id: &str) {
+        let binding = self.bindings.lock().unwrap().get(id).cloned();
+        if let Some(binding) = binding {
+            binding.fence.lock().unwrap().draining = true;
+        }
     }
     pub(crate) fn metadata(&self, id: &str) -> Option<EngineLease> {
         self.bindings

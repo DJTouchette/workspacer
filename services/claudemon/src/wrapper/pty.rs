@@ -63,6 +63,24 @@ impl PtyHandle {
         !matches!(self.backend, Backend::Local(_))
     }
 
+    /// The child's own process id, wherever it runs; `None` once it is gone.
+    pub fn child_pid(&self) -> Option<u32> {
+        match &self.backend {
+            Backend::Local(local) => {
+                let mut child = local.child.lock().expect("PTY child mutex poisoned");
+                match child.try_wait() {
+                    Ok(None) => child.process_id(),
+                    _ => None,
+                }
+            }
+            #[cfg(not(pty_standalone))]
+            Backend::Shim(shim) => {
+                let shim = shim.lock();
+                shim.exit_status().is_none().then(|| shim.id())
+            }
+        }
+    }
+
     /// A reattached shim's terminal.
     #[cfg(not(pty_standalone))]
     pub fn from_shim(mut process: crate::agent_shim::shim::ShimProcess) -> Result<Self> {
@@ -175,8 +193,9 @@ fn spawn_shim(
     let program = argv.first().context("empty command")?;
     let mut command = std::process::Command::new(program);
     command.args(&argv[1..]).current_dir(cwd);
-    // The same environment `spawn` builds: the daemon's own, the caller's
-    // overrides on top, never a host authority key.
+    // The same environment `spawn` builds: the daemon's own, what terminal
+    // this is, the caller's overrides on top, never a host authority key.
+    command.envs(TERMINAL_ENV);
     for (key, value) in extra_env {
         if crate::child_env::is_host_authority(std::ffi::OsStr::new(key)) {
             command.env_remove(key);
@@ -200,6 +219,12 @@ fn spawn_shim(
     )?;
     PtyHandle::from_shim(process)
 }
+
+/// What a program in the PTY is told about its terminal: the clients' screens
+/// read xterm sequences in 24-bit colour. The daemon's own `TERM` never says:
+/// started from a desktop launcher it has none (no colour, `clear` and `less`
+/// complain), and from a terminal it names that one.
+const TERMINAL_ENV: [(&str, &str); 2] = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
 
 /// Spawn a command in a new PTY.
 ///
@@ -231,6 +256,9 @@ pub fn spawn(
         } else {
             cmd.env(k, v);
         }
+    }
+    for (k, v) in TERMINAL_ENV {
+        cmd.env(k, v);
     }
     for (k, v) in extra_env {
         if crate::child_env::is_host_authority(std::ffi::OsStr::new(k)) {

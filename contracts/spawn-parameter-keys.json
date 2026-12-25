@@ -2,6 +2,7 @@
   "version": 1,
   "description": "Authoritative top-level spawn key spellings for the Rust bus gate. This registry rejects case aliases; it does not accept operations or grant authority. Historical Go snapshot remains unchanged.",
   "keys": [
+    "accountFrom",
     "acpAgent",
     "afterDispatchId",
     "autoTitle",
@@ -43,6 +44,7 @@
     "references",
     "remoteCwd",
     "remoteOrigin",
+    "requireWorktree",
     "resultSchema",
     "resumeSessionId",
     "retrySourceSessionId",
@@ -79,11 +81,13 @@
     "decisionDensity": "Retired with limit-aware routing: once a routing signal, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "ticketId": "Retired with limit-aware routing: once a decision-log attribution, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "acpAgent": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing.",
+    "accountFrom": "The session whose launch profile (account) a new session takes when it names none: a handoff's source, where continuesFrom would present the two as one conversation. The coordinator reads only that session's recorded profile id, for the same provider; a string only, it routes and grants nothing.",
     "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing.",
     "sessionId": "A client-proposed id for the NEW session, so the client can show the thread before launch.spawn answers. The launch coordinator removes the key and accepts only a lowercase hyphenated version 4 UUID that names no session this hub, its replacement state or its engine has recorded; it is refused beside resumeSessionId, for a paired launch (executionTarget=paired), for a launch forwarded to another hub (hub:<peer>/launch.spawn) at the hub that forwards it, and for a leased remote launch at the hub that receives it: those launches' replies name the session. It adopts, resumes and replaces nothing, and grants no authority.",
     "messageUuid": "The caller's own UUID for the launch's first message. The launch plan passes it to a managed launch's engine, which stamps it on the message's provider frame where the driver does that and only then names it in the receipt; a string only, it routes and grants nothing.",
     "references": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing.",
-    "reviewPullRequest": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do."
+    "reviewPullRequest": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do.",
+    "requireWorktree": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority."
   },
   "vocabulary": {
     "blocks": {
@@ -145,6 +149,12 @@
       "why": "Hub job runner attribution: the job that launched the session, kept in launch metadata and shown on its row; a string only, grants no authority."
     },
     {
+      "name": "requireWorktree canonical spelling",
+      "key": "requireWorktree",
+      "alias": "REQUIREWORKTREE",
+      "why": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority."
+    },
+    {
       "name": "difficulty canonical spelling",
       "key": "difficulty",
       "alias": "DIFFICULTY",
@@ -173,6 +183,12 @@
       "key": "acpAgent",
       "alias": "ACPAGENT",
       "why": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing."
+    },
+    {
+      "name": "accountFrom canonical spelling",
+      "key": "accountFrom",
+      "alias": "ACCOUNTFROM",
+      "why": "The session whose launch profile (account) a new session takes when it names none: a handoff's source, where continuesFrom would present the two as one conversation. The coordinator reads only that session's recorded profile id, for the same provider; a string only, it routes and grants nothing."
     },
     {
       "name": "continuesFrom canonical spelling",

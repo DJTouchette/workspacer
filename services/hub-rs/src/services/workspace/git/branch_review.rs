@@ -518,7 +518,7 @@ pub(super) async fn diff(params: BranchDiff) -> Result<Value> {
     let mut whole = false;
     if untracked {
         // Git reads this one from disk by name, so it is contained first.
-        let file = operand(&root, path)?;
+        let file = new_file(&root, path)?;
         let blob = format!("{commit}:{path}");
         if read(&root, &["cat-file", "-t", &blob]).await?.as_deref() == Some("blob") {
             argv.extend([blob, "--".into(), file]);
@@ -542,7 +542,7 @@ pub(super) async fn diff(params: BranchDiff) -> Result<Value> {
     if !result.ok && !(whole && !result.stdout.is_empty()) {
         return Err(read_error(&result, "git diff failed"));
     }
-    Ok(json!({"diff":result.stdout}))
+    Ok(patch(result.stdout))
 }
 
 #[cfg(test)]

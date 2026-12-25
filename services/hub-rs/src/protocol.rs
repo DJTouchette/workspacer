@@ -21,6 +21,13 @@ pub struct ProviderCaller {
     /// refuses the call.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ticket_decider: String,
+    /// On a Triage caller's message, whether the owner lets it reach sessions
+    /// that run with their permission checks off; the Node holding the session
+    /// refuses it otherwise (`sessions::full_access`). Always said on such a
+    /// call, so a Node from before it refuses the call rather than letting the
+    /// message through unchecked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drives_full_access: Option<bool>,
 }
 fn zero(value: &u32) -> bool {
     *value == 0
@@ -105,6 +112,10 @@ impl Event {
 #[serde(default, rename_all = "camelCase")]
 pub struct Frame {
     pub op: String,
+    /// In a `hello`: the release the hub runs ([`crate::version`]), for
+    /// people to read. Empty from a hub that does not say.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub version: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wants_caller_context: bool,
     #[serde(skip_serializing_if = "zero")]
@@ -262,6 +273,16 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // Up to four provider requests of 20 seconds, one after another; an
         // answer cut short would leave the user unsure whether it was sent.
         "pr.submitReview" => 120,
+        // A commit runs the repository's hooks, which may build and test; cut
+        // short, git is stopped and nothing is committed. Each is a little
+        // over what git itself is given (`workspace/git.rs`).
+        "git.commit" => 600,
+        "git.push" | "git.pull" => 300,
+        // It may publish the branch first, a push with its hooks, and then
+        // asks the provider several times.
+        "pr.create" => 420,
+        // With `generate`, the model has 60 seconds after the commits are read.
+        "pr.draft" => 90,
         // Every project's remotes, then the slowest provider (20 seconds).
         "pr.inbox" => 60,
         // Jira is read first (what the change takes), then has 40 s to answer

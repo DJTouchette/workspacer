@@ -244,7 +244,9 @@ enum Compaction {
     Boundary,
 }
 
-fn now_rfc3339() -> Option<String> {
+/// Now, as conversation items carry it. A message sent to a live agent takes
+/// it as it is echoed: nothing later tells when it was sent.
+pub(crate) fn now_rfc3339() -> Option<String> {
     OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .ok()
@@ -254,9 +256,14 @@ pub fn conversation_item(update: &AgentUpdate) -> Option<ConversationItem> {
     // Managed adapters have no transcript rows to inherit timestamps from, so
     // stamp arrival time. Clients derive tool durations from the gap between a
     // tool_use and its tool_result — without stamps everything reads 0s.
-    let now = OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok();
+    conversation_item_at(update, now_rfc3339())
+}
+
+/// [`conversation_item`] of something that happened at `now`, for a replay.
+pub(crate) fn conversation_item_at(
+    update: &AgentUpdate,
+    now: Option<String>,
+) -> Option<ConversationItem> {
     match update {
         AgentUpdate::AssistantText(text) => Some(ConversationItem::AssistantText {
             text: text.clone(),

@@ -681,7 +681,9 @@ Captured during a real Codex round trip through an isolated backend:
 - Streaming messages, composer drafts per session, approvals, free-text answers,
   and interrupt controls. Failed/unknown-outcome sends preserve their drafts.
 - Reconnection, snapshot reseeding, delta-gap recovery, and stale-response guards.
-- `Alt+Up/Down` switches sessions; `Ctrl/Cmd+L` focuses the composer;
+- `Alt+Up/Down` switches sessions; `Ctrl/Cmd+J` opens the next one waiting on
+  you, where `y` allows and `x` denies while no text field has the focus;
+  `Ctrl/Cmd+L` focuses the composer;
   `Ctrl/Cmd+Enter` sends; plain Enter inserts a newline; `Ctrl/Cmd+R` refreshes
   (the title bar no longer carries a refresh button; **Retry conversation** and
   **Reconnect and wake** remain where a read failed or the server paused).
@@ -1808,7 +1810,8 @@ For ordinary browsing and creation, omit `--session`.
 The compact title bar and rounded composer float above the full conversation.
 Scrollable space at both ends keeps the first and last messages reachable;
 the bottom spacing follows the growing composer and approval panels.
-The composer and session status use Electron's bouncing brace cursor while working.
+The composer and session status show `{ | }` while working: still, muted braces
+around a bar that fades.
 Assistant replies omit the repeated assistant heading. Pending approval, waiting for input, ready,
 and offline remain distinct states. Follow resumes when the painted latest message
 reaches the reading area above the composer, including after keyboard scrolling

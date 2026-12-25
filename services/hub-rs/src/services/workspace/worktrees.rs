@@ -218,8 +218,12 @@ impl Worktrees {
         let held = format!("refs/workspacer/review/{}", uuid::Uuid::new_v4().simple());
         let created = async {
             let commit = super::git::fetch_commit(repo, &head.url, &head.reference, &held).await?;
-            self.create_from(json!({"repoCwd":repo,"name":name}), Some(&commit))
-                .await
+            self.create_from(
+                json!({"repoCwd":repo,"name":name}),
+                Some(&commit),
+                &|_, _, _| {},
+            )
+            .await
         }
         .await;
         if let Err(error) = git(repo, &["update-ref", "-d", &held]).await {
@@ -228,10 +232,19 @@ impl Worktrees {
         created
     }
     pub async fn create_reserved(&self, params: Value) -> Result<Created> {
-        self.create_from(params, None).await
+        self.create_from(params, None, &|_, _, _| {}).await
+    }
+    /// [`Self::create_reserved`], naming each setup command as it starts.
+    pub async fn create_reported(&self, params: Value, report: &Report<'_>) -> Result<Created> {
+        self.create_from(params, None, report).await
     }
     /// `review`: check out this commit instead of the project's own.
-    async fn create_from(&self, params: Value, review: Option<&str>) -> Result<Created> {
+    async fn create_from(
+        &self,
+        params: Value,
+        review: Option<&str>,
+        report: &Report<'_>,
+    ) -> Result<Created> {
         let operation = self.operations.lock().await;
         let cwd = paths::canonicalize(Path::new(
             params["repoCwd"]
@@ -379,11 +392,12 @@ impl Worktrees {
                 &allocation,
                 true,
             )?;
-            let setup = run_setup(
+            let setup = run_setup_reported(
                 &resolve_setup(&self.config.get(), &[&cwd, &project]),
                 &project,
                 &destination,
                 Duration::from_secs(300),
+                report,
             )
             .await;
             drop(source_lease);
@@ -680,11 +694,24 @@ pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
     }
     vec![]
 }
+/// Hears each setup command as it starts: the entry as configured, its
+/// place from 1, and how many there are.
+pub type Report<'a> = dyn Fn(&str, usize, usize) + Send + Sync + 'a;
+
 pub async fn run_setup(
     commands: &[Setup],
     source: &Path,
     worktree: &Path,
     timeout: Duration,
+) -> Option<Value> {
+    run_setup_reported(commands, source, worktree, timeout, &|_, _, _| {}).await
+}
+pub async fn run_setup_reported(
+    commands: &[Setup],
+    source: &Path,
+    worktree: &Path,
+    timeout: Duration,
+    report: &Report<'_>,
 ) -> Option<Value> {
     if commands.is_empty() {
         return None;
@@ -707,6 +734,7 @@ pub async fn run_setup(
     let worktree_env = worktree;
     let mut ran = Vec::new();
     for (index, entry) in commands.iter().enumerate() {
+        report(&entry.raw, index + 1, commands.len());
         let error = if let Some(command) = &entry.command {
             // Paths are environment data, not shell source. Native expansion
             // preserves quoted arguments without executing punctuation in cwd.

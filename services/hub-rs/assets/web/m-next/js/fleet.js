@@ -215,23 +215,40 @@ const KIND = {
   blocked: { title: ['Supervisor · decision needed', 'Supervisor · decisions needed'], tone: 'warning', icon: 'triangle-alert' },
 };
 const FAILED = { title: ['Fleet · worker failed', 'Fleet · workers failed'], tone: 'error', icon: 'circle-x' };
+const MOMENT = { title: ['Fleet · watched agent', 'Fleet · watched agents'], tone: 'success', icon: 'circle-check' };
+
+/** The moment a watch was asked for (`notify_when` with `on`), said as the hub
+ *  words it. Null when a number was crossed. */
+const watchedMoment = (e) => {
+  const c = e.crossed || '';
+  if (c.startsWith('finished its turn')) return ['Finished', 'success'];
+  if (c.startsWith('waiting for ')) return ['Waiting', 'warning'];
+  if (/^(ended;|gone from the hub;)/.test(c)) return ['Ended', 'muted'];
+  return null;
+};
 
 export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () => false } = {}) {
   const allFailed = msg.kind === 'worker-finished' && msg.entries.every((e) => e.failed);
-  const meta = allFailed ? FAILED : KIND[msg.kind];
+  const moments = msg.kind === 'threshold' ? msg.entries.map(watchedMoment) : [];
+  const watched = moments.length > 0 && moments.every(Boolean);
+  const meta = allFailed ? FAILED : !watched ? KIND[msg.kind]
+    : moments.some((m) => m[1] === 'warning') ? { ...MOMENT, tone: 'warning', icon: 'triangle-alert' } : MOMENT;
   const plural = msg.entries.length > 1;
   const rows = msg.entries.map((e) => {
     const badges = [];
     if (e.stopped) badges.push('<span class="badge error">Stopped</span>');
     if (e.failed) badges.push(`<span class="badge error" title="${esc(e.failed)}">Failed</span>`);
     else if (msg.kind === 'worker-finished' || msg.kind === 'catch-up') badges.push('<span class="badge success">Finished</span>');
-    if (e.crossed) badges.push(`<span class="badge warning">${esc(oneLine(e.crossed, 40))}</span>`);
+    const moment = watchedMoment(e);
+    if (moment) badges.push(`<span class="badge ${moment[1]}">${moment[0]}</span>`);
+    else if (e.crossed) badges.push(`<span class="badge warning">${esc(oneLine(e.crossed, 40))}</span>`);
     if (e.needsDecision) badges.push('<span class="badge warning">Needs a decision</span>');
     if (e.blockedOn) badges.push(`<span class="badge warning">${e.blockedOn === 'approval' ? 'Needs approval' : 'Needs your input'}</span>`);
     const id = e.sessionId.length > 10 ? e.sessionId.slice(0, 8) + '…' : e.sessionId;
     const replyKey = `${openKey}:${e.sessionId}:reply`;
     const detail = [
       e.failed ? `<div class="fr-note t-error">${esc(e.failed)}</div>` : '',
+      moment ? `<div class="fr-note">${esc(e.crossed)}</div>` : '',
       e.note ? `<div class="fr-note">${esc(e.note)}</div>` : '',
       resultCardHtml(e.result, e.resultError, { openKey: `${openKey}:${e.sessionId}`, open }),
       resultCardHtml(e.escalation, e.escalationError, { title: 'Worker escalation', openKey: `${openKey}:${e.sessionId}`, open, escalation: true }),

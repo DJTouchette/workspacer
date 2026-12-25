@@ -553,7 +553,12 @@ async fn codex_turn_steers_answers_questions_and_delivers_now() {
         .1
         .into_iter()
         .filter_map(|i| match i {
-            ConversationItem::UserMessage { text, .. } => Some(text),
+            ConversationItem::UserMessage {
+                text, timestamp, ..
+            } => {
+                assert!(timestamp.is_some(), "{text:?} says when it was sent");
+                Some(text)
+            }
             _ => None,
         })
         .collect();
@@ -2265,6 +2270,55 @@ fn delivery_now_interrupts_the_turn_then_sends_it_as_the_next_one() {
     let mut d = Driver::new(false);
     d.send("idle now", Delivery::Now);
     assert_eq!(d.sent()[0]["method"], "turn/start");
+}
+
+/// Codex refuses `thread/settings/update` from a session without the
+/// experimental API, so the switch rides on the next `turn/start`.
+#[test]
+fn a_switch_without_the_experimental_api_goes_with_the_next_turn() {
+    let switch = |model: Option<&str>, effort: Option<&str>| crate::session::ModelSwitch {
+        model: model.map(Into::into),
+        effort: effort.map(Into::into),
+    };
+    let make = |d: &mut Driver, sw| {
+        switch_model(&d.out_tx, &mut d.req_id, "th", sw, &mut d.input);
+    };
+    let effort = |d: &Driver| d.store.get(d.sid).unwrap().status_line?.effort;
+    let mut d = Driver::new(false);
+    make(&mut d, switch(Some("gpt-5.5"), None));
+    make(&mut d, switch(None, Some("high")));
+    assert!(d.sent().is_empty(), "nothing codex would refuse");
+
+    d.send("go", Delivery::Steer);
+    let start = d.sent().remove(0);
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(start["params"]["model"], "gpt-5.5");
+    assert_eq!(start["params"]["effort"], "high");
+    assert_ne!(effort(&d).as_deref(), Some("high"), "not taken yet");
+
+    // Refused: nothing changed, and the next turn asks again.
+    d.feed(json!({"id": start["id"], "error": {"code": -32600, "message": "busy"}}));
+    make(&mut d, switch(None, Some("low")));
+    d.send("again", Delivery::Steer);
+    let start = d.sent().remove(0);
+    assert_eq!(start["params"]["model"], "gpt-5.5");
+    assert_eq!(start["params"]["effort"], "low", "the later choice wins");
+
+    // Taken: the row says so, and codex keeps it for the turns that follow.
+    d.feed(json!({"id": start["id"], "result": {"turn": {"id": "u1", "status": "inProgress"}}}));
+    assert_eq!(effort(&d).as_deref(), Some("low"));
+    d.started("u1");
+    d.completed("u1", "completed");
+    d.sent();
+    d.send("next", Delivery::Steer);
+    let start = d.sent().remove(0);
+    assert!(start["params"].get("model").is_none(), "{start}");
+
+    // With the experimental API it applies at once.
+    let mut d = Driver::new(false);
+    d.input.settings_update = true;
+    make(&mut d, switch(Some("gpt-5.5"), None));
+    assert_eq!(d.sent()[0]["method"], "thread/settings/update");
 }
 
 #[test]
