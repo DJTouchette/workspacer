@@ -457,6 +457,14 @@ impl SessionStore {
         });
     }
 
+    /// The provider predicted the next prompt. Kept only while the session is
+    /// at rest: one that comes after the next turn began is about the last.
+    pub fn suggest_prompt(&self, session_id: &str, id: &str, text: &str) {
+        self.mutate_row(session_id, |entry| {
+            entry.mode == SessionMode::Input && entry.provider_status.suggest_prompt(id, text)
+        });
+    }
+
     /// A managed driver's timed wait inside a turn (Codex Persistent mode's
     /// `sleep`): `Some(unix_ms)` while resting until then, `None` when it
     /// woke. Broadcast only on change.

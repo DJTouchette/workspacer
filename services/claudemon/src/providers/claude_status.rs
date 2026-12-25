@@ -146,6 +146,9 @@ impl ClaudeStatus {
                 self.retrying = true;
                 store.update_provider_status(session_id, |s| s.set_api_retry(Some(retry)));
             }
+            Some(StatusFrame::Suggestion { id, text }) => {
+                store.suggest_prompt(session_id, &id, &text);
+            }
             Some(StatusFrame::Receipt {
                 uuid,
                 state,
@@ -377,6 +380,11 @@ enum StatusFrame {
         id: String,
         failure: Option<String>,
     },
+    /// The next prompt the CLI predicts, after a turn (`--prompt-suggestions`).
+    Suggestion {
+        id: String,
+        text: String,
+    },
     /// The API failed a request of this turn; the CLI waits to try again.
     ApiRetry(ApiRetry),
     /// A `control_response` to one of our status requests.
@@ -459,6 +467,13 @@ fn frame_status(value: &Value, protocol: &CliProtocol) -> Option<StatusFrame> {
                 resume_refused: resume_refused(value),
             })
         }
+        // `{"type":"prompt_suggestion","suggestion":"fix the add function",
+        // "uuid":…,"session_id":…}` within about a second after the turn's
+        // `result` (CLI 2.1.358).
+        "prompt_suggestion" => Some(StatusFrame::Suggestion {
+            id: text(value, "uuid")?.to_owned(),
+            text: text(value, "suggestion")?.to_owned(),
+        }),
         "control_response" => {
             let response = value.get("response")?;
             let request_id = text(response, "request_id")?;
@@ -666,6 +681,49 @@ mod tests {
         let mut nested = failed;
         nested["parent_tool_use_id"] = json!("tu");
         assert_eq!(retry(nested), None);
+    }
+
+    #[test]
+    fn a_suggested_prompt_lasts_until_the_next_turn() {
+        use crate::session::state::{PendingWrite, SessionMode};
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "claude");
+        let (out_tx, _out) = mpsc::unbounded_channel();
+        let protocol = CliProtocol::default();
+        let mut status = ClaudeStatus::default();
+        let mut suggest = |id: &str, text: &str| {
+            let frame = json!({"type":"prompt_suggestion","suggestion":text,"uuid":id,
+                "session_id":"s"});
+            status.observe(&frame, &store, &conv, "s", &protocol, &out_tx);
+        };
+        let shown = || {
+            let row = store.get("s").unwrap();
+            row.provider_status
+                .prompt_suggestion
+                .map(|s| (s.id, s.text))
+        };
+        let mode = |mode| {
+            store.set_managed_mode("s", mode, PendingWrite::Keep);
+        };
+        // One that arrives while a turn runs is about the turn before it.
+        mode(SessionMode::Responding);
+        suggest("u0", "too late");
+        assert_eq!(shown(), None);
+        mode(SessionMode::Input);
+        suggest("u1", " run the tests ");
+        assert_eq!(shown(), Some(("u1".into(), "run the tests".into())));
+        // Repeating that it is at rest changes nothing; the next turn does.
+        mode(SessionMode::Input);
+        assert!(shown().is_some());
+        mode(SessionMode::Responding);
+        assert_eq!(shown(), None);
+        // Never cut to fit.
+        mode(SessionMode::Input);
+        suggest("u2", &"long ".repeat(200));
+        assert_eq!(shown(), None);
+        suggest("u3", "commit this");
+        store.update_provider_status("s", |s| s.end());
+        assert_eq!(shown(), None);
     }
 
     #[test]

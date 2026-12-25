@@ -164,6 +164,10 @@ pub struct Settings {
     /// Models starred in the model menu, in the order starred: the menu's
     /// Favorites tab lists them first, and Ctrl/Cmd+1…9 picks them.
     pub favorite_models: Vec<FavoriteModel>,
+    /// Suggested prompts shown on this device that were used (Tab), and that
+    /// were not (typed over, or gone with the next turn).
+    pub suggestions_used: u64,
+    pub suggestions_ignored: u64,
 }
 
 /// One starred model: the harness it runs on
@@ -212,6 +216,8 @@ impl Default for Settings {
             ticket_create_project: BTreeMap::new(),
             ticket_start_moves: false,
             favorite_models: Vec::new(),
+            suggestions_used: 0,
+            suggestions_ignored: 0,
         }
     }
 }

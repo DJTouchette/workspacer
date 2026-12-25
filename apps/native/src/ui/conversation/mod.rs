@@ -1282,6 +1282,9 @@ impl Workspace {
         } else {
             "Attach a file (or paste an image)"
         };
+        // Elsewhere Tab moves the focus, so the hint waits for the composer's.
+        let suggested = self.offered_suggestion(cx).is_some()
+            && self.composer.read(cx).focus_handle(cx).is_focused(window);
         let slash_rows = self.slash_menu(cx);
         // The `/` menu wins; the `#` menu shows when it is shut.
         let ref_menu = slash_rows.is_empty().then(|| self.ref_menu(cx)).flatten();
@@ -1402,6 +1405,19 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when(suggested, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "composer-suggestion-hint".into())
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(px(scale::CAPTION))
+                                        .text_color(rgb(p.muted))
+                                        .child(keycap("Tab", p))
+                                        .child("to use"),
+                                )
+                            })
                             .when(working, |d| {
                                 d.child(stop.when(enabled, |d| {
                                     d.on_click(
