@@ -1147,6 +1147,11 @@ impl Identity {
             }
     }
     pub fn may_publish(&self, topic: &str) -> bool {
+        // Only the hub says what its browsers show: an agent must not be able to
+        // forge a page or a question in the user's pane.
+        if topic.starts_with("browser.") {
+            return self.authenticated_host();
+        }
         if topic.starts_with("agent.dispatch.") {
             return topic == "agent.dispatch.update"
                 && !self.federated
@@ -1221,6 +1226,8 @@ mod desktop_contract_tests {
         ] {
             assert!(Identity::host("host").may_consume(topic));
             assert!(!agent.may_consume(topic), "{topic}");
+            assert!(Identity::host("host").may_publish(topic));
+            assert!(!agent.may_publish(topic), "{topic}");
         }
     }
 

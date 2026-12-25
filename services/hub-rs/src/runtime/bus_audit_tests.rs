@@ -443,7 +443,9 @@ fn every_registered_topic_has_the_reference_identity_policy() {
         let dispatch = topic.starts_with("agent.dispatch.");
         for (name, identity) in &identities {
             let private_dispatch = dispatch && topic != "agent.dispatch.update";
-            let consume = if private_dispatch {
+            // What a built-in browser shows is the server owner's alone.
+            let browser = topic.starts_with("browser.");
+            let consume = if private_dispatch || browser {
                 *name == "host"
             } else {
                 match *name {
@@ -468,6 +470,8 @@ fn every_registered_topic_has_the_reference_identity_policy() {
             };
             let publish = if dispatch {
                 topic == "agent.dispatch.update" && matches!(*name, "host" | "provider")
+            } else if browser {
+                *name == "host"
             } else {
                 matches!(*name, "host" | "operator")
                     || (*name == "provider" && !publisher.is_empty())
