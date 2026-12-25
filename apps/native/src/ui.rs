@@ -854,6 +854,11 @@ pub struct Workspace {
     /// The same when last drawn with all the room it wants, and how wide its
     /// column was then.
     title_rest_width: (gpui::Pixels, gpui::Pixels),
+    /// The title's words as last laid out, and what the resting capsule
+    /// holds besides them. Together with the column they say how many tools
+    /// and figures there is room for.
+    title_text_width: gpui::Pixels,
+    title_fixed_width: gpui::Pixels,
     /// The title island's drawn width last frame (notices included), so its
     /// centring nudge never carries it under the caption buttons.
     title_island_width: gpui::Pixels,
@@ -1349,6 +1354,8 @@ impl Workspace {
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
             title_rest_width: Default::default(),
+            title_text_width: Default::default(),
+            title_fixed_width: Default::default(),
             title_island_width: Default::default(),
             title_reveal: island::TitleReveal::new(cx),
             island_motion: Default::default(),
