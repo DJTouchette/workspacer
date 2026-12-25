@@ -378,6 +378,16 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(case("claude_api_retry", s));
     }
 
+    // At rest, with the next prompt the CLI suggests.
+    {
+        let mut s = base("claude_prompt_suggestion", Provider::Claude);
+        s.transport = Transport::Stream;
+        s.user_prompts = 1;
+        s.provider_status
+            .suggest_prompt("sug-1", "run the tests again");
+        cases.push(case("claude_prompt_suggestion", s));
+    }
+
     // A session whose process ended although nobody here ended it.
     {
         let mut s = base("claude_stopped_by_signal", Provider::Claude);

@@ -1020,6 +1020,34 @@ impl Workspace {
             )
     }
 
+    /// Settings' "Suggest the next prompt": `sessions.promptSuggestions`, with
+    /// how the ones shown here fared.
+    pub(in crate::ui) fn render_prompt_suggestions(&self, cx: &mut Context<Self>) -> Div {
+        let tally = self
+            .suggestion_tally()
+            .map(|text| (text, chrome::Tone::Info));
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "prompt-suggestions-switch".into())
+                    .child(self.hub_switch(
+                        "settings-prompt-suggestions",
+                        |s| s.prompt_suggestions,
+                        "/sessions/promptSuggestions",
+                        "Suggest the next prompt",
+                        cx,
+                    )),
+            )
+            .children(
+                self.hub_note(&["/sessions/promptSuggestions"], tally)
+                    .map(|note| note.debug_selector(|| "prompt-suggestions-status".into())),
+            )
+    }
+
     /// Follow the hub's Simplified chat. Where this client may not save the hub's
     /// config, or nobody has chosen yet, it keeps its own.
     pub(in crate::ui) fn adopt_simple_chat(&mut self, next: &View, cx: &mut Context<Self>) {

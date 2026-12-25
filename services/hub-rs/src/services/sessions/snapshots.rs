@@ -82,6 +82,7 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("resume_refused", "resumeRefused"),
         ("start_failed", "startFailed"),
         ("exit_reason", "exitReason"),
+        ("prompt_suggestion", "promptSuggestion"),
         // Stopped and proven never used: nothing to resume.
         ("never_written", "neverWritten"),
     ] {

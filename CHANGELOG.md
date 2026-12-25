@@ -16,6 +16,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   is running, or do it yourself with `workspacer serve --detach`; `workspacer
   shutdown` stops it. `workspacer link-app` shows those agents in the desktop
   app. See `docs/background-agents-cli.md`.
+- Claude can suggest your next prompt. After a turn, the empty composer shows it
+  as faint text: Tab puts it in the composer, typing dismisses it, and it is
+  never sent by itself. Off until you turn on "Suggest the next prompt"
+  (Settings, Chat), because each one is a short extra request that counts toward
+  your usage. Needs Claude Code 2.1.321 or newer and a session started or
+  resumed after you turn it on.
 
 ### Removed
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and

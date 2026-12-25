@@ -124,7 +124,8 @@ pub(super) fn fork_config(source: SpawnConfig, id: &str) -> SpawnConfig {
     ]
     .map(str::to_owned)
     .to_vec();
-    extra.extend(without_access(&source.extra_args));
+    // Nobody types into the fork: a suggestion would only cost.
+    extra.extend(without_access(&without_suggestions(&source.extra_args)));
     let mut env = source.env;
     env.insert(FILE_CHECKPOINTING_ENV.into(), "false".into());
     SpawnConfig {

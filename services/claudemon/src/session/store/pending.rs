@@ -215,6 +215,11 @@ impl SessionStore {
             if before != (entry.mode, entry.pending().is_some()) {
                 self.note_managed_activity(session_id);
             }
+            if entry.mode != SessionMode::Input {
+                // It was about the turn that has begun (or a session that
+                // now waits on something else).
+                entry.provider_status.prompt_suggestion = None;
+            }
             if mode == SessionMode::Input {
                 // Turn boundary. A subagent row still `Running` now is stale by
                 // construction — see `SessionState::close_stale_subagents`. A
