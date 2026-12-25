@@ -653,3 +653,146 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     host.shutdown().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// What the terminal of `agent` came to, for a test that never saw its
+/// output: what the window was told, the programs this process started, and
+/// whether attaching again replays what the shell wrote.
+#[cfg(unix)]
+async fn why_blank(
+    controller: &wks_native::controller::Controller,
+    agent: &str,
+    cwd: &str,
+) -> String {
+    use wks_native::controller::Command;
+    use wks_native::sessions::terminal;
+    let terminal = |command| controller.command(Command::Terminal(command)).unwrap();
+    let state = controller
+        .views
+        .borrow()
+        .sessions
+        .terminals
+        .get(agent)
+        .cloned();
+    let ps = std::process::Command::new("ps")
+        .args(["-axo", "pid,ppid,pgid,stat,tty,command"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let me = std::process::id().to_string();
+    let children: Vec<_> = ps
+        .lines()
+        .filter(|line| line.split_whitespace().nth(1) == Some(&me))
+        .collect();
+    let mut report = format!("terminal: {state:?}\nprograms:\n{}\n", children.join("\n"));
+    if cfg!(target_os = "macos") {
+        for pid in children.iter().filter_map(|c| c.split_whitespace().next()) {
+            let sample = std::process::Command::new("/usr/bin/sample")
+                .args([pid, "1", "-mayDie"])
+                .output();
+            if let Ok(sample) = sample {
+                let text = String::from_utf8_lossy(&sample.stdout).into_owned();
+                let lines: Vec<_> = text.lines().take(60).collect();
+                report += &format!("sample of {pid}:\n{}\n", lines.join("\n"));
+            }
+        }
+    }
+    terminal(terminal::Command::Hide {
+        agent: agent.into(),
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminal(terminal::Command::Open {
+        agent: agent.into(),
+        cwd: cwd.into(),
+        cols: 100,
+        rows: 30,
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let feed = controller.views.borrow().sessions.terminal_feed.clone();
+    let mut screen = terminal::Emulator::new(30, 100);
+    if let Some(shell) = state.and_then(|t| t.shell) {
+        while let Some(op) = feed.next(&shell) {
+            screen.apply(op);
+        }
+    }
+    report + &format!("attached again it shows:\n{}", screen.text().trim_end())
+}
+
+/// The first terminal after the hub starts answers what is typed, each time.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_terminal_of_a_new_hub_always_answers() {
+    use wks_native::controller::Command;
+    use wks_native::embedded::{EmbeddedBackend, Mode, RustOptions};
+    use wks_native::sessions::terminal::{self, Status};
+    for round in 0..20 {
+        let root = std::env::temp_dir().join(format!(
+            "wks-native-first-terminal-{}-{round}",
+            std::process::id()
+        ));
+        let mut options = RustOptions::isolated(root.clone()).unwrap();
+        options.home_dir = root.join("home");
+        std::fs::create_dir(&options.home_dir).unwrap();
+        options.usage_poll_on_boot = Some(false);
+        let cwd = options.home_dir.to_string_lossy().into_owned();
+        let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), host.ready())
+            .await
+            .unwrap()
+            .unwrap();
+        let controller = host.controller();
+        let agent = "first";
+        let mut views = controller.views.clone();
+        let connected = views.wait_for(|v| v.shell.connected);
+        tokio::time::timeout(Duration::from_secs(20), connected)
+            .await
+            .unwrap()
+            .unwrap();
+        controller
+            .command(Command::Terminal(terminal::Command::Open {
+                agent: agent.into(),
+                cwd: cwd.clone(),
+                cols: 100,
+                rows: 30,
+            }))
+            .unwrap();
+        let settled = views.wait_for(|v| {
+            let terminal = v.sessions.terminals.get(agent);
+            terminal.is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
+        });
+        let view = tokio::time::timeout(Duration::from_secs(20), settled)
+            .await
+            .unwrap()
+            .unwrap()
+            .clone();
+        let state = &view.sessions.terminals[agent];
+        assert_eq!(state.status, Status::Live, "{:?}", state.error);
+        let shell = state.shell.clone().unwrap();
+        let feed = view.sessions.terminal_feed.clone();
+        controller
+            .command(Command::Terminal(terminal::Command::Input {
+                agent: agent.into(),
+                bytes: b"echo wks-$((40+2))\r".to_vec(),
+            }))
+            .unwrap();
+        let mut screen = terminal::Emulator::new(30, 100);
+        let answered = tokio::time::timeout(Duration::from_secs(20), async {
+            while !screen.text().contains("wks-42") {
+                while let Some(op) = feed.next(&shell) {
+                    screen.apply(op);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        if answered.is_err() {
+            let shown = screen.text();
+            let why = why_blank(&controller, agent, &cwd).await;
+            panic!(
+                "round {round}: no answer, only {:?}\n{why}",
+                shown.trim_end()
+            );
+        }
+        host.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
