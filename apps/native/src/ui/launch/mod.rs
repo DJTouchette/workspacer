@@ -1557,6 +1557,8 @@ impl Workspace {
 
 /// A chooser's or the agent settings' measure in the middle of the page.
 const PANEL_WIDTH: f32 = 640.;
+/// How often the open form reads the hosts again.
+const TARGETS_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 /// The project's mark above its name.
 const HERO_MARK: f32 = 56.;
 
@@ -1601,13 +1603,37 @@ impl Workspace {
     /// `resolvedCwd` and `suggestions` are about it.
     pub(super) fn targets_for_local(&self) -> bool {
         !self.projects.cwd.is_empty()
-            && self
-                .view
-                .topology
-                .targets
-                .status()
-                .is_some_and(|s| !s.loading && s.error.is_none())
-            && self.targets_asked_cwd().as_deref() == Some(self.projects.cwd.as_str())
+            && self.extras.targets_cwd.as_deref() == Some(self.projects.cwd.as_str())
+    }
+
+    /// Read the hosts now, and keep re-reading while the form stays open:
+    /// the picker says how busy each host is, and the last answer may date
+    /// from the connection. Nothing is asked of a hub without a queue.
+    pub(in crate::ui) fn watch_launch_targets(&mut self, cx: &mut Context<Self>) {
+        if self.launch_targets().is_none() {
+            return;
+        }
+        self.refresh_launch_targets(cx);
+        if self.extras.targets_poll.is_some() {
+            return;
+        }
+        self.extras.targets_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TARGETS_POLL).await;
+                let open = this.update(cx, |this, cx| {
+                    if !this.new_session {
+                        this.extras.targets_poll = None;
+                    } else if this.view.shell.connected && !this.view.topology.targets.is_loading()
+                    {
+                        this.refresh_launch_targets(cx);
+                    }
+                    this.new_session
+                });
+                if !open.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Re-read `queue.targets` for this provider and the local project, so
@@ -1839,7 +1865,7 @@ impl Workspace {
                 )
                 .children(detail.map(|text| {
                     caption(if local && queue {
-                        format!("{text} · waits for a free slot and an open gate")
+                        format!("{text} · waits here while this machine is too busy")
                     } else {
                         text
                     })

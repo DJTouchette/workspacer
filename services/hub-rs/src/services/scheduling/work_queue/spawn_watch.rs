@@ -1,4 +1,4 @@
-//! When a queue-started agent gives its slot back.
+//! When a queue-started agent's item is finished.
 //!
 //! The hub's roster publishes `sessions.snapshot` on every session change (the
 //! projection in `snapshots::compat`). The fields read here:
@@ -10,9 +10,9 @@
 //!   the provider is still starting (mode `unknown`).
 //!
 //! A spawned session sits at its idle prompt before the queued prompt reaches
-//! it, so `idle` releases the slot only after the agent has been seen working.
+//! it, so `idle` finishes the item only after the agent has been seen working.
 //! Waiting on a person (approval or a question) releases at once: an agent
-//! that waits for the user does not hold a slot. When no event is seen (a
+//! that waits for the user is not using the machine. When no event is seen (a
 //! lagged subscription, or the turn ran between the spawn returning and the
 //! watch being armed) the 60 s re-check (`recheck`) is the backstop.
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub enum Signal {
     Wait,
     /// The agent is working on its prompt.
     Working,
-    /// The slot is released; the item ends `done` or `failed` with `detail`.
+    /// The item is finished: it ends `done` or `failed` with `detail`.
     Release { failed: bool, detail: String },
 }
 
@@ -68,7 +68,7 @@ pub fn classify(row: &Value, seen_working: bool) -> Signal {
 }
 
 /// How many consecutive re-checks may find the session idle-without-work, or
-/// missing, before the slot is released anyway.
+/// missing, before the item is finished anyway.
 pub const RECHECK_LIMIT: u32 = 2;
 
 /// The periodic re-check of one watched session. `row` is the

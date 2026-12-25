@@ -25,7 +25,7 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 118
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 119
 operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
@@ -36,6 +36,10 @@ unless `cwd` is given, and links the result as the agent's (`source:
 "agent"`), so it never replaces a pull request the user linked. Refusals
 (detached HEAD, default branch, nothing ahead) come back before anything is
 pushed.
+
+`list_hosts` (`mcp/hosts.rs`, operator) reshapes `queue.targets` for an
+agent choosing where to spawn: its rows' `hub` and `cwd` are `spawn_agent`'s
+arguments, and an unknown reading is left out rather than sent as null.
 
 The ticket tools (`mcp/tickets.rs`, operator) change nothing: `get_ticket`
 calls `tickets.get` for `key`, or for the only ticket in the calling

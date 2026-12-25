@@ -2717,6 +2717,7 @@ impl Workspace {
         self.new_session = true;
         self.screen = Screen::Conversation;
         self.load_projects(cx);
+        self.watch_launch_targets(cx);
         if self.projects.picker_open {
             self.project_query
                 .update(cx, |input, cx| input.focus(window, cx));

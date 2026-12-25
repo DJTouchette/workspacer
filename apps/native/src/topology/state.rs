@@ -84,11 +84,15 @@ impl TopologyState {
     }
 }
 
-/// The answer of whichever settled slot started last.
+/// The latest answer among `slots`. One a running re-read keeps still
+/// counts, as of the request it answered, so a write's newer answer wins.
 fn newest<T, const N: usize>(slots: [&Slot<T, TopologyRequest>; N]) -> Option<&T> {
     slots
         .into_iter()
-        .filter_map(|slot| Some((slot.number, slot.ready()?)))
+        .filter_map(|slot| {
+            let kept = slot.value.as_deref().filter(|_| slot.error.is_none());
+            Some((slot.answered, kept?))
+        })
         .max_by_key(|(number, _)| *number)
         .map(|(_, value)| value)
 }
@@ -99,4 +103,51 @@ pub struct Submitted {
     /// `local`, or the peer's name.
     pub host: String,
     pub item: Item,
+}
+
+#[cfg(test)]
+mod reread_tests {
+    use super::*;
+    use crate::requests::{AnySlot, ContextRequest, Policy as _};
+    use serde_json::json;
+
+    fn snapshot(memory: u64) -> serde_json::Value {
+        json!({"resources": {"host": "studio", "sampledAt": 1, "memory": {"totalMb": memory}}})
+    }
+
+    /// The Hosts page re-reads every ten seconds: blanking it for each one
+    /// loses the page and where it was scrolled to.
+    #[test]
+    fn hosts_stay_on_screen_through_a_reread_and_a_later_write_wins() {
+        let read = || ContextRequest::Topology(TopologyRequest::Hosts);
+        let write = || {
+            ContextRequest::Topology(TopologyRequest::HostAction(
+                crate::topology::requests::HostAction::SetConfig(json!({})),
+            ))
+        };
+        let shown = |state: &TopologyState| {
+            let resources = state.host_snapshot()?.resources.as_ref().ok()?;
+            resources.memory_total_mb
+        };
+        let mut state = TopologyState::default();
+        state.hosts.begin(1, read(), false);
+        assert_eq!(shown(&state), None);
+        state.hosts.finish(1, read(), &snapshot(1), None);
+        assert!(read().keeps(&read(), false));
+        state.hosts.begin(2, read(), true);
+        assert_eq!(shown(&state), Some(1.));
+        state.hosts.finish(2, read(), &snapshot(2), None);
+        // A write answers with a snapshot; the read after it is running.
+        state.host_action.begin(3, write(), false);
+        assert_eq!(shown(&state), Some(2.));
+        state.host_action.finish(3, write(), &snapshot(3), None);
+        state.hosts.begin(4, read(), true);
+        assert_eq!(
+            shown(&state),
+            Some(3.),
+            "not the read from before the write"
+        );
+        state.hosts.finish(4, read(), &snapshot(4), None);
+        assert_eq!(shown(&state), Some(4.));
+    }
 }

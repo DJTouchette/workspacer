@@ -23,9 +23,15 @@ pub const LOCAL: &str = "local";
 /// Items a host's overlay keeps from events between snapshots.
 const MAX_LIVE_ITEMS: usize = 256;
 /// Finished items a card lists under its queued and running ones.
-pub const FINISHED_SHOWN: usize = 8;
+pub const FINISHED_SHOWN: usize = 4;
 /// Shown for any unknown value.
 pub const UNKNOWN: &str = "—";
+/// How much of the past a card's graphs show, as the hub keeps it.
+pub const HISTORY_MS: i64 = 10 * 60_000;
+/// Two readings further apart than this are not joined: the hub samples
+/// every 5 s and its events come every 15 s.
+pub const HISTORY_GAP_MS: i64 = 40_000;
+const HISTORY_POINTS: usize = 240;
 
 /// Whether an error says the hub does not offer the method at all.
 pub fn unsupported(error: &str) -> bool {
@@ -70,14 +76,6 @@ pub fn pct(value: Option<f64>) -> String {
     }
 }
 
-/// A PSI avg10 to one decimal, `"3.1"`, or `"—"`.
-pub fn psi(value: Option<f64>) -> String {
-    match value {
-        Some(v) => format!("{v:.1}"),
-        None => UNKNOWN.into(),
-    }
-}
-
 /// `"700 MB"`, `"12.0 GB"`, `"1.2 TB"`, or `"—"`.
 pub fn megabytes(mb: Option<f64>) -> String {
     match mb {
@@ -88,10 +86,114 @@ pub fn megabytes(mb: Option<f64>) -> String {
     }
 }
 
-/// `"1/4"`, `"—/4"`, `"1/—"`.
-fn fraction(used: Option<u64>, of: Option<u64>) -> String {
-    let part = |v: Option<u64>| v.map_or_else(|| UNKNOWN.to_owned(), |v| v.to_string());
-    format!("{}/{}", part(used), part(of))
+/// A hub's reason as a sentence shows it: `"CPU use 96% ≥ 90% over a
+/// minute"` for `"cpu use 96% >= 90% over a minute"`.
+pub fn readable(reason: &str) -> String {
+    let text = reason.replace(">=", "≥").replace("<=", "≤");
+    match text.strip_prefix("cpu ") {
+        Some(rest) => format!("CPU {rest}"),
+        None => text,
+    }
+}
+
+/// Memory as hardware is described: `"32 GB"`, `"768 MB"`.
+fn capacity(mb: f64) -> String {
+    if mb < 1024. {
+        megabytes(Some(mb))
+    } else {
+        format!("{} GB", (mb / 1024.).round() as i64)
+    }
+}
+
+fn plural(n: u64, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `"AMD Ryzen 7 7840U"` out of `"AMD Ryzen(TM) 7 7840U w/ Radeon 780M"`,
+/// `"Intel Xeon"` out of `"Intel(R) Xeon(R) CPU @ 2.80GHz"`.
+fn tidy_cpu(model: &str) -> String {
+    let mut name = model
+        .replace("(R)", " ")
+        .replace("(TM)", " ")
+        .replace("(r)", " ")
+        .replace("(tm)", " ");
+    for cut in [" @", " w/", " with "] {
+        if let Some(at) = name.find(cut) {
+            name.truncate(at);
+        }
+    }
+    name.split_whitespace()
+        .filter(|word| *word != "CPU" && *word != "Processor" && !word.contains("-Core"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `"up 3d 4h"`, `"up 5h"`, `"up 12m"`.
+fn uptime(seconds: i64) -> String {
+    let minutes = seconds / 60;
+    let (days, hours) = (minutes / 1440, minutes / 60 % 24);
+    match (days, hours) {
+        (0, 0) => format!("up {minutes}m"),
+        (0, h) => format!("up {h}h"),
+        (d, 0) => format!("up {d}d"),
+        (d, h) => format!("up {d}d {h}h"),
+    }
+}
+
+/// How a metric stands against what makes a machine hold work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    #[default]
+    Normal,
+    /// Getting full; work still starts.
+    High,
+    /// Past its limit, and why the machine holds work.
+    Over,
+}
+
+/// One reading of a machine's graphs; `None` is unknown and leaves a gap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub at: i64,
+    pub cpu: Option<f64>,
+    pub memory: Option<f64>,
+}
+
+/// `hosts.resources {history: true}`'s columns, as readings that end at the
+/// sample's own time. Empty when the hub sent none.
+fn parse_history(value: &Value, sampled_at: Option<i64>) -> Vec<Point> {
+    let every = int(&value["everyMs"]).filter(|&ms| ms > 0).unwrap_or(5_000);
+    let column = |key: &str| value[key].as_array().map_or(&[][..], Vec::as_slice);
+    let (cpu, memory) = (column("cpuPct"), column("memoryPct"));
+    let count = cpu.len().max(memory.len());
+    let Some(end) = sampled_at else {
+        return Vec::new();
+    };
+    // A shorter column is missing its oldest readings.
+    let read = |column: &[Value], ix: usize| {
+        (ix + column.len())
+            .checked_sub(count)
+            .and_then(|ix| num(&column[ix]))
+    };
+    (count.saturating_sub(HISTORY_POINTS)..count)
+        .map(|ix| Point {
+            at: end - (count - 1 - ix) as i64 * every,
+            cpu: read(cpu, ix),
+            memory: read(memory, ix),
+        })
+        .collect()
+}
+
+/// The hub's history with the live readings taken after it, at their own
+/// times (an event is three samples after the last), cut to the last ten
+/// minutes. Without a history the live readings are the graph.
+fn join(history: &[Point], live: &[Point]) -> Vec<Point> {
+    let last = history.last().map_or(i64::MIN, |p| p.at);
+    let mut points = history.to_vec();
+    points.extend(live.iter().filter(|p| p.at > last));
+    let from = points.last().map_or(0, |p| p.at) - HISTORY_MS;
+    points.retain(|p| p.at >= from);
+    points
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -105,24 +207,36 @@ pub struct Resources {
     /// The hub's own name for itself.
     pub host: String,
     pub sampled_at: Option<i64>,
+    pub cpu_model: String,
     pub cores: Option<u64>,
     pub load1: Option<f64>,
+    /// The last 5 s.
     pub cpu_pct: Option<f64>,
+    /// The mean of the last minute, which the gate reads.
+    pub cpu_avg_pct: Option<f64>,
     pub cpu_pressure: Option<f64>,
     pub memory_total_mb: Option<f64>,
     pub memory_available_mb: Option<f64>,
+    pub swap_total_mb: Option<f64>,
+    pub swap_free_mb: Option<f64>,
     pub memory_pressure: Option<f64>,
     pub io_pressure: Option<f64>,
     pub disk_path: String,
     pub disk_free_mb: Option<f64>,
     pub disk_total_mb: Option<f64>,
-    pub agent_slots: Option<u64>,
-    pub agents_running: Option<u64>,
+    pub os: String,
+    pub arch: String,
+    pub uptime_sec: Option<i64>,
+    /// Every live session on the host, and those mid-turn.
+    pub sessions_live: Option<u64>,
+    pub sessions_working: Option<u64>,
     pub shell_slots: Option<u64>,
     pub shell_running: Option<u64>,
     pub queued: Option<u64>,
     /// `None` when the hub did not say.
     pub gate: Option<Gate>,
+    /// The last ten minutes; empty when not asked for or not sent.
+    pub history: Vec<Point>,
 }
 
 impl Resources {
@@ -137,24 +251,33 @@ impl Resources {
             &value["disk"],
             &value["queue"],
         );
+        let (system, sessions) = (&value["system"], &value["sessions"]);
+        let sampled_at = int(&value["sampledAt"]).filter(|&at| at > 0);
         let count = |v: &Value| v.as_u64();
         let gate = &queue["gate"];
         Some(Self {
             host: text(value, "host"),
-            sampled_at: int(&value["sampledAt"]).filter(|&at| at > 0),
+            sampled_at,
+            cpu_model: tidy_cpu(&text(cpu, "model")),
             cores: count(&cpu["cores"]),
             load1: num(&cpu["load1"]),
             cpu_pct: num(&cpu["usagePct"]),
+            cpu_avg_pct: num(&cpu["usageAvgPct"]),
             cpu_pressure: num(&cpu["pressureAvg10"]),
             memory_total_mb: num(&memory["totalMb"]),
             memory_available_mb: num(&memory["availableMb"]),
+            swap_total_mb: num(&memory["swapTotalMb"]),
+            swap_free_mb: num(&memory["swapFreeMb"]),
             memory_pressure: num(&memory["pressureAvg10"]),
             io_pressure: num(&value["io"]["pressureAvg10"]),
             disk_path: text(disk, "path"),
             disk_free_mb: num(&disk["freeMb"]),
             disk_total_mb: num(&disk["totalMb"]),
-            agent_slots: count(&queue["agentSlots"]),
-            agents_running: count(&queue["agentsRunning"]),
+            os: text(system, "os"),
+            arch: text(system, "arch"),
+            uptime_sec: int(&system["uptimeSec"]).filter(|&s| s > 0),
+            sessions_live: count(&sessions["live"]),
+            sessions_working: count(&sessions["working"]),
             shell_slots: count(&queue["shellSlots"]),
             shell_running: count(&queue["shellRunning"]),
             queued: count(&queue["queued"]),
@@ -162,79 +285,233 @@ impl Resources {
                 open,
                 reasons: strings(&gate["reasons"]),
             }),
+            history: parse_history(&value["history"], sampled_at),
         })
     }
 
-    /// `"CPU 23% · PSI 3.1"`.
+    /// What the machine is: `"Arch Linux x86_64 · AMD Ryzen 7 7840U ·
+    /// 8 cores · 31 GB RAM · up 3d 4h"`. Unknown parts are left out.
+    pub fn machine_line(&self) -> String {
+        let os = format!("{} {}", self.os, self.arch);
+        [
+            os.trim().to_owned(),
+            self.cpu_model.clone(),
+            self.cores.map(|n| plural(n, "core")).unwrap_or_default(),
+            self.memory_total_mb
+                .map(|mb| format!("{} RAM", capacity(mb)))
+                .unwrap_or_default(),
+            self.uptime_sec.map(uptime).unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
+    /// `"20% over a minute · load 1.2"`, `"Not measured"`.
     pub fn cpu_line(&self) -> String {
-        format!("CPU {} · PSI {}", pct(self.cpu_pct), psi(self.cpu_pressure))
-    }
-
-    /// `"Memory PSI 0.0"`.
-    pub fn memory_line(&self) -> String {
-        format!("Memory PSI {}", psi(self.memory_pressure))
-    }
-
-    /// `"IO PSI 0.4"`.
-    pub fn io_line(&self) -> String {
-        format!("IO PSI {}", psi(self.io_pressure))
-    }
-
-    /// `"12.0 GB free"` (of the total when known).
-    pub fn memory_free(&self) -> String {
-        match self.memory_total_mb {
-            Some(_) if self.memory_available_mb.is_some() => format!(
-                "{} free of {}",
-                megabytes(self.memory_available_mb),
-                megabytes(self.memory_total_mb)
-            ),
-            _ => format!("{} free", megabytes(self.memory_available_mb)),
+        let line = [
+            self.cpu_avg_pct
+                .map(|avg| format!("{} over a minute", pct(Some(avg)))),
+            self.load1.map(|load| format!("load {load:.1}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        match (line.is_empty(), self.cpu_pct) {
+            (false, _) => line,
+            (true, Some(_)) => "right now".into(),
+            (true, None) => NOT_MEASURED.into(),
         }
     }
 
-    /// `"78.1 GB free"` on the hub's state disk.
-    pub fn disk_free(&self) -> String {
-        format!("{} free", megabytes(self.disk_free_mb))
+    pub fn memory_pct(&self) -> Option<f64> {
+        let total = self.memory_total_mb.filter(|&mb| mb > 0.)?;
+        Some((100. * (1. - self.memory_available_mb? / total)).clamp(0., 100.))
     }
 
-    /// `"1/4 queue slots in use"`. Only sessions the work queue started take
-    /// a slot, so this is not how many sessions run on the host.
-    pub fn agent_line(&self) -> String {
-        format!(
-            "{} queue slots in use",
-            fraction(self.agents_running, self.agent_slots)
-        )
+    /// `"19.1 of 31.1 GB · 1.2 GB swap"`; swap only while some is in use.
+    pub fn memory_line(&self) -> String {
+        let mut line = match (self.memory_total_mb, self.memory_available_mb) {
+            (Some(total), Some(free)) => share(total - free, total),
+            (Some(total), None) => format!("{} in total", megabytes(Some(total))),
+            (None, Some(free)) => format!("{} free", megabytes(Some(free))),
+            (None, None) => return NOT_MEASURED.into(),
+        };
+        if let Some(swap) = self.swap_used_mb().filter(|&mb| mb >= 100.) {
+            line.push_str(&format!(" · {} swap", megabytes(Some(swap))));
+        }
+        line
     }
 
-    /// `"0/2 shell"`.
-    pub fn shell_line(&self) -> String {
-        format!("{} shell", fraction(self.shell_running, self.shell_slots))
+    fn swap_used_mb(&self) -> Option<f64> {
+        Some((self.swap_total_mb? - self.swap_free_mb?).max(0.))
     }
 
-    /// `"3 queued"`, `"— queued"`.
+    pub fn disk_pct(&self) -> Option<f64> {
+        let total = self.disk_total_mb.filter(|&mb| mb > 0.)?;
+        Some((100. * (1. - self.disk_free_mb? / total)).clamp(0., 100.))
+    }
+
+    /// `"78.1 GB free of 488.3 GB"` on the hub's state disk.
+    pub fn disk_line(&self) -> String {
+        match (self.disk_free_mb, self.disk_total_mb) {
+            (None, _) => NOT_MEASURED.into(),
+            (free, None) => format!("{} free", megabytes(free)),
+            (free, total) => format!("{} free of {}", megabytes(free), megabytes(total)),
+        }
+    }
+
+    /// Linux's stall shares, `"CPU 3.1% · memory 0.0% · disk 0.4%"`;
+    /// `None` where the system has none (macOS, Windows).
+    pub fn pressure_line(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            ("CPU", self.cpu_pressure),
+            ("memory", self.memory_pressure),
+            ("disk", self.io_pressure),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("{name} {:.1}%", value?)))
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    /// `"5 agents · 2 working"`, `"No agents"`, `"— agents"`.
+    pub fn agents_line(&self) -> String {
+        match (self.sessions_live, self.sessions_working) {
+            (None, _) => format!("{UNKNOWN} agents"),
+            (Some(0), _) => "No agents".into(),
+            (Some(live), Some(working)) if working > 0 => {
+                format!("{} · {working} working", plural(live, "agent"))
+            }
+            (Some(live), Some(_)) => format!("{} · none working", plural(live, "agent")),
+            (Some(live), None) => plural(live, "agent"),
+        }
+    }
+
+    /// `"1 of 2 scripts"`: scripts are the one kind of work with a count
+    /// limit. `None` while none runs.
+    pub fn scripts_line(&self) -> Option<String> {
+        let running = self.shell_running.filter(|&n| n > 0)?;
+        Some(match self.shell_slots {
+            Some(slots) => format!("{running} of {} running", plural(slots, "script")),
+            None => format!("{} running", plural(running, "script")),
+        })
+    }
+
+    /// `"3 queued"`, `"Nothing queued"`, `"— queued"`.
     pub fn queued_line(&self) -> String {
         match self.queued {
+            Some(0) => "Nothing queued".into(),
             Some(n) => format!("{n} queued"),
             None => format!("{UNKNOWN} queued"),
         }
     }
 
-    /// Free agent slots, when both numbers are known.
-    pub fn free_agents(&self) -> Option<u64> {
-        Some(self.agent_slots?.saturating_sub(self.agents_running?))
+    /// The load in one line, for a picker: `"12% CPU · 18.2 GB free ·
+    /// accepting work"`. Unknown parts are left out.
+    pub fn load_line(&self) -> String {
+        let parts: Vec<String> = [
+            self.cpu_pct.map(|v| format!("{} CPU", pct(Some(v)))),
+            self.memory_available_mb
+                .map(|mb| format!("{} free", megabytes(Some(mb)))),
+            self.gate
+                .as_ref()
+                .map(|_| self.state_label().to_lowercase()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if parts.is_empty() {
+            "load unknown".into()
+        } else {
+            parts.join(" · ")
+        }
     }
 
-    /// `"Gate open"`, `"Gate closed"`, `"Gate unknown"`.
-    pub fn gate_label(&self) -> &'static str {
+    /// `"Accepting work"`, `"Holding work"`, `"State unknown"`.
+    pub fn state_label(&self) -> &'static str {
         match &self.gate {
-            Some(g) if g.open => "Gate open",
-            Some(_) => "Gate closed",
-            None => "Gate unknown",
+            Some(g) if g.open => "Accepting work",
+            Some(_) => "Holding work",
+            None => "State unknown",
         }
+    }
+
+    /// Whether the hub says it holds new work.
+    pub fn holding(&self) -> bool {
+        self.gate.as_ref().is_some_and(|g| !g.open)
+    }
+
+    /// Cores not in use, by the last minute's mean when known.
+    pub fn idle_cores(&self) -> Option<f64> {
+        let busy = self.cpu_avg_pct.or(self.cpu_pct)?;
+        Some(self.cores? as f64 * (1. - busy.clamp(0., 100.) / 100.))
+    }
+
+    pub fn cpu_level(&self, limits: Option<&QueueLimits>) -> Level {
+        let max = limit(limits, "maxCpuUsage");
+        let busy = self.cpu_avg_pct.or(self.cpu_pct);
+        self.level(
+            (max < 100. && busy.is_some_and(|v| v >= max))
+                || self
+                    .cpu_pressure
+                    .is_some_and(|v| v >= limit(limits, "maxCpuPressure")),
+            busy.is_some_and(|v| v >= 80.),
+        )
+    }
+
+    pub fn memory_level(&self, limits: Option<&QueueLimits>) -> Level {
+        self.level(
+            self.memory_available_mb
+                .is_some_and(|mb| mb < limit(limits, "minAvailableMemoryMb"))
+                || self
+                    .memory_pressure
+                    .is_some_and(|v| v >= limit(limits, "maxMemoryPressure")),
+            self.memory_pct().is_some_and(|v| v >= 85.),
+        )
+    }
+
+    pub fn disk_level(&self, limits: Option<&QueueLimits>) -> Level {
+        self.level(
+            self.disk_free_mb
+                .is_some_and(|mb| mb < limit(limits, "minFreeDiskMb")),
+            self.disk_pct().is_some_and(|v| v >= 90.),
+        )
+    }
+
+    /// A peer's own limits are not known here, so nothing is over one while
+    /// the machine says it accepts work.
+    fn level(&self, over: bool, high: bool) -> Level {
+        match (over, high) {
+            (true, _) if self.holding() => Level::Over,
+            (false, false) => Level::Normal,
+            _ => Level::High,
+        }
+    }
+
+    fn point(&self) -> Option<Point> {
+        Some(Point {
+            at: self.sampled_at?,
+            cpu: self.cpu_pct,
+            memory: self.memory_pct(),
+        })
     }
 
     pub fn gate_reasons(&self) -> &[String] {
         self.gate.as_ref().map_or(&[], |g| &g.reasons)
+    }
+}
+
+const NOT_MEASURED: &str = "Not measured";
+
+/// `"19.1 of 31.1 GB"`; both units when they differ.
+fn share(used: f64, total: f64) -> String {
+    let (used, total) = (megabytes(Some(used)), megabytes(Some(total)));
+    match (used.split_once(' '), total.split_once(' ')) {
+        (Some((n, a)), Some((_, b))) if a == b => format!("{n} of {total}"),
+        _ => format!("{used} of {total}"),
     }
 }
 
@@ -446,7 +723,7 @@ impl Item {
     pub fn note(&self) -> String {
         match self.state {
             State::Queued if !self.wait_reason.is_empty() => {
-                format!("Waiting: {}", self.wait_reason)
+                format!("Waiting: {}", readable(&self.wait_reason))
             }
             State::Queued => String::new(),
             State::Running if !self.session_id.is_empty() => format!("Session {}", self.session_id),
@@ -664,15 +941,32 @@ pub fn parse_targets(value: &Value) -> Option<Targets> {
     })
 }
 
-/// The six `queue.*` limits, wire key → (label, unit, whole number).
-pub const LIMITS: [(&str, &str, &str); 6] = [
-    ("maxAgents", "Session slots", ""),
-    ("maxShell", "Shell slots", ""),
-    ("maxCpuPressure", "Max CPU pressure", "%"),
-    ("maxMemoryPressure", "Max memory pressure", "%"),
-    ("minAvailableMemoryMb", "Min available memory", "MB"),
-    ("minFreeDiskMb", "Min free disk", "MB"),
+/// The six `queue.*` limits, wire key → (label, unit, the hub's default).
+/// There is no agent limit: a machine's measured load decides.
+pub const LIMITS: [(&str, &str, &str, f64); 6] = [
+    ("maxCpuUsage", "CPU use reaches", "%", 90.),
+    ("maxCpuPressure", "CPU pressure reaches", "%", 60.),
+    ("maxMemoryPressure", "Memory pressure reaches", "%", 25.),
+    (
+        "minAvailableMemoryMb",
+        "Free memory falls below",
+        "MB",
+        1024.,
+    ),
+    ("minFreeDiskMb", "Free disk falls below", "MB", 2048.),
+    ("maxShell", "Scripts at once", "", 2.),
 ];
+
+/// The effective limit, or the hub's default for a machine whose limits
+/// this client cannot read.
+fn limit(limits: Option<&QueueLimits>, key: &str) -> f64 {
+    limits.and_then(|l| l.get(key)).unwrap_or_else(|| {
+        LIMITS
+            .iter()
+            .find(|(k, ..)| *k == key)
+            .map_or(f64::MAX, |(.., default)| *default)
+    })
+}
 
 /// `queue.config`: the effective limit for each key, `None` when unsent.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -709,7 +1003,7 @@ fn format_limit(value: f64) -> String {
 }
 
 /// The `queue.setConfig` patch for the fields that differ from `current`:
-/// each must be a non-negative number, slots and MB whole. Empty fields are
+/// each must be a non-negative number, counts and MB whole. Empty fields are
 /// left alone. `None` when nothing changed.
 pub fn config_patch(
     current: &QueueLimits,
@@ -721,28 +1015,28 @@ pub fn config_patch(
         if raw.is_empty() {
             continue;
         }
-        let label = LIMITS
+        let (label, unit) = LIMITS
             .iter()
             .find(|(k, ..)| k == key)
-            .map_or(*key, |(_, label, _)| *label);
-        let whole = !key.ends_with("Pressure");
+            .map_or((*key, ""), |(_, label, unit, _)| (*label, *unit));
+        let percent = unit == "%";
         let value: f64 = raw
             .parse()
             .ok()
             .filter(|v: &f64| v.is_finite() && *v >= 0.)
-            .ok_or_else(|| format!("{label} must be a number of 0 or more."))?;
-        if whole && value.fract() != 0. {
-            return Err(format!("{label} must be a whole number."));
+            .ok_or_else(|| format!("“{label}” must be a number of 0 or more."))?;
+        if !percent && value.fract() != 0. {
+            return Err(format!("“{label}” must be a whole number."));
         }
-        if key.ends_with("Pressure") && value > 100. {
-            return Err(format!("{label} is a percentage (0–100)."));
+        if percent && value > 100. {
+            return Err(format!("“{label}” is a percentage (0–100)."));
         }
         if current.get(key) == Some(value) {
             continue;
         }
         patch.insert(
             (*key).to_owned(),
-            if whole {
+            if value.fract() == 0. {
                 json!(value as i64)
             } else {
                 json!(value)
@@ -759,6 +1053,9 @@ pub struct Snapshot {
     pub list: Result<QueueList, String>,
     pub targets: Result<Targets, String>,
     pub limits: Result<QueueLimits, String>,
+    /// Each connected peer's own `hosts.resources`, with its history. One
+    /// that did not answer in time is missing, which costs only its graph.
+    pub peers: BTreeMap<String, Resources>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -771,7 +1068,8 @@ pub enum Support {
 
 impl Snapshot {
     /// The combined reply the Hosts read builds: `{resources, list, targets,
-    /// config}`, each the method's result or `{"error": "..."}`.
+    /// config}`, each the method's result or `{"error": "..."}`, and
+    /// `peers`, the `hosts.resources` answers by peer name.
     pub fn parse(value: &Value) -> Self {
         fn part<T>(value: &Value, parse: impl Fn(&Value) -> Option<T>) -> Result<T, String> {
             if let Some(error) = value.get("error").and_then(Value::as_str)
@@ -786,6 +1084,12 @@ impl Snapshot {
             list: part(&value["list"], |v| v.is_object().then(|| parse_list(v))),
             targets: part(&value["targets"], parse_targets),
             limits: part(&value["config"], QueueLimits::parse),
+            peers: value["peers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(peer, v)| Some((peer.clone(), Resources::parse(v)?)))
+                .collect(),
         }
     }
 
@@ -812,10 +1116,69 @@ pub struct Card {
     pub connected: Option<bool>,
     pub dispatch: Option<bool>,
     pub resources: Option<Resources>,
+    /// The graphs' readings, oldest first.
+    pub history: Vec<Point>,
     /// Queued and running work, then recent finished items.
     pub items: Vec<Item>,
     /// Why this host's queue could not be listed.
     pub error: String,
+}
+
+impl Card {
+    /// A peer this hub is not linked to now; its numbers are not current.
+    pub fn offline(&self) -> bool {
+        self.connected == Some(false)
+    }
+}
+
+/// What the reachable machines add up to. A total counts the machines that
+/// measured it, and is `None` when none did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fleet {
+    pub machines: usize,
+    pub online: usize,
+    pub cores: Option<u64>,
+    pub idle_cores: Option<f64>,
+    pub memory_mb: Option<f64>,
+    pub memory_free_mb: Option<f64>,
+    pub agents: Option<u64>,
+    pub working: Option<u64>,
+    pub holding: usize,
+}
+
+/// The totals over `cards`, or `None` for a single machine.
+pub fn fleet(cards: &[Card]) -> Option<Fleet> {
+    if cards.len() < 2 {
+        return None;
+    }
+    fn add<T: std::ops::Add<Output = T> + Copy>(sum: &mut Option<T>, value: T) {
+        *sum = Some(sum.map_or(value, |held| held + value));
+    }
+    let mut fleet = Fleet {
+        machines: cards.len(),
+        online: cards.iter().filter(|c| !c.offline()).count(),
+        ..Default::default()
+    };
+    for r in cards
+        .iter()
+        .filter(|c| !c.offline())
+        .filter_map(|c| c.resources.as_ref())
+    {
+        if let (Some(cores), Some(idle)) = (r.cores, r.idle_cores()) {
+            add(&mut fleet.cores, cores);
+            add(&mut fleet.idle_cores, idle);
+        }
+        if let (Some(total), Some(free)) = (r.memory_total_mb, r.memory_available_mb) {
+            add(&mut fleet.memory_mb, total);
+            add(&mut fleet.memory_free_mb, free);
+        }
+        if let (Some(live), Some(working)) = (r.sessions_live, r.sessions_working) {
+            add(&mut fleet.agents, live);
+            add(&mut fleet.working, working);
+        }
+        fleet.holding += usize::from(r.holding());
+    }
+    Some(fleet)
 }
 
 /// Local first, then each peer named by `queue.list` or `queue.targets`, in
@@ -832,13 +1195,18 @@ pub fn cards(snapshot: &Snapshot, live: &Live) -> Vec<Card> {
         .or_else(|| list.map(|l| l.local.host.clone()).filter(|h| !h.is_empty()));
     let mut local = Card {
         host: LOCAL.into(),
-        name: local_name
-            .map(|n| format!("This machine · {n}"))
-            .unwrap_or_else(|| "This machine".into()),
+        name: local_name.unwrap_or_else(|| "This machine".into()),
         local: true,
         resources: newer(
             snapshot.resources.as_ref().ok().cloned(),
             live.resources.get(LOCAL),
+        ),
+        history: join(
+            snapshot
+                .resources
+                .as_ref()
+                .map_or(&[][..], |r| r.history.as_slice()),
+            live.trail(LOCAL),
         ),
         items: merge(
             list.map(|l| l.local.items.clone()).unwrap_or_default(),
@@ -873,12 +1241,17 @@ pub fn cards(snapshot: &Snapshot, live: &Live) -> Vec<Card> {
     for name in names {
         let target = targets.and_then(|t| t.find(&name)).filter(|t| !t.local);
         let queue = list.and_then(|l| l.peers.iter().find(|p| p.host == name));
+        let own = snapshot.peers.get(&name);
         cards.push(Card {
             connected: target.map(|t| t.connected),
             dispatch: target.map(|t| t.dispatch),
             resources: newer(
-                target.and_then(|t| t.resources.clone()),
+                newer(target.and_then(|t| t.resources.clone()), own),
                 live.resources.get(&name),
+            ),
+            history: join(
+                own.map_or(&[][..], |r| r.history.as_slice()),
+                live.trail(&name),
             ),
             items: merge(
                 queue.map(|q| q.items.clone()).unwrap_or_default(),
@@ -928,6 +1301,9 @@ pub fn merge(mut listed: Vec<Item>, live: Option<&BTreeMap<String, Item>>) -> Ve
 pub struct Live {
     pub resources: BTreeMap<String, Resources>,
     pub items: BTreeMap<String, BTreeMap<String, Item>>,
+    /// The graphs between snapshots: the last history read, and each
+    /// sample since.
+    pub trails: BTreeMap<String, Vec<Point>>,
 }
 
 impl Live {
@@ -957,6 +1333,10 @@ impl Live {
                     .is_some_and(|held| held.sampled_at > sample.sampled_at)
                 {
                     return false;
+                }
+                if let Some(point) = sample.point() {
+                    let trail = join(self.trail(&host), &[point]);
+                    self.trails.insert(host.clone(), trail);
                 }
                 self.resources.insert(host, sample);
                 true
@@ -991,7 +1371,13 @@ impl Live {
         }
     }
 
-    /// Drop what a fresh snapshot already shows at least as far along.
+    fn trail(&self, host: &str) -> &[Point] {
+        self.trails.get(host).map_or(&[], Vec::as_slice)
+    }
+
+    /// Drop what a fresh snapshot already shows at least as far along, and
+    /// take up its histories. A peer that did not answer this time keeps
+    /// the graph it had.
     pub fn settle(&mut self, snapshot: &Snapshot) {
         if let Ok(list) = &snapshot.list {
             for queue in std::iter::once(&list.local).chain(&list.peers) {
@@ -1008,6 +1394,14 @@ impl Live {
                             .any(|row| &row.id == id && row.state.rank() >= item.state.rank())
                     });
                 }
+            }
+        }
+        let local = snapshot.resources.iter().map(|r| (LOCAL, r));
+        let peers = snapshot.peers.iter().map(|(name, r)| (name.as_str(), r));
+        for (host, read) in local.chain(peers) {
+            if !read.history.is_empty() {
+                let trail = join(&read.history, self.trail(host));
+                self.trails.insert(host.to_owned(), trail);
             }
         }
         if let Ok(resources) = &snapshot.resources
@@ -1048,7 +1442,7 @@ impl HostChoice {
 pub struct HostOption {
     pub choice: HostChoice,
     pub label: String,
-    /// A short state line: slots and gate, or why it cannot take the work.
+    /// A short state line: its measured load, or why it cannot take the work.
     pub detail: String,
     pub enabled: bool,
     pub reasons: Vec<String>,
@@ -1060,7 +1454,7 @@ pub fn host_options(targets: &Targets) -> Vec<HostOption> {
     let state = |t: &Target| {
         t.resources
             .as_ref()
-            .map(|r| format!("{} · {}", r.agent_line(), r.gate_label().to_lowercase()))
+            .map(Resources::load_line)
             .unwrap_or_default()
     };
     let local = targets.targets.iter().find(|t| t.local);
@@ -1218,12 +1612,16 @@ mod tests {
         json!({
             "host": "studio",
             "sampledAt": 1_762_300_000_000_i64,
-            "cpu":    { "cores": 8, "load1": 1.2, "usagePct": 23.5, "pressureAvg10": 3.1 },
-            "memory": { "totalMb": 31800, "availableMb": 12288, "pressureAvg10": 0.0 },
+            "cpu":    { "model": "AMD Ryzen 7 7840U w/ Radeon 780M Graphics", "cores": 8,
+                        "load1": 1.2, "usagePct": 23.5, "usageAvgPct": 19.8, "pressureAvg10": 3.1 },
+            "memory": { "totalMb": 31800, "availableMb": 12288, "swapTotalMb": 8192,
+                        "swapFreeMb": 8192, "pressureAvg10": 0.0 },
             "io":     { "pressureAvg10": 0.4 },
             "disk":   { "path": "/home/me/.config/workspacer-hub", "freeMb": 80000, "totalMb": 500000 },
+            "system": { "os": "Arch Linux", "arch": "x86_64", "uptimeSec": 273600 },
+            "sessions": { "live": 5, "working": 2 },
             "queue":  {
-                "agentSlots": 4, "agentsRunning": 1,
+                "agentsRunning": 1,
                 "shellSlots": 2, "shellRunning": 0,
                 "queued": 3,
                 "gate": { "open": false, "reasons": ["memory pressure 34.0 >= 25.0"] }
@@ -1231,44 +1629,240 @@ mod tests {
         })
     }
 
+    /// What a hub from before `usageAvgPct`, `system`, `sessions` and the
+    /// history sends: slots, and none of those.
+    fn older() -> Value {
+        json!({
+            "host": "studio", "sampledAt": 1_762_300_000_000_i64,
+            "cpu": { "cores": 8, "load1": 1.2, "usagePct": 23.5, "pressureAvg10": null },
+            "memory": { "totalMb": 16384, "pressureAvg10": null },
+            "io": { "pressureAvg10": null },
+            "queue": { "agentSlots": 4, "agentsRunning": 1 }
+        })
+    }
+
     #[test]
     fn resources_render_known_and_unknown_values() {
         let r = Resources::parse(&sample()).unwrap();
-        assert_eq!(r.cpu_line(), "CPU 24% · PSI 3.1");
-        assert_eq!(r.memory_line(), "Memory PSI 0.0", "zero is a reading");
-        assert_eq!(r.io_line(), "IO PSI 0.4");
-        assert_eq!(r.memory_free(), "12.0 GB free of 31.1 GB");
-        assert_eq!(r.disk_free(), "78.1 GB free");
-        assert_eq!(r.agent_line(), "1/4 queue slots in use");
-        assert_eq!(r.shell_line(), "0/2 shell");
+        assert_eq!(
+            r.machine_line(),
+            "Arch Linux x86_64 · AMD Ryzen 7 7840U · 8 cores · 31 GB RAM · up 3d 4h"
+        );
+        assert_eq!(r.cpu_line(), "20% over a minute · load 1.2");
+        assert_eq!(
+            r.memory_line(),
+            "19.1 of 31.1 GB",
+            "unused swap is not news"
+        );
+        assert_eq!(pct(r.memory_pct()), "61%");
+        assert_eq!(r.disk_line(), "78.1 GB free of 488.3 GB");
+        assert_eq!(
+            r.pressure_line().unwrap(),
+            "CPU 3.1% · memory 0.0% · disk 0.4%",
+            "zero is a reading"
+        );
+        assert_eq!(r.agents_line(), "5 agents · 2 working");
+        assert_eq!(r.scripts_line(), None);
         assert_eq!(r.queued_line(), "3 queued");
-        assert_eq!(r.free_agents(), Some(3));
-        assert_eq!(r.gate_label(), "Gate closed");
+        assert!((r.idle_cores().unwrap() - 6.416).abs() < 1e-9);
+        assert_eq!(r.state_label(), "Holding work");
         assert_eq!(r.gate_reasons(), ["memory pressure 34.0 >= 25.0"]);
+        assert_eq!(r.load_line(), "24% CPU · 12.0 GB free · holding work");
 
-        // macOS: no PSI. Null is unknown, never zero.
-        let mut mac = sample();
-        mac["cpu"]["pressureAvg10"] = Value::Null;
-        mac["memory"] = json!({"totalMb": 16384});
-        mac["io"] = json!({"pressureAvg10": null});
-        mac["queue"] = json!({});
-        let r = Resources::parse(&mac).unwrap();
-        assert_eq!(r.cpu_line(), "CPU 24% · PSI —");
-        assert_eq!(r.memory_line(), "Memory PSI —");
-        assert_eq!(r.io_line(), "IO PSI —");
-        assert_eq!(r.memory_free(), "— free");
-        assert_eq!(r.agent_line(), "—/— queue slots in use");
+        // An older hub, on a Mac: null and missing are unknown, never zero.
+        let r = Resources::parse(&older()).unwrap();
+        assert_eq!(r.machine_line(), "8 cores · 16 GB RAM");
+        assert_eq!(r.cpu_line(), "load 1.2");
+        assert_eq!(r.pressure_line(), None);
+        assert_eq!(r.memory_pct(), None);
+        assert_eq!(r.memory_line(), "16.0 GB in total");
+        assert_eq!(r.agents_line(), "— agents");
         assert_eq!(r.queued_line(), "— queued");
-        assert_eq!(r.free_agents(), None);
-        assert_eq!(r.gate_label(), "Gate unknown");
-        assert!(r.gate_reasons().is_empty());
+        assert_eq!(r.state_label(), "State unknown");
+        assert!(r.history.is_empty() && !r.holding());
+        assert_eq!(r.load_line(), "24% CPU");
+        // Its CPU still counts by the last reading.
+        assert!((r.idle_cores().unwrap() - 6.12).abs() < 1e-9);
 
         let bare = Resources::parse(&json!({})).unwrap();
-        assert_eq!(bare.cpu_line(), "CPU — · PSI —");
-        assert_eq!(bare.disk_free(), "— free");
+        assert_eq!(bare.machine_line(), "");
+        assert_eq!(
+            [bare.cpu_line(), bare.memory_line(), bare.disk_line()],
+            ["Not measured"; 3]
+        );
+        assert_eq!((bare.disk_pct(), bare.idle_cores()), (None, None));
+        assert_eq!(bare.load_line(), "load unknown");
         assert!(Resources::parse(&Value::Null).is_none());
         assert_eq!(megabytes(Some(700.)), "700 MB");
         assert_eq!(megabytes(Some(2. * 1024. * 1024.)), "2.0 TB");
+    }
+
+    #[test]
+    fn machines_are_described_in_plain_words() {
+        for (model, name) in [
+            (
+                "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+                "Intel Xeon E5-2680 v4",
+            ),
+            ("AMD Ryzen 9 7950X 16-Core Processor", "AMD Ryzen 9 7950X"),
+            ("Apple M3 Max", "Apple M3 Max"),
+            ("", ""),
+        ] {
+            assert_eq!(tidy_cpu(model), name);
+        }
+        assert_eq!(uptime(90), "up 1m");
+        assert_eq!(uptime(5 * 3_600 + 60), "up 5h");
+        assert_eq!(uptime(2 * 86_400), "up 2d");
+        assert_eq!(
+            readable("cpu use 96% >= 90% over a minute"),
+            "CPU use 96% ≥ 90% over a minute"
+        );
+        let with = |key: &str, value: Value| {
+            let mut v = sample();
+            v[key] = value;
+            Resources::parse(&v).unwrap()
+        };
+        let agents = |live, working| {
+            with("sessions", json!({"live": live, "working": working})).agents_line()
+        };
+        assert_eq!(agents(0, 0), "No agents");
+        assert_eq!(agents(1, 0), "1 agent · none working");
+        let memory =
+            json!({"totalMb": 1024, "availableMb": 512, "swapTotalMb": 4096, "swapFreeMb": 2048});
+        assert_eq!(
+            with("memory", memory).memory_line(),
+            "512 MB of 1.0 GB · 2.0 GB swap"
+        );
+        let shell = json!({"shellSlots": 2, "shellRunning": 1});
+        assert_eq!(
+            with("queue", shell).scripts_line().unwrap(),
+            "1 of 2 scripts running"
+        );
+    }
+
+    #[test]
+    fn a_metric_is_over_its_limit_only_while_the_machine_holds_work() {
+        let limits = QueueLimits::parse(&json!({"maxCpuUsage": 50, "minFreeDiskMb": 1})).unwrap();
+        let busy = |open: bool, avg: f64| {
+            let mut v = sample();
+            v["cpu"]["usageAvgPct"] = json!(avg);
+            v["queue"]["gate"]["open"] = json!(open);
+            v["memory"]["pressureAvg10"] = json!(30);
+            Resources::parse(&v).unwrap()
+        };
+        assert_eq!(busy(false, 60.).cpu_level(Some(&limits)), Level::Over);
+        assert_eq!(busy(false, 60.).cpu_level(None), Level::Normal);
+        assert_eq!(busy(false, 92.).cpu_level(None), Level::Over);
+        assert_eq!(busy(false, 60.).memory_level(None), Level::Over);
+        // A peer with looser limits says it accepts work: believe it.
+        assert_eq!(busy(true, 92.).cpu_level(None), Level::High);
+        assert_eq!(busy(true, 10.).disk_level(None), Level::Normal);
+        let off = QueueLimits::parse(&json!({"maxCpuUsage": 100})).unwrap();
+        assert_eq!(busy(false, 100.).cpu_level(Some(&off)), Level::High);
+        let blank = Resources::parse(&json!({})).unwrap();
+        assert_eq!(blank.cpu_level(None), Level::Normal);
+    }
+
+    #[test]
+    fn history_keeps_its_times_and_its_gaps() {
+        let mut v = sample();
+        v["sampledAt"] = json!(100_000);
+        v["history"] = json!({"everyMs": 5_000, "cpuPct": [10, null, 30.5],
+            "memoryPct": [61, 62], "cpuPressure": [0.0, 0.3, 0.1]});
+        let read = Resources::parse(&v).unwrap();
+        let point = |at, cpu, memory| Point { at, cpu, memory };
+        assert_eq!(
+            read.history,
+            [
+                point(90_000, Some(10.), None),
+                point(95_000, None, Some(61.)),
+                point(100_000, Some(30.5), Some(62.)),
+            ]
+        );
+        // Live samples follow at their own times; the next read replaces
+        // what it covers, and nothing older than ten minutes stays.
+        let live = [
+            point(98_000, Some(1.), None),
+            point(115_000, Some(40.), None),
+        ];
+        let joined = join(&read.history, &live);
+        assert_eq!(joined.len(), 4);
+        assert_eq!(joined[3], live[1]);
+        let late = join(&joined, &[point(90_001 + HISTORY_MS, None, None)]);
+        assert_eq!(late.len(), 4, "the first reading aged out");
+        assert_eq!(join(&[], &live), live);
+        assert!(join(&[], &[]).is_empty());
+        v["sampledAt"] = json!(0);
+        assert!(Resources::parse(&v).unwrap().history.is_empty());
+    }
+
+    #[test]
+    fn graphs_grow_with_events_and_survive_a_slow_peer() {
+        let sampled = |at: i64, cpu: f64, history: bool| {
+            let mut v = sample();
+            v["sampledAt"] = json!(at);
+            v["cpu"]["usagePct"] = json!(cpu);
+            if history {
+                v["history"] = json!({"everyMs": 5_000, "cpuPct": [1, 2, cpu], "memoryPct": []});
+            }
+            v
+        };
+        let mut read = snapshot_value();
+        read["resources"] = sampled(50_000, 3., true);
+        read["peers"] = json!({"gpu-box": sampled(40_000, 9., true), "nas": null});
+        let first = Snapshot::parse(&read);
+        assert_eq!(first.peers.len(), 1);
+        let mut live = Live::default();
+        let lengths = |snapshot: &Snapshot, live: &Live| -> Vec<usize> {
+            cards(snapshot, live)
+                .iter()
+                .map(|c| c.history.len())
+                .collect()
+        };
+        assert_eq!(lengths(&first, &live), [3, 3, 0, 0]);
+        live.settle(&first);
+        live.apply("hosts.resources", None, &sampled(65_000, 4., false));
+        live.apply(
+            "hosts.resources",
+            Some("gpu-box"),
+            &sampled(55_000, 5., false),
+        );
+        let shown = cards(&first, &live);
+        assert_eq!(shown[0].history.last().unwrap().cpu, Some(4.));
+        assert_eq!(shown[1].history.len(), 4);
+        assert_eq!(shown[1].resources.as_ref().unwrap().cpu_pct, Some(5.));
+
+        // The peer missed the next read: its sample and graph stay.
+        read["resources"] = sampled(70_000, 6., true);
+        read["peers"] = json!({});
+        let second = Snapshot::parse(&read);
+        live.settle(&second);
+        let shown = cards(&second, &live);
+        assert_eq!(shown[0].history.len(), 3, "the hub's own spacing again");
+        assert_eq!(shown[1].history.len(), 4);
+    }
+
+    #[test]
+    fn the_fleet_adds_up_only_what_was_measured() {
+        let card = |resources: Option<Value>, connected| Card {
+            resources: resources.as_ref().and_then(Resources::parse),
+            connected,
+            ..Default::default()
+        };
+        let local = card(Some(sample()), None);
+        assert_eq!(fleet(std::slice::from_ref(&local)), None);
+        let all = [
+            local,
+            card(Some(older()), Some(true)),
+            card(Some(sample()), Some(false)),
+        ];
+        let fleet = fleet(&all).unwrap();
+        assert_eq!((fleet.machines, fleet.online, fleet.holding), (3, 2, 1));
+        assert_eq!(fleet.cores, Some(16));
+        assert_eq!(fleet.memory_mb, Some(31_800.), "its free memory is unknown");
+        assert_eq!((fleet.agents, fleet.working), (Some(5), Some(2)));
+        let blank = super::fleet(&[card(None, None), card(None, Some(true))]).unwrap();
+        assert_eq!((blank.agents, blank.idle_cores), (None, None));
     }
 
     fn item(id: &str, state: &str, priority: i64, enqueued: i64) -> Value {
@@ -1276,7 +1870,7 @@ mod tests {
             "source": {"kind": "job", "jobId": "j1", "origin": ""},
             "spawn": {"provider": "claude", "cwd": "/work/api", "prompt": "Triage the failures\nmore"},
             "enqueuedAt": enqueued, "startedAt": 0, "finishedAt": 0, "exitCode": null,
-            "detail": "", "waitReason": "no free agent slot"})
+            "detail": "", "waitReason": "the last agent is still being measured"})
     }
 
     #[test]
@@ -1315,7 +1909,10 @@ mod tests {
         assert_eq!(queued.what(), "Claude in /work/api");
         assert_eq!(queued.tags(), "spawn · job");
         assert!(queued.cancellable());
-        assert_eq!(queued.note(), "Waiting: no free agent slot");
+        assert_eq!(
+            queued.note(),
+            "Waiting: the last agent is still being measured"
+        );
         assert_eq!(queued.when(10 + 5 * 60_000), "queued 5m ago");
         assert_eq!(list.local.items[1].tags(), "spawn · p5 · job");
 
@@ -1364,7 +1961,7 @@ mod tests {
             labels,
             ["This machine", "gpu-box", "laptop", "nas", "Best fit"]
         );
-        assert_eq!(options[0].detail, "1/4 queue slots in use · gate closed");
+        assert_eq!(options[0].detail, "24% CPU · 12.0 GB free · holding work");
         assert!(options[1].enabled);
         assert!(!options[2].enabled);
         assert_eq!(options[2].reasons, ["not connected"]);
@@ -1414,37 +2011,55 @@ mod tests {
 
     #[test]
     fn limits_parse_and_patch() {
-        let limits =
-            QueueLimits::parse(&json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
-            "maxMemoryPressure": 25.5, "minAvailableMemoryMb": 1024}))
-            .unwrap();
-        assert_eq!(limits.text("maxAgents"), "4");
+        let limits = QueueLimits::parse(
+            &json!({"maxCpuUsage": 90, "maxShell": 2, "maxCpuPressure": 60,
+            "maxMemoryPressure": 25.5, "minAvailableMemoryMb": 1024}),
+        )
+        .unwrap();
+        assert_eq!(limits.text("maxCpuUsage"), "90");
         assert_eq!(limits.text("maxMemoryPressure"), "25.5");
         assert_eq!(limits.text("minFreeDiskMb"), "", "unsent is blank, not 0");
         let field = |k: &'static str, v: &str| (k, v.to_owned());
         assert_eq!(
-            config_patch(&limits, &[field("maxAgents", "4"), field("maxShell", " ")]).unwrap(),
+            config_patch(
+                &limits,
+                &[field("maxCpuUsage", "90"), field("maxShell", " ")]
+            )
+            .unwrap(),
             None
         );
         assert_eq!(
             config_patch(
                 &limits,
                 &[
-                    field("maxAgents", "6"),
+                    field("maxShell", "6"),
                     field("maxCpuPressure", "42.5"),
                     field("minFreeDiskMb", "4096")
                 ]
             )
             .unwrap(),
-            Some(json!({"maxAgents": 6, "maxCpuPressure": 42.5, "minFreeDiskMb": 4096}))
+            Some(json!({"maxShell": 6, "maxCpuPressure": 42.5, "minFreeDiskMb": 4096}))
         );
         assert!(
-            config_patch(&limits, &[field("maxAgents", "1.5")])
+            config_patch(&limits, &[field("maxShell", "1.5")])
                 .unwrap_err()
                 .contains("whole")
         );
         assert!(config_patch(&limits, &[field("maxShell", "-1")]).is_err());
         assert!(config_patch(&limits, &[field("maxCpuPressure", "150")]).is_err());
+        assert!(config_patch(&limits, &[field("maxCpuUsage", "101")]).is_err());
+        assert_eq!(
+            config_patch(&limits, &[field("maxCpuUsage", "82.5")]).unwrap(),
+            Some(json!({"maxCpuUsage": 82.5}))
+        );
+        // The hub refuses `maxAgents`; one an older hub still sends is no limit.
+        assert!(LIMITS.iter().all(|(key, ..)| *key != "maxAgents"));
+        assert_eq!(
+            QueueLimits::parse(&json!({"maxAgents": 4}))
+                .unwrap()
+                .get("maxAgents"),
+            None
+        );
         assert!(QueueLimits::parse(&Value::Null).is_none());
     }
 
@@ -1460,7 +2075,7 @@ mod tests {
                  "resources": {"host": "gpu-box", "sampledAt": 5, "cpu": {"usagePct": 90}}},
                 {"host": "nas", "connected": false, "dispatch": false, "eligible": false}
             ], "best": "local"},
-            "config": {"maxAgents": 4}
+            "config": {"maxCpuUsage": 90}
         })
     }
 
@@ -1470,18 +2085,16 @@ mod tests {
         assert_eq!(snapshot.support(), Support::Supported);
         let cards = cards(&snapshot, &Live::default());
         let names: Vec<_> = cards.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["This machine · studio", "gpu-box", "laptop", "nas"]);
+        assert_eq!(names, ["studio", "gpu-box", "laptop", "nas"]);
         assert_eq!(cards[0].host, "local");
         assert_eq!(cards[0].items.len(), 1);
         assert_eq!(cards[1].connected, Some(true));
-        assert_eq!(
-            cards[1].resources.as_ref().unwrap().cpu_line(),
-            "CPU 90% · PSI —"
-        );
+        assert_eq!(cards[1].resources.as_ref().unwrap().load_line(), "90% CPU");
         assert_eq!(cards[2].error, "timed out");
         assert_eq!(cards[2].connected, None, "queue.targets did not list it");
         assert_eq!(cards[3].dispatch, Some(false));
-        assert_eq!(snapshot.limits.as_ref().unwrap().text("maxAgents"), "4");
+        assert!(cards[3].offline() && !cards[2].offline() && !cards[0].offline());
+        assert_eq!(snapshot.limits.as_ref().unwrap().text("maxCpuUsage"), "90");
     }
 
     #[test]
@@ -1543,8 +2156,8 @@ mod tests {
 
         let cards = cards(&snapshot, &live);
         assert_eq!(
-            cards[0].resources.as_ref().unwrap().gate_label(),
-            "Gate open"
+            cards[0].resources.as_ref().unwrap().state_label(),
+            "Accepting work"
         );
         assert_eq!(cards[0].items[0].state, State::Running);
         assert_eq!(cards[0].items[0].note(), "Session s-9");

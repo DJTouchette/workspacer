@@ -16,8 +16,21 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   is running, or do it yourself with `workspacer serve --detach`; `workspacer
   shutdown` stops it. `workspacer link-app` shows those agents in the desktop
   app. See `docs/background-agents-cli.md`.
+- Agents can see the load of every linked host before they start work: the
+  `list_hosts` tool gives each one's CPU, memory, disk and pressure, its live
+  agents, the project's folder there and the one the hub would pick.
+- The Hosts page shows each machine's CPU and memory over the last ten minutes,
+  disk, what it runs on and how many agents are live there.
 
 ### Removed
+- The limit on how many queued agents a host runs (`queue.maxAgents`, "session
+  slots"). A host now takes work while its measured load allows, starting
+  queued agents at least ten seconds apart so each one's load shows before the
+  next. "Best fit" picks the host with the most free CPU and memory instead of
+  the most free slots. A new limit, sustained CPU use (`queue.maxCpuUsage`,
+  90%), covers macOS and Windows, which report no pressure. A config file that
+  still has `maxAgents` loads; the value is ignored. The limit on scripts
+  running at once stays.
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
   Worker nodes in a nodes file can still be woken through the Fly Machines API.

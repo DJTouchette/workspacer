@@ -303,6 +303,9 @@ pub struct Slot<T, R> {
     pub request: Option<R>,
     pub loading: bool,
     pub value: Option<Arc<T>>,
+    /// The request `value` answered: older than `number` while a re-read
+    /// that keeps the last answer runs.
+    pub answered: u64,
     pub error: Option<String>,
 }
 
@@ -313,6 +316,7 @@ impl<T, R> Default for Slot<T, R> {
             request: None,
             loading: false,
             value: None,
+            answered: 0,
             error: None,
         }
     }
@@ -325,6 +329,7 @@ impl<T, R: Clone> Clone for Slot<T, R> {
             request: self.request.clone(),
             loading: self.loading,
             value: self.value.clone(),
+            answered: self.answered,
             error: self.error.clone(),
         }
     }
@@ -390,6 +395,7 @@ impl<T: Reply, R: SlotRequest> From<RequestState> for Slot<T, R> {
     fn from(state: RequestState) -> Self {
         Self {
             number: state.number,
+            answered: state.number,
             value: state
                 .error
                 .is_none()
@@ -454,6 +460,7 @@ impl<T: Reply + std::fmt::Debug, R: SlotRequest> AnySlot for Slot<T, R> {
         error: Option<String>,
     ) {
         self.number = number;
+        self.answered = number;
         self.request = R::from_context(request);
         self.loading = false;
         self.value = error

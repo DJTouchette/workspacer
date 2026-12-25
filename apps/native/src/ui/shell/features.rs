@@ -125,6 +125,13 @@ pub(in crate::ui) struct Extras {
     pub launch_host_cwd_picked: bool,
     /// The newest `queue-targets` read already applied to the form.
     pub targets_seen: u64,
+    /// The local folder the shown `queue.targets` answer resolved.
+    pub targets_cwd: Option<String>,
+    /// The last good answer on this connection: a failed re-read must not
+    /// hide the picker, which would turn a peer launch into a local one.
+    pub targets_last: Option<std::sync::Arc<wks_native::topology::hosts::Targets>>,
+    /// Re-reads the hosts while the New Agent form is open.
+    pub targets_poll: Option<Task<()>>,
     /// "Link & use" on the form: the `link-action` number before it was
     /// sent, the peer and its folder, selected once the link is saved.
     pub link_use: Option<(u64, String, String)>,
@@ -440,6 +447,9 @@ impl Extras {
             launch_host_cwd: String::new(),
             launch_host_cwd_picked: false,
             targets_seen: 0,
+            targets_cwd: None,
+            targets_last: None,
+            targets_poll: None,
             link_use: None,
             link_choose: None,
             queue_sent: false,

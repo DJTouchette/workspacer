@@ -8,6 +8,7 @@ pub(crate) mod conversation;
 mod fleet;
 mod gate;
 mod help;
+mod hosts;
 mod layouts;
 mod legacy_sse;
 mod manager_context;
@@ -191,6 +192,7 @@ fn method(name: &str) -> Option<&'static str> {
         "list_resumable_sessions" => "sessions.forDirectory",
         "set_approval_gate" => "sessions.gate",
         "list_dispatch_targets" => "fleet.dispatchTargets",
+        "list_hosts" => "queue.targets",
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
@@ -706,6 +708,8 @@ impl ServerHandler for Adapter {
                     .await?
             } else if tickets::handles(&request.name) {
                 tickets::call(&client, &request.name, params.clone(), &identity.session_id).await?
+            } else if request.name == "list_hosts" {
+                hosts::call(&client, params.clone()).await?
             } else if respawning {
                 respawn::call(&client, params.clone(), &identity.session_id).await?
             } else if dispatching {
