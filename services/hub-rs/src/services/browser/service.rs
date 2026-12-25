@@ -97,7 +97,9 @@ pub struct Browsers {
     /// One start at a time.
     starting: tokio::sync::Mutex<()>,
     outbox: mpsc::UnboundedSender<Event>,
-    shots: mpsc::UnboundedSender<(String, Shot)>,
+    /// One way for all frames, so that none overtakes a newer one. None: the
+    /// latest again.
+    shots: mpsc::UnboundedSender<(String, Option<Shot>)>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     waiting: Mutex<Option<Waiting>>,
     closing: AtomicBool,
@@ -105,7 +107,7 @@ pub struct Browsers {
 /// The receiving ends, until the tasks that read them start.
 type Waiting = (
     mpsc::UnboundedReceiver<Event>,
-    mpsc::UnboundedReceiver<(String, Shot)>,
+    mpsc::UnboundedReceiver<(String, Option<Shot>)>,
 );
 
 /// Where a Session stands.
@@ -161,7 +163,10 @@ impl Browsers {
         let pump = tokio::spawn(async move {
             while let Some((key, shot)) = frames.recv().await {
                 let Some(service) = weak.upgrade() else { break };
-                service.hand_on(&key, shot).await;
+                match shot {
+                    Some(shot) => service.hand_on(&key, shot).await,
+                    None => service.hand_on_again(&key).await,
+                }
             }
         });
         let weak = Arc::downgrade(self);
@@ -383,11 +388,16 @@ impl Browsers {
     /// Send the latest frame again: a new watcher of an idle page gets no
     /// other, and one whose connection was slow may have missed it.
     pub(super) fn repeat_frame(&self, key: &str) {
-        let mut world = self.world();
-        if let Some(browser) = world.browsers.get_mut(key)
-            && let Some(event) = frame_event(key, browser)
-        {
-            let _ = self.outbox.send(event);
+        let _ = self.shots.send((key.to_owned(), None));
+    }
+    async fn hand_on_again(&self, key: &str) {
+        let event = self
+            .world()
+            .browsers
+            .get_mut(key)
+            .and_then(|browser| frame_event(key, browser));
+        if let Some(event) = event {
+            let _ = self.host.hub.publish_wait(event).await;
         }
     }
 
@@ -1037,7 +1047,7 @@ impl Browsers {
                 };
                 let key = self.world().owner(&session).map(|(key, _)| key.clone());
                 if let Some(key) = key {
-                    let _ = self.shots.send((key, shot));
+                    let _ = self.shots.send((key, Some(shot)));
                 }
                 return;
             }

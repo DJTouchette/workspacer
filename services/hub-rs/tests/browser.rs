@@ -1013,8 +1013,14 @@ async fn the_user_watches_and_drives() {
         frames += 1;
         bytes += frame["data"].as_str().unwrap().len();
         let seq = frame["seq"].as_i64().unwrap();
-        assert!(seq > last);
+        assert!(seq > last, "{seq} after {last}");
         last = seq;
+        // Whoever joins is sent the latest again, but never after a newer one.
+        world
+            .own("unwatch", json!({"sessionId": "_you"}))
+            .await
+            .unwrap();
+        world.own("watch", watch.clone()).await.unwrap();
     }
     eprintln!(
         "{} frames a second, {} KB each",
