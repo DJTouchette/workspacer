@@ -3,11 +3,12 @@
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
 import { bus, can, isOperator, signOut, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
-import { peers, proposals, sessions, refresh, drafts, sidebarView, setSidebarView, triageSupported,
+import { peers, proposals, sessions, refresh, drafts,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
   userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
+import { sidebar, canSetView, setView } from '../sidebar.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -131,8 +132,8 @@ export function mount(root, ctx) {
         <button class="gi" data-size><span class="tx">Text size<span class="s">Conversation text</span></span><span class="v">${textSize()} ${ic('chevron-right', 's14')}</span></button>
         <div class="gi"><span class="tx">Reduce motion<span class="s">Sheets and the island change at once</span></span>${toggle(reduceMotion(), 'data-motion', 'Reduce motion')}</div>
         <div class="gi"><span class="tx">Simplified chat<span class="s">How long each reply took, as “Worked for 4 min”. Tap it for the turn’s tool calls and progress notes. ${simpleShared() ? 'Shared with your other devices' : 'Saved on this phone'}</span></span>${toggle(simpleChat(), 'data-simple', 'Simplified chat')}</div>
-        ${triageSupported ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebarView() === 'triage' ? 'Your pins, Later and Done, shared with your other devices' : 'What each session is doing right now'}</span></span>
-          <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebarView() === v}" class="${sidebarView() === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
+        ${canSetView() ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebar.view === 'triage' ? 'Pin, set aside and mark sessions done' : 'Sessions grouped by what they’re doing'}. Shared by every client of this hub</span></span>
+          <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebar.view === v}" class="${sidebar.view === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
         ${assistantRow()}
         ${summariesRow()}
         ${memoryRows()}
@@ -189,7 +190,7 @@ export function mount(root, ctx) {
       const err = await setSimpleChat(!simpleChat());
       if (err) notice(err, 'error');
     }
-    else if (b.dataset.sidebarView) setSidebarView(b.dataset.sidebarView);
+    else if (b.dataset.sidebarView) setView(b.dataset.sidebarView).then((err) => { if (err) notice('Could not change the view: ' + err, 'error'); });
     else if (b.hasAttribute('data-assistant-name')) renameSheet();
     else if (b.hasAttribute('data-summaries')) {
       const err = await setSummaries(!summariesOn());

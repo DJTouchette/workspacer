@@ -533,35 +533,35 @@ impl Workspace {
         let Some(at) = self.view.sessions.unseen_since(session.id.as_str()) else {
             return false;
         };
-        !session.busy()
-            && !session.starting()
-            // A refused resume ran no turn (an older hub marks it all the same).
-            && !(session.stopped() && self.refused(session))
-            && self.start_failed(session).is_none()
-            && self
-                .seen_sent
-                .as_ref()
-                .is_none_or(|(id, sent)| id != session.id.as_str() || *sent != at)
+        let marked = self
+            .seen_sent
+            .as_ref()
+            .is_none_or(|(id, sent)| id != session.id.as_str() || *sent != at);
+        wks_native::kernel::sidebar::status::finished_unseen(
+            session.life(),
+            marked,
+            self.refused(session),
+            self.start_failed(session).is_some(),
+        )
     }
 
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {
-        if self.start_failed(session).is_some() {
-            return ("Couldn’t start", p.error);
+        let word = wks_native::kernel::sidebar::status::status(
+            session.life(),
+            wks_native::kernel::sidebar::status::Facts {
+                start_failed: self.start_failed(session).is_some(),
+                finished_unseen: self.view.shell.connected && self.finished_unseen(session),
+                delegated: self.delegated(session),
+                paused: self.left_paused(session),
+                archived: self.archived(session.id.as_str()),
+            },
+        );
+        // A paused session the hub is being asked to resume reads Starting
+        // from the send on, before the hub says so.
+        if word.label == "Paused" && self.sent_to_resume(session) {
+            return state_label(DisplayState::Starting, p);
         }
-        let delegated = self.delegated(session);
-        // Agents still at work outrank Finished: the turn that ended only
-        // handed the work off, and their results wake this session again. A
-        // background shell can outlive every turn, so it never hides one.
-        if delegated == Some(Delegated::Agents) {
-            (Delegated::Agents.label(), p.busy)
-        } else if self.view.shell.connected && self.finished_unseen(session) {
-            ("Finished", p.success)
-        } else if let Some(delegated) = delegated {
-            // Never a stopped (so never a paused) session.
-            (delegated.label(), p.busy)
-        } else {
-            state_label(self.display_state(session), p)
-        }
+        (word.label, tone_color(word.tone, p))
     }
 
     /// What a session that is not mid-turn is still waiting on: agents it
@@ -581,7 +581,10 @@ impl Workspace {
     /// agents doing its work.
     pub(in crate::ui) fn shows_working(&self, session: &Session) -> bool {
         self.view.shell.connected
-            && (session.working() || self.delegated(session) == Some(Delegated::Agents))
+            && wks_native::kernel::sidebar::status::shows_working(
+                session.life(),
+                self.delegated(session),
+            )
     }
 
     /// A message the hub refused because its session has ended: a plain

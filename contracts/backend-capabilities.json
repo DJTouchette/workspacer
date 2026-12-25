@@ -86,6 +86,10 @@
     "sessionTriage.restore",
     "sessionTriage.restoreMany",
     "sessionTriage.unpin",
+    "sidebar.clear",
+    "sidebar.get",
+    "sidebar.set",
+    "sidebar.settings",
     "usage.report"
   ],
   "full": [

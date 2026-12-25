@@ -22,7 +22,10 @@
 //!   the words an app shows when its hub speaks another
 //!   ([`app_protocol_mismatch`]);
 //! - **hub blocks** ([`hub_blocks`]): the blocks the Hub puts before the
-//!   user's words in a message to the Lookout, which every client hides.
+//!   user's words in a message to the Lookout, which every client hides;
+//! - **sidebar** ([`sidebar`], [`model_name`]): the rules of the session list
+//!   (sections, order, status words, menu) that native runs itself and the Hub
+//!   runs for the phone.
 //!
 //! The glossary that names these concepts lives in
 //! `.rivet/context/paradigms/ubiquitous-language.md`; the plan behind the
@@ -42,11 +45,13 @@ mod string_newtype;
 
 pub mod hub_blocks;
 mod ids;
+pub mod model_name;
 mod project;
 mod protocol;
 mod provider;
 pub mod reactions;
 mod session;
+pub mod sidebar;
 mod transport;
 #[rustfmt::skip]
 pub mod vocabulary;

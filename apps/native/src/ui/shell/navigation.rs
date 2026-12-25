@@ -134,11 +134,9 @@ impl Workspace {
             .collect()
     }
 
-    /// The sessions the sidebar may list: not archived, not cleared here,
-    /// not carried on by another provider, and matching the project, host
-    /// and search filters (each by lineage).
-    fn listable_sessions(&self, cx: &App) -> Vec<usize> {
-        let query = self.search.read(cx).value().to_lowercase();
+    /// The sessions the sidebar may list, whatever it is filtered to: not
+    /// archived, not cleared, not carried on by another provider.
+    fn listable_sessions(&self) -> Vec<usize> {
         let sessions = &self.view.sessions.roster;
         // Finished children the user cleared leave this device's list, except
         // the one open now; a live descendant keeps its cleared parent.
@@ -146,24 +144,27 @@ impl Workspace {
             .navigation_selected
             .as_ref()
             .or(self.view.sessions.selected.as_ref());
-        let cleared = wks_native::shell::navigation::cleared_hidden(
+        wks_native::shell::navigation::listable(
             sessions,
-            |ix| !self.archived(sessions[ix].id.as_str()),
+            |ix| self.archived(sessions[ix].id.as_str()),
             |ix| Some(&sessions[ix].id) != open && self.session_cleared(&sessions[ix]),
-        );
-        // A session another provider carries on is part of that one's
-        // conversation: only the latest of a switched thread is listed.
-        let continued = wks_native::shell::navigation::continued(sessions);
-        // Project and search each match a lineage, so workers in their own
-        // worktrees stay nested under a manager the filter matched.
+        )
+    }
+
+    /// Which of the listed sessions the project, host and search filters keep.
+    /// Each matches a lineage, so workers in their own worktrees stay nested
+    /// under a manager the filter matched. A filter only hides rows: it never
+    /// moves a lineage to another section.
+    fn filtered_sessions(&self, listed: &[usize], cx: &App) -> Vec<usize> {
+        let query = self.search.read(cx).value().to_lowercase();
+        if query.is_empty() && self.project_filter.is_none() && !self.host_filtered() {
+            return listed.to_vec();
+        }
+        let sessions = &self.view.sessions.roster;
         let groups = self.project_groups();
         let in_project = wks_native::shell::navigation::lineage_filter(
             sessions,
-            |ix| {
-                !self.archived(sessions[ix].id.as_str())
-                    && !cleared[ix]
-                    && !continued.contains(&sessions[ix].id)
-            },
+            |ix| listed.binary_search(&ix).is_ok(),
             |ix| self.filter_holds(&groups, ix) && self.host_holds(ix),
         );
         wks_native::shell::navigation::lineage_filter(
@@ -181,9 +182,10 @@ impl Workspace {
     /// agents: that is not waiting on you yet.
     pub(in crate::ui) fn sidebar_unseen(&self, ix: usize) -> bool {
         let session = &self.view.sessions.roster[ix];
-        self.finished_unseen(session)
-            && self.delegated(session)
-                != Some(wks_native::sessions::child_agents::Delegated::Agents)
+        wks_native::kernel::sidebar::list::sidebar_unseen(
+            self.finished_unseen(session),
+            self.delegated(session),
+        )
     }
 
     /// The sidebar's sections as drawn: each with its full count and the
@@ -197,7 +199,9 @@ impl Workspace {
         if self.archive_loading() {
             return Vec::new();
         }
-        let visible = self.listable_sessions(cx);
+        let visible = self.listable_sessions();
+        let kept = self.filtered_sessions(&visible, cx);
+        let kept = |ix: &usize| kept.binary_search(ix).is_ok();
         let sessions = &self.view.sessions.roster;
         if self.settings.sidebar_view == SidebarView::Status {
             return wks_native::shell::navigation::session_sections(sessions, &visible, |ix| {
@@ -208,6 +212,7 @@ impl Workspace {
                 let mut root = 0;
                 let rows: Vec<ListedRow> = rows
                     .into_iter()
+                    .filter(|(index, _)| kept(index))
                     .map(|(index, depth)| {
                         if depth == 0 {
                             root = index;
@@ -228,6 +233,7 @@ impl Workspace {
                     collapsed: None,
                 }
             })
+            .filter(|listed| listed.count > 0)
             .collect();
         }
         // The Lookout row stands for the Lookout's own Session: it is not
@@ -260,10 +266,17 @@ impl Workspace {
         };
         sections
             .into_iter()
+            .filter_map(|(section, mut lineages)| {
+                lineages.retain_mut(|lineage| {
+                    lineage.rows.retain(|(index, _)| kept(index));
+                    !lineage.rows.is_empty()
+                });
+                (!lineages.is_empty()).then_some((section, lineages))
+            })
             .map(|(section, lineages)| {
                 let count = lineages.iter().map(|l| l.rows.len()).sum();
                 let count_lineages = lineages.len();
-                let collapsible = matches!(section, SessionSection::Later | SessionSection::Done);
+                let collapsible = section.collapsible();
                 let open = !collapsible || self.triage.open.contains(&section);
                 let page = if section == SessionSection::Done {
                     self.triage.done_shown
@@ -317,15 +330,12 @@ impl Workspace {
     /// rows carry no request time).
     pub(in crate::ui) fn needs_you_since(&self, ix: usize) -> Option<i64> {
         let session = &self.view.sessions.roster[ix];
-        let pending = (!session.stopped()
-            && (session.approval.is_some() || session.questions.is_some()))
-        .then(|| wks_native::shell::navigation::session_activity(session))
-        .flatten();
-        self.view
+        let unseen = self
+            .view
             .sessions
             .unseen_since(session.id.as_str())
-            .filter(|_| self.sidebar_unseen(ix))
-            .max(pending)
+            .filter(|_| self.sidebar_unseen(ix));
+        wks_native::kernel::sidebar::list::needs_you_since(session, unseen)
     }
 
     pub(in crate::ui) fn show_screen(

@@ -7,6 +7,7 @@ import {
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, needsYou, drafts, loadOlder, restingLeft,
 } from '../store.js';
+import { markSeen } from '../sidebar.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks, askText, sentHtml, tickWorked } from './transcript.js';
 import { mountTurnNav } from './turnnav.js';
@@ -691,7 +692,7 @@ export function mount(root, ctx, sessionId) {
   renderAtts();
   render();
   pin.pin();
-  const tick = setInterval(() => { if (document.visibilityState === 'visible') { renderDock(); tickWorked(tx); } }, 1000);
+  const tick = setInterval(() => { if (document.visibilityState === 'visible') { renderDock(); tickWorked(tx); markSeen(sessionId); } }, 1000);
   return {
     update(ids) {
       if (ids.has('*') || ids.has(sessionId)) render();

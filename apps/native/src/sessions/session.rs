@@ -3,14 +3,12 @@
 //! [`crate::conversation::transcript`].
 use std::sync::Arc;
 
+use crate::kernel::sidebar;
 use crate::kernel::{
     JobId, PendingRequestId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus,
     Transport,
 };
-use crate::launch::model_catalog::{
-    context_window_label, model_display_name, model_family, model_is_pinned,
-};
-use crate::sessions::display_state::{DisplayState, ModeReading, Overlays};
+use crate::sessions::display_state::{DisplayState, Life, Overlays};
 use crate::sessions::slash_commands::SlashCommand;
 use crate::usage::{
     context_usage::ContextUsage, prompt_cache::PromptCache, usage_window::UsageWindows,
@@ -268,60 +266,31 @@ impl Session {
         }
     }
 
-    /// Human model name for display (see [`model_display_name`]): a pinned
-    /// selection as chosen; otherwise the running model when it is the same
-    /// line as the selection (so `opus` reads "Opus 5.5"), else the fresher
-    /// selection. A 1M window, chosen or reported, reads "Opus 5.5 · 1M".
+    /// Human model name for display, as the shared sidebar names it
+    /// ([`crate::kernel::model_name::session_model_name`]).
     pub fn display_model(&self) -> String {
-        let selected = self.model.trim();
-        let observed = self.observed_model();
-        let id = if model_is_pinned(selected) {
-            selected
-        } else if !observed.is_empty()
-            && (selected.is_empty() || model_family(observed) == model_family(selected))
-        {
-            observed
-        } else {
-            selected
-        };
-        let name = model_display_name(id);
-        let windowed = |id: &str| model_display_name(id).contains(" · ");
-        let wide = self
-            .context_window
-            .filter(|w| *w >= 1_000_000)
-            .map(context_window_label)
-            .or_else(|| {
-                // A window the id itself does not carry, but the selection or
-                // the report does.
-                [selected, observed]
-                    .into_iter()
-                    .filter(|other| model_family(other) == model_family(id))
-                    .find(|other| windowed(other))
-                    .and_then(|other| {
-                        model_display_name(other)
-                            .rsplit_once(" · ")
-                            .map(|(_, w)| w.to_owned())
-                    })
-            });
-        match wide {
-            Some(window) if !name.is_empty() && !name.contains(" · ") => {
-                format!("{name} · {window}")
-            }
-            _ => name,
-        }
+        crate::launch::model_catalog::session_model_name(
+            &self.model,
+            self.observed_model(),
+            self.context_window,
+        )
     }
 
     pub fn title(&self) -> &str {
-        if !self.label.is_empty() {
-            &self.label
-        } else if !self.cwd.is_empty() {
-            self.cwd
-                .as_str()
-                .rsplit(['/', '\\'])
-                .find(|s| !s.is_empty())
-                .unwrap_or(self.cwd.as_str())
-        } else {
-            self.id.as_str()
+        sidebar::title(&self.label, self.cwd.as_str(), self.id.as_str())
+    }
+
+    /// The facts the shared rules read of what this session is doing.
+    pub fn life(&self) -> Life<'_> {
+        Life {
+            mode: self.mode.as_ref(),
+            ended: self
+                .session_status
+                .as_ref()
+                .is_some_and(SessionStatus::is_ended),
+            starting: self.starting_flag,
+            approval: self.approval.is_some(),
+            question: self.questions.is_some(),
         }
     }
 
@@ -329,39 +298,7 @@ impl Session {
     /// mark and pending cards, with the shared sets' `overlays` (see
     /// [`DisplayState`] for the order they win in).
     pub fn display_state(&self, overlays: Overlays) -> DisplayState<'_> {
-        if self.stopped() {
-            return if overlays.paused {
-                DisplayState::Paused
-            } else if overlays.archived {
-                DisplayState::Archived
-            } else {
-                DisplayState::Ended
-            };
-        }
-        if self.approval.is_some() {
-            return DisplayState::Approval;
-        }
-        if self.questions.is_some() {
-            return DisplayState::Question;
-        }
-        if self.starting() {
-            return DisplayState::Starting;
-        }
-        match self.reading() {
-            ModeReading::Unreported => DisplayState::Unreported,
-            ModeReading::Starting => DisplayState::Starting,
-            ModeReading::Input => DisplayState::Input,
-            ModeReading::Background => DisplayState::Background,
-            ModeReading::Responding => DisplayState::Responding,
-            ModeReading::Approval => DisplayState::Approval,
-            ModeReading::Question => DisplayState::Question,
-            ModeReading::Stopped => DisplayState::Ended,
-            ModeReading::Other(mode) => DisplayState::Other(mode),
-        }
-    }
-
-    fn reading(&self) -> ModeReading<'_> {
-        ModeReading::of(self.mode.as_ref())
+        self.life().display_state(overlays)
     }
 
     /// Codex Persistent mode is in force (the `persistent` effort).
@@ -397,76 +334,107 @@ impl Session {
     /// Mid-turn with nothing pending: the mode says it is producing a turn
     /// and no card waits on a person.
     pub fn working(&self) -> bool {
-        self.mid_turn() && self.approval.is_none() && self.questions.is_none()
+        self.life().working()
     }
 
     /// Over: the engine's mode is `stopped` (or the hub's `ended` overlay),
     /// or the hub stamped the row `ended`.
     pub fn stopped(&self) -> bool {
-        self.reading() == ModeReading::Stopped
-            || self
-                .session_status
-                .as_ref()
-                .is_some_and(SessionStatus::is_ended)
+        self.life().stopped()
     }
 
     /// Launching or resuming, before its first runtime event: the hub's
     /// `starting` mark, or a row still in `unknown` (the hub lists those only
     /// while they start; shells are filtered out before this). Never stopped.
     pub fn starting(&self) -> bool {
-        !self.stopped() && (self.starting_flag || self.reading() == ModeReading::Starting)
+        self.life().starting()
     }
 
     /// A row reports it running, in a mode the engine gives only a live
     /// session. Starting is not one: this client shows that itself once a
     /// resume is taken ([`crate::wire::dto::session::SessionPatch::resume_taken`]).
     pub fn reported_up(&self) -> bool {
-        !self.stopped()
-            && !matches!(
-                self.reading(),
-                ModeReading::Unreported | ModeReading::Starting
-            )
+        self.life().reported_up()
     }
 
     /// Mid-turn, or waiting on the user's decision: a message sent now is
     /// read inside the running turn (steered) rather than starting one, and
     /// the hub's queue holds anything that should wait for the turn to end.
     pub fn busy(&self) -> bool {
-        !self.stopped()
-            && (self.approval.is_some()
-                || self.questions.is_some()
-                || !matches!(
-                    self.reading(),
-                    ModeReading::Unreported | ModeReading::Input | ModeReading::Background
-                ))
+        self.life().busy()
     }
 
     /// The mode says a turn is under way (a pending card may be holding it).
     pub fn mid_turn(&self) -> bool {
-        !self.stopped() && self.reading() == ModeReading::Responding
+        self.life().mid_turn()
     }
 
     /// Waiting on a person's decision or answer: a pending card, or the mode
     /// says so. Never stopped.
     pub fn blocked(&self) -> bool {
-        !self.stopped()
-            && (self.approval.is_some()
-                || self.questions.is_some()
-                || matches!(
-                    self.reading(),
-                    ModeReading::Approval | ModeReading::Question
-                ))
+        self.life().blocked()
     }
 
     /// Back at its prompt, ready for the next message (`input`, `idle`).
     pub fn at_prompt(&self) -> bool {
-        !self.stopped() && self.reading() == ModeReading::Input
+        self.life().at_prompt()
     }
 
     /// The turn is over and the session is not stopped: at its prompt, or
     /// at its prompt with background work running (`background`).
     pub fn at_rest(&self) -> bool {
-        !self.stopped() && matches!(self.reading(), ModeReading::Input | ModeReading::Background)
+        self.life().at_rest()
+    }
+}
+
+/// What the sidebar's shared rules read of a session.
+impl sidebar::Row for Session {
+    fn id(&self) -> &str {
+        self.id.as_str()
+    }
+    fn parent(&self) -> &str {
+        self.parent_session_id.as_str()
+    }
+    fn continues_from(&self) -> &str {
+        self.continues_from.as_str()
+    }
+    fn life(&self) -> Life<'_> {
+        Session::life(self)
+    }
+    fn work(&self) -> sidebar::Work {
+        use crate::sessions::background_tasks::{Kind, running};
+        let agent_task = |task: &crate::sessions::background_tasks::Task| {
+            task.running()
+                && matches!(
+                    task.kind,
+                    Kind::Agent | Kind::Teammate | Kind::Remote | Kind::Workflow
+                )
+        };
+        sidebar::Work {
+            agents: self
+                .subagents
+                .iter()
+                .any(|child| sidebar::provider_running(child.status()))
+                || self.tasks.iter().any(agent_task),
+            tasks: self.background_tasks > 0,
+            listed_tasks: running(&self.tasks) > 0,
+            subagents_ended: self
+                .subagents
+                .iter()
+                .all(|child| sidebar::provider_terminal(child.status())),
+        }
+    }
+    fn tool_calls(&self) -> Option<u64> {
+        self.telemetry.tool_calls
+    }
+    fn created(&self) -> Option<i64> {
+        self.telemetry.started_at_ms
+    }
+    fn last_activity(&self) -> Option<i64> {
+        self.telemetry.last_activity_ms
+    }
+    fn completed(&self) -> Option<i64> {
+        self.telemetry.completed_at_ms
     }
 }
 

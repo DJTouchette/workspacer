@@ -1125,7 +1125,7 @@ fn typed_subagents(projected: Value) -> Vec<Subagent> {
 }
 
 fn prioritized_children(value: &Value, previous: &Value) -> Value {
-    use crate::sessions::child_agents::{MAX_PROVIDER_CHILDREN, provider_terminal};
+    use crate::sessions::child_agents::provider_terminal;
     let Some(rows) = value.as_array() else {
         return Value::Array(Vec::new());
     };
@@ -1138,36 +1138,18 @@ fn prioritized_children(value: &Value, previous: &Value) -> Value {
                 .as_str()
         })
     }
-    let mut keep = std::collections::BTreeSet::new();
-    for priority in 0..3 {
-        for (ix, row) in rows.iter().enumerate() {
-            let state = status(row, previous).unwrap_or("");
-            if provider_terminal(state) {
-                continue;
-            }
-            let was_live = previous.as_array().into_iter().flatten().any(|old| {
+    let reported: Vec<_> = rows
+        .iter()
+        .map(|row| crate::kernel::sidebar::Reported {
+            status: status(row, previous).unwrap_or(""),
+            was_live: previous.as_array().into_iter().flatten().any(|old| {
                 old["id"] == row["id"]
                     && row["id"].is_string()
                     && !provider_terminal(old["status"].as_str().unwrap_or(""))
-            });
-            let rank = if was_live {
-                0
-            } else if !state.is_empty() && state != "unknown" {
-                1
-            } else {
-                2
-            };
-            if rank == priority && keep.len() < MAX_PROVIDER_CHILDREN {
-                keep.insert(ix);
-            }
-        }
-    }
-    for ix in (0..rows.len()).rev() {
-        if keep.len() == MAX_PROVIDER_CHILDREN {
-            break;
-        }
-        keep.insert(ix);
-    }
+            }),
+        })
+        .collect();
+    let keep = crate::kernel::sidebar::kept_subagents(&reported);
     Value::Array(keep.into_iter().map(|ix| rows[ix].clone()).collect())
 }
 

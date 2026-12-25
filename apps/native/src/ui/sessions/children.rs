@@ -23,19 +23,7 @@ pub(in crate::ui) fn status(child: &ChildAgent, connected: bool) -> &'static str
     if !connected {
         return "Offline";
     }
-    match child.status.as_str() {
-        "running" | "working" | "thinking" | "responding" | "streaming" => "Working",
-        "complete" | "completed" | "done" => "Completed",
-        "stopped" | "ended" => "Ended",
-        "failed" | "error" => "Failed",
-        "lost" => "Unavailable",
-        "approval" | "waiting_approval" => "Needs approval",
-        "question" | "waiting_input" => "Needs input",
-        "input" | "idle" => "Idle",
-        "starting" | "initializing" => "Starting",
-        "background" => "Background",
-        _ => "Status unavailable",
-    }
+    wks_native::kernel::sidebar::status::subagent(&child.status).label
 }
 fn count(value: u64) -> String {
     if value >= 1_000_000 {

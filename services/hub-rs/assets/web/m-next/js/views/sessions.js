@@ -1,236 +1,154 @@
-// Sessions: native's sidebar as the phone's home screen. Rows nest children
-// (sessions this one started, and provider subagents) by depth; the filter
-// adds the phone's one difference — "Needs you" — since a phone is opened
-// because a push said something needs you.
+// Sessions: native's sidebar as the phone's home screen. What is listed, where
+// and in which words is the hub's (sidebar.js); this draws it. What differs
+// from the sidebar is touch: a row's hover buttons sit behind a swipe, and its
+// right-click menu opens on a long press.
 import { bus, can, reconnectNow, offlineLabel } from '../bus.js';
 import {
-  sessions, archiveReady, isArchived, status, isWorking, isPaused, needsYou, titleOf, projectOf, modelOf, providerOf,
-  hubOf, hubDown, peers, coldCache, childrenOf, childActive, childStatus, isCleared, clearChild,
-  parentOf, lineageFilter, createdAt,
-  keptSupported, canResume, usage, loadUsage, proposals, seeded,
-  cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
-  triageView, triageSections, lookoutRow, lookoutSession, ageLabel, untilLabel, canTriage, isPinned,
-  pinRoot, unpinRoot, doneRoot, restoreRoot, laterRoot, laterPresets, laterOf, lookoutNote,
-  firstTidyOffer, runFirstTidy, dismissFirstTidy, undoFirstTidy, tidyUndo, movedText,
+  peers, usage, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
+  lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot,
 } from '../store.js';
+import {
+  sidebar, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE,
+  tidyOffer, tidyUndo, runTidy, dismissTidy, undoTidy, movedText,
+} from '../sidebar.js';
+import { projectList, sameDir } from '../projects.js';
 import * as tickets from '../tickets.js';
 import { archiveSession } from '../actions.js';
-import { esc, ic, mark, spinner, brand, modelName, resetsIn } from '../util.js';
-import { notice, pick, patchRows, setHtml } from '../ui.js';
+import { esc, ic, mark, spinner, brand, basename, resetsIn } from '../util.js';
+import { notice, patchRows, setHtml } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
 import { nodesHtml, bindNodes } from './nodes.js';
+import { openSessionMenu } from './sessionmenu.js';
 
-const FILTERS = [
-  { id: 'all', label: 'All' },
-  { id: 'needs', label: 'Needs you' },
-  { id: 'working', label: 'Working' },
-  { id: 'paused', label: 'Paused' },
-];
-let filter = 'all';
+// Kept while the app is open, like a sidebar left as it was.
 let query = '';
+let host = '';      // '' every machine, 'local', or a linked one's name
+let folder = '';    // "Show only this project"
+const opened = new Set();   // Later and Done, once unfolded
+let doneShown = DONE_PAGE;
 let leftAt = 0;   // how far down the list was, for the way back from a chat
 const DAY_MS = 86400000;
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** The hub's cleanup prompt, or the Undo that follows a cleanup. */
 function cleanupHtml() {
   if (cleanupUndo) {
-    const n = cleanupUndo.ids.length;
-    return `<div class="card banner">${ic('inbox', 's18 t-accent')}<div class="tx"><b>Hid ${n} ended session${n === 1 ? '' : 's'}</b><span>They are still in History.</span></div><button class="btn sm" data-undo-cleanup>Undo</button></div>`;
+    return `<div class="card banner">${ic('circle-check', 's16 t-success')}<div class="tx"><span>Hid ${plural(cleanupUndo.ids.length, 'ended session')}</span></div><button class="btn sm" data-undo-cleanup>${ic('undo', 's14')}Undo</button></div>`;
   }
   const offer = cleanupOffer();
   if (!offer || !bus.connected) return '';
-  const n = offer.ended;
-  return `<div class="card banner cleanup">${ic('inbox', 's18 t-accent')}<div class="tx"><b>${n} ended session${n === 1 ? '' : 's'} on your sidebar</b><span>Hidden sessions stay in History.</span>` +
-    `<span class="acts-inline"><button class="btn sm primary" data-cleanup="all">Hide all ended</button><button class="btn sm" data-cleanup="old">Hide ended older than a day</button><button class="btn sm" data-snooze>Not now</button></span></div></div>`;
+  return `<div class="card banner cleanup">${ic('info', 's16 t-accent')}<div class="tx"><span>${plural(offer.ended, 'ended session')} on your sidebar</span>` +
+    `<span class="acts-inline"><button class="btn sm" data-cleanup="all">${ic('eye-off', 's14')}Hide all ended</button><button class="btn sm" data-cleanup="old">${ic('calendar', 's14')}Hide ended older than a day</button><button class="btn sm" data-snooze>${ic('x', 's14')}Not now</button></span></div></div>`;
 }
-
-const pausedNow = (s) => (keptSupported ? isPaused(s) : canResume(s));
-function matches(s) {
-  if (filter === 'needs') return needsYou(s);
-  if (filter === 'working') return isWorking(s);
-  if (filter === 'paused') return pausedNow(s);
-  return true;
-}
-function matchesQuery(s) {
-  if (!query) return true;
-  const q = query.toLowerCase();
-  return [titleOf(s), s.cwd, modelOf(s), hubOf(s), providerOf(s)].some((v) => String(v || '').toLowerCase().includes(q));
-}
-const childMatches = (c, flt = filter) => {
-  if (flt === 'needs') return /approval|question|waiting/.test(c.status || '');
-  if (flt === 'working') return childActive(c) && !/approval|question|waiting/.test(c.status || '');
-  if (flt === 'paused') return false;
-  return true;
-};
-
-/** Parent-first tree, as native's session_tree: missing/filtered parents
- *  become roots (the filter keeps ancestors, so that is only a parent that is
- *  archived or gone); children newest made first; a visited set keeps
- *  malformed cycles visible. */
-function tree(list, flt = filter) {
-  const ids = new Map(list.map((s) => [s.sessionId, s]));
-  const kids = new Map(), roots = [];
-  for (const s of list) {
-    const p = parentOf(s);
-    if (p && p !== s.sessionId && ids.has(p)) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(s); }
-    else roots.push(s);
+/** The first tidy's one-time offer, or the Undo after it. */
+function firstTidyHtml() {
+  if (tidyUndo) {
+    return `<div class="card banner" data-first-tidy-undo>${ic('circle-check', 's16 t-success')}<div class="tx"><span>${esc(movedText(tidyUndo.ids.length, tidyUndo.skipped))}</span></div><button class="btn sm" data-undo-tidy>${ic('undo', 's14')}Undo</button></div>`;
   }
-  // Stable: equal or unknown times keep the list's order.
-  for (const list of kids.values()) list.sort((a, b) => createdAt(b) - createdAt(a));
-  const out = [], seen = new Set();
-  const visit = (s, depth) => {
-    if (seen.has(s.sessionId)) return;
-    seen.add(s.sessionId);
-    out.push({ s, depth });
-    for (const c of childrenOf(s)) {
-      const active = childActive(c);
-      if (!active && isCleared(s.sessionId, c.id)) continue;
-      if (!childMatches(c, flt) && !(flt === 'all')) continue;
-      out.push({ child: c, parent: s, depth: depth + 1 });
-    }
-    for (const k of kids.get(s.sessionId) || []) visit(k, depth + 1);
-  };
-  for (const r of roots) visit(r, 0);
-  for (const s of list) visit(s, 0);
-  return out;
+  const roots = tidyOffer();
+  if (!roots) return '';
+  return `<div class="card banner" data-first-tidy>${ic('info', 's16 t-accent')}<div class="tx"><span>${roots.length} sessions have been idle for more than a week. Move them to Done?</span>` +
+    `<span class="acts-inline"><button class="btn sm" data-tidy>${ic('check', 's14')}Move to Done</button><button class="btn sm" data-tidy-not-now>${ic('x', 's14')}Not now</button></span></div></div>`;
 }
 
-/** `extra` (the Triage view only): `when`, line 1's time, `acts`, the
- *  swipe actions in place of Archive, and `note`, a muted third line (why
- *  the Lookout put the lineage here). Without it the row is the Status
- *  view's, unchanged. */
-function sessionRow(s, depth, extra) {
-  const st = status(s);
-  const cold = coldCache(s);
-  const lead = isWorking(s) ? spinner() : st.tone === 'warning' ? '<span class="dot t-warning"></span>' : '';
-  const model = modelName(modelOf(s));
-  const clay = providerOf(s) === 'claude';
-  const peer = hubOf(s) ? `<span class="peer${hubDown(s) ? ' off' : ''}">${ic('server', 's12')}${esc(hubOf(s))}</span>` : '';
-  const proj = projectOf(s) && depth === 0 ? `<span class="sep">·</span>${ic('folder', 's12')}<span class="pj">${esc(projectOf(s))}</span>` : '';
-  const archive = can('sessionArchive.set') ? `<button class="arch" data-archive="${esc(s.sessionId)}">${ic('inbox', 's18')}Archive</button>` : '';
-  const acts = extra && extra.acts ? extra.acts + archive : archive;
-  const when = extra && extra.when ? `<span class="when">${esc(extra.when)}</span>` : '';
-  return `<div class="rowwrap" data-swipe data-id="${esc(s.sessionId)}">
-    <div class="acts${extra && extra.acts ? ' many' : ''}">${acts}</div>
-    <button class="row d${Math.min(depth, 3)}" data-open="${esc(s.sessionId)}" aria-label="${esc(titleOf(s))}, ${esc(st.label)}">
-      <span class="l1"><span class="title">${esc(titleOf(s))}</span>${cold ? `<span class="cold">${ic('snowflake', 's12')}cold</span>` : ''}${lead}${when}</span>
-      <span class="l2">${mark(providerOf(s))}<span class="${clay ? 't-clay' : 'mdl'}">${esc(model || (clay ? 'Claude' : providerOf(s)))}</span>${proj}${peer}
-        <span class="st t-${st.tone}">${esc(st.label)}</span></span>${extra && extra.note ? `<span class="l3" data-lookout-note>${esc(extra.note)}</span>` : ''}
+// ── filters ───────────────────────────────────────────────────────────────
+/** "All hosts · This machine · <machine>…", once the hub links to another. */
+function hostFilterHtml() {
+  const hosts = (sidebar && sidebar.hosts) || [];
+  if (!hosts.length && !host) return '';
+  const options = [['', 'All hosts'], ['local', 'This machine'], ...hosts.map((h) => [h.name, h.reachable ? h.name : `${h.name} · unreachable`])];
+  return `<div class="segrow" data-hosts><div class="seg" role="radiogroup" aria-label="Machine">${options.map(([v, label]) =>
+    `<button role="radio" aria-checked="${host === v}" class="${host === v ? 'on' : ''}" data-host="${esc(v)}">${esc(label)}</button>`).join('')}</div></div>`;
+}
+/** The filtered project: its mark, its name, a new session in it, and All. */
+function projectFilterHtml() {
+  if (!folder) return '';
+  const p = projectList().find((x) => sameDir(x.path, folder)) || { name: basename(folder) || folder, tag: '', tint: '' };
+  const tag = p.tag ? `<span class="ptag sm" style="color:${p.tint};background:color-mix(in srgb, ${p.tint} 22%, transparent)">${esc(p.tag)}</span>` : ic('folder', 's16 muted');
+  return `<div class="pfilter" data-project-filter>${tag}<b>${esc(p.name)}</b>` +
+    `<button class="ibtn" data-new-in="${esc(folder)}" aria-label="New session in this project"${can('launch.spawn') && bus.connected ? '' : ' disabled'}>${ic('plus', 's18')}</button><button class="btn sm" data-all-projects>All</button></div>`;
+}
+
+// ── rows ──────────────────────────────────────────────────────────────────
+const badge = (provider, model) =>
+  `${mark(provider, 's12')}<span class="${provider === 'claude' ? 't-clay' : 'mdl'}">${esc(model || 'Provider default')}</span>`;
+// On the wrapper: a swipe moves the row through its own style.
+const depthOf = (depth) => `style="--d:${Math.min(depth, 6)}"`;
+/** `r` is one of `shownList`'s rows. */
+function sessionRow(r, now) {
+  const { id, row, depth, lineage } = r, root = depth === 0, triage = triageShown();
+  const off = !bus.connected, gone = !!row.host && row.tone === 'disabled';
+  const [word, tone] = off ? ['Offline', 'muted'] : [row.status, row.tone];
+  const when = !triage || !root ? '' : 'until' in lineage ? untilLabel(lineage.until, now) : ageLabel(lineage.at, now);
+  const tag = triage ? (root && row.by ? `by ${row.by}` : '') : row.later ? laterTag(row.later.until, now) : row.done ? 'Done' : '';
+  // The sidebar's hover buttons, in its order.
+  const acts = [];
+  if (row.clearChildren && can('sidebar.clear')) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify(row.clearChildren))}">${ic('eye-off', 's18')}Clear finished</button>`);
+  if (root && row.menu.includes('done') && canTriage(row.root, 'sessionTriage.done')) acts.push(`<button class="tdone" data-tdone="${esc(row.root)}">${ic('circle-check', 's18')}Done</button>`);
+  if (row.clear) { if (can('sidebar.clear')) acts.push(`<button class="clear" data-clear="${esc(JSON.stringify([row.clear]))}">${ic('eye-off', 's18')}Clear</button>`); }
+  else if (row.menu.includes('archive') && can('sessionArchive.set')) acts.push(`<button class="arch" data-archive="${esc(id)}">${ic('inbox', 's18')}Archive</button>`);
+  const said = [row.title, word, row.why, tag].filter(Boolean).join(', ');
+  return `<div class="rowwrap" data-swipe data-id="${esc(id)}" ${depthOf(depth)}>
+    <div class="acts${acts.length > 1 ? ' many' : ''}">${off ? '' : acts.join('')}</div>
+    <button class="row${gone ? ' gone' : ''}" data-open="${esc(id)}" aria-haspopup="menu" aria-label="${esc(said)}">
+      <span class="l1"><span class="title">${esc(row.title)}</span>${when ? `<span class="when">${esc(when)}</span>` : ''}${row.working && !off ? spinner() : ''}${row.asks ? '<span class="dot t-warning"></span>' : ''}</span>
+      <span class="l2">${badge(row.provider, row.model)}${row.host ? `<span class="host${gone ? ' off' : ''}">${ic('globe', 's12')}${esc(row.host)}</span>` : ''}${row.job ? `<span class="job">${ic('calendar', 's12')}Job</span>` : ''}` +
+      `<span class="sep">·</span>${ic('folder', 's12')}<span class="pj">${esc(row.project)}</span>${row.coldAt && row.coldAt <= now ? `<span class="cold" title="Prompt cache expired">${ic('snowflake', 's12')}</span>` : ''}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}` +
+      `${row.midTurn && !off ? '' : `<span class="st t-${tone}">${esc(word)}${row.note ? ` · ${esc(row.note)}` : ''}</span>`}</span>
     </button>
   </div>`;
 }
-function childRow(c, parent, depth) {
-  const st = childStatus(c);
-  const active = childActive(c);
-  const name = c.description || c.type || 'Subagent';
-  return `<div class="rowwrap" data-swipe data-id="${esc(parent.sessionId)}/${esc(c.id)}">
-    <div class="acts">${!active ? `<button class="clear" data-clear="${esc(parent.sessionId)}" data-child="${esc(c.id)}">${ic('eye-off', 's18')}Clear</button>` : ''}</div>
-    <button class="row child d${Math.min(depth, 3)}" data-child-open="${esc(parent.sessionId)}" data-agent="${esc(c.id)}" aria-label="${esc(name)}, ${esc(st.label)}">
-      <span class="l1"><span class="title">${esc(name)}</span>${st.label === 'Working' ? spinner() : st.tone === 'warning' ? '<span class="dot t-warning"></span>' : ''}</span>
-      <span class="l2">${ic('bot', 's12')}<span>${esc(c.type || 'Subagent')}</span>${c.model ? `<span class="sep">·</span><span>${esc(modelName(c.model))}</span>` : ''}
-        <span class="st t-${st.tone}">${esc(st.label)}</span></span>
+function subagentRow(c, parent, depth) {
+  const off = !bus.connected, [word, tone] = off ? ['Offline', 'muted'] : [c.status, c.tone];
+  return `<div class="rowwrap" data-swipe data-id="${esc(parent)}/${esc(c.id)}" ${depthOf(depth)}>
+    <div class="acts">${c.clear && !off && can('sidebar.clear') ? `<button class="clear" data-clear="${esc(JSON.stringify([c.clear]))}">${ic('eye-off', 's18')}Clear</button>` : ''}</div>
+    <button class="row child" data-child-open="${esc(parent)}" data-agent="${esc(c.id)}" aria-label="${esc(c.title)}, ${esc(word)}">
+      <span class="l1"><span class="title">${esc(c.title)}</span>${c.working && !off ? spinner() : ''}</span>
+      <span class="l2">${badge(c.provider, c.model)}${c.working && !off ? '' : `<span class="st t-${tone}">${esc(word)}</span>`}</span>
     </button>
   </div>`;
 }
-
-// ── Triage view (native navigation.rs triage_sections) ───────────────────
-// Sections by the user's own marks and the agents' state; a lineage stays
-// together under its root, and every mark is the root's. Later and Done
-// start collapsed; Done lists ten, then 25 more at a time.
-const DONE_PAGE = 10, DONE_MORE = 25;
-const opened = new Set();
-let doneShown = DONE_PAGE;
-
-/** A local root's swipe actions: Pin/Unpin, Later, Done/Back. */
-function triageActs(rootId, mark) {
-  const id = esc(rootId);
-  const out = [];
-  if (isPinned(rootId) ? canTriage(rootId, 'sessionTriage.unpin') : canTriage(rootId, 'sessionTriage.pin')) {
-    out.push(isPinned(rootId)
-      ? `<button class="tpin" data-unpin="${id}">${ic('pin', 's18')}Unpin</button>`
-      : `<button class="tpin" data-pin="${id}">${ic('pin', 's18')}Pin</button>`);
-  }
-  if (canTriage(rootId, 'sessionTriage.later')) out.push(`<button class="tlater" data-tlater="${id}">${ic('clock', 's18')}Later</button>`);
-  if (mark && (mark.kind === 'done' || mark.kind === 'later')) {
-    if (canTriage(rootId, 'sessionTriage.restore')) out.push(`<button class="tdone" data-trestore="${id}">${ic('rotate-ccw', 's18')}Back</button>`);
-  } else if (canTriage(rootId, 'sessionTriage.done')) {
-    out.push(`<button class="tdone" data-tdone="${id}">${ic('check', 's18')}Done</button>`);
-  }
-  return out.join('');
-}
-/** The Lookout row: the hub's summary of the fleet, at the top of the list.
- *  It opens the Lookout's chat; while there is none it only informs (a
- *  phone does not start one). */
+/** The assistant's row: the Triage view, unfiltered. A tap opens its chat, or
+ *  starts it where this token may. */
 function lookoutHtml() {
-  const row = lookoutRow();
-  if (!row) return '';
-  const q = query ? query.toLowerCase() : '';
-  if (q && !'lookout'.includes(q) && !row.name.toLowerCase().includes(q)) return '';
-  const inner = `<span class="ldot ${row.state}"></span><span class="tx"><b>${esc(row.name)}</b><span>${esc(row.text)}</span></span>`;
-  return row.id
-    ? `<button class="lookout" data-lookout="${esc(row.id)}" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}${ic('chevron-right', 's16 muted')}</button>`
+  const row = triageShown() && !host && !folder ? lookoutRow() : null;
+  const q = query.toLowerCase();
+  if (!row || (q && !'lookout'.includes(q) && !row.name.toLowerCase().includes(q))) return '';
+  const own = (sidebar && sidebar.assistant) || {};
+  const starting = row.state === 'starting';
+  const inner = `${starting ? spinner() : `<span class="ldot ${row.state}"></span>`}<span class="tx"><b>${esc(row.name)}</b><span${row.state === 'needsYou' ? ' class="t-warning"' : ''}>${esc(row.text)}</span></span>` +
+    `${bus.connected && own.working ? spinner() : bus.connected && own.unseen ? '<span class="dot t-success"></span>' : ''}`;
+  return row.id || (!starting && canOpenLookout())
+    ? `<button class="lookout" data-lookout="${esc(row.id)}" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}</button>`
     : `<div class="lookout off" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}</div>`;
 }
-/** The first tidy's one-time offer, or the Undo after it, below the
- *  Lookout row. `list` is every listed session (whatever the search). */
-function firstTidyHtml(list, now) {
-  if (tidyUndo) {
-    return `<div class="card banner" data-first-tidy-undo>${ic('check', 's18 t-accent')}<div class="tx"><b>${esc(movedText(tidyUndo.ids.length, tidyUndo.skipped))}</b></div><button class="btn sm" data-undo-tidy>Undo</button></div>`;
-  }
-  const roots = firstTidyOffer(list, now);
-  if (!roots) return '';
-  return `<div class="card banner" data-first-tidy>${ic('inbox', 's18 t-accent')}<div class="tx"><b>${roots.length} sessions have been idle for more than a week. Move them to Done?</b>` +
-    `<span class="acts-inline"><button class="btn sm primary" data-tidy>Move to Done</button><button class="btn sm" data-tidy-not-now>Not now</button></span></div></div>`;
+function emptyHtml(filtered) {
+  const [what, why] = !bus.connected ? [offlineLabel(), 'Sessions appear here once the hub answers.']
+    : !sidebar || sidebar.loading ? ['Loading sessions…', 'Checking your workspace for sessions.']
+    : filtered ? ['No matching sessions', 'Try another search or clear the filters.']
+    : ['No sessions yet', 'Start a new session to begin.'];
+  return `<div class="empty"><b>${esc(what)}</b><p>${esc(why)}</p>${filtered ? '<button class="btn sm" data-clear-filters>Clear filters</button>' : ''}</div>`;
 }
-/** The Triage view's list, one block per row: `list` is every visible session. */
-function triageBlocks(list, now = Date.now()) {
-  const own = lookoutSession();
-  const mine = list.filter((s) => s.sessionId !== own);
-  const shown = lineageFilter(mine, matchesQuery);
-  const sections = triageSections(shown, now);
-  const parts = [lookoutHtml(), firstTidyHtml(mine, now)];
-  if (!sections.length) {
-    const msg = query ? ['No matching sessions', 'Try a different search.'] : ['No sessions yet', 'Start an agent with the button below.'];
-    parts.push(`<div class="empty">${ic('inbox', 's20 muted')}<b>${esc(msg[0])}</b><p>${esc(msg[1])}</p></div>`);
-    return parts;
-  }
-  for (const sec of sections) {
-    const fold = sec.id === 'later' || sec.id === 'done';
-    const open = !fold || opened.has(sec.id);
-    const n = sec.lineages.length;
-    parts.push(fold
-      ? `<button class="secthead fold" data-fold="${sec.id}" aria-expanded="${open}"><span class="overline">${ic(open ? 'chevron-down' : 'chevron-right', 's12')}${esc(sec.label)}</span><span class="overline">${n}</span></button>`
-      : `<div class="secthead" data-section="${sec.id}"><span class="overline">${esc(sec.label)}</span><span class="overline">${n}</span></div>`);
-    if (!open) continue;
-    const lineages = sec.id === 'done' ? sec.lineages.slice(0, doneShown) : sec.lineages;
-    for (const lin of lineages) {
-      const rootId = lin.root;
-      const local = canTriage(rootId, 'sessionTriage.get');
-      const when = sec.id === 'later' ? untilLabel(lin.mark.until, now) : ageLabel(lin.resurfaced, now);
-      for (const r of tree(lin.rows.map((x) => x.s), 'all')) {
-        if (r.child) { parts.push(childRow(r.child, r.parent, r.depth)); continue; }
-        const isRoot = r.s.sessionId === rootId;
-        parts.push(sessionRow(r.s, r.depth, isRoot ? { when, acts: local ? triageActs(rootId, lin.mark) : '', note: lookoutNote(rootId, now) } : undefined));
-      }
+/** One block per row. */
+function listBlocks(now = Date.now()) {
+  const shown = shownList({ query, host, folder, open: opened, done: doneShown });
+  const parts = [
+    `<div class="listhead"><span class="overline">Sessions</span><span class="overline" data-count>${shown.filtered ? `${shown.listed} / ${shown.total}` : shown.listed}</span></div>`,
+    hostFilterHtml(), projectFilterHtml(), lookoutHtml(), firstTidyHtml(),
+  ];
+  if (!shown.sections.length) parts.push(emptyHtml(shown.filtered));
+  for (const sec of shown.sections) {
+    const words = `${esc(sec.label)}<span class="n">${sec.count}</span>`;
+    parts.push(sec.collapsed === null
+      ? `<div class="secthead${sec.id === 'needsYou' ? ' needs' : ''}" data-section="${sec.id}"><span class="overline">${words}</span></div>`
+      : `<button class="secthead fold" data-fold="${sec.id}" aria-expanded="${!sec.collapsed}"><span class="overline">${ic(sec.collapsed ? 'chevron-right' : 'chevron-down', 's12')}${words}</span></button>`);
+    for (const r of sec.rows) {
+      parts.push(sessionRow(r, now));
+      for (const c of r.row.subagents || []) parts.push(subagentRow(c, r.id, r.depth + 1));
     }
-    if (sec.id === 'done' && sec.lineages.length > doneShown) {
-      parts.push(`<button class="more" data-more-done>Show ${Math.min(DONE_MORE, sec.lineages.length - doneShown)} more</button>`);
-    }
+    if (sec.more) parts.push(`<button class="more" data-more-done>Show more · ${sec.more}</button>`);
   }
   return parts;
-}
-
-/** Do later's choices for `root`, then send the one picked. */
-export async function chooseLater(root) {
-  const now = Date.now();
-  const cur = laterOf(root, now);
-  const options = laterPresets(now).map((p) => ({ value: p.id, label: p.label, detail: p.until ? untilLabel(p.until, now) : '' }));
-  if (cur && canTriage(root, 'sessionTriage.restore')) options.push({ value: 'back', label: 'Bring back', detail: 'Now ' + untilLabel(cur.until, now) });
-  const v = await pick('Do later', options);
-  if (!v) return;
-  const preset = laterPresets(Date.now()).find((p) => p.id === v);
-  const err = v === 'back' ? await restoreRoot(root) : preset ? await laterRoot(root, preset.until) : 'that time has passed';
-  notice(err ? 'Could not set the session aside: ' + err : v === 'back' ? 'Brought back' : `Later · ${untilLabel(preset.until)}`, err ? 'error' : '');
 }
 
 // ── usage meters (native usage.rs `accounts`) ────────────────────────────
@@ -267,26 +185,27 @@ function accounts(report) {
   }
   return out;
 }
+/** One line per measured account with its shortest window, then who has
+ *  to sign in again (on the computer: this page cannot). */
 function usageHtml() {
   const list = accounts(usage);
-  if (!list.length) return '';
-  const rows = list.map((a) => {
+  const rows = list.filter((a) => a.windows.length).map((a) => {
     const w = a.windows[0];
-    const tone = w ? (w.pct >= 90 ? 'error' : w.pct >= 70 ? 'warning' : 'success') : '';
+    const tone = w.pct >= 90 ? 'error' : w.pct >= 70 ? 'warning' : 'success';
     return `<div class="u">
       <span class="nm">${mark(a.provider)}<span class="${a.provider === 'claude' ? 't-clay' : ''}">${esc(a.title)}</span></span>
-      ${w ? `<span class="muted" title="Resets in ${esc(resetsIn(w.resets))}">${esc(w.label)}</span>
+      <span class="muted" title="Resets in ${esc(resetsIn(w.resets))}">${esc(w.label)}</span>
         <span class="meter"><i style="width:${w.pct}%;background:var(--wks-${tone})"></i>${w.expected != null ? `<b style="left:${Math.min(100, w.expected)}%"></b>` : ''}</span>
-        <span class="t-${tone} pct">${Math.round(w.pct)}%</span>`
-        : `<span class="${a.unmeasured === 'No reading yet' ? 'muted' : 't-error'}">${esc(a.unmeasured)}</span>`}
+        <span class="t-${tone} pct">${Math.round(w.pct)}%</span>
     </div>`;
-  }).join('');
-  return `<div class="card usage" aria-label="Usage">${rows}</div>`;
+  }).concat(list.filter((a) => a.unmeasured === 'Sign in again').map((a) =>
+    `<div class="u muted">${ic('user-round', 's14 t-accent')}Sign in to ${esc(a.title)}</div>`));
+  return rows.length ? `<div class="card usage" aria-label="Usage">${rows.join('')}</div>` : '';
 }
 
 /** The same row across updates: a session's (or subagent's), a section that
  *  folds, the Lookout's. Anything else is redrawn whole when it changes. */
-const rowKey = ({ dataset: d }) => (d.id ? 'row ' + d.id : d.fold ? 'fold ' + d.fold : d.lookout ? 'lookout' : '');
+const rowKey = ({ dataset: d }) => (d.id ? 'row ' + d.id : d.fold ? 'fold ' + d.fold : d.lookout !== undefined ? 'lookout' : '');
 
 function hubName() {
   const h = location.hostname;
@@ -304,81 +223,92 @@ export function mount(root, ctx) {
       <button class="ibtn" data-go="#/settings" aria-label="Settings">${ic('settings', 's18')}</button>
     </header>
     <label class="search">${ic('search', 's18')}<input type="search" placeholder="Search sessions…" aria-label="Search sessions" autocomplete="off" enterkeyhint="search"></label>
-    <div class="segrow"><div class="seg" role="tablist" aria-label="Filter sessions"></div></div>
     <button class="tk-banner" data-go="#/tickets" data-tickets hidden></button>
     <div class="list scrolly" data-list></div>
     <div class="fade-b"></div>
-    <button class="fab" data-go="#/new">${ic('plus', 's18')}New agent</button>
+    <button class="fab" data-go="#/new">${ic('plus', 's18')}New session</button>
   </div>`;
   const $ = (sel) => root.querySelector(sel);
   const input = $('input');
   input.value = query;
   input.oninput = () => { query = input.value.trim(); update(); };
+  const show = (dir) => { folder = dir; query = input.value = ''; update(); list.scrollTop = 0; };
   for (const b of root.querySelectorAll('[data-go]')) b.onclick = () => ctx.go(b.dataset.go);
   $('[data-hub]').onclick = () => { if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); } else ctx.go('#/settings'); };
   const list = $('[data-list]');
   let openSwipe = null;
+  /** Say how an action ended: its error, or `done`. */
+  const say = (err, what, done = '', tone = '') => { if (err) notice(`Could not ${what}: ${err}`, 'error'); else if (done) notice(done, tone); };
+  const failed = (e) => String((e && e.message) || e);
 
   list.addEventListener('click', async (e) => {
     const t = e.target.closest('button');
     if (!t) return;
+    const d = t.dataset;
     if (openSwipe && !t.closest('.acts')) {
       const was = openSwipe; closeSwipe();
       if (t.closest('.rowwrap') === was) return;
     }
-    if (t.dataset.open) ctx.go('#/s/' + encodeURIComponent(t.dataset.open));
-    else if (t.dataset.childOpen) ctx.go(`#/s/${encodeURIComponent(t.dataset.childOpen)}/a/${encodeURIComponent(t.dataset.agent)}`);
-    else if (t.dataset.archive) {
-      closeSwipe();
-      const err = await archiveSession(t.dataset.archive, true);
-      notice(err ? 'Archive failed: ' + err : 'Archived — find it in History', err ? 'error' : '');
-    } else if (t.dataset.clear) { closeSwipe(); clearChild(t.dataset.clear, t.dataset.child); }
-    else if (t.dataset.push) { notice(await ensurePush(false) || 'Notifications on'); update(); }
-    else if (t.dataset.cleanup) {
-      try {
-        const hidden = await runCleanup(t.dataset.cleanup === 'old' ? DAY_MS : 0);
-        notice(hidden.length ? `Hid ${hidden.length} ended session${hidden.length === 1 ? '' : 's'} — find them in History` : 'Nothing to hide');
-      } catch (err) { notice('Cleanup failed: ' + (err && err.message || err), 'error'); }
-    } else if (t.dataset.snooze !== undefined) {
-      try { await snoozeCleanup(); } catch (err) { notice('Could not snooze: ' + (err && err.message || err), 'error'); }
-    } else if (t.dataset.undoCleanup !== undefined) {
-      try { const n = await undoCleanup(); if (n) notice(`Restored ${n} session${n === 1 ? '' : 's'}`, 'success'); } catch (err) { notice('Undo failed: ' + (err && err.message || err), 'error'); }
-    }
-    else if (t.dataset.tidy !== undefined) {
-      const own = lookoutSession();
-      const roots = firstTidyOffer([...sessions.values()].filter((s) => !isArchived(s.sessionId) && s.sessionId !== own));
-      if (roots) {
-        const r = await runFirstTidy(roots);
-        if (r.err) notice('Could not move the sessions to Done: ' + r.err, 'error');
-        else if (!r.applied.length) notice(movedText(0, r.skipped));
-      }
-    } else if (t.dataset.tidyNotNow !== undefined) dismissFirstTidy();
-    else if (t.dataset.undoTidy !== undefined) {
-      const err = await undoFirstTidy();
-      if (err) notice('Could not bring the sessions back: ' + err, 'error');
-    }
-    else if (t.dataset.filter) { filter = t.dataset.filter; update(); }
-    else if (t.dataset.lookout) ctx.go('#/s/' + encodeURIComponent(t.dataset.lookout));
-    else if (t.dataset.fold) { if (!opened.delete(t.dataset.fold)) opened.add(t.dataset.fold); if (t.dataset.fold === 'done') doneShown = DONE_PAGE; update(); }
-    else if (t.dataset.moreDone !== undefined) { doneShown += DONE_MORE; update(); }
-    else if (t.dataset.pin || t.dataset.unpin || t.dataset.tdone || t.dataset.trestore) {
-      closeSwipe();
-      const [what, id, run] = t.dataset.pin ? ['pin the session', t.dataset.pin, pinRoot]
-        : t.dataset.unpin ? ['unpin the session', t.dataset.unpin, unpinRoot]
-        : t.dataset.tdone ? ['mark the session done', t.dataset.tdone, doneRoot]
-        : ['bring the session back', t.dataset.trestore, restoreRoot];
-      const err = await run(id);
-      if (err) notice(`Could not ${what}: ${err}`, 'error');
-      else if (t.dataset.tdone) notice('Done — it comes back when it needs you');
-    } else if (t.dataset.tlater) { closeSwipe(); chooseLater(t.dataset.tlater); }
-  });
-  root.querySelector('.seg').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-filter]');
-    if (b) { filter = b.dataset.filter; update(); list.scrollTop = 0; }
+    if (d.open) ctx.go('#/s/' + encodeURIComponent(d.open));
+    else if (d.childOpen) ctx.go(`#/s/${encodeURIComponent(d.childOpen)}/a/${encodeURIComponent(d.agent)}`);
+    else if (d.archive) { closeSwipe(); say(await archiveSession(d.archive, true), 'archive the session', 'Archived — find it in History'); }
+    else if (d.clear) { closeSwipe(); say(await clearChildren(JSON.parse(d.clear)), 'clear it'); }
+    else if (d.tdone) { closeSwipe(); say(await doneRoot(d.tdone), 'mark the session done', 'Done — it comes back when it needs you'); }
+    else if (d.push) { notice(await ensurePush(false) || 'Notifications on'); update(); }
+    else if (d.cleanup) {
+      try { if (!(await runCleanup(d.cleanup === 'old' ? DAY_MS : 0)).length) notice('Nothing to hide'); } catch (err) { say(failed(err), 'clean up'); }
+    } else if (d.snooze !== undefined) await snoozeCleanup().catch((err) => say(failed(err), 'snooze'));
+    else if (d.undoCleanup !== undefined) {
+      try { const n = await undoCleanup(); if (n) notice(`Restored ${plural(n, 'session')}`, 'success'); } catch (err) { say(failed(err), 'undo'); }
+    } else if (d.tidy !== undefined) {
+      const roots = tidyOffer(), r = roots && await runTidy(roots);
+      if (r) say(r.err, 'move the sessions to Done', r.applied.length ? '' : movedText(0, r.skipped));
+    } else if (d.tidyNotNow !== undefined) say(await dismissTidy(), 'dismiss it');
+    else if (d.undoTidy !== undefined) say(await undoTidy(), 'bring the sessions back');
+    else if (d.host !== undefined) { host = d.host; update(); }
+    else if (d.newIn) ctx.go('#/new?cwd=' + encodeURIComponent(d.newIn));
+    else if (d.allProjects !== undefined) { folder = ''; update(); }
+    else if (d.clearFilters !== undefined) { host = ''; show(''); }
+    else if (d.lookout) ctx.go('#/s/' + encodeURIComponent(d.lookout));
+    else if (d.lookout !== undefined) {
+      const r = await openLookout();
+      if (r.err) say(r.err, 'start it'); else if (r.id && root.isConnected) ctx.go('#/s/' + encodeURIComponent(r.id));
+    } else if (d.fold) { if (!opened.delete(d.fold)) opened.add(d.fold); if (d.fold === 'done') doneShown = DONE_PAGE; update(); }
+    else if (d.moreDone !== undefined) { doneShown += DONE_MORE; update(); }
   });
   bindNodes(list);
 
-  // ── swipe → Clear / Archive (native's row hover actions by name) ──────
+  // ── long press → the session's menu ─────────────────────────────────────
+  let press = null;
+  const endPress = () => { if (press) clearTimeout(press.timer); press = null; };
+  function menuFor(wrap) {
+    endPress();
+    if (drag && drag.active) return;
+    drag = null;
+    if (!rowOf(wrap.dataset.id)) return;   // a subagent has none, as on native
+    closeSwipe();
+    swallowClick(wrap, 700);
+    openSessionMenu(wrap.dataset.id, { go: ctx.go, filter: show });
+  }
+  list.addEventListener('pointerdown', (e) => {
+    endPress();
+    const wrap = e.isPrimary !== false && e.button !== 2 && e.target.closest('[data-swipe]');
+    if (!wrap || e.target.closest('.acts')) return;
+    press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => menuFor(wrap), 480) };
+  });
+  list.addEventListener('pointermove', (e) => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 9) endPress(); });
+  for (const type of ['pointerup', 'pointercancel']) list.addEventListener(type, endPress);
+  list.addEventListener('scroll', endPress, { passive: true });
+  // A mouse, a keyboard's menu key, and Android's own long press.
+  list.addEventListener('contextmenu', (e) => {
+    const wrap = e.target.closest('[data-swipe]');
+    if (!wrap) return;
+    e.preventDefault();
+    if (document.querySelector('#overlay .sheet')) return;
+    menuFor(wrap);
+  });
+
+  // ── swipe → the sidebar's hover buttons ─────────────────────────────────
   function closeSwipe() {
     if (!openSwipe) return;
     const row = openSwipe.querySelector('.row');
@@ -387,6 +317,13 @@ export function mount(root, ctx) {
     openSwipe = null;
   }
   let drag = null;
+  /** Swallow the click that ends a drag or a long press. It comes at once or,
+   *  from a finger, not at all: then the next tap on the row is meant. */
+  function swallowClick(wrap, ms) {
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    wrap.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => wrap.removeEventListener('click', swallow, { capture: true }), ms);
+  }
   list.addEventListener('pointerdown', (e) => {
     const wrap = e.target.closest('[data-swipe]');
     if (!wrap || e.target.closest('.acts')) return;
@@ -413,11 +350,7 @@ export function mount(root, ctx) {
     const row = d.wrap.querySelector('.row');
     if (d.dx < -d.width / 2) { row.style.transform = `translateX(${-d.width}px)`; d.wrap.classList.add('open'); openSwipe = d.wrap; }
     else { row.style.transform = ''; d.wrap.classList.remove('open'); if (openSwipe === d.wrap) openSwipe = null; }
-    // Swallow the click that ends a drag. It comes at once or, from a finger,
-    // not at all: then the next tap on the row is meant.
-    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
-    d.wrap.addEventListener('click', swallow, { capture: true, once: true });
-    setTimeout(() => d.wrap.removeEventListener('click', swallow, { capture: true }), 50);
+    swallowClick(d.wrap, 50);
   };
   list.addEventListener('pointerup', end);
   list.addEventListener('pointercancel', end);
@@ -437,45 +370,13 @@ export function mount(root, ctx) {
     tk.hidden = !waits;
     if (waits) setHtml(tk, `${ic('ticket', 's16 t-warning')}<span>${waits} ticket change${waits === 1 ? '' : 's'} wait${waits === 1 ? 's' : ''} for ${tickets.mayDecide() ? 'you' : 'a decision'}</span>${ic('chevron-right', 's14 muted')}`);
 
-    const all = [...sessions.values()].filter((s) => !isArchived(s.sessionId));
-    const counts = {
-      all: all.length,
-      needs: all.filter(needsYou).length,
-      working: all.filter(isWorking).length,
-      paused: all.filter(pausedNow).length,
-    };
-    setHtml(root.querySelector('.seg'), FILTERS.map((f) =>
-      `<button role="tab" aria-selected="${filter === f.id}" class="${filter === f.id ? 'on' : ''}" data-filter="${f.id}">` +
-      `${f.id === 'needs' && counts.needs ? '<span class="dot t-warning"></span>' : ''}${esc(f.label)} <span class="n">${counts[f.id]}</span></button>`).join(''));
-
-    const tri = triageView();
-    root.querySelector('.segrow').hidden = tri;
-    // By lineage, as native: a worker that matches brings its manager as
-    // context, and a matching manager keeps its workers under it.
-    const shown = tri ? [] : lineageFilter(lineageFilter(all, matches), matchesQuery);
-    const rows = tri ? [] : tree(shown);
-    const parts = [nodesHtml()];
-    parts.push(cleanupHtml());
+    // A machine unlinked since, or a project left behind, filters nothing.
+    if (host && host !== 'local' && sidebar && !sidebar.hosts.some((h) => h.name === host)) host = '';
+    const parts = [nodesHtml(), cleanupHtml()];
     if (pushOk && permission() === 'default' && bus.connected) {
-      parts.push(`<div class="card banner">${ic('bell', 's18 t-accent')}<div class="tx"><b>Get a notification when an agent needs you</b><span>Approvals and questions reach this phone even when the app is closed.</span></div><button class="btn sm primary" data-push>Turn on</button></div>`);
+      parts.push(`<div class="card banner">${ic('bell', 's18 t-accent')}<div class="tx"><b>Get a notification when an agent needs you</b><span>Approvals and questions reach this phone even when the app is closed.</span></div><button class="btn sm primary" data-push="1">Turn on</button></div>`);
     }
-    if (!archiveReady && sessions.size) {
-      parts.push(`<div class="empty">${spinner()}<p>Loading sessions…</p></div>`);
-    } else if (tri) {
-      parts.push(...triageBlocks(all));
-    } else if (!rows.length) {
-      const msg = !bus.connected && !seeded ? ['Connecting to your workspace', 'Sessions appear here once the hub answers.']
-        : query ? ['No matching sessions', 'Try a different search.']
-        : filter === 'needs' ? ['Nothing needs you', 'Approvals and questions show up here, and as notifications.']
-        : filter === 'working' ? ['Nothing is working', 'Agents that are mid-turn show up here.']
-        : filter === 'paused' ? ['No paused sessions', keptSupported ? 'Sessions still open when their app closed, or idle for a while, show up here.' : 'Stopped sessions you can pick back up show up here.']
-        : ['No sessions yet', 'Start an agent with the button below.'];
-      parts.push(`<div class="empty">${ic(filter === 'needs' ? 'circle-check' : 'inbox', 's20 muted')}<b>${esc(msg[0])}</b><p>${esc(msg[1])}</p></div>`);
-    } else {
-      parts.push(`<div class="secthead"><span class="overline">${filter === 'all' ? 'Sessions' : esc(FILTERS.find((f) => f.id === filter).label)}</span><span class="overline">${shown.length}</span></div>`);
-      parts.push(...rows.map((r) => (r.child ? childRow(r.child, r.parent, r.depth) : sessionRow(r.s, r.depth))));
-    }
-    parts.push(usageHtml());
+    parts.push(...listBlocks(), usageHtml());
     patchRows(list, parts.filter(Boolean), rowKey);
     // A row being swiped can have gone, or have other actions now.
     if (drag && !drag.wrap.isConnected) drag = null;
@@ -493,6 +394,6 @@ export function mount(root, ctx) {
   update();
   // Back from a chat finds the list where it was left.
   list.scrollTop = leftAt;
-  return { update, destroy() { leftAt = list.scrollTop; clearInterval(usageTimer); clearInterval(tick); } };
+  return { update, destroy() { endPress(); leftAt = list.scrollTop; clearInterval(usageTimer); clearInterval(tick); } };
 }
 

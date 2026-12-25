@@ -459,13 +459,13 @@ Chromium, not in make):
 - When the block being read is itself redrawn (one long turn, an earlier page),
   the chat keeps its distance from the bottom instead of an element's place.
 
-Nesting matches native's sidebar (`shell/navigation.rs`): the parent is
-`parentSessionId` or the engine's `parent_session_id` (`store.parentOf`, as
-native's wire DTO reads both); the filter chips and search apply by lineage
-(`store.lineageFilter`, a port of `lineage_filter`), so a matching worker keeps
-its manager above it as context and a matching manager keeps its workers; and
-children list newest made first. Filtering row by row used to let workers whose
-manager did not match appear as top-level rows.
+The session list is the hub's (`js/sidebar.js`: `sidebar.get`, then
+`sidebar.changed`), worked out by the kernel rules native runs itself
+(`docs/session-roster.md` §9). The page only filters it (`shownList`, by
+lineage), folds Later and Done, and says times by its own clock. A row's swipe
+holds native's hover buttons; a long press opens the menu
+(`views/sessionmenu.js`), whose rows and words the hub sends. `store.status()`
+takes the word from the hub's row while the session is at rest.
 
 Class-name hazard: the CSS is global; generic class names collide (a `.other`
 input rule once resized the island's `.mchip.other`). Prefer specific names.

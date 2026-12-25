@@ -60,6 +60,23 @@ pub enum Request {
     MarkSeen {
         session: String,
     },
+    /// What every client shares about its sidebar (`sidebar.settings`): the
+    /// view, the first tidy's answer and the cleared children.
+    Sidebar,
+    /// Change the shared view or the first tidy's answer (`sidebar.set`).
+    /// `hand_over`: this device's old choice, taken only while no client
+    /// has made one.
+    SetSidebar {
+        view: Option<crate::shell::navigation::SidebarView>,
+        first_tidy_decided: Option<bool>,
+        hand_over: bool,
+    },
+    /// Hide finished children from every client's list, or bring them back
+    /// (`sidebar.clear`). Each keeps its own job.
+    ClearChildren {
+        keys: Vec<String>,
+        cleared: bool,
+    },
     /// The hub's shared triage document (`sessionTriage.get`): which
     /// lineages are pinned, set aside for Later, or Done.
     Triage,
@@ -359,6 +376,9 @@ impl Policy for Request {
             | Self::Archive
             | Self::OpenSessions
             | Self::Unseen
+            | Self::Sidebar
+            | Self::SetSidebar { .. }
+            | Self::ClearChildren { .. }
             | Self::Triage
             | Self::Lookout
             | Self::OpenLookout { .. }
@@ -384,6 +404,9 @@ impl Policy for Request {
             Self::OpenSessions => "session-open",
             Self::Unseen => "session-unseen",
             Self::MarkSeen { .. } => "session-seen",
+            Self::Sidebar => "sidebar-settings",
+            Self::SetSidebar { .. } => "sidebar-set",
+            Self::ClearChildren { .. } => "sidebar-clear",
             Self::Triage => "session-triage",
             Self::ChangeTriage { .. } => "session-triage-set",
             Self::DoneMany { .. } => "session-tidy",
@@ -434,6 +457,9 @@ impl Policy for Request {
             // Hubs before shared finished-turn marks do not list these.
             Self::Unseen => Some(methods::SESSION_SEEN_GET),
             Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
+            Self::Sidebar => Some(methods::SIDEBAR_SETTINGS),
+            Self::SetSidebar { .. } => Some(methods::SIDEBAR_SET),
+            Self::ClearChildren { .. } => Some(methods::SIDEBAR_CLEAR),
             // Nor these, before shared triage.
             Self::Triage => Some(methods::SESSION_TRIAGE_GET),
             Self::ChangeTriage { change } => Some(change.method()),
@@ -463,6 +489,8 @@ impl Policy for Request {
             Self::SetArchive { .. }
                 | Self::EndSession { .. }
                 | Self::MarkSeen { .. }
+                | Self::SetSidebar { .. }
+                | Self::ClearChildren { .. }
                 | Self::ChangeTriage { .. }
         )
     }
@@ -527,6 +555,31 @@ impl Request {
             Self::MarkSeen { session } => unseen_document(
                 backend
                     .call(methods::SESSION_SEEN_MARK, json!({"sessionId": session}))
+                    .await?,
+            ),
+            Self::Sidebar => {
+                sidebar_document(backend.call(methods::SIDEBAR_SETTINGS, json!({})).await?)
+            }
+            Self::SetSidebar {
+                view,
+                first_tidy_decided,
+                hand_over,
+            } => {
+                let mut params = json!({"ifUnset": hand_over});
+                if let Some(view) = view {
+                    params["view"] = json!(view);
+                }
+                if let Some(decided) = first_tidy_decided {
+                    params["firstTidyDecided"] = json!(decided);
+                }
+                sidebar_document(backend.call(methods::SIDEBAR_SET, params).await?)
+            }
+            Self::ClearChildren { keys, cleared } => sidebar_document(
+                backend
+                    .call(
+                        methods::SIDEBAR_CLEAR,
+                        json!({"keys": keys, "cleared": cleared}),
+                    )
                     .await?,
             ),
             Self::Triage => {
@@ -918,6 +971,9 @@ pub fn apply(
         Request::Unseen | Request::MarkSeen { .. } => {
             state.adopt_unseen_document(reply);
         }
+        Request::Sidebar | Request::SetSidebar { .. } | Request::ClearChildren { .. } => {
+            state.adopt_sidebar_document(reply);
+        }
         Request::Triage
         | Request::ChangeTriage { .. }
         | Request::DoneMany { .. }
@@ -976,6 +1032,12 @@ fn open_document(value: Value) -> Result<Value> {
 /// A `sessionSeen` reply, checked like [`archive_document`].
 fn unseen_document(value: Value) -> Result<Value> {
     crate::wire::dto::session_sets::unseen_set(&value)?;
+    Ok(value)
+}
+
+/// A `sidebar.settings` reply, checked like [`archive_document`].
+fn sidebar_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::sidebar_set(&value)?;
     Ok(value)
 }
 

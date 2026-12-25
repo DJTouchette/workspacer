@@ -27,6 +27,7 @@ const CHECKS: &[&str] = &[
 ];
 const EXEMPT: &[&str] = &[
     "session-schema.json",
+    "sidebar-cases.json",
     "config-lock.json",
     "job-preset-power-down.json",
     "backend-capabilities.json",

@@ -62,7 +62,7 @@ pub const MAX_OPEN: usize = 10_000;
 /// `sessions.kept` answered at most this many ids (newest first).
 /// The `hub` a paired worker's local proxy rows carry
 /// (`topology::remote_dispatch::paired`): local sessions, not a Peer's.
-const PAIRED_HUB: &str = "@paired";
+pub(super) const PAIRED_HUB: &str = "@paired";
 const MAX_KEPT: usize = 200;
 const MAX_ID_BYTES: usize = 256;
 /// Bound on the in-memory "seen live this run" set.

@@ -1,0 +1,252 @@
+//! The rules on their own. Whole fleets are held to
+//! `contracts/sidebar-cases.json` by the hub's and the native app's tests.
+use super::list::{lineage_filter, listable, session_sections, sidebar_unseen, SessionSection};
+use super::menu::{items, Facts, Item, TriageFacts};
+use super::state::Life;
+use super::*;
+use crate::SessionMode;
+use std::collections::BTreeSet;
+
+struct Fake {
+    id: &'static str,
+    parent: &'static str,
+    continues: &'static str,
+    mode: SessionMode,
+    approval: bool,
+    made: i64,
+    active: i64,
+    tools: u64,
+}
+
+fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> Fake {
+    Fake {
+        id,
+        parent,
+        continues: "",
+        mode,
+        approval: false,
+        made,
+        active: made,
+        tools: 1,
+    }
+}
+
+impl Row for Fake {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn parent(&self) -> &str {
+        self.parent
+    }
+    fn continues_from(&self) -> &str {
+        self.continues
+    }
+    fn life(&self) -> Life<'_> {
+        Life {
+            mode: Some(&self.mode),
+            ended: false,
+            starting: false,
+            approval: self.approval,
+            question: false,
+        }
+    }
+    fn work(&self) -> Work {
+        Work {
+            subagents_ended: true,
+            ..Work::default()
+        }
+    }
+    fn tool_calls(&self) -> Option<u64> {
+        Some(self.tools)
+    }
+    fn created(&self) -> Option<i64> {
+        Some(self.made)
+    }
+    fn last_activity(&self) -> Option<i64> {
+        Some(self.active)
+    }
+    fn completed(&self) -> Option<i64> {
+        None
+    }
+}
+
+fn names(fleet: &[Fake], rows: &[(usize, usize)]) -> Vec<(&'static str, usize)> {
+    rows.iter()
+        .map(|&(ix, depth)| (fleet[ix].id, depth))
+        .collect()
+}
+
+#[test]
+fn a_lineage_sits_in_its_most_urgent_members_section() {
+    let mut fleet = vec![
+        row("old", "", SessionMode::Input, 1),
+        row("lead", "", SessionMode::Input, 2),
+        row("first", "lead", SessionMode::Input, 3),
+        row("asks", "lead", SessionMode::Responding, 4),
+        row("busy", "", SessionMode::Responding, 5),
+        row("recent", "", SessionMode::Input, 0),
+    ];
+    fleet[3].approval = true;
+    fleet[5].active = 9;
+    let all: Vec<usize> = (0..fleet.len()).collect();
+    let sections: Vec<_> = session_sections(&fleet, &all, |_| false)
+        .into_iter()
+        .map(|(section, rows)| (section.id(), names(&fleet, &rows)))
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            // Newest made child first, under its parent.
+            ("needsYou", vec![("lead", 0), ("asks", 1), ("first", 1)]),
+            ("working", vec![("busy", 0)]),
+            // Latest activity first.
+            ("inactive", vec![("recent", 0), ("old", 0)]),
+        ]
+    );
+}
+
+#[test]
+fn a_switched_thread_and_a_cleared_child_leave_the_list() {
+    let mut fleet = vec![
+        row("claude", "", SessionMode::Stopped, 1),
+        row("codex", "", SessionMode::Input, 2),
+        row("done", "codex", SessionMode::Input, 3),
+        row("grandchild", "done", SessionMode::Input, 4),
+    ];
+    fleet[1].continues = "claude";
+    let listed = |fleet: &[Fake], archived: usize| {
+        listable(fleet, |ix| ix == archived, |ix| fleet[ix].id == "done")
+    };
+    // Cleared, but it still leads to a listed one.
+    assert_eq!(listed(&fleet, 9), [1, 2, 3]);
+    assert_eq!(listed(&fleet, 3), [1]);
+    // Unlisted sessions hide nothing they came from but the thread's earlier part.
+    fleet[1].continues = "codex";
+    assert_eq!(listed(&fleet, 9), [0, 1, 2, 3]);
+}
+
+#[test]
+fn a_filter_never_parts_a_worker_from_its_manager() {
+    let fleet = [
+        row("mgr", "", SessionMode::Input, 1),
+        row("w1", "mgr", SessionMode::Input, 2),
+        row("w2", "mgr", SessionMode::Input, 3),
+        row("a", "b", SessionMode::Input, 4),
+        row("b", "a", SessionMode::Input, 5),
+    ];
+    let find = |id: &str| lineage_filter(&fleet, |_| true, |ix| fleet[ix].id == id);
+    assert_eq!(find("w1"), [0, 1], "its manager, not its sibling");
+    assert_eq!(find("mgr"), [0, 1, 2]);
+    assert_eq!(find("a"), [3, 4], "a cycle ends");
+}
+
+#[test]
+fn a_clear_lasts_until_the_child_works_again() {
+    let mut child = row("child", "lead", SessionMode::Input, 1);
+    let mark = ClearMark::of_session(&child, 10);
+    assert!(list::session_cleared(&child, Some(&mark)));
+    assert!(!clear_lifted(&child, false, &mark));
+    child.active = 99;
+    assert!(list::session_cleared(&child, Some(&mark)), "touched only");
+    child.tools = 2;
+    assert!(!list::session_cleared(&child, Some(&mark)));
+    assert!(clear_lifted(&child, false, &mark));
+
+    let mut marks = BTreeMap::new();
+    for n in 0..=MAX_CLEARED as i64 {
+        let mark = ClearMark::of_subagent(None, None, n);
+        remember_clear(&mut marks, format!("{n}"), mark);
+    }
+    assert_eq!(marks.len(), MAX_CLEARED);
+    assert!(!marks.contains_key("0"), "the oldest goes first");
+}
+
+#[test]
+fn agents_at_work_show_on_whoever_waits_for_them() {
+    let fleet = [
+        row("top", "", SessionMode::Input, 1),
+        row("mid", "top", SessionMode::Input, 2),
+        row("low", "mid", SessionMode::Responding, 3),
+    ];
+    assert_eq!(delegated(&fleet[0], &fleet), Some(Delegated::Agents));
+    assert_eq!(delegated(&fleet[2], &fleet), None, "it works itself");
+    // Its finished turn only handed the work on, so it is not waiting on you.
+    assert!(!sidebar_unseen(true, delegated(&fleet[0], &fleet)));
+    let word = status::status(
+        fleet[0].life(),
+        status::Facts {
+            finished_unseen: true,
+            delegated: Some(Delegated::Agents),
+            ..status::Facts::default()
+        },
+    );
+    assert_eq!((word.label, word.tone.as_str()), ("Agents working", "busy"));
+}
+
+#[test]
+fn a_row_carries_its_unfinished_subagents_first() {
+    let done = Reported {
+        status: "completed",
+        was_live: false,
+    };
+    let mut reported = vec![done; 40];
+    reported[0] = Reported {
+        status: "running",
+        was_live: false,
+    };
+    let kept = kept_subagents(&reported);
+    assert_eq!(kept.len(), MAX_PROVIDER_CHILDREN);
+    assert_eq!(kept[..2], [0, 9], "the one at work, then the newest");
+}
+
+#[test]
+fn the_menu_offers_what_the_session_can_take() {
+    let live = Facts {
+        connected: true,
+        has_folder: true,
+        ..Facts::default()
+    };
+    let ids = |f| items(f).into_iter().map(Item::id).collect::<Vec<_>>();
+    let base = ["open", "rename", "new-here", "filter-project"];
+    assert_eq!(ids(live)[..4], base);
+    assert_eq!(ids(live).last(), Some(&"archive"));
+    let finished_child = Facts {
+        finished_child: true,
+        ..live
+    };
+    assert_eq!(ids(finished_child).last(), Some(&"clear"));
+    let remote = Facts {
+        remote: true,
+        ..live
+    };
+    assert!(!ids(remote).contains(&"archive") && !ids(remote).contains(&"new-here"));
+    let offline = Facts {
+        connected: false,
+        ..live
+    };
+    let copies = ["open", "filter-project", "copy-folder", "copy-id"];
+    assert_eq!(ids(offline), copies);
+    // The Status view only brings a lineage back.
+    let aside = Facts {
+        triage: TriageFacts::Status { set_aside: true },
+        ..live
+    };
+    assert!(ids(aside).contains(&"bring-back") && !ids(aside).contains(&"pin"));
+}
+
+#[test]
+fn ids_on_the_wire_are_unique() {
+    let ids: BTreeSet<_> = Item::ALL.into_iter().map(Item::id).collect();
+    assert_eq!(ids.len(), Item::ALL.len());
+    let sections = [
+        SessionSection::Pinned,
+        SessionSection::NeedsYou,
+        SessionSection::Working,
+        SessionSection::Inactive,
+        SessionSection::Idle,
+        SessionSection::Later,
+        SessionSection::Done,
+    ];
+    let ids: BTreeSet<_> = sections.map(SessionSection::id).into_iter().collect();
+    assert_eq!(ids.len(), sections.len());
+}

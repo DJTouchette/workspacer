@@ -66,7 +66,9 @@ dedicated rename PRs listed in §7 of the plan.
 | **Subagent** | A *provider-native* sub-agent inside one Session (Claude Task, Codex collab). Has an `AgentId` inside its Session. | `child` |
 | **Child session** | A *Hub* Session spawned by another Session (`parentSessionId`). | `worker` (except under Fleet), `owner`/`caller` session spellings |
 | **Handoff** | Continue a Session with another Provider. | `updates::Handoff` (rename to `InstallerHelper`) |
-| **Sidebar view** | Native setting: **Status** (sections by what each Session is doing) or **Triage** (the user's own Pin, Later and Done decide where a lineage sits). | `inbox` for the view |
+| **Sidebar view** | Which list every client of a Hub shows (`sidebar.set`): **Status** (sections by what each Session is doing) or **Triage** (the user's own Pin, Later and Done decide where a lineage sits). | `inbox` for the view |
+| **Sidebar** | The session list native and `/m-next` share: sections, order, nesting, words and menus worked out by one set of rules (kernel `sidebar`), served to the phone as `sidebar.get`. | a client's own list rules |
+| **Clear** | Hide a *finished* Child session or Subagent from every client's sidebar until it works again (`sidebar.clear`). Ends and archives nothing. | `archive`, `hide` for this |
 | **Pin** | Keep a lineage root at the top of the Triage view in the user's order (`sessionTriage.pin`). Hub-shared. | |
 | **Later** | Hide a lineage root from the Triage view until a time, or until brought back (`sessionTriage.later`). Verb in UI: *Do later*. | `snooze` |
 | **Done** | Move a lineage root to the Triage view's Done section **without ending it** (`sessionTriage.done`). Not Archive. Verb in UI: *Mark done*. | `settle`, `complete`, archive for this |
@@ -115,7 +117,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Catch-up** | A Lineage summary the Lookout asks for on demand, from the lineage's conversations (`lookout.catchUp`, tool `catch_up_lineage`), for one with no current summary. | `backfill` |
 | **Fork ask** | The Lookout asking a read-only, one-shot fork of a running session a question (`lookout.askFork`, tool `ask_fork`); the session is not told and no Session appears. For a thread that cannot be forked a **reader** (a one-shot, tool-less model) answers from the stored conversation (`source: transcript`). | `interview`, `side question` |
 | **Lookout resume** | The Lookout picking a stopped thread back up at the user's request (`lookout.resume`, tool `resume_session`): the same session with its history, the user's instruction as its next turn, still the user's session. | `revive`, `respawn` for this |
-| **First tidy** | The one-time offer, per device, to mark long-idle lineages Done in one change (`sessionTriage.doneMany`), undone with `sessionTriage.restoreMany`. | `bulk archive` |
+| **First tidy** | The one-time offer, per Hub, to mark long-idle lineages Done in one change (`sessionTriage.doneMany`), undone with `sessionTriage.restoreMany`. | `bulk archive` |
 | **Peer binding** | The owner's record (`peerLink` on a token record, `workspacer token bind-peer`) that a credential this Hub minted is held by the Hub one of its links reaches, matched by that link's credential. | `pairing` for this |
 
 ### Workspace and topology

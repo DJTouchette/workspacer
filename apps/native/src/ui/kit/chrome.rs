@@ -385,11 +385,7 @@ pub(in crate::ui) fn measure<T: 'static>(
     .size_full()
 }
 
-pub(in crate::ui) fn project_label(path: &str) -> &str {
-    path.rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or("Workspace")
-}
+pub(in crate::ui) use wks_native::kernel::sidebar::project_label;
 
 impl Workspace {
     /// Compact floating title pill: status, project / title, model chip and
