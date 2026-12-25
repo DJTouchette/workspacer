@@ -15,8 +15,9 @@ const spec = {
   source: `${source} + contracts/desktop-service-methods.json`,
   architecturalRetirements: reference.architecturalRetirements || {},
   hub: sorted(reference.hub),
-  // `remote.*` is about the central hub's own paired devices: never relayed.
-  full: sorted([...reference.full, ...desktop.ownerMethods.filter((m) => !m.startsWith('remote.')), ...desktop.assetMethods]),
+  // `remote.*` is about the central hub's own paired devices, and the built-in
+  // browser's frames stay on its machine: neither is relayed.
+  full: sorted([...reference.full, ...desktop.ownerMethods.filter((m) => !/^(remote|browser)\./.test(m)), ...desktop.assetMethods]),
   catalog: sorted(reference.catalog),
 };
 for (const [method, evidence] of Object.entries(spec.architecturalRetirements)) {
