@@ -1,5 +1,6 @@
 //! UI-independent protocol, bounded transcript state, and hub connection,
 //! grouped by bounded context (see `docs/architecture/domain-model.md`).
+pub mod browser;
 pub mod controller;
 pub mod conversation;
 pub mod dev;

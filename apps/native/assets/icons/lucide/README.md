@@ -34,3 +34,7 @@ directory.
 
 `shield-check.svg` (a tool call's "Allowed once" chip) comes from the official
 Lucide repository's `icons/` directory.
+
+`rotate-cw.svg`, `play.svg`, `pause.svg`, `scaling.svg` (page size),
+`ellipsis.svg` and `mouse-pointer-2.svg` (where the agent acted, filled) are
+the browser pane's; they are the official Lucide repository's icons.

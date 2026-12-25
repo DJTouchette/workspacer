@@ -394,7 +394,28 @@ impl Workspace {
                                         this.open_feature(Screen::Jobs, window, cx)
                                     })),
                                 ),
-                                Offer::Page(url) => d.child(
+                                Offer::Page(url) => d
+                                    .when(self.view.may_call(wks_native::kernel::methods::BROWSER_NAVIGATE), |d| {
+                                        let url = url.clone();
+                                        d.child(
+                                            self.quiet_button(
+                                                "open-ui-page-here",
+                                                "Open here",
+                                                IconName::Globe,
+                                                true,
+                                            )
+                                            .debug_selector(|| "open-ui-page-here".into())
+                                            .py_1()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.ui_bus.notice.clear();
+                                                this.ui_bus.offer = None;
+                                                this.ui_bus.payload = None;
+                                                this.open_in_browser_pane(&url, window, cx);
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .child(
                                     self.quiet_button(
                                         "open-ui-page",
                                         "Open in browser",

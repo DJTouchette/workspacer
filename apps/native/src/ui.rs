@@ -1,6 +1,7 @@
 //! The Workspace window. Views are grouped by bounded context (`sessions/`,
 //! `conversation/`, `launch/`, `fleet/`, `usage/`, `workspace/`, `topology/`,
 //! `shell/`); `kit/` holds the shared widgets and design tokens.
+mod browser;
 mod conversation;
 mod fleet;
 mod kit;
@@ -146,6 +147,12 @@ bundled_icons!(
     "lucide/paperclip.svg",
     "lucide/hourglass.svg",
     "lucide/shield-check.svg",
+    "lucide/rotate-cw.svg",
+    "lucide/play.svg",
+    "lucide/pause.svg",
+    "lucide/scaling.svg",
+    "lucide/mouse-pointer-2.svg",
+    "lucide/ellipsis.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -480,6 +487,7 @@ actions!(
         ViewerSave,
         OpenEditor,
         ToggleTerminal,
+        ToggleBrowser,
         SwitchSession,
         SearchEnter,
         Quit
@@ -657,6 +665,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("cmd-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("g t", ToggleTerminal, Some("VimNormal")),
+        KeyBinding::new("ctrl-shift-b", ToggleBrowser, Some("Workspace")),
+        KeyBinding::new("cmd-shift-b", ToggleBrowser, Some("Workspace")),
+        KeyBinding::new("g b", ToggleBrowser, Some("VimNormal")),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-shift-q", Quit, None),
     ]);
@@ -725,6 +736,7 @@ pub struct Workspace {
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
+    browser: browser::BrowserUi,
     /// Everything but the docked terminal, as a view of its own; see
     /// [`MainView`].
     main: Entity<MainView>,
@@ -1216,6 +1228,9 @@ impl Workspace {
                 } else if this.terminal_keystroke(&event.keystroke, window, cx) {
                     // A focused terminal takes keys ahead of every binding.
                     cx.stop_propagation();
+                } else if this.browser_keystroke(&event.keystroke, window, cx) {
+                    // So does a focused page.
+                    cx.stop_propagation();
                 }
             });
         }));
@@ -1230,6 +1245,7 @@ impl Workspace {
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
             this.close_terminal_popout(cx);
+            this.close_browser_popout(cx);
             if let Some(path) = &this.settings_path
                 && let Err(error) = this.settings.save(path)
             {
@@ -1261,6 +1277,7 @@ impl Workspace {
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
+            browser: Default::default(),
             remote: Default::default(),
             linked,
             chat: transcript::ChatUi::default(),
@@ -2142,6 +2159,7 @@ impl Workspace {
         self.ensure_project_icons(cx);
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
+        self.sync_browser(window, cx);
         self.sync_review(window, cx);
         self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
@@ -3050,9 +3068,11 @@ impl Workspace {
                     .into_any_element(),
             }
         };
+        let content = self.render_browser_in_place(window, cx).unwrap_or(content);
         let docked = [
             self.render_docked_viewer(window, cx),
             self.render_docked_tasks(window, cx),
+            self.render_docked_browser(window, cx),
         ]
         .into_iter()
         .flatten();
@@ -3088,13 +3108,15 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_browser(window, cx);
         let terminal = self.render_terminal_overlay(window, cx);
+        let browser = self.render_browser_overlay(cx);
         let main = gpui::AnyView::from(self.main.clone());
-        // Reused only while the docked terminal is what redraws, and nothing
+        // Reused only while the docked terminal or browser is what redraws, and nothing
         // else drawn here (the modal viewer) is a view whose changes the
         // content may show. Otherwise it is rebuilt with every redraw of the
         // workspace, as it always was.
-        let main = if terminal.is_some() && !self.viewer_modal(window) {
+        let main = if (terminal.is_some() || browser.is_some()) && !self.viewer_modal(window) {
             main.cached(gpui::StyleRefinement::default().size_full())
         } else {
             main
@@ -3110,6 +3132,7 @@ impl Render for Workspace {
             ))
             .child(main)
             .children(terminal)
+            .children(browser)
     }
 }
 

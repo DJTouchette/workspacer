@@ -584,6 +584,8 @@ impl Extras {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum AlertTarget {
     Session(String),
+    /// The browser pane on this session, or the user's own.
+    Browser(String),
     Jobs,
 }
 
@@ -997,6 +999,7 @@ impl Workspace {
                 self.adopt_simple_chat(next, cx);
                 self.sync_jira_settings(window, cx);
                 self.sync_assistant_folder(window, cx);
+                self.sync_browser_path(window, cx);
                 if matches!(
                     state.request,
                     wks_native::requests::ShellRequest::HubSettings { set: Some(change) }
@@ -1151,6 +1154,7 @@ impl Workspace {
     ) {
         match target {
             AlertTarget::Session(id) => self.open_alerted_session(id, window, cx),
+            AlertTarget::Browser(id) => self.open_alerted_browser(id, window, cx),
             AlertTarget::Jobs => {
                 window.activate_window();
                 if self.requested_session.is_none() {

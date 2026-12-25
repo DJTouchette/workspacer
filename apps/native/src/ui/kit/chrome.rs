@@ -1172,6 +1172,7 @@ impl Workspace {
                     .unwrap_or_default(),
             )
             .children(session.and_then(|session| self.render_tasks_chip(session, cx)))
+            .children(session.and_then(|session| self.render_browser_chip(session, cx)))
     }
 
     /// The session's tools: revealed in the title capsule, or stacked in the
@@ -1249,6 +1250,29 @@ impl Workspace {
                     d.on_click(cx.listener(move |this, event, window, cx| {
                         if floating || this.title_action_allowed(event) {
                             this.toggle_terminal(window, cx)
+                        }
+                    }))
+                }),
+            )
+            .child(
+                self.icon_button(
+                    "open-browser",
+                    if self.browser_showing() {
+                        "Hide browser (Ctrl+Shift+B)"
+                    } else {
+                        here("Browser (Ctrl+Shift+B)")
+                    },
+                    IconName::Globe,
+                    local || self.browser_showing(),
+                )
+                .debug_selector(|| "open-browser".into())
+                .when(self.browser_showing(), |d| {
+                    d.text_color(rgb(self.palette().accent))
+                })
+                .when(local || self.browser_showing(), |d| {
+                    d.on_click(cx.listener(move |this, event, window, cx| {
+                        if floating || this.title_action_allowed(event) {
+                            this.toggle_browser(window, cx)
                         }
                     }))
                 }),

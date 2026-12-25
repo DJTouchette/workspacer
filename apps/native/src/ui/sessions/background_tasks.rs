@@ -135,6 +135,10 @@ impl Workspace {
                 return;
             }
         }
+        // As does the browser, which goes on as it is.
+        if self.browser.open {
+            self.hide_browser(window, cx);
+        }
         self.tasks.open = true;
         self.tasks.session = id.to_string();
         self.tasks.log = None;

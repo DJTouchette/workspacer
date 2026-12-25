@@ -809,6 +809,9 @@ async fn forward_embedded(
             },
         };
         if let Some(event) = event {
+            if super::bus::skippable(&event, sender.len()) {
+                continue;
+            }
             if sender.send(event).await.is_err() {
                 return;
             }

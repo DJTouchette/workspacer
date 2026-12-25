@@ -32,6 +32,14 @@ const RESUME_PROOF: Duration = Duration::from_secs(5);
 /// The clock that notices a sleep ticks this often.
 const PULSE: Duration = Duration::from_secs(2);
 
+/// A frame of a browser page that need not be delivered: the reader is
+/// behind by `queued` events, and the next frame replaces this one.
+pub(super) fn skippable(event: &Event, queued: usize) -> bool {
+    queued >= 16
+        && matches!(event, Event::Data { topic, .. }
+            if topic.starts_with(crate::kernel::events::BROWSER_FRAME_PREFIX))
+}
+
 /// The URL to dial. A hub on another machine is asked to deflate its larger
 /// frames (`?z=deflate`; hub `server/wire.rs`): transcripts and session rows
 /// shrink several times over. An older hub ignores it and sends text. On this
@@ -611,6 +619,10 @@ async fn run(
                                                 data: event["data"].take(),
                                                 hub: event["hub"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
                                             };
+                                            // The next picture of a page replaces
+                                            // this one: skipping it loses nothing,
+                                            // and keeps room for what must arrive.
+                                            if skippable(&outgoing, events.len()) { continue; }
                                             // Overflow deliberately reconnects and reseeds. Dropping a
                                             // fragment silently would leave an apparently live stale UI.
                                             if events.try_send(outgoing).is_err() { break; }

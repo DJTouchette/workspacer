@@ -31,6 +31,9 @@ flate2 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 notify-rust = "4"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "jpeg", "gif", "webp", "ico"] }
+# The browser pane's frames (src/browser/frame.rs): the decoder `image` uses,
+# asked for the byte order GPUI draws.
+zune-jpeg = "0.5"
 chrono = "0.4"
 async-channel = "2"
 clap = { version = "4", features = ["derive", "env"] }
@@ -86,6 +89,10 @@ required-features = ["ui"]
 debug = 0
 incremental = false
 
+# Unoptimized, one page of the browser pane takes a tenth of a second to decode.
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
@@ -95,6 +102,11 @@ strip = true
 gpui = { path = "../../vendor/gpui" }
 gpui-component = { path = "../../vendor/gpui-component" }
 portable-pty = { path = "../../vendor/portable-pty" }
+
+# How fast browser frames decode and draw, in a real window.
+[[example]]
+name = "browser_frames"
+required-features = ["ui"]
 
 [[test]]
 name = "background_process"
