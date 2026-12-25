@@ -1119,14 +1119,25 @@ impl Browsers {
                 // A page that asks and waits would hang whoever drives it.
                 let kind = text(&params["type"]);
                 let leaving = kind == "beforeunload";
+                let accepts = browser.accepts.clone();
                 cdp.notify(
                     &session,
                     "Page.handleJavaScriptDialog",
-                    json!({"accept": leaving}),
+                    json!({
+                        "accept": leaving || accepts.is_some(),
+                        "promptText": accepts.as_ref().map_or("", |yes| &yes.text),
+                    }),
                 );
                 note = (!leaving).then(|| {
                     let said = cut(params["message"].as_str().unwrap_or_default(), 300);
-                    format!("The page showed a dialog ({kind}): \"{said}\". It was dismissed.")
+                    let answer = match (accepts.is_some(), kind.as_str()) {
+                        (true, _) => "It was accepted.",
+                        (_, "confirm" | "prompt") => {
+                            "It was dismissed. If it should be accepted, do the same again with `dialog`: accept."
+                        }
+                        _ => "It was dismissed.",
+                    };
+                    format!("The page showed a dialog ({kind}): \"{said}\". {answer}")
                 });
             }
             "Page.fileChooserOpened" => {

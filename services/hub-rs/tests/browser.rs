@@ -578,6 +578,58 @@ async fn an_agent_opens_reads_and_works_a_page() {
     assert!(warned["note"].as_str().unwrap().contains("Careful!"));
     assert_eq!(warned["title"], "after alert");
 
+    // A question is a no unless the agent says otherwise, for that action.
+    agent
+        .js("onmouseup = () => { document.title = String([confirm('Delete?'), prompt('Why?')]) }; 0")
+        .await;
+    let no = agent.act("click", "button Save", json!({})).await.unwrap();
+    assert_eq!(no["title"], "false,", "{no}");
+    assert!(no["note"].as_str().unwrap().contains("`dialog`: accept"));
+    let yes = json!({"dialog": "accept", "value": "old"});
+    let yes = agent.act("click", "button Save", yes).await.unwrap();
+    assert_eq!(yes["title"], "true,old", "{yes}");
+    let no = agent.act("click", "button Save", json!({})).await.unwrap();
+    assert_eq!(no["title"], "false,", "{no}");
+    agent.js("onmouseup = null; 0").await;
+
+    // A request the action's page made and was refused is told of.
+    agent
+        .js("onmouseup = () => { fetch('/nowhere', {method: 'PUT'}) }; 0")
+        .await;
+    let failed = agent.act("click", "button Save", json!({})).await.unwrap();
+    let note = failed["note"].as_str().unwrap();
+    assert!(
+        note.contains("PUT") && note.contains("/nowhere (404)"),
+        "{note}"
+    );
+    agent.js("onmouseup = null; 0").await;
+    let fine = agent.act("click", "button Save", json!({})).await.unwrap();
+    assert!(fine["note"].is_null(), "{fine}");
+
+    // An element drawn anew is the same one to an agent, if its name is its
+    // own.
+    let anew = "document.body.insertAdjacentHTML('beforeend', '<p id=board></p>'); \
+        draw = (...names) => { board.innerHTML = names.map((name) => \
+        `<button onclick=\"document.title='took ' + this.textContent\">${name}</button>`).join(''); }; \
+        draw('Oak', 'Elm', 'Fir', 'Fir'); 0";
+    agent.js(anew).await;
+    let tree = agent.call("snapshot", json!({})).await.unwrap();
+    let tree = tree["tree"].as_str().unwrap().to_owned();
+    let click = |name: &str| {
+        let line = tree.lines().find(|line| line.contains(name)).unwrap();
+        let named = line.split("ref=").nth(1).unwrap().split(']').next();
+        json!({"action": "click", "ref": named.unwrap()})
+    };
+    agent.js("draw('Elm', 'Fir', 'Oak'); 0").await;
+    let took = agent.call("act", click("button \"Oak\"")).await.unwrap();
+    assert_eq!(took["title"], "took Oak");
+    for (name, page) in [("Fir", "draw('Fir'); 0"), ("Elm", "draw('Elm', 'Elm'); 0")] {
+        agent.js(page).await;
+        let click = click(&format!("button \"{name}\""));
+        let error = agent.call("act", click).await.unwrap_err();
+        assert!(error.contains("not on the page any more"), "{error}");
+    }
+
     // What a script gives, throws, and may not give.
     assert_eq!(agent.js("({a: [1, null]})").await, json!({"a": [1, null]}));
     assert_eq!(agent.js("undefined").await, Value::Null);

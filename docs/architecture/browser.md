@@ -49,19 +49,21 @@ owner's own connections: frames are what is on the page.
 |---|---|---|
 | `browser.open` | `{url?, go?: "back"\|"forward"\|"reload", tab?, newTab?}`: exactly one of `url`, `go`, `tab` (switch to it) | `Page` |
 | `browser.snapshot` | `{}` | `{...Page, tree}`: indented text of roles, names, values and `[ref=e12]` |
-| `browser.act` | `{action, ref?, text?, key?, value?, x?, y?, ms?, submit?, clear?, width?, height?}` | `Page` |
+| `browser.act` | `{action, ref?, text?, key?, value?, x?, y?, ms?, submit?, clear?, width?, height?, dialog?: "accept"\|"dismiss"}` | `Page` |
 | `browser.screenshot` | `{fullPage?, ref?}` | `{...Page, mimeType, data, width, height}` (base64) |
 | `browser.logs` | `{kind: "console"\|"network", clear?}` | `{entries, dropped}` |
 | `browser.evaluate` | `{expression}` | `{value}`: JSON, at most 64 KiB |
 | `browser.close` | `{tab?}`: a tab, or the whole Browser | `{ok}` |
 
 `Page` is `{url, title, tab, tabs: [{id, url, title, active}], loading, note?}`.
-`note` says what happened besides (a dialog dismissed, a download refused).
+`note` says what happened besides (a dialog dismissed, a request that failed, a download refused).
 
 `action` is one of `click`, `doubleClick`, `hover` (`ref`), `type` (`ref`,
 `text`, `clear`, `submit`), `press` (`key`, such as `Enter` or `Control+a`),
 `select` (`ref`, `value`), `scroll` (`ref` into view, or `y` pixels), `wait`
 (`text` to appear, or `ms`, at most 30 s) and `resize` (`width`, `height`).
+A dialog the page shows is dismissed and told of in `note`; with `dialog:
+"accept"` one that the action brings up is accepted, a prompt with `value`.
 
 A screenshot's `width` and `height` are the picture's own: CSS pixels, scaled
 down to a longest side of 1568 (8000 with `fullPage`); a large one is a JPEG.
@@ -69,8 +71,9 @@ Log entries are `{at, level, text, url?, line?}` and `{at, method, url, type,
 status?, mimeType?, error?, ms?}`, oldest first.
 
 Refs come from the latest snapshot and are backend DOM node ids, so they go on
-working while the element exists. A stale ref is an error that asks for a new
-snapshot. Text from a page is external information; the MCP tools say so.
+working while the element exists. One that is gone stands for the element drawn
+in its place when that is certain: a role and name that one element had in the
+snapshot and one has now. Otherwise it is an error that asks for a new snapshot. Text from a page is external information; the MCP tools say so.
 
 ## Owner methods
 
