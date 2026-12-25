@@ -54,6 +54,9 @@ const STEPS: usize = 5_000;
 /// A frame larger than this is not a viewport's JPEG; one page of
 /// `browser.recording` must fit in a bus message.
 const FRAME_MAX: usize = 16 << 20;
+/// More than a frame's line in the index takes, counted before it is written:
+/// a total that crept over its limit would cost another recording.
+const FRAME_LINE: u64 = 200;
 const PAGE_DEFAULT: u64 = 2 << 20;
 const PAGE_MAX: u64 = 8 << 20;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -219,7 +222,11 @@ enum Message {
     Frame,
     Step(String, StepRow),
     End(String),
-    Delete(Which, oneshot::Sender<(usize, u64)>),
+    /// Those with these ids, or all.
+    Delete {
+        ids: Option<Vec<String>>,
+        reply: oneshot::Sender<(usize, u64)>,
+    },
     /// The settings may have changed.
     Settings,
     /// Try the folder again after it could not be written.
@@ -227,10 +234,6 @@ enum Message {
     /// Answers once everything sent before it is done.
     #[cfg(test)]
     Sync(mpsc::Sender<()>),
-}
-enum Which {
-    All,
-    Ids(Vec<String>),
 }
 
 #[derive(Default)]
@@ -440,12 +443,12 @@ impl Store {
         Ok(page)
     }
 
-    /// How many were deleted, and the bytes that freed. One that is being
+    /// Deletes those with these ids, or all: how many went, and the bytes that freed. One that is being
     /// written ends first. An id that names none is not an error: retention
     /// may have been quicker.
-    async fn delete(&self, which: Which) -> Result<(usize, u64)> {
+    async fn delete(&self, ids: Option<Vec<String>>) -> Result<(usize, u64)> {
         let (reply, answer) = oneshot::channel();
-        self.send(Message::Delete(which, reply));
+        self.send(Message::Delete { ids, reply });
         answer
             .await
             .map_err(|_| anyhow!("the recordings cannot be changed right now"))
@@ -620,8 +623,8 @@ impl Writer {
                     self.sweep();
                 }
             }
-            Message::Delete(which, reply) => {
-                let done = self.delete(which);
+            Message::Delete { ids, reply } => {
+                let done = self.delete(ids);
                 let _ = reply.send(done);
             }
             Message::Settings => {
@@ -708,6 +711,7 @@ impl Writer {
             return;
         }
         let size = frame.jpeg.len() as u64;
+        let needs = size + FRAME_LINE;
         let bytes = self
             .inner
             .index()
@@ -715,12 +719,12 @@ impl Writer {
             .get(id)
             .map_or(0, |entry| entry.bytes);
         // A full recording keeps its steps, which weigh next to nothing.
-        if bytes + size > self.inner.limits.each {
+        if bytes + needs > self.inner.limits.each {
             return;
         }
-        if self.total() + size > self.inner.limits.total {
-            self.sweep_to(self.inner.limits.total.saturating_sub(size));
-            if self.total() + size > self.inner.limits.total {
+        if self.total() + needs > self.inner.limits.total {
+            self.sweep_to(self.inner.limits.total.saturating_sub(needs));
+            if self.total() + needs > self.inner.limits.total {
                 return;
             }
         }
@@ -838,15 +842,15 @@ impl Writer {
         true
     }
 
-    fn delete(&mut self, which: Which) -> (usize, u64) {
-        let ids = match which {
-            Which::All => {
+    fn delete(&mut self, ids: Option<Vec<String>>) -> (usize, u64) {
+        let ids = match ids {
+            None => {
                 for id in self.ids() {
                     self.end(&id);
                 }
                 self.inner.index().entries.keys().cloned().collect()
             }
-            Which::Ids(ids) => ids,
+            Some(ids) => ids,
         };
         let mut freed = (0, 0);
         for id in ids {
@@ -1109,12 +1113,12 @@ pub(crate) fn install(registrar: &mut Registrar, store: &Arc<Store>) {
         move |_, params: DeleteParams| {
             let store = kept.clone();
             async move {
-                let which = match (params.ids, params.all) {
-                    (Some(ids), None | Some(false)) => Which::Ids(ids),
-                    (None, Some(true)) => Which::All,
+                let ids = match (params.ids, params.all) {
+                    (Some(ids), None | Some(false)) => Some(ids),
+                    (None, Some(true)) => None,
                     _ => bail!("say which recordings to delete: either ids or all"),
                 };
-                let (deleted, bytes) = store.delete(which).await?;
+                let (deleted, bytes) = store.delete(ids).await?;
                 Ok(json!({"deleted": deleted, "bytes": bytes}))
             }
         },

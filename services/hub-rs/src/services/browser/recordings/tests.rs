@@ -86,11 +86,11 @@ fn pictures(page: &Value) -> Vec<Vec<u8>> {
         .map(|frame| BASE64.decode(frame["data"].as_str().unwrap()).unwrap())
         .collect()
 }
-fn delete(store: &Store, which: Which) -> (usize, u64) {
+fn delete(store: &Store, ids: Option<Vec<String>>) -> (usize, u64) {
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
-        .block_on(store.delete(which))
+        .block_on(store.delete(ids))
         .unwrap()
 }
 /// A finished recording as an earlier hub left it.
@@ -368,7 +368,7 @@ fn retention_goes_by_age_and_then_oldest_first() {
         .map(|(id, days)| past(data.path(), id, days, 1000))
         .collect();
     let limits = Limits {
-        total: 2500,
+        total: 2700,
         ..unthrottled()
     };
     let fixture = open(data.path(), limits);
@@ -391,9 +391,9 @@ fn retention_goes_by_age_and_then_oldest_first() {
     run.frame(Arc::from(vec![3; 1200]), 8, 6);
     fixture.sync();
     assert_eq!(fixture.rows()[0]["frames"], 2, "a third would not fit");
-    fixture.on.store(true, Ordering::SeqCst);
     // Fewer days apply at once.
     drop(run);
+    assert_eq!(kept(&fixture).len(), 1, "ending costs it nothing");
     let old = past(data.path(), 'e', 3, 10);
     drop(fixture);
     let fixture = open(data.path(), unthrottled());
@@ -436,10 +436,7 @@ fn deleting_the_one_being_written_ends_it_first() {
     let run = fixture.begin();
     run.frame(Arc::from(&b"one"[..]), 8, 6);
     fixture.sync();
-    let (deleted, bytes) = delete(
-        &fixture.store,
-        Which::Ids(vec![run.id().into(), "f".repeat(32)]),
-    );
+    let (deleted, bytes) = delete(&fixture.store, Some(vec![run.id().into(), "f".repeat(32)]));
     assert_eq!(deleted, 1);
     assert!(bytes > 3);
     assert!(run.ended());
@@ -454,7 +451,7 @@ fn deleting_the_one_being_written_ends_it_first() {
     assert!(fixture.store.page(&id, 0, 1).is_err());
     // All of them, with one that has kept nothing yet.
     let run = fixture.begin();
-    assert_eq!(delete(&fixture.store, Which::All).0, 1);
+    assert_eq!(delete(&fixture.store, None).0, 1);
     assert!(run.ended());
     assert_eq!(fs::read_dir(data.path().join(FOLDER)).unwrap().count(), 0);
 }
@@ -485,7 +482,7 @@ fn an_id_that_is_a_path_reaches_nothing() {
         let error = fixture.store.page(forged, 0, 1).unwrap_err().to_string();
         assert!(error.contains("no such recording"), "{forged}: {error}");
         assert_eq!(
-            delete(&fixture.store, Which::Ids(vec![forged.into()])),
+            delete(&fixture.store, Some(vec![forged.into()])),
             (0, 0),
             "{forged}"
         );
@@ -521,13 +518,13 @@ fn files_are_the_owners_alone_and_links_are_not_followed() {
     assert_eq!(fixture.rows().len(), 1);
     // One inside a recording goes, what it names stays.
     symlink(&outside, root.join(&id).join("link")).unwrap();
-    assert_eq!(delete(&fixture.store, Which::All).0, 1);
+    assert_eq!(delete(&fixture.store, None).0, 1);
     assert!(!root.join(&id).exists());
     // And one put in a recording's place.
     let id = fixture.record(&[b"two"]);
     fs::remove_dir_all(root.join(&id)).unwrap();
     symlink(&outside, root.join(&id)).unwrap();
-    assert_eq!(delete(&fixture.store, Which::Ids(vec![id.clone()])).0, 1);
+    assert_eq!(delete(&fixture.store, Some(vec![id.clone()])).0, 1);
     assert!(fs::symlink_metadata(root.join(&id)).is_err());
     // Nor does a picture come from elsewhere.
     let id = fixture.record(&[b"three"]);
