@@ -308,7 +308,8 @@ fn a_recording_cut_off_by_a_kill_plays_up_to_there_and_is_closed() {
     ] {
         index.extend(line.to_string().bytes().chain([b'\n']));
     }
-    index.extend("{\"t\":\"step\",\"at\":9000,\"kind\":\"é".bytes().take(33));
+    // Cut inside a character.
+    index.extend(b"{\"t\":\"step\",\"at\":9000,\"kind\":\"\xc3");
     fs::write(folder.join(INDEX), &index).unwrap();
     let fixture = open(data.path(), unthrottled());
     let rows = fixture.rows();

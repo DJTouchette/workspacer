@@ -579,8 +579,11 @@ impl BrowserPane {
                 field.update(cx, |field, cx| field.focus(window, cx));
             });
         }
-        // Another browser's address goes even with the cursor in it.
-        let typing = !self.switched && self.address.focus_handle(cx).is_focused(window);
+        // Another browser's address goes even with the cursor in it, and an
+        // empty field gives way to the first page.
+        let untouched = self.switched
+            || (self.address_shown.is_empty() && self.address.read(cx).value().is_empty());
+        let typing = !untouched && self.address.focus_handle(cx).is_focused(window);
         if url == self.address_shown || typing {
             return;
         }

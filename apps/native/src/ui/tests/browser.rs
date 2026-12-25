@@ -231,6 +231,22 @@ fn another_browsers_address_does_not_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_first_pages_address_shows_unless_one_is_being_typed(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.toggle();
+    pane.browser(open("a"));
+    pane.redraw();
+    assert_eq!(pane.address(), "http://localhost:3000/");
+
+    let mut pane = Pane::new(cx);
+    pane.toggle();
+    pane.visual.simulate_input("exa");
+    pane.browser(open("a"));
+    pane.redraw();
+    assert_eq!(pane.address(), "exa");
+}
+
+#[gpui::test]
 fn shortcuts_outlive_the_button_that_was_pressed(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);
     pane.visual.simulate_resize(size(px(1800.), px(1000.)));
