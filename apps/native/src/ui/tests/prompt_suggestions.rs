@@ -95,7 +95,7 @@ fn tab_puts_the_suggestion_in_the_composer_without_sending_it(cx: &mut TestAppCo
     assert_eq!(sends(&mut commands), 0, "nothing is sent by itself");
 
     // Used once: clearing the draft does not offer or count it again.
-    visual.simulate_keystrokes("ctrl-a backspace");
+    visual.simulate_keystrokes("secondary-a backspace");
     visual.run_until_parked();
     assert_eq!(
         composer(&workspace, &visual),
