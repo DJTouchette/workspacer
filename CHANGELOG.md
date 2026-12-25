@@ -33,6 +33,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
+- `workspacer send --wait` waits for the answer to its own message. When another
+  message reached the agent first, it printed the answer to that one.
+- On Windows, settings no longer refuse to save for ten seconds when a scanner
+  has the lock file open at the moment it is released.
 - Keyboard shortcuts in the native app keep working after a click removes the
   button that was clicked.
 

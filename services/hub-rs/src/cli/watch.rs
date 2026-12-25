@@ -233,11 +233,25 @@ fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
     })
 }
 
+/// Whether `text` is among the messages in `items`.
+fn reached(items: &[Value], text: &str) -> bool {
+    items.iter().any(|item| {
+        matches!(
+            item["kind"].as_str(),
+            Some("user_message" | "slash_command")
+        ) && item["text"]
+            .as_str()
+            .is_some_and(|said| said.contains(text.trim()))
+    })
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
     /// Only what the transcript holds after this counts.
     pub since: Option<u64>,
+    /// The message whose answer is waited for.
+    message: Option<String>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -249,10 +263,16 @@ impl Turn {
         Self {
             id: id.to_owned(),
             since,
+            message: None,
             worked: false,
             idle_since: None,
             asked: false,
         }
+    }
+    /// Wait for the answer to `text`, not to a message that got there first.
+    pub fn to(mut self, text: &str) -> Self {
+        self.message = Some(text.to_owned());
+        self
     }
     /// One look: how the turn ended, or `None` while it goes on.
     pub async fn look(&mut self, watch: &mut Watch<'_>) -> Result<Option<Outcome>> {
@@ -291,7 +311,11 @@ impl Turn {
             .as_array()
             .and_then(|receipts| receipts.iter().max_by_key(|r| r["at"].as_i64()))
             .is_some_and(|last| last["state"] == "cancelled");
-        match (state, answered(items)) {
+        // The agent may show a message in other words, so one it does not show
+        // is only waited for as long as a turn that has not begun.
+        let ours = self.message.as_deref();
+        let answer = answered(items).filter(|_| ours.is_none_or(|text| reached(items, text)));
+        match (state, answer) {
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
                 "it was interrupted before it finished".into(),
             ))),
@@ -367,6 +391,15 @@ mod tests {
             State::of(&json!({"mode":"input","starting":true}), &Value::Null),
             State::Starting
         );
+    }
+    #[test]
+    fn a_message_sent_while_another_is_answered_is_waited_for() {
+        let news = json!({"kind":"user_message","text":"[fleet] Worker finished"});
+        let reply = json!({"kind":"assistant_text","message_id":"m","text":"noted"});
+        assert!(!reached(&[news.clone(), reply.clone()], "go"));
+        let user = json!({"kind":"user_message","text":"go"});
+        assert!(reached(&[news, reply.clone(), user], " go\n"));
+        assert!(!reached(&[reply], "noted"));
     }
     #[test]
     fn a_turn_is_answered_by_what_follows_the_last_message() {
