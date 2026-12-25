@@ -99,6 +99,16 @@ impl Machine {
     fn config(&self) -> PathBuf {
         self.path("xdg/workspacer")
     }
+    /// The desktop app's folder. A Mac has one place for it and does not read
+    /// `XDG_DATA_HOME`.
+    fn desktop_config(&self) -> PathBuf {
+        let data = if cfg!(target_os = "macos") {
+            "home/Library/Application Support"
+        } else {
+            "data"
+        };
+        self.path(data).join("Workspacer Native/config")
+    }
     fn environment(&self, command: &mut Command) {
         command
             .env_clear()
@@ -364,7 +374,7 @@ fn agents_run_from_the_command_line_without_an_app() {
 #[test]
 fn the_desktop_app_is_linked_to_the_background_hub() {
     let machine = Machine::new();
-    let app = machine.path("data/Workspacer Native/config");
+    let app = machine.desktop_config();
     machine
         .cli(&["link-app"])
         .is(FAILED)
