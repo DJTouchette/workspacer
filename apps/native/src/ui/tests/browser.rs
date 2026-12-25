@@ -490,7 +490,14 @@ fn the_strip_says_who_drives_and_the_pointer_where(cx: &mut TestAppContext) {
     });
     pane.browser(driven);
     assert!(pane.on_screen("browser-strip"));
-    assert!(pane.on_screen("browser-agent-pointer"));
+    // Its tip is where the step was.
+    let at = pane.at(200., 125.);
+    let arrow = bounds_of(&mut pane.visual, "browser-agent-pointer");
+    let off = arrow.origin - at;
+    assert!(
+        f32::from(off.x).abs() < 5. && f32::from(off.y).abs() < 5.,
+        "{off:?}"
+    );
 }
 
 #[gpui::test]

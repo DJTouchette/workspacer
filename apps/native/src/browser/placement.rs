@@ -13,7 +13,7 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// A page of `page` CSS pixels in the middle of `room`, whole and never
+    /// A page of `page` CSS pixels at the top of `room`, whole and never
     /// larger than life: enlarging a phone's page would only blur it.
     pub fn fit(room: (f32, f32), page: (f32, f32)) -> Option<Self> {
         if room.0 < 1. || room.1 < 1. || page.0 < 1. || page.1 < 1. {
@@ -23,7 +23,7 @@ impl Placement {
         let (width, height) = (page.0 * scale, page.1 * scale);
         Some(Self {
             x: (room.0 - width) / 2.,
-            y: (room.1 - height) / 2.,
+            y: 0.,
             width,
             height,
             scale,
@@ -55,13 +55,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wide_page_is_scaled_and_centered() {
+    fn a_wide_page_is_scaled_to_the_rooms_width() {
         let at = Placement::fit((640., 800.), (1280., 800.)).unwrap();
-        assert_eq!((at.x, at.y, at.width, at.height), (0., 200., 640., 400.));
+        assert_eq!((at.x, at.y, at.width, at.height), (0., 0., 640., 400.));
         assert_eq!(at.scale, 0.5);
-        assert_eq!(at.to_page(320., 400.), (640., 400.));
-        assert_eq!(at.from_page(640., 400.), (320., 400.));
-        assert!(!at.contains(320., 100.));
+        assert_eq!(at.to_page(320., 200.), (640., 400.));
+        assert_eq!(at.from_page(640., 400.), (320., 200.));
+        assert!(!at.contains(320., 500.));
         // Off the page, a drag stays on its edge.
         assert_eq!(at.to_page(-50., 900.), (0., 799.));
     }
@@ -70,8 +70,8 @@ mod tests {
     fn a_small_page_is_not_enlarged() {
         let at = Placement::fit((1000., 1000.), (390., 844.)).unwrap();
         assert_eq!(at.scale, 1.);
-        assert_eq!((at.x, at.y), (305., 78.));
-        assert_eq!(at.to_page(305., 78.), (0., 0.));
+        assert_eq!((at.x, at.y), (305., 0.));
+        assert_eq!(at.to_page(305., 0.), (0., 0.));
     }
 
     #[test]

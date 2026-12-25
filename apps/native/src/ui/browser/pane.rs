@@ -1046,6 +1046,8 @@ impl Render for BrowserPane {
                             |_, _, _, _| {},
                         )
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full(),
                     )
                     .child(body),

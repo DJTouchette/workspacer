@@ -51,7 +51,7 @@ fn button(button: MouseButton) -> Option<Button> {
     }
 }
 
-/// Draw `shot` whole in the middle of `bounds`, on whole device pixels: a
+/// Draw `shot` whole at the top of `bounds`, on whole device pixels: a
 /// page at its own size is not blurred by half a pixel.
 pub(super) fn paint_shot(
     shot: &(Arc<gpui::RenderImage>, (f32, f32)),
@@ -98,12 +98,14 @@ pub(super) fn agent_pointer(
             .border_color(gpui::Hsla::from(rgb(p.accent)).opacity(1. - t))
     });
     div()
-        .debug_selector(|| "browser-agent-pointer".into())
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
         .children(ring)
         .child(
             div()
+                .debug_selector(|| "browser-agent-pointer".into())
                 .absolute()
                 .left(gpui::px(x))
                 .top(gpui::px(y))
@@ -354,6 +356,8 @@ impl BrowserPane {
             .key_context("BrowserPage")
             .track_focus(&self.focus)
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .overflow_hidden()
             .bg(rgb(p.code_block))
@@ -394,6 +398,8 @@ impl BrowserPane {
         let message = self.message(ws, has_shot, cx);
         div()
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .child(page)
             .children(message)
@@ -404,6 +410,8 @@ impl BrowserPane {
                     div()
                         .debug_selector(|| "browser-page-focused".into())
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full()
                         .border_2()
                         .border_color(rgb(p.accent)),
@@ -439,6 +447,8 @@ impl BrowserPane {
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     }
 
@@ -657,6 +667,8 @@ impl BrowserPane {
                 .id(id)
                 .debug_selector(move || id.into())
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .p_6()
                 .flex()

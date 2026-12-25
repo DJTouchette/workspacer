@@ -487,6 +487,8 @@ impl BrowserPane {
         div()
             .debug_selector(|| "browser-recordings-page".into())
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .bg(rgb(p.surface))
             .flex()
@@ -715,6 +717,8 @@ impl BrowserPane {
                 d.child(
                     div()
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full()
                         .flex()
                         .items_center()
@@ -760,6 +764,8 @@ impl BrowserPane {
             .id("browser-player")
             .debug_selector(|| "browser-player".into())
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .bg(rgb(p.surface))
             .flex()
@@ -963,6 +969,8 @@ impl BrowserPane {
                     },
                 )
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             );
         let (label, glyph) = if player.playing {
