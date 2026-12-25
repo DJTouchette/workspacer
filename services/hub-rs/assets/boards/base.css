@@ -1,7 +1,7 @@
-/* The default design of an artifact. Colours, corners and the reader's choices
-   come from the :root values that `services/artifacts/design.rs` writes after
+/* The default design of a board. Colours, corners and the reader's choices
+   come from the :root values that `services/boards/design.rs` writes after
    this file; the user's own stylesheet comes last. The class names here are
-   the ones the `artifacts` skill offers, and a test holds the two together. */
+   the ones the `boards` skill offers, and a test holds the two together. */
 :root {
   --font-sans: Inter, "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
   --font-serif: Charter, "Iowan Old Style", "Source Serif 4", "Noto Serif", Georgia, serif;
@@ -127,16 +127,21 @@ label { color: var(--text); font-size: 14px; }
 /* A prototype draws its own page. */
 html[data-kind=prototype] main { max-width: none; padding: 0; }
 
-/* The list of artifacts. */
+/* The list of boards. */
 .list { padding: 0; list-style: none; }
 main > .list { max-width: none; }
 .list > li { display: flex; align-items: flex-start; gap: 16px; margin: 0; padding: 14px 0; border-bottom: 1px solid var(--border); }
 .list > li > div { flex: 1; min-width: 0; }
 .list a { font-weight: 600; }
 .list p { margin: 2px 0 0; }
-.list details { margin: 0; border: 0; text-align: right; }
-.list summary { padding: 0; border: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
-.list form { margin: 8px 0 0; }
+.list > li > input { margin-top: 5px; }
+.acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 16px; margin-top: 6px; }
+.acts details, #many details { margin: 0; border: 0; }
+.acts summary, #many summary, .acts > form > button { min-height: 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 13px; font-weight: 400; }
+.acts > form > button:hover { background: none; color: var(--text); }
+.acts details form { display: flex; gap: 8px; margin: 8px 0 0; }
+.acts input { min-width: 0; }
+#many button { margin-top: 8px; }
 
 @media (max-width: 640px) {
   main { padding: 28px 18px 64px; }

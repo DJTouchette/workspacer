@@ -1,4 +1,4 @@
-// What every artifact can do without a script of its own: click a picture to
+// What every board can do without a script of its own: click a picture to
 // see it whole (arrow keys go through them), and open links in a new tab.
 addEventListener('DOMContentLoaded', () => {
   for (const link of document.querySelectorAll('a[href^="http"]')) {

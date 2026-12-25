@@ -28,7 +28,7 @@ pub enum Context {
     /// The built-in browser agents test in and the user watches.
     Browser,
     /// The pages agents make for the user.
-    Artifacts,
+    Boards,
     /// The app shell (generic, not a domain).
     Shell,
     /// The hub runtime itself: the plugin host.
@@ -47,7 +47,7 @@ impl Context {
             Context::Workspace => "workspace",
             Context::Topology => "topology",
             Context::Browser => "browser",
-            Context::Artifacts => "artifacts",
+            Context::Boards => "boards",
             Context::Shell => "shell",
             Context::Runtime => "runtime",
         }
@@ -109,7 +109,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("brain", Topology),
     ("providerRelay", Topology),
     ("browser", Browser),
-    ("artifacts", Artifacts),
+    ("boards", Boards),
     ("config", Shell),
     ("layout", Shell),
     ("layoutPresets", Shell),

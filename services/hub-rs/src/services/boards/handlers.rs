@@ -1,6 +1,6 @@
-//! `artifacts.*` on the bus.
+//! `boards.*` on the bus.
 use super::{
-    Artifacts, check,
+    Boards, check,
     design::{Change, Own},
     page,
     store::{self, New, Shot},
@@ -25,17 +25,17 @@ use workspacer_kernel::methods;
 fn on<P: DeserializeOwned + Send + 'static>(
     registrar: &mut Registrar,
     method: &'static str,
-    artifacts: &Arc<Artifacts>,
+    boards: &Arc<Boards>,
     who: fn(&Caller, &Value, &str) -> Result<String>,
-    work: fn(&Artifacts, &str, P) -> Result<Value>,
+    work: fn(&Boards, &str, P) -> Result<Value>,
 ) {
-    let artifacts = artifacts.clone();
+    let boards = boards.clone();
     registrar.handler(method, move |caller, params: Value| {
-        let artifacts = artifacts.clone();
+        let boards = boards.clone();
         async move {
             let who = who(&caller, &params, method)?;
             let params = parse::<P>(params).map_err(|error| anyhow!("{method}: {error}"))?;
-            tokio::task::spawn_blocking(move || work(&artifacts, &who, params)).await?
+            tokio::task::spawn_blocking(move || work(&boards, &who, params)).await?
         }
     });
 }
@@ -84,7 +84,7 @@ struct AddPicture {
     section: String,
 }
 
-fn add(artifacts: &Artifacts, session: &str, p: AddPicture) -> Result<Value> {
+fn add(boards: &Boards, session: &str, p: AddPicture) -> Result<Value> {
     let bytes = match (&p.path, &p.data) {
         (Some(path), None) => file(path, store::PICTURE)?,
         (None, Some(data)) if data.len() <= store::PICTURE / 3 * 4 + 4 => BASE64
@@ -93,12 +93,10 @@ fn add(artifacts: &Artifacts, session: &str, p: AddPicture) -> Result<Value> {
         (None, Some(_)) => bail!("That picture is too large."),
         _ => bail!("Give one of path or data."),
     };
-    let shot = artifacts
-        .store
-        .add(session, &bytes, &p.caption, &p.section)?;
+    let shot = boards.store.add(session, &bytes, &p.caption, &p.section)?;
     Ok(json!({
         "name": shot.name, "width": shot.width, "height": shot.height,
-        "waiting": artifacts.store.waiting(session).len(),
+        "waiting": boards.store.waiting(session).len(),
     }))
 }
 
@@ -113,7 +111,7 @@ struct Publish {
     id: Option<String>,
 }
 
-fn publish(artifacts: &Artifacts, session: &str, p: Publish) -> Result<Value> {
+fn publish(boards: &Boards, session: &str, p: Publish) -> Result<Value> {
     let title = store::line(&p.title, 120);
     if title.is_empty() {
         bail!("Give it a title: what the page is about, in a few words.");
@@ -123,12 +121,9 @@ fn publish(artifacts: &Artifacts, session: &str, p: Publish) -> Result<Value> {
         bail!("kind is one of {}.", kinds.join(", "));
     }
     let id = p.id.filter(|id| !id.trim().is_empty());
-    let before = id
-        .as_deref()
-        .map(|id| artifacts.store.get(id))
-        .transpose()?;
+    let before = id.as_deref().map(|id| boards.store.get(id)).transpose()?;
     // The pictures it may show: those waiting, then those it has.
-    let waiting = artifacts.store.waiting(session);
+    let waiting = boards.store.waiting(session);
     let had = before.map(|a| a.pictures).unwrap_or_default();
     let known: BTreeMap<&str, &Shot> = had
         .iter()
@@ -140,7 +135,7 @@ fn publish(artifacts: &Artifacts, session: &str, p: Publish) -> Result<Value> {
         (Some(_), Some(_)) => bail!("Give html or path, not both."),
         (None, None) if p.kind == "screenshots" => {
             if waiting.is_empty() {
-                bail!("No pictures are waiting. Add each with artifact_image first.");
+                bail!("No pictures are waiting. Add each with board_image first.");
             }
             (page::pictures(&waiting), waiting.clone())
         }
@@ -172,7 +167,8 @@ fn publish(artifacts: &Artifacts, session: &str, p: Publish) -> Result<Value> {
             (html, shown)
         }
     };
-    let artifact = artifacts.store.publish(New {
+    let (agent, project) = boards.maker(session);
+    let board = boards.store.publish(New {
         id,
         title,
         kind: p.kind,
@@ -180,10 +176,12 @@ fn publish(artifacts: &Artifacts, session: &str, p: Publish) -> Result<Value> {
         session_id: session.to_owned(),
         content,
         pictures,
+        agent,
+        project,
     })?;
     Ok(json!({
-        "id": artifact.id, "title": artifact.title, "kind": artifact.kind,
-        "revision": artifact.revision, "url": artifacts.url(&artifact.id)?, "notes": notes,
+        "id": board.id, "title": board.title, "kind": board.kind,
+        "revision": board.revision, "url": boards.url(&board.id)?, "notes": notes,
     }))
 }
 
@@ -193,23 +191,23 @@ struct Wanted {
     id: Option<String>,
 }
 
-fn read(artifacts: &Artifacts, _: &str, p: Wanted) -> Result<Value> {
+fn read(boards: &Boards, _: &str, p: Wanted) -> Result<Value> {
     let Some(id) = p.id.filter(|id| !id.trim().is_empty()) else {
-        let all = artifacts.store.list();
+        let all = boards.store.list();
         let shown: Vec<_> = all
             .iter()
             .take(30)
             .map(|a| json!({"id": a.id, "title": a.title, "kind": a.kind, "updatedAt": a.updated_at}))
             .collect();
         return Ok(json!({
-            "artifacts": shown, "total": all.len(), "rules": artifacts.design.rules(),
-            "rulesPath": artifacts.design.path(Own::Rules), "cssPath": artifacts.design.path(Own::Css),
+            "boards": shown, "total": all.len(), "rules": boards.design.rules(),
+            "rulesPath": boards.design.path(Own::Rules), "cssPath": boards.design.path(Own::Css),
         }));
     };
-    let artifact = artifacts.store.get(&id)?;
-    let mut value = serde_json::to_value(&artifact)?;
-    value["url"] = json!(artifacts.url(&id)?);
-    value["html"] = json!(artifacts.store.content(&id)?);
+    let board = boards.store.get(&id)?;
+    let mut value = serde_json::to_value(&board)?;
+    value["url"] = json!(boards.url(&id)?);
+    value["html"] = json!(boards.store.content(&id)?);
     Ok(value)
 }
 
@@ -220,14 +218,16 @@ struct Show {
     page: Option<String>,
 }
 
-fn show(artifacts: &Artifacts, _: &str, p: Show) -> Result<Value> {
+fn show(boards: &Boards, _: &str, p: Show) -> Result<Value> {
     let path = match (p.id, p.page.as_deref()) {
-        (Some(id), None) => artifacts.store.get(&id)?.id,
-        (None, Some("all")) => artifacts.store.server().key,
-        (None, Some("design")) => format!("{}/design", artifacts.store.server().key),
+        // Of one that went, the page says so.
+        (Some(id), None) if boards.store.gone(&id).is_some() => id,
+        (Some(id), None) => boards.store.get(&id)?.id,
+        (None, Some("all")) => boards.store.server().key,
+        (None, Some("design")) => format!("{}/design", boards.store.server().key),
         _ => bail!("give an id, or page: all or design"),
     };
-    Ok(json!({"url": artifacts.url(&path)?}))
+    Ok(json!({"url": boards.url(&path)?}))
 }
 
 #[derive(Default, Deserialize)]
@@ -238,30 +238,19 @@ struct Look {
     edit: Option<Own>,
 }
 
-fn look(artifacts: &Artifacts, _: &str, p: Look) -> Result<Value> {
-    let design = artifacts.design.change(p.change)?;
-    let path = p.edit.map(|own| artifacts.design.edit(own)).transpose()?;
+fn look(boards: &Boards, _: &str, p: Look) -> Result<Value> {
+    let design = boards.design.change(p.change)?;
+    let path = p.edit.map(|own| boards.design.edit(own)).transpose()?;
     Ok(json!({
-        "font": design.font, "width": design.width, "spacing": design.spacing, "path": path,
+        "font": design.font, "width": design.width, "spacing": design.spacing,
+        "keepFor": design.keep_for, "path": path,
     }))
 }
 
-pub(super) fn install(registrar: &mut Registrar, artifacts: &Arc<Artifacts>) {
-    on(
-        registrar,
-        methods::ARTIFACTS_ADD_IMAGE,
-        artifacts,
-        session,
-        add,
-    );
-    on(
-        registrar,
-        methods::ARTIFACTS_PUBLISH,
-        artifacts,
-        session,
-        publish,
-    );
-    on(registrar, methods::ARTIFACTS_READ, artifacts, session, read);
-    on(registrar, methods::ARTIFACTS_OPEN, artifacts, user, show);
-    on(registrar, methods::ARTIFACTS_DESIGN, artifacts, user, look);
+pub(super) fn install(registrar: &mut Registrar, boards: &Arc<Boards>) {
+    on(registrar, methods::BOARDS_ADD_IMAGE, boards, session, add);
+    on(registrar, methods::BOARDS_PUBLISH, boards, session, publish);
+    on(registrar, methods::BOARDS_READ, boards, session, read);
+    on(registrar, methods::BOARDS_OPEN, boards, user, show);
+    on(registrar, methods::BOARDS_DESIGN, boards, user, look);
 }

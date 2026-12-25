@@ -186,9 +186,9 @@
     "browser.forgetSite",
     "browser.end",
     "browser.deleteRecordings",
-    "artifacts.addImage",
-    "artifacts.publish",
-    "artifacts.design"
+    "boards.addImage",
+    "boards.publish",
+    "boards.design"
   ],
   "inert": [
     "sessions.close",
@@ -280,8 +280,8 @@
     "browser.list",
     "browser.recording",
     "browser.recordings",
-    "artifacts.read",
-    "artifacts.open"
+    "boards.read",
+    "boards.open"
   ],
   "pairs": [
     {

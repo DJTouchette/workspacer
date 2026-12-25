@@ -251,7 +251,7 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
                 preview.block("After", language(path), new);
             }
         }
-        "publish_artifact" => preview.title = "Publish artifact".into(),
+        "publish_board" => preview.title = "Publish board".into(),
         "write" | "write_file" | "create_file" => {
             preview.title = "Write file".into();
             preview.file_edit = true;
@@ -493,15 +493,13 @@ const CARD_ROWS: usize = 12;
 
 type Rows = std::collections::VecDeque<std::sync::Arc<crate::conversation::transcript::Row>>;
 
-/// Only regular adjacent tool calls group; orchestration and artifacts remain
+/// Only regular adjacent tool calls group; orchestration and boards remain
 /// independently visible, and so does a question's or a plan's receipt.
 fn groups(row: &crate::conversation::transcript::Row) -> bool {
-    row.tool.as_ref().is_some_and(|tool| {
-        !matches!(
-            tool.category(),
-            "Skill" | "Subagent" | "Workflow" | "Artifact"
-        )
-    }) && !row.decision.as_ref().is_some_and(|d| d.is_receipt())
+    row.tool
+        .as_ref()
+        .is_some_and(|tool| !matches!(tool.category(), "Skill" | "Subagent" | "Workflow" | "Board"))
+        && !row.decision.as_ref().is_some_and(|d| d.is_receipt())
 }
 
 /// The rows of the work card that holds row `ix`.

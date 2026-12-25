@@ -1,10 +1,10 @@
-//! An artifact an agent published, as its tool call says it
-//! (`docs/architecture/artifacts.md`). The page itself is the hub's; the chat
+//! A board an agent published, as its tool call says it
+//! (`docs/architecture/boards.md`). The page itself is the hub's; the chat
 //! only offers to open it.
 use super::presentation::{Tool, head};
 use serde_json::Value;
 
-/// What the chat shows of one published artifact.
+/// What the chat shows of one published board.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Published {
     pub id: String,
@@ -26,13 +26,13 @@ fn texts(output: &str) -> Vec<String> {
     all
 }
 
-/// The artifact `tool` published: `None` for another tool, and for a call
+/// The board `tool` published: `None` for another tool, and for a call
 /// that is still going or failed.
 pub fn published(tool: &Tool) -> Option<Published> {
-    if tool.category() != "Artifact" || !tool.complete || tool.is_error {
+    if tool.category() != "Board" || !tool.complete || tool.is_error {
         return None;
     }
-    // `services/hub-rs/src/mcp/artifacts.rs` writes these lines.
+    // `services/hub-rs/src/mcp/boards.rs` writes these lines.
     texts(&tool.output).into_iter().find_map(|text| {
         let line = |key: &str| text.lines().find_map(|line| line.strip_prefix(key));
         let first = text.lines().next()?.strip_prefix("published")?;
@@ -43,7 +43,7 @@ pub fn published(tool: &Tool) -> Option<Published> {
         let title = line("title: ").unwrap_or_default().trim();
         Some(Published {
             id: id.to_owned(),
-            title: head(if title.is_empty() { "Artifact" } else { title }, 180),
+            title: head(if title.is_empty() { "Board" } else { title }, 180),
             // Gone from a call whose page was too long to keep whole.
             summary: tool.value()["summary"]
                 .as_str()
@@ -66,7 +66,7 @@ mod tests {
 
     fn call(output: &str) -> Tool {
         Tool {
-            name: "mcp__workspacer__publish_artifact".into(),
+            name: "mcp__workspacer__publish_board".into(),
             input: json!({"title": "Checkout", "summary": " It fits. "}).to_string(),
             output: output.into(),
             complete: true,

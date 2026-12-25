@@ -1,6 +1,7 @@
-//! Artifacts on disk, in `<data>/artifacts`:
+//! Boards on disk, in `<data>/boards`:
 //!
-//! - `<id>/artifact.json`, `content.html` and its pictures;
+//! - `<id>/board.json`, `content.html` and its pictures;
+//! - `gone.json`: the boards that went, so an old link can say why;
 //! - `.pictures/<session>/`: pictures a Session added and has not published;
 //! - `server.json`: the port, kept so that addresses in old chats go on
 //!   working, and the key of the owner's own pages.
@@ -18,16 +19,21 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Bytes of an artifact's content, and of one picture.
+/// Bytes of a board's content, and of one picture.
 pub(super) const CONTENT: usize = 2 * 1024 * 1024;
 pub(super) const PICTURE: usize = 16 * 1024 * 1024;
 /// Pictures a Session may have waiting to be published.
 const WAITING: usize = 80;
 /// How long they wait.
 const KEPT: Duration = Duration::from_secs(7 * 24 * 3600);
-/// Bytes of all artifacts together. They are never deleted to make room: they
-/// are the user's, and the oldest may be the one they want.
+/// Bytes of all boards together. Beyond it the one unused longest goes first,
+/// and never one the user keeps.
 const ALL: u64 = 2 * 1024 * 1024 * 1024;
+/// Boards remembered after they went.
+const GONE: usize = 500;
+pub(super) const DAY: i64 = 24 * 3600 * 1000;
+/// Looking at a board is written down at most this often.
+const LOOK: i64 = 3600 * 1000;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -42,7 +48,7 @@ pub(super) struct Shot {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(super) struct Artifact {
+pub(super) struct Board {
     pub id: String,
     pub title: String,
     pub kind: String,
@@ -55,6 +61,33 @@ pub(super) struct Artifact {
     /// How often it was published.
     pub revision: u32,
     pub pictures: Vec<Shot>,
+    /// When it was last published or looked at; it expires counting from here.
+    pub used_at: i64,
+    /// The user's: it never expires, and only they can say so.
+    pub keep: bool,
+    /// The user named it, so publishing again does not.
+    pub named: bool,
+    /// Who made it and where, in words, as it was then.
+    pub agent: String,
+    pub project: String,
+}
+
+/// Why a board is no longer there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Why {
+    Expired,
+    /// Boards took up too much.
+    Room,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Gone {
+    pub id: String,
+    pub title: String,
+    pub at: i64,
+    pub why: Why,
 }
 
 /// What a Session publishes.
@@ -66,6 +99,8 @@ pub(super) struct New {
     pub session_id: String,
     pub content: String,
     pub pictures: Vec<Shot>,
+    pub agent: String,
+    pub project: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -187,7 +222,7 @@ impl Store {
             width,
             height,
         } = picture::read(bytes).ok_or_else(|| {
-            anyhow!("That is no picture an artifact can show: PNG, JPEG, WebP, GIF or SVG.")
+            anyhow!("That is no picture a board can show: PNG, JPEG, WebP, GIF or SVG.")
         })?;
         let digest = format!("{:x}", Sha256::digest(bytes));
         let shot = Shot {
@@ -215,12 +250,23 @@ impl Store {
         Ok(shot)
     }
 
-    pub(super) fn get(&self, id: &str) -> Result<Artifact> {
-        let unknown = || anyhow!("There is no artifact {id:?}; the user may have deleted it.");
+    pub(super) fn get(&self, id: &str) -> Result<Board> {
+        let unknown = || match self.gone(id) {
+            Some(gone) => anyhow!(
+                "The board {:?} is gone: {}. Publish without an id to make a new one.",
+                gone.title,
+                match gone.why {
+                    Why::Expired => "it expired",
+                    Why::Room => "boards took up too much space",
+                    Why::Deleted => "the user deleted it",
+                }
+            ),
+            None => anyhow!("There is no board {id:?}."),
+        };
         if !is_id(id) {
             return Err(unknown());
         }
-        read(&self.root.join(id).join("artifact.json")).map_err(|_| unknown())
+        read(&self.root.join(id).join("board.json")).map_err(|_| unknown())
     }
 
     pub(super) fn content(&self, id: &str) -> Result<String> {
@@ -239,13 +285,13 @@ impl Store {
         Some((bytes, picture::mime(name)?))
     }
 
-    /// Every artifact, the last published first.
-    pub(super) fn list(&self) -> Vec<Artifact> {
+    /// Every board, the last published first.
+    pub(super) fn list(&self) -> Vec<Board> {
         let entries = std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten();
-        let mut all: Vec<Artifact> = entries
+        let mut all: Vec<Board> = entries
             .filter_map(|entry| self.get(entry.file_name().to_str()?).ok())
             .collect();
         all.sort_by(|a, b| (b.updated_at, &b.id).cmp(&(a.updated_at, &a.id)));
@@ -255,15 +301,114 @@ impl Store {
     pub(super) fn bytes(&self) -> u64 {
         size(&self.root)
     }
+    pub(super) fn size(&self, id: &str) -> u64 {
+        size(&self.root.join(id))
+    }
 
-    /// Publish a new artifact, or a new version of one. What the page needs is
+    fn all_gone(&self) -> Vec<Gone> {
+        read(&self.root.join("gone.json")).unwrap_or_default()
+    }
+    pub(super) fn gone(&self, id: &str) -> Option<Gone> {
+        self.all_gone().into_iter().find(|gone| gone.id == id)
+    }
+
+    /// Change what is kept about a board, under the lock.
+    fn change(&self, id: &str, change: impl FnOnce(&mut Board)) -> Result<()> {
+        let _writing = self.write();
+        let mut board = self.get(id)?;
+        change(&mut board);
+        atomic_json(
+            &self.root.join(id).join("board.json"),
+            &serde_json::to_value(&board)?,
+            true,
+        )
+    }
+    pub(super) fn keep(&self, id: &str, keep: bool) -> Result<()> {
+        self.change(id, |board| {
+            board.keep = keep;
+            // Letting go of an old one does not make it go at once.
+            board.used_at = chrono::Utc::now().timestamp_millis();
+        })
+    }
+    pub(super) fn rename(&self, id: &str, title: &str) -> Result<()> {
+        let title = line(title, 120);
+        if title.is_empty() {
+            bail!("a board needs a title");
+        }
+        self.change(id, |board| {
+            board.title = title;
+            board.named = true;
+        })
+    }
+    /// The user looks at it.
+    pub(super) fn used(&self, board: &Board) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if now - board.used_at > LOOK {
+            let _ = self.change(&board.id, |board| board.used_at = now);
+        }
+    }
+
+    /// Under the lock. The note is written first: a link that finds nothing
+    /// can then always say why.
+    fn remove(&self, board: &Board, why: Why) -> Result<()> {
+        let mut gone = self.all_gone();
+        gone.retain(|other| other.id != board.id);
+        gone.push(Gone {
+            id: board.id.clone(),
+            title: board.title.clone(),
+            at: chrono::Utc::now().timestamp_millis(),
+            why,
+        });
+        let extra = gone.len().saturating_sub(GONE);
+        gone.drain(..extra);
+        atomic_json(
+            &self.root.join("gone.json"),
+            &serde_json::to_value(&gone)?,
+            true,
+        )?;
+        std::fs::remove_dir_all(self.root.join(&board.id))?;
+        Ok(())
+    }
+
+    /// Delete boards nobody used for `days`, then the ones unused longest
+    /// until the rest fits.
+    pub(super) fn sweep(&self, days: Option<i64>) {
+        let _writing = self.write();
+        self.make_room(days, ALL, None);
+    }
+
+    /// Never one the user keeps, nor `but`. Answers whether the rest fits.
+    fn make_room(&self, days: Option<i64>, limit: u64, but: Option<&str>) -> bool {
+        let oldest = days.map(|days| chrono::Utc::now().timestamp_millis() - days * DAY);
+        let mut total = self.bytes();
+        let mut boards = self.list();
+        boards.retain(|board| !board.keep && but != Some(board.id.as_str()));
+        boards.sort_by_key(|board| board.used_at);
+        for board in boards {
+            let why = if oldest.is_some_and(|oldest| board.used_at < oldest) {
+                Why::Expired
+            } else if total > limit {
+                Why::Room
+            } else {
+                break;
+            };
+            let bytes = self.size(&board.id);
+            match self.remove(&board, why) {
+                Ok(()) => total = total.saturating_sub(bytes),
+                Err(error) => eprintln!("the board {} was not deleted: {error:#}", board.id),
+            }
+        }
+        total <= limit
+    }
+
+    /// Publish a new board, or a new version of one. What the page needs is
     /// written before the page that needs it.
-    pub(super) fn publish(&self, new: New) -> Result<Artifact> {
+    pub(super) fn publish(&self, new: New) -> Result<Board> {
         let _writing = self.write();
         let before = new.id.as_deref().map(|id| self.get(id)).transpose()?;
-        if self.bytes() > ALL {
+        if !self.make_room(None, ALL, new.id.as_deref()) {
             bail!(
-                "Artifacts take up {} GB, which is the most they may. Ask the user to delete some: Settings, Artifacts, All artifacts.",
+                "The boards the user keeps take up {} GB, which is the most there may be. Ask them to delete some: Settings, Integrations, All boards.",
                 ALL >> 30
             );
         }
@@ -280,9 +425,12 @@ impl Store {
             }
         }
         let now = chrono::Utc::now().timestamp_millis();
-        let artifact = Artifact {
+        let board = Board {
             id,
-            title: new.title,
+            title: match &before {
+                Some(before) if before.named => before.title.clone(),
+                _ => new.title,
+            },
             kind: new.kind,
             summary: new.summary,
             session_id: new.session_id.clone(),
@@ -290,15 +438,20 @@ impl Store {
             updated_at: now,
             revision: before.as_ref().map_or(0, |a| a.revision) + 1,
             pictures: new.pictures,
+            used_at: now,
+            keep: before.as_ref().is_some_and(|b| b.keep),
+            named: before.as_ref().is_some_and(|b| b.named),
+            agent: new.agent,
+            project: new.project,
         };
         atomic_bytes(&folder.join("content.html"), new.content.as_bytes(), true)?;
         atomic_json(
-            &folder.join("artifact.json"),
-            &serde_json::to_value(&artifact)?,
+            &folder.join("board.json"),
+            &serde_json::to_value(&board)?,
             true,
         )?;
 
-        let used: BTreeSet<_> = artifact.pictures.iter().map(|s| s.name.as_str()).collect();
+        let used: BTreeSet<_> = board.pictures.iter().map(|s| s.name.as_str()).collect();
         for old in before.iter().flat_map(|a| &a.pictures) {
             if !used.contains(old.name.as_str()) {
                 let _ = std::fs::remove_file(folder.join(&old.name));
@@ -319,14 +472,12 @@ impl Store {
                 true,
             )?;
         }
-        Ok(artifact)
+        Ok(board)
     }
 
     pub(super) fn delete(&self, id: &str) -> Result<()> {
         let _writing = self.write();
-        self.get(id)?;
-        std::fs::remove_dir_all(self.root.join(id))?;
-        Ok(())
+        self.remove(&self.get(id)?, Why::Deleted)
     }
 }
 
@@ -346,13 +497,15 @@ mod tests {
             session_id: "../one".into(),
             content: "<p>x".into(),
             pictures,
+            agent: String::new(),
+            project: String::new(),
         }
     }
 
     #[test]
     fn a_picture_waits_for_its_page_and_leaves_with_it() {
         let folder = tempfile::tempdir().unwrap();
-        let store = Store::open(folder.path().join("artifacts")).unwrap();
+        let store = Store::open(folder.path().join("boards")).unwrap();
         let one = store.add("../one", &svg(1), " First\nshot ", "").unwrap();
         let two = store.add("../one", &svg(2), "Second", "").unwrap();
         assert_eq!(one.caption, "First shot");
@@ -382,19 +535,77 @@ mod tests {
     }
 
     #[test]
-    fn only_an_artifacts_own_pictures_can_be_read() {
+    fn what_nobody_uses_expires_and_what_is_kept_stays() {
         let folder = tempfile::tempdir().unwrap();
-        let store = Store::open(folder.path().join("artifacts")).unwrap();
+        let store = Store::open(folder.path().join("boards")).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let make = |age: i64, keep: bool| {
+            let id = store.publish(new(None, vec![])).unwrap().id;
+            store.keep(&id, keep).unwrap();
+            store.change(&id, |b| b.used_at = now - age * DAY).unwrap();
+            id
+        };
+        let (old, older, kept, fresh) = (
+            make(31, false),
+            make(40, false),
+            make(400, true),
+            make(29, false),
+        );
+        store.sweep(None);
+        assert_eq!(store.list().len(), 4);
+        store.sweep(Some(30));
+        assert!(store.get(&kept).is_ok() && store.get(&fresh).is_ok());
+        for id in [&old, &older] {
+            assert_eq!(store.gone(id).unwrap().why, Why::Expired);
+            assert!(store.get(id).unwrap_err().to_string().contains("expired"));
+        }
+        // Publishing over one that went makes no board of the old id.
+        assert!(store.publish(new(Some(&old), vec![])).is_err());
+
+        // Too much: unused longest first, never the kept one or the one named.
+        let older = make(10, false);
+        let limit = store.bytes() - 1;
+        assert!(store.make_room(None, limit, Some(&fresh)));
+        assert_eq!(store.gone(&older).unwrap().why, Why::Room);
+        assert!(!store.make_room(None, 0, None));
+        assert!(store.get(&kept).is_ok() && store.get(&fresh).is_err());
+
+        // Looking at it, and letting it go, both start the time again.
+        store.change(&kept, |b| b.used_at = 0).unwrap();
+        store.used(&store.get(&kept).unwrap());
+        assert!(store.get(&kept).unwrap().used_at >= now);
+        store.change(&kept, |b| b.used_at = 0).unwrap();
+        store.keep(&kept, false).unwrap();
+        store.sweep(Some(7));
+        assert!(store.get(&kept).is_ok());
+    }
+
+    #[test]
+    fn the_users_name_for_a_board_outlives_the_next_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("boards")).unwrap();
+        let id = store.publish(new(None, vec![])).unwrap().id;
+        assert!(store.rename(&id, " \n ").is_err());
+        store.rename(&id, " My\nname ").unwrap();
+        store.keep(&id, true).unwrap();
+        let again = store.publish(new(Some(&id), vec![])).unwrap();
+        assert_eq!((again.title.as_str(), again.keep), ("My name", true));
+    }
+
+    #[test]
+    fn only_a_boards_own_pictures_can_be_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("boards")).unwrap();
         let made = store.publish(new(None, vec![])).unwrap();
         for name in [
-            "artifact.json",
+            "board.json",
             "../server.json",
             "content.html",
             "img-/../a.png",
         ] {
             assert!(store.picture(&made.id, name).is_none(), "{name}");
         }
-        for id in ["..", ".pictures", "", "../artifacts"] {
+        for id in ["..", ".pictures", "", "../boards"] {
             assert!(store.get(id).is_err() && store.delete(id).is_err(), "{id}");
         }
         assert!(store.add("one", b"#!/bin/sh", "", "").is_err());

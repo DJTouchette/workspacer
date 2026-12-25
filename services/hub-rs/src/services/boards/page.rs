@@ -1,12 +1,12 @@
 //! Puts a page together: the design, the heading, and what the agent wrote.
 use super::{
     check,
-    store::{Artifact, Shot},
+    store::{Board, DAY, Gone, Shot, Why},
 };
 use std::fmt::Write as _;
 
-const SCRIPT: &str = include_str!("../../../assets/artifacts/page.js");
-const SAMPLE: &str = include_str!("../../../assets/artifacts/sample.html");
+const SCRIPT: &str = include_str!("../../../assets/boards/page.js");
+const SAMPLE: &str = include_str!("../../../assets/boards/sample.html");
 
 /// A picture of at most this width is a phone's.
 const PHONE: u32 = 600;
@@ -60,18 +60,18 @@ fn heading(title: &str, summary: &str, meta: &str) -> String {
     out
 }
 
-pub(super) fn artifact(styles: &[String; 3], artifact: &Artifact, content: &str) -> String {
-    let kind = check::label(&artifact.kind).map_or("report", |_| artifact.kind.as_str());
+pub(super) fn board(styles: &[String; 3], board: &Board, content: &str) -> String {
+    let kind = check::label(&board.kind).map_or("report", |_| board.kind.as_str());
     let main = if kind == "prototype" {
         content.to_owned()
     } else {
-        let mut meta = date(artifact.updated_at);
-        if artifact.revision > 1 {
-            let _ = write!(meta, " · version {}", artifact.revision);
+        let mut meta = date(board.updated_at);
+        if board.revision > 1 {
+            let _ = write!(meta, " · version {}", board.revision);
         }
-        heading(&artifact.title, &artifact.summary, &meta) + content
+        heading(&board.title, &board.summary, &meta) + content
     };
-    document(styles, kind, &artifact.title, true, &main)
+    document(styles, kind, &board.title, true, &main)
 }
 
 /// The content of a page of pictures: under their sections, phones together.
@@ -132,52 +132,106 @@ pub(super) fn pictures(shots: &[Shot]) -> String {
 
 pub(super) fn sample(styles: &[String; 3]) -> String {
     let head = heading(
-        "How artifacts look",
+        "How boards look",
         "Pages agents make for you wear your Workspacer theme.",
         "A sample",
     );
-    document(
-        styles,
-        "report",
-        "How artifacts look",
-        true,
-        &(head + SAMPLE),
-    )
+    document(styles, "report", "How boards look", true, &(head + SAMPLE))
 }
 
-/// Every artifact, for the owner: this page can delete them.
-pub(super) fn all(styles: &[String; 3], artifacts: &[Artifact], bytes: u64) -> String {
+/// In place of a board that went.
+pub(super) fn gone(styles: &[String; 3], gone: &Gone) -> String {
+    let (what, more) = match gone.why {
+        Why::Expired => (
+            "expired",
+            "Boards nobody opens or updates expire. How long they stay is in Settings, Integrations, Boards; Keep, in the list of all boards, makes one stay for good.",
+        ),
+        Why::Room => (
+            "was removed to make room",
+            "Boards took up too much space, and the ones unused longest went first. Keep, in the list of all boards, makes one stay for good.",
+        ),
+        Why::Deleted => ("was deleted", "You deleted it from the list of all boards."),
+    };
+    let title = format!("\u{201c}{}\u{201d} {what}", gone.title);
+    let main = heading(&title, "", &date(gone.at))
+        + &format!("<p>{more}</p><p>Ask the agent to publish it again if you need it.</p>");
+    document(styles, "report", &title, false, &main)
+}
+
+fn amount(bytes: u64) -> String {
+    match bytes as f64 / 1e6 {
+        mega if mega < 0.1 => format!("{} KB", bytes.div_ceil(1000)),
+        mega => format!("{mega:.1} MB"),
+    }
+}
+
+/// When a board goes, in words.
+fn left(board: &Board, days: Option<i64>) -> String {
+    let Some(days) = days.filter(|_| !board.keep) else {
+        return if board.keep {
+            "kept"
+        } else {
+            "does not expire"
+        }
+        .to_owned();
+    };
+    let left = board.used_at + days * DAY - chrono::Utc::now().timestamp_millis();
+    match (left + DAY - 1).div_euclid(DAY) {
+        ..=1 => "expires today".to_owned(),
+        n => format!("expires in {n} days"),
+    }
+}
+
+/// Every board with its size, for the owner: this page can keep, rename and
+/// delete them, without a script.
+pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i64>) -> String {
+    let bytes: u64 = boards.iter().map(|(bytes, _)| bytes).sum();
     let mut main = heading(
-        "Artifacts",
-        "Pages agents made for you. They stay until you delete them.",
-        &match artifacts.len() {
+        "Boards",
+        &match days {
+            Some(days) => format!(
+                "Pages agents made for you. One you have not opened for {days} days expires, unless you keep it."
+            ),
+            None => "Pages agents made for you. They stay until you delete them.".to_owned(),
+        },
+        &match boards.len() {
             0 => "None yet".to_owned(),
-            n => format!("{n} · {:.1} MB", bytes as f64 / 1e6),
+            n => format!("{n} · {}", amount(bytes)),
         },
     );
-    if artifacts.is_empty() {
-        main.push_str("<p>Ask any agent for one: \u{201c}show me the screens you changed as an artifact\u{201d}.</p>");
-    } else {
-        main.push_str("<ul class=\"list\">\n");
+    if boards.is_empty() {
+        main.push_str("<p>Ask any agent for one: \u{201c}show me the screens you changed as a board\u{201d}.</p>");
+        return document(styles, "list", "Boards", false, &main);
     }
-    for one in artifacts {
+    main.push_str("<form id=\"many\" method=\"post\" action=\"delete/\"><details><summary>Delete selected</summary><button>Delete the ticked boards for good</button></details></form>\n<ul class=\"list\">\n");
+    for (bytes, one) in boards {
+        let id = &one.id;
+        let title = escape(&one.title);
         let summary = match one.summary.as_str() {
             "" => String::new(),
             text => format!("<p>{}</p>", escape(text)),
         };
+        let mut facts = vec![check::label(&one.kind).unwrap_or_default().to_owned()];
+        match (one.agent.as_str(), one.project.as_str()) {
+            ("", "") => {}
+            ("", place) => facts.push(format!("in {}", escape(place))),
+            (who, "") => facts.push(format!("by {}", escape(who))),
+            (who, place) => facts.push(format!("by {} in {}", escape(who), escape(place))),
+        }
+        facts.extend([date(one.updated_at), amount(*bytes), left(one, days)]);
+        let facts = facts.join(" · ");
+        let (act, word) = if one.keep {
+            ("release", "Stop keeping")
+        } else {
+            ("keep", "Keep")
+        };
         let _ = writeln!(
             main,
-            "<li><div><a href=\"../{id}/\">{title}</a>{summary}<p class=\"muted\">{kind} · {date}</p></div><details><summary>Delete</summary><form method=\"post\" action=\"delete/{id}\"><button>Delete for good</button></form></details></li>",
-            id = one.id,
-            title = escape(&one.title),
-            kind = check::label(&one.kind).unwrap_or_default(),
-            date = date(one.updated_at),
+            "<li><input type=\"checkbox\" name=\"id\" value=\"{id}\" form=\"many\" aria-label=\"Select {title}\"><div><a href=\"../{id}/\">{title}</a>{summary}<p class=\"muted\">{facts}</p><div class=\"acts\"><form method=\"post\" action=\"{act}/{id}\"><button>{word}</button></form><details><summary>Rename</summary><form method=\"post\" action=\"rename/{id}\"><input name=\"title\" value=\"{title}\" maxlength=\"120\" required aria-label=\"New name\"><button>Save</button></form></details><details><summary>Delete</summary><form method=\"post\" action=\"delete/{id}\"><button>Delete for good</button></form></details></div></div></li>",
         );
     }
-    if !artifacts.is_empty() {
-        main.push_str("</ul>");
-    }
-    document(styles, "list", "Artifacts", false, &main)
+    main.push_str("</ul>");
+    document(styles, "list", "Boards", false, &main)
 }
 
 #[cfg(test)]
@@ -217,7 +271,7 @@ mod tests {
     #[test]
     fn the_guides_name_only_what_the_design_has() {
         let css = super::super::design::BASE;
-        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/skills/artifacts");
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/skills/boards");
         let read =
             |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let mut texts = vec![("sample".to_owned(), SAMPLE.to_owned())];

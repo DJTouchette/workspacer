@@ -1,11 +1,11 @@
-//! Artifacts: the card in the chat, where a page opens, the theme it wears,
+//! Boards: the card in the chat, where a page opens, the theme it wears,
 //! and Settings.
 use super::*;
 use serde_json::{Value, json};
 use wks_native::{
     browser::{self, Go},
     requests::ShellRequest,
-    shell::artifacts::{Change, Own, Page, Theme},
+    shell::boards::{Change, Own, Page, Theme},
 };
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -18,7 +18,7 @@ fn chat(session: &str) -> View {
         {"kind": "user_message", "text": "Show me"},
         {"kind": "tool_use", "id": "r", "name": "Read", "input": {"file_path": "a"}},
         {"kind": "tool_result", "tool_use_id": "r", "content": "x"},
-        {"kind": "tool_use", "id": "p", "name": "mcp__workspacer__publish_artifact",
+        {"kind": "tool_use", "id": "p", "name": "mcp__workspacer__publish_board",
             "input": {"title": "Checkout", "kind": "screenshots", "summary": "It fits."}},
         {"kind": "tool_result", "tool_use_id": "p", "content": reply},
         {"kind": "tool_use", "id": "r2", "name": "Read", "input": {"file_path": "b"}},
@@ -104,16 +104,16 @@ impl Shown {
             let row = rows.iter().find(|row| {
                 row.tool
                     .as_ref()
-                    .is_some_and(|tool| tool.category() == "Artifact")
+                    .is_some_and(|tool| tool.category() == "Board")
             });
             row.unwrap().key
         });
-        format!("artifact-open-{key}").leak()
+        format!("board-open-{key}").leak()
     }
 }
 
 fn opened() -> ShellRequest {
-    ShellRequest::OpenArtifact {
+    ShellRequest::OpenBoard {
         page: Page::One(ID.into()),
         theme: Theme(Value::Null),
     }
@@ -129,7 +129,7 @@ fn a_published_page_has_a_card_that_opens_it_in_your_own_browser(cx: &mut TestAp
         let open = shown.card();
         click(&mut shown.visual, open);
         let (asked, went) = shown.sent();
-        let [ShellRequest::OpenArtifact { page, theme }] = &asked[..] else {
+        let [ShellRequest::OpenBoard { page, theme }] = &asked[..] else {
             panic!("{asked:?}");
         };
         assert_eq!(*page, Page::One(ID.into()));
@@ -200,12 +200,12 @@ fn a_page_you_had_open_keeps_its_tab(cx: &mut TestAppContext) {
 fn a_page_that_is_gone_says_so(cx: &mut TestAppContext) {
     let mut shown = Shown::new(cx, chat("a"));
     shown.sent();
-    shown.answer(5, opened(), Err("that artifact was deleted"));
+    shown.answer(5, opened(), Err("that board was deleted"));
     assert!(shown.sent().1.is_empty());
     let notice = shown
         .workspace
         .read_with(&shown.visual, |ws, _| ws.extras.notice.clone());
-    assert!(notice.contains("that artifact was deleted"), "{notice}");
+    assert!(notice.contains("that board was deleted"), "{notice}");
 }
 
 #[gpui::test]
@@ -225,12 +225,12 @@ fn pages_follow_the_theme_once_one_was_opened(cx: &mut TestAppContext) {
     shown.sent();
     shown.update(|ws, window, cx| ws.set_appearance(Appearance::Nord, window, cx));
     assert!(shown.sent().0.is_empty(), "no page is in use yet");
-    shown.update(|ws, _, cx| ws.open_artifact(Page::All, cx));
+    shown.update(|ws, _, cx| ws.open_board(Page::All, cx));
     shown.update(|ws, window, cx| ws.set_appearance(Appearance::Nord, window, cx));
     assert_eq!(shown.sent().0.len(), 1, "the same theme is not sent again");
     shown.update(|ws, window, cx| ws.set_appearance(Appearance::Light, window, cx));
     let (asked, _) = shown.sent();
-    let [ShellRequest::ArtifactDesign(Change::Theme(theme))] = &asked[..] else {
+    let [ShellRequest::BoardDesign(Change::Theme(theme))] = &asked[..] else {
         panic!("{asked:?}");
     };
     assert_eq!(theme.0["dark"], false);
@@ -248,48 +248,47 @@ fn settings_change_the_design_and_open_your_own_files(cx: &mut TestAppContext) {
     assert!(
         asked
             .iter()
-            .any(|r| matches!(r, ShellRequest::ArtifactDesign(Change::None))),
+            .any(|r| matches!(r, ShellRequest::BoardDesign(Change::None))),
         "{asked:?}"
     );
     shown.visual.simulate_resize(size(px(1200.), px(4000.)));
-    let design = json!({"font": "sans", "width": "normal", "spacing": "comfortable"});
-    shown.answer(5, ShellRequest::ArtifactDesign(Change::None), Ok(design));
+    let design =
+        json!({"font": "sans", "width": "normal", "spacing": "comfortable", "keepFor": "month"});
+    shown.answer(5, ShellRequest::BoardDesign(Change::None), Ok(design));
     shown.sent();
     for (selector, wanted) in [
-        ("artifact-font-1", Change::Font("serif".into())),
-        ("artifact-width-2", Change::Width("wide".into())),
-        ("artifact-spacing-1", Change::Spacing("compact".into())),
-        ("artifact-css", Change::Edit(Own::Css)),
-        ("artifact-rules", Change::Edit(Own::Rules)),
+        ("board-font-1", Change::Font("serif".into())),
+        ("board-width-2", Change::Width("wide".into())),
+        ("board-spacing-1", Change::Spacing("compact".into())),
+        ("board-keep-2", Change::KeepFor("quarter".into())),
+        ("board-css", Change::Edit(Own::Css)),
+        ("board-rules", Change::Edit(Own::Rules)),
     ] {
         click(&mut shown.visual, selector);
         let (asked, _) = shown.sent();
         assert!(
-            matches!(&asked[..], [ShellRequest::ArtifactDesign(change)] if *change == wanted),
+            matches!(&asked[..], [ShellRequest::BoardDesign(change)] if *change == wanted),
             "{selector}: {asked:?}"
         );
     }
-    for (selector, wanted) in [
-        ("artifact-sample", Page::Design),
-        ("artifacts-all", Page::All),
-    ] {
+    for (selector, wanted) in [("board-sample", Page::Design), ("boards-all", Page::All)] {
         click(&mut shown.visual, selector);
         let (asked, _) = shown.sent();
         assert!(
-            matches!(&asked[..], [ShellRequest::OpenArtifact { page, .. }] if *page == wanted),
+            matches!(&asked[..], [ShellRequest::OpenBoard { page, .. }] if *page == wanted),
             "{selector}: {asked:?}"
         );
     }
     // A file on another machine is named, not opened.
-    let reply = json!({"font": "sans", "width": "normal", "spacing": "comfortable",
-        "path": "/not/here/artifact-design.css"});
+    let reply = json!({"font": "sans", "width": "normal", "spacing": "comfortable", "keepFor": "month",
+        "path": "/not/here/board-design.css"});
     shown.answer(
         6,
-        ShellRequest::ArtifactDesign(Change::Edit(Own::Css)),
+        ShellRequest::BoardDesign(Change::Edit(Own::Css)),
         Ok(reply),
     );
     let notice = shown
         .workspace
         .read_with(&shown.visual, |ws, _| ws.extras.notice.clone());
-    assert!(notice.contains("/not/here/artifact-design.css"), "{notice}");
+    assert!(notice.contains("/not/here/board-design.css"), "{notice}");
 }

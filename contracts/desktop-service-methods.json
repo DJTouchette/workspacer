@@ -26,8 +26,8 @@
     "browser.recordings",
     "browser.recording",
     "browser.deleteRecordings",
-    "artifacts.open",
-    "artifacts.design"
+    "boards.open",
+    "boards.design"
   ],
   "assetMethods": [
     "ui.asset"

@@ -432,8 +432,8 @@ impl Workspace {
         {
             self.request(wks_native::requests::WorkspaceRequest::TicketProviders, cx);
         }
-        if screen == Screen::Settings && !self.demo && self.artifacts_reachable() {
-            self.change_artifacts(wks_native::shell::artifacts::Change::None, cx);
+        if screen == Screen::Settings && !self.demo && self.boards_reachable() {
+            self.change_boards(wks_native::shell::boards::Change::None, cx);
         }
         // The user's skills are read fresh each visit; a pending delete
         // confirmation does not outlive it.

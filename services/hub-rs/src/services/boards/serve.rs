@@ -1,13 +1,13 @@
-//! The web server artifacts are read from: on this machine alone, and on a
+//! The web server boards are read from: on this machine alone, and on a
 //! port of its own, since the built-in browser never opens the hub's others.
 //!
-//! - `/<id>/` is an artifact and `/<id>/<picture>` one of its pictures.
-//! - `/<key>/` lists them for the owner, `/<key>/design/` shows the design.
+//! - `/<id>/` is a board and `/<id>/<picture>` one of its pictures.
+//! - `/<key>/` lists them for the owner to keep, rename and delete, `/<key>/design/` shows the design.
 //!
 //! There is no sign-in: whoever knows an id reads that page and no other, and
-//! only `artifacts.open` tells the key. A page runs its own scripts, but in an
+//! only `boards.open` tells the key. A page runs its own scripts, but in an
 //! origin of its own (`sandbox`), so none reads another's, and with no network.
-use super::{Artifacts, page, store};
+use super::{Boards, page, store};
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -16,12 +16,14 @@ use axum::{
 };
 use std::sync::Arc;
 
+/// Bytes of a form: the ids of every board there could be.
+const FORM: usize = 1024 * 1024;
 const PAGE: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-modals allow-popups allow-popups-to-escape-sandbox";
-/// The owner's list: no script, and forms that delete.
+/// The owner's list: no script, and forms that keep, rename and delete.
 const LIST: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-pub(super) async fn start(artifacts: &Arc<Artifacts>) {
-    let mut server = artifacts.store.server();
+pub(super) async fn start(boards: &Arc<Boards>) {
+    let mut server = boards.store.server();
     // The port of last time, so addresses in old chats go on working.
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", server.port)).await {
         Ok(listener) => Ok(listener),
@@ -30,22 +32,22 @@ pub(super) async fn start(artifacts: &Arc<Artifacts>) {
     let (listener, address) = match listener.and_then(|l| Ok((l.local_addr()?, l))) {
         Ok((address, listener)) => (listener, address),
         Err(error) => {
-            eprintln!("artifacts cannot be shown: {error}");
+            eprintln!("boards cannot be shown: {error}");
             return;
         }
     };
     server.port = address.port();
-    if let Err(error) = artifacts.store.keep_server(&server) {
-        eprintln!("the artifacts' port was not kept: {error:#}");
+    if let Err(error) = boards.store.keep_server(&server) {
+        eprintln!("the boards' port was not kept: {error:#}");
     }
-    let _ = artifacts.address.set(address);
+    let _ = boards.address.set(address);
     let app = axum::Router::new()
         .fallback(answer)
-        .with_state(artifacts.clone());
+        .with_state(boards.clone());
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    *artifacts.server.lock().unwrap() = Some(task);
+    boards.tasks.lock().unwrap().push(task);
 }
 
 fn html(policy: &'static str, body: String) -> Response {
@@ -67,11 +69,11 @@ fn with(policy: &'static str, kind: &'static str, body: Body) -> Response {
 }
 
 fn missing() -> Response {
-    let body = "<!doctype html><title>Not here</title><p>There is no such artifact. It may have been deleted.";
+    let body = "<!doctype html><title>Not here</title><p>There is no such board. It may have been deleted.";
     (StatusCode::NOT_FOUND, html(PAGE, body.into())).into_response()
 }
 
-async fn answer(State(artifacts): State<Arc<Artifacts>>, request: Request) -> Response {
+async fn answer(State(boards): State<Arc<Boards>>, request: Request) -> Response {
     // A name that resolves here is not this server's: a site that points its
     // own name at this machine gets nothing.
     let host = request
@@ -84,13 +86,21 @@ async fn answer(State(artifacts): State<Arc<Artifacts>>, request: Request) -> Re
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
-    tokio::task::spawn_blocking(move || route(&artifacts, &method, &path))
+    let form = if method == Method::POST {
+        match axum::body::to_bytes(request.into_body(), FORM).await {
+            Ok(form) => form,
+            Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        }
+    } else {
+        Default::default()
+    };
+    tokio::task::spawn_blocking(move || route(&boards, &method, &path, &form))
         .await
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn route(artifacts: &Artifacts, method: &Method, path: &str) -> Response {
-    let store = &artifacts.store;
+fn route(boards: &Boards, method: &Method, path: &str, form: &[u8]) -> Response {
+    let store = &boards.store;
     let mut parts = path.trim_start_matches('/').splitn(2, '/');
     let first = parts.next().unwrap_or_default();
     let Some(rest) = parts.next() else {
@@ -103,21 +113,46 @@ fn route(artifacts: &Artifacts, method: &Method, path: &str) -> Response {
     };
     let reading = matches!(*method, Method::GET | Method::HEAD);
     if crate::auth::credential_eq(&store.server().key, first) {
-        if let Some(id) = rest.strip_prefix("delete/") {
+        if let Some((act, id)) = rest.split_once('/').filter(|(act, _)| *act != "design") {
             if method != Method::POST {
                 return StatusCode::METHOD_NOT_ALLOWED.into_response();
             }
-            // Deleted already is as good.
-            let _ = store.delete(id);
+            let given = |name: &'static str| {
+                url::form_urlencoded::parse(form)
+                    .filter(move |(key, _)| key == name)
+                    .map(|(_, value)| value.into_owned())
+            };
+            // One that is gone already needs no more: the list shows what is.
+            let _ = match act {
+                "keep" => store.keep(id, true),
+                "release" => store.keep(id, false),
+                "rename" => store.rename(id, &given("title").next().unwrap_or_default()),
+                "delete" if !id.is_empty() => store.delete(id),
+                "delete" => {
+                    for id in given("id") {
+                        let _ = store.delete(&id);
+                    }
+                    Ok(())
+                }
+                _ => return missing(),
+            };
             return Redirect::to(&format!("/{first}/")).into_response();
         }
         return match rest {
             _ if !reading => StatusCode::METHOD_NOT_ALLOWED.into_response(),
             "" => html(
                 LIST,
-                page::all(&artifacts.design.styles(), &store.list(), store.bytes()),
+                page::all(
+                    &boards.design.styles(),
+                    &store
+                        .list()
+                        .into_iter()
+                        .map(|board| (store.size(&board.id), board))
+                        .collect::<Vec<_>>(),
+                    boards.design.now().keep_for.days(),
+                ),
             ),
-            "design/" => html(PAGE, page::sample(&artifacts.design.styles())),
+            "design/" => html(PAGE, page::sample(&boards.design.styles())),
             _ => missing(),
         };
     }
@@ -126,11 +161,17 @@ fn route(artifacts: &Artifacts, method: &Method, path: &str) -> Response {
     }
     if rest.is_empty() {
         return match (store.get(first), store.content(first)) {
-            (Ok(artifact), Ok(content)) => html(
-                PAGE,
-                page::artifact(&artifacts.design.styles(), &artifact, &content),
-            ),
-            _ => missing(),
+            (Ok(board), Ok(content)) => {
+                store.used(&board);
+                html(PAGE, page::board(&boards.design.styles(), &board, &content))
+            }
+            _ => match store.gone(first) {
+                Some(gone) => {
+                    let body = page::gone(&boards.design.styles(), &gone);
+                    (StatusCode::GONE, html(PAGE, body)).into_response()
+                }
+                None => missing(),
+            },
         };
     }
     match store.picture(first, rest) {

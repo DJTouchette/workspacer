@@ -2,7 +2,7 @@
 //! single-instance ownership, the data directory, performance sampling and
 //! UI requests from outside the window.
 pub mod appearance;
-pub mod artifacts;
+pub mod boards;
 pub mod data_dir;
 pub mod diagnose;
 pub mod hub_settings;

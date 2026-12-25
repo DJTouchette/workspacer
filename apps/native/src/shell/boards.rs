@@ -1,5 +1,5 @@
-//! Artifacts: the pages agents make for you, and how they look
-//! (`docs/architecture/artifacts.md`). The hub keeps and serves them; this
+//! Boards: the pages agents make for you, and how they look
+//! (`docs/architecture/boards.md`). The hub keeps and serves them; this
 //! asks it for one's address and tells it the theme to wear.
 use serde_json::{Value, json};
 
@@ -8,9 +8,9 @@ use crate::shell::appearance::{Palette, TOKENS, luminance};
 /// A page to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// One artifact, by id.
+    /// One board, by id.
     One(String),
-    /// The list of every artifact.
+    /// The list of every board.
     All,
     /// A sample of every block, in the current design.
     Design,
@@ -32,7 +32,7 @@ pub struct Opened {
     pub url: String,
 }
 
-/// A file of the user's own that artifacts follow.
+/// A file of the user's own that boards follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Own {
     /// A stylesheet laid over the design.
@@ -47,6 +47,8 @@ pub struct Design {
     pub font: String,
     pub width: String,
     pub spacing: String,
+    /// How long a board nobody uses stays.
+    pub keep_for: String,
     /// The file a [`Change::Edit`] asked for, on the hub's machine.
     pub path: Option<String>,
 }
@@ -56,6 +58,13 @@ pub const WIDTHS: [(&str, &str); 3] =
     [("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")];
 pub const SPACINGS: [(&str, &str); 2] = [("comfortable", "Comfortable"), ("compact", "Compact")];
 
+pub const KEEPS: [(&str, &str); 4] = [
+    ("week", "7 days"),
+    ("month", "30 days"),
+    ("quarter", "90 days"),
+    ("forever", "Forever"),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     /// Nothing: read the design.
@@ -63,6 +72,7 @@ pub enum Change {
     Font(String),
     Width(String),
     Spacing(String),
+    KeepFor(String),
     /// The theme to wear ([`theme`]).
     Theme(Theme),
     /// Make the file if there is none, and say where it is.
@@ -76,6 +86,7 @@ impl Change {
             Self::Font(font) => json!({"font": font}),
             Self::Width(width) => json!({"width": width}),
             Self::Spacing(spacing) => json!({"spacing": spacing}),
+            Self::KeepFor(keep) => json!({"keepFor": keep}),
             Self::Theme(theme) => json!({"theme": theme.0}),
             Self::Edit(Own::Css) => json!({"edit": "css"}),
             Self::Edit(Own::Rules) => json!({"edit": "rules"}),

@@ -271,9 +271,9 @@ impl SettingsSection {
                 &["browser-recording", "browser-path", "browser-sites"],
             ),
             group(
-                "ARTIFACTS",
+                "BOARDS",
                 HUB_OWNER,
-                &["artifact-design", "artifact-files", "artifact-pages"],
+                &["board-design", "board-files", "board-pages"],
             ),
         ];
         const REMOTE: &[SettingsGroup] = &[
@@ -980,35 +980,30 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Integrations,
-            "artifact-design",
-            "Artifact design",
+            "board-design",
+            "Board design",
             "Agents make pages for you: screenshots, reports, comparisons, plans. They wear your theme.",
-            "artifacts pages html report screenshots gallery design font width spacing theme look",
+            "boards pages html report screenshots gallery design font width spacing theme look",
             Layout::Block,
-            self.render_artifact_design(cx),
+            self.render_board_design(cx),
         ));
         entries.push(Entry::new(
             S::Integrations,
-            "artifact-files",
+            "board-files",
             "Your own styles and rules",
             "A stylesheet laid over the design, and rules every agent follows when it makes a page.",
-            "artifacts css stylesheet custom rules guidelines instructions edit file",
+            "boards css stylesheet custom rules guidelines instructions edit file",
             Layout::Block,
-            self.render_artifact_files(cx),
+            self.render_board_files(cx),
         ));
         entries.push(Entry::new(
             S::Integrations,
-            "artifact-pages",
-            "All artifacts",
-            "Every page agents made, to open or delete. They stay on the hub's machine until you delete them.",
-            "artifacts list all pages open delete storage",
-            Layout::Row,
-            self.artifact_page_button(
-                "artifacts-all",
-                "Open",
-                wks_native::shell::artifacts::Page::All,
-                cx,
-            ),
+            "board-pages",
+            "All boards",
+            "Every page agents made: open, rename, keep or delete them. One you have not opened for a while expires, unless you keep it. They stay on the hub's machine.",
+            "boards list all pages open delete rename keep expire storage",
+            Layout::Block,
+            self.render_board_pages(cx),
         ));
         entries.push(Entry::new(
             S::Remote,

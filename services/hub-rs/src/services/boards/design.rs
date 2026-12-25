@@ -1,8 +1,8 @@
-//! How artifacts look: the app's theme, the reader's choices, and the user's
-//! own stylesheet, in that order over `assets/artifacts/base.css`.
+//! How boards look: the app's theme, the reader's choices, and the user's
+//! own stylesheet, in that order over `assets/boards/base.css`.
 //!
 //! Pages are put together when they are read, so a change shows in every
-//! artifact there is.
+//! board there is.
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-pub(super) const BASE: &str = include_str!("../../../assets/artifacts/base.css");
+pub(super) const BASE: &str = include_str!("../../../assets/boards/base.css");
 /// The most of the user's stylesheet, or rules, that is read.
 const OWN: u64 = 256 * 1024;
 
@@ -105,6 +105,24 @@ choice!(Spacing {
     Compact
 });
 
+// How long a board nobody uses stays.
+choice!(KeepFor {
+    Month,
+    Week,
+    Quarter,
+    Forever
+});
+impl KeepFor {
+    pub(super) fn days(self) -> Option<i64> {
+        match self {
+            Self::Week => Some(7),
+            Self::Month => Some(30),
+            Self::Quarter => Some(90),
+            Self::Forever => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Design {
@@ -112,6 +130,7 @@ pub(super) struct Design {
     pub font: Font,
     pub width: Width,
     pub spacing: Spacing,
+    pub keep_for: KeepFor,
 }
 
 /// What a call changes; the rest stays.
@@ -122,6 +141,7 @@ pub(super) struct Change {
     pub font: Option<Font>,
     pub width: Option<Width>,
     pub spacing: Option<Spacing>,
+    pub keep_for: Option<KeepFor>,
 }
 
 impl Design {
@@ -174,10 +194,10 @@ impl Own {
     fn starter(self) -> &'static str {
         match self {
             Self::Css => {
-                "/* Your own design for artifacts. It comes after Workspacer's, so what you write\n   here wins, in every artifact there is. Reload a page to see a change.\n\n   The colours follow your Workspacer theme: use var(--accent), var(--surface),\n   var(--border), var(--muted) and so on, or set them here:\n\n:root { --accent: #ff7a59; --page: 1100px; }\n.page-head h1 { font-size: 40px; }\n*/\n"
+                "/* Your own design for boards. It comes after Workspacer's, so what you write\n   here wins, in every board there is. Reload a page to see a change.\n\n   The colours follow your Workspacer theme: use var(--accent), var(--surface),\n   var(--border), var(--muted) and so on, or set them here:\n\n:root { --accent: #ff7a59; --page: 1100px; }\n.page-head h1 { font-size: 40px; }\n*/\n"
             }
             Self::Rules => {
-                "<!-- Your own rules for the artifacts agents make. Every agent reads this file\n     before it makes one, and it wins over Workspacer's guidelines. For example:\n\n- Write in Canadian English.\n- In a report, put the risks first.\n- Screenshots: always a phone and a desktop picture of each screen.\n-->\n"
+                "<!-- Your own rules for the boards agents make. Every agent reads this file\n     before it makes one, and it wins over Workspacer's guidelines. For example:\n\n- Write in Canadian English.\n- In a report, put the risks first.\n- Screenshots: always a phone and a desktop picture of each screen.\n-->\n"
             }
         }
     }
@@ -190,7 +210,7 @@ pub(super) struct Designs {
 
 impl Designs {
     pub(super) fn open(folder: PathBuf) -> Self {
-        let now = std::fs::read(folder.join("artifact-design.json"))
+        let now = std::fs::read(folder.join("board-design.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Design>(&bytes).ok())
             .and_then(|design| {
@@ -219,10 +239,11 @@ impl Designs {
             font: change.font.unwrap_or(now.font),
             width: change.width.unwrap_or(now.width),
             spacing: change.spacing.unwrap_or(now.spacing),
+            keep_for: change.keep_for.unwrap_or(now.keep_for),
         };
         if next != *now {
             crate::services::platform::atomic_json(
-                &self.folder.join("artifact-design.json"),
+                &self.folder.join("board-design.json"),
                 &serde_json::to_value(&next)?,
                 false,
             )?;
@@ -233,8 +254,8 @@ impl Designs {
 
     pub(super) fn path(&self, own: Own) -> PathBuf {
         self.folder.join(match own {
-            Own::Css => "artifact-design.css",
-            Own::Rules => "artifact-rules.md",
+            Own::Css => "board-design.css",
+            Own::Rules => "board-rules.md",
         })
     }
 

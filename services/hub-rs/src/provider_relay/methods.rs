@@ -180,9 +180,9 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
         allowed.extend(
             crate::auth::owner_methods()
                 // Its frames do not cross the relay, so neither does the
-                // built-in browser, nor the artifacts it opens on loopback.
+                // built-in browser, nor the boards it opens on loopback.
                 .filter(|method| {
-                    !["remote.", "browser.", "artifacts."]
+                    !["remote.", "browser.", "boards."]
                         .iter()
                         .any(|own| method.starts_with(own))
                 })

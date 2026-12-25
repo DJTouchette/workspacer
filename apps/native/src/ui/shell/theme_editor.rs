@@ -178,7 +178,7 @@ impl Workspace {
         self.palette_override = Some(palette);
         configure_palette(reads_like, palette, Some(window), cx);
         self.apply_typography(cx);
-        self.sync_artifact_theme(cx);
+        self.sync_board_theme(cx);
         self.sync_theme_editor(window, cx);
         cx.notify();
     }

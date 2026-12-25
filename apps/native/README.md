@@ -1252,13 +1252,14 @@ be expanded, and attachment controls share the composer action row.
     replaced picture's texture is freed (`examples/browser_frames.rs` measures
     it). A local web link's menu and an agent's offered page have **Open
     here**.
-- **Artifacts.** A page an agent publishes gets a card in the chat, also in
+- **Boards.** A page an agent publishes gets a card in the chat, also in
   Simplified chat; **Open** shows it in your own browser pane (or the system browser
   when the hub has no Chromium). It wears the theme on screen; reload an open
-  page after changing it. **Settings → Integrations → Artifacts** sets font, width and
+  page after changing it. **Settings → Integrations → Boards** sets font, width and
   spacing, shows a sample, and opens your stylesheet and rules files; the
-  palette's **Artifacts** lists every page. See
-  [`docs/architecture/artifacts.md`](../../docs/architecture/artifacts.md).
+  palette's **Boards** lists every page, to rename, keep or delete. Boards nobody
+  opens expire after 30 days, or as set there. See
+  [`docs/architecture/boards.md`](../../docs/architecture/boards.md).
 - **Provider setup** is available in Settings, the welcome state and the launch form.
   It reports installed CLIs and allows an explicit connection check (which may use
   provider allowance). Sign-in stays with each CLI. A setup detour preserves a

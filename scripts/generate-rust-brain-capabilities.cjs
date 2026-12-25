@@ -16,8 +16,8 @@ const spec = {
   architecturalRetirements: reference.architecturalRetirements || {},
   hub: sorted(reference.hub),
   // `remote.*` is about the central hub's own paired devices, and the built-in
-  // browser's frames and the artifacts it opens stay on its machine: none is relayed.
-  full: sorted([...reference.full, ...desktop.ownerMethods.filter((m) => !/^(remote|browser|artifacts)\./.test(m)), ...desktop.assetMethods]),
+  // browser's frames and the boards it opens stay on its machine: none is relayed.
+  full: sorted([...reference.full, ...desktop.ownerMethods.filter((m) => !/^(remote|browser|boards)\./.test(m)), ...desktop.assetMethods]),
   catalog: sorted(reference.catalog),
 };
 for (const [method, evidence] of Object.entries(spec.architecturalRetirements)) {

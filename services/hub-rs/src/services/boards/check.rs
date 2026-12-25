@@ -1,11 +1,11 @@
-//! What an agent sent as an artifact's content: what cannot work is refused
+//! What an agent sent as a board's content: what cannot work is refused
 //! with what to do instead, and what only weakens the page comes back as a
 //! note.
 use anyhow::{Result, bail};
 use regex::Regex;
 use std::{collections::BTreeSet, sync::LazyLock};
 
-/// What an artifact is for. Each has a guide in the `artifacts` skill
+/// What a board is for. Each has a guide in the `boards` skill
 /// (`references/<kind>.md`), which a test holds to this list.
 pub(super) const KINDS: &[(&str, &str)] = &[
     ("screenshots", "Screenshots"),
@@ -65,16 +65,16 @@ pub(super) fn content(kind: &str, html: &str, known: &BTreeSet<String>) -> Resul
     }
     if let Some(found) = REMOTE.captures(html) {
         bail!(
-            "{} would not load: an artifact has no network. Add a picture with artifact_image and use its name; write a script or style in the content itself.",
+            "{} would not load: a board has no network. Add a picture with board_image and use its name; write a script or style in the content itself.",
             &found[3]
         );
     }
     if IMPORT.is_match(html) {
-        bail!("A stylesheet or font from the network would not load: an artifact has no network.");
+        bail!("A stylesheet or font from the network would not load: a board has no network.");
     }
     if let Some(missing) = pictures(html).iter().find(|name| !known.contains(*name)) {
         bail!(
-            "There is no picture {missing}. Add it with artifact_image, and use the name that answers."
+            "There is no picture {missing}. Add it with board_image, and use the name that answers."
         );
     }
     let mut notes = Vec::new();

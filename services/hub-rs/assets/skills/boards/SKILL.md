@@ -1,17 +1,17 @@
 ---
-name: artifacts
-description: Make an artifact, a page the user opens from the chat, with publish_artifact. Use when the user asks for an artifact, a page or something to look at, after UI work that is best shown in screenshots, and when an answer is long, visual or worth keeping: a report, comparison, plan, explainer, dashboard, review or prototype.
+name: boards
+description: Make a board, a page the user opens from the chat, with publish_board. Use when the user asks for a board, a page or something to look at, after UI work that is best shown in screenshots, and when an answer is long, visual or worth keeping: a report, comparison, plan, explainer, dashboard, review or prototype.
 ---
 
-# Artifacts
+# Boards
 
 You write the content; Workspacer adds the page, the title and the user's
 design. Do not design: pick the kind, follow its guide, use the blocks below.
 
 If you have another tool that also makes artifacts (Claude's own `Artifact`),
-use `publish_artifact` here unless the user names the other one.
+use `publish_board` here unless the user names the other one.
 
-## Is it an artifact?
+## Is it a board?
 
 - A short answer, one small table or some code: no, answer in chat.
 - A small table to filter or a checklist inside the chat: a response card.
@@ -23,8 +23,8 @@ work that a paragraph covers.
 
 ## Steps
 
-1. Call `read_artifact` with no id. It answers with the user's own rules, which
-   win over this guide, and the artifacts there are. To change one, publish with
+1. Call `read_board` with no id. It answers with the user's own rules, which
+   win over this guide, and the boards there are. To change one, publish with
    its `id`; do not make a second.
 2. Pick the first kind that fits and read its guide:
 
@@ -39,9 +39,9 @@ work that a paragraph covers.
 | understand how something works | `explainer` | `references/explainer.md` |
 | read what you found or did | `report` | `references/report.md` |
 
-3. Add pictures with `artifact_image`. It answers with a name such as
+3. Add pictures with `board_image`. It answers with a name such as
    `img-3f9a1c07b2.png`; that name is the `src`.
-4. Call `publish_artifact`. Write long content to a temporary file and pass its
+4. Call `publish_board`. Write long content to a temporary file and pass its
    `path`: to change the page, edit the file and publish again with the `id`.
 5. Fix what the answer's notes say. Then look once: `browser_open` the url with
    `newTab: true`, and `browser_screenshot`. Skip this for `screenshots`.
@@ -66,8 +66,8 @@ work that a paragraph covers.
 - True or not there: no invented numbers, names or quotes. Say what you did not
   check.
 - No passwords, keys or tokens, in pictures either.
-- Only when the user asks for another look for all artifacts, edit the file at
-  `cssPath`. For rules they want kept, `rulesPath`. `read_artifact` has both.
+- Only when the user asks for another look for all boards, edit the file at
+  `cssPath`. For rules they want kept, `rulesPath`. `read_board` has both.
 
 ## Blocks
 

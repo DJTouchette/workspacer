@@ -12,7 +12,7 @@
 //! data-flow order. Then [`install`] lets each context register its handlers
 //! against those services. No install publishes a service for a later one.
 pub mod accounts;
-pub mod artifacts;
+pub mod boards;
 pub mod browser;
 pub mod fleet;
 pub mod launch;
@@ -123,8 +123,8 @@ pub struct Services {
     // Browser
     pub(crate) browsers: Option<Arc<browser::Browsers>>,
 
-    // Artifacts
-    pub(crate) artifacts: Option<Arc<artifacts::Artifacts>>,
+    // Boards
+    pub(crate) boards: Option<Arc<boards::Boards>>,
 
     // Scheduling
     pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
@@ -432,8 +432,8 @@ impl Services {
             config.clone(),
         );
 
-        // Artifacts: pages agents make, on a port of their own.
-        let artifacts = artifacts::open(&host);
+        // Boards: pages agents make, on a port of their own.
+        let boards = boards::open(&host, session_snapshots.clone());
 
         // Scheduling: the work queue, then jobs, which submit through it.
         let work_queue = scheduling::work_queue::open(
@@ -475,7 +475,7 @@ impl Services {
             roster,
             live_streams,
             browsers,
-            artifacts,
+            boards,
             work_queue,
             jobs,
         })
@@ -529,7 +529,7 @@ pub(crate) async fn install(
 ) -> anyhow::Result<Running> {
     shell::install(registrar, services);
     browser::install(registrar, services);
-    artifacts::install(registrar, services).await;
+    boards::install(registrar, services).await;
     accounts::install(registrar, services);
     let analytics_watcher = usage::install(registrar, services)?;
     let (file_watches, filewatch_task, library_watcher) = workspace::install(registrar, services);

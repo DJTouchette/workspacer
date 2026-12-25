@@ -186,26 +186,26 @@ resolves to a link-local address asks the user rather than being refused. An
 agent with a shell can reach the network without this browser; the question
 protects what the browser does, not what the agent could do elsewhere.
 
-## Artifacts
+## Boards
 
 Agents publish HTML pages that the hub serves
-(`services/hub-rs/src/services/artifacts/`; design and wire contract in
-[`architecture/artifacts.md`](architecture/artifacts.md)). The content is not
+(`services/hub-rs/src/services/boards/`; design and wire contract in
+[`architecture/boards.md`](architecture/boards.md)). The content is not
 trusted: an agent wrote it, and may have copied it from anywhere.
 
 - **What a page can do.** Every page is sent with a `default-src 'none'`
   policy and a `sandbox` without `allow-same-origin`. Its script runs in an
-  opaque origin with no network, storage, forms or way to another artifact. It
+  opaque origin with no network, storage, forms or way to another board. It
   can open a tab, so an address it opens can carry out what is on that page.
-- **Who can reach it.** The hub serves artifacts on a loopback port of their
+- **Who can reach it.** The hub serves boards on a loopback port of their
   own, never the bus's and never a remote one. An address holds a random
   128-bit id, which is the access: a process of this user that learns an id
   can read that page, and such a process could read the files too. The list
-  that can delete is behind a separate random key that only the server owner's
-  `artifacts.open` answers.
+  that can keep, rename and delete is behind a separate random key that only the server owner's
+  `boards.open` answers.
 - **Who can publish.** `admission::sanitize` stamps the session from its
-  token. Any of the user's own agents can read and replace an artifact whose
-  id it has; none can delete one, change the design, or edit the user's
+  token. Any of the user's own agents can read and replace a board whose
+  id it has; none can delete, rename or keep one, change the design, or edit the user's
   stylesheet through the bus. A linked machine and a plugin can do neither.
 - **Files.** `path` reads a file as the hub's user, which the agent's own
   shell can do already. Only pictures and text under the size limits are kept.

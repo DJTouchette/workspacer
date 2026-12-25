@@ -16,8 +16,8 @@ use wks_native::{
 };
 
 mod archiving;
-mod artifacts;
 mod background_tasks;
+mod boards;
 mod branch_review;
 mod browser;
 mod bus_requests;

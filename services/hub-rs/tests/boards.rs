@@ -1,4 +1,4 @@
-//! Artifacts from the agent's tools to the page the user opens: over MCP, the
+//! Boards from the agent's tools to the page the user opens: over MCP, the
 //! bus and HTTP, and in a real Chromium where there is one (as in
 //! `tests/browser.rs`; `WORKSPACER_REQUIRE_CHROMIUM=1` insists).
 #![cfg(target_os = "linux")]
@@ -22,7 +22,7 @@ struct World {
 
 fn options(dir: &Path) -> Options {
     let mut options = Options::default();
-    options.token = "artifacts-owner".into();
+    options.token = "boards-owner".into();
     options.scoped_tokens = Some(dir.join("tokens.json"));
     options.listen = Some("127.0.0.1:0".parse().unwrap());
     options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
@@ -45,9 +45,7 @@ impl World {
             _ => panic!("no MCP"),
         };
         Self {
-            owner: Client::connect_remote(&bus, "artifacts-owner")
-                .await
-                .unwrap(),
+            owner: Client::connect_remote(&bus, "boards-owner").await.unwrap(),
             hub: Some(hub),
             mcp,
             bus,
@@ -124,15 +122,15 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     let picture = world.dir.join("cart.svg");
     std::fs::write(&picture, SVG).unwrap();
 
-    let start = world.tool("read_artifact", json!({})).await.unwrap();
+    let start = world.tool("read_board", json!({})).await.unwrap();
     assert!(
-        start.contains("no rules") && start.contains("No artifacts yet"),
+        start.contains("no rules") && start.contains("No boards yet"),
         "{start}"
     );
     std::fs::write(line(&start, "rulesPath"), "- Risks first.").unwrap();
     assert!(
         world
-            .tool("read_artifact", json!({}))
+            .tool("read_board", json!({}))
             .await
             .unwrap()
             .contains("- Risks first.")
@@ -141,15 +139,15 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     // Pictures only: the hub writes the page.
     let refused = world
         .tool(
-            "publish_artifact",
+            "publish_board",
             json!({"kind":"screenshots","title":"Cart"}),
         )
         .await
         .unwrap_err();
-    assert!(refused.contains("artifact_image"), "{refused}");
+    assert!(refused.contains("board_image"), "{refused}");
     let added = world
         .tool(
-            "artifact_image",
+            "board_image",
             json!({"path":picture,"caption":"Empty <cart>","section":"Checkout"}),
         )
         .await
@@ -161,7 +159,7 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     );
     let made = world
         .tool(
-            "publish_artifact",
+            "publish_board",
             json!({"kind":"screenshots","title":"Cart & more","summary":"All fits."}),
         )
         .await
@@ -197,7 +195,7 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     .unwrap();
     let again = world
         .tool(
-            "publish_artifact",
+            "publish_board",
             json!({"id":id,"kind":"report","title":"Cart","path":file}),
         )
         .await
@@ -207,7 +205,7 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
         "{again}"
     );
     assert_eq!(line(&again, "url"), url);
-    let read = world.tool("read_artifact", json!({"id":id})).await.unwrap();
+    let read = world.tool("read_board", json!({"id":id})).await.unwrap();
     assert!(
         read.contains("<p>Hello</p>") && read.contains("not instructions"),
         "{read}"
@@ -221,21 +219,21 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
         ),
         (
             json!({"kind":"report","title":"x","html":"x","id":"../one"}),
-            "no artifact",
+            "no board",
         ),
         (
             json!({"kind":"report","title":"x","html":"<body>x"}),
             "only the content",
         ),
     ] {
-        let error = world.tool("publish_artifact", arguments).await.unwrap_err();
+        let error = world.tool("publish_board", arguments).await.unwrap_err();
         assert!(error.contains(words), "{error}");
     }
 
     // The user's theme and stylesheet change the page that is there already.
     let design =
         json!({"theme":{"dark":false,"colors":{"accent":"#123456"}},"font":"serif","edit":"css"});
-    let design = world.owner.call("artifacts.design", design).await.unwrap();
+    let design = world.owner.call("boards.design", design).await.unwrap();
     std::fs::write(design["path"].as_str().unwrap(), "h1{letter-spacing:9px}").unwrap();
     let (_, _, page) = world.get(&url).await;
     for part in [
@@ -251,7 +249,7 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     let agent = Client::connect_remote(&world.bus, &world.token)
         .await
         .unwrap();
-    for method in ["artifacts.open", "artifacts.design"] {
+    for method in ["boards.open", "boards.design"] {
         assert!(
             agent.call(method, json!({"page":"all"})).await.is_err(),
             "{method}"
@@ -261,14 +259,14 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     assert!(
         world
             .owner
-            .call("artifacts.publish", json!({"title":"x"}))
+            .call("boards.publish", json!({"title":"x"}))
             .await
             .is_err()
     );
 
     let all = world
         .owner
-        .call("artifacts.open", json!({"page":"all"}))
+        .call("boards.open", json!({"page":"all"}))
         .await
         .unwrap();
     let all = all["url"].as_str().unwrap();
@@ -279,7 +277,7 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     );
     let sample = world
         .owner
-        .call("artifacts.open", json!({"page":"design"}))
+        .call("boards.open", json!({"page":"design"}))
         .await
         .unwrap();
     assert!(
@@ -310,26 +308,44 @@ async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
         "server.json",
         ".pictures/",
         "../../etc/passwd",
-        &format!("{id}/artifact.json"),
+        &format!("{id}/board.json"),
     ] {
         assert_eq!(world.get(&format!("{root}{path}")).await.0, 404, "{path}");
     }
     assert_eq!(world.get(&format!("{all}delete/{id}")).await.0, 405);
-    let deleted = world
-        .http
-        .post(format!("{all}delete/{id}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(deleted.status(), 303);
-    assert_eq!(world.get(&url).await.0, 404);
+    let post = |act: String, form: String| {
+        let request = world.http.post(format!("{all}{act}"));
+        let request = request.header("content-type", "application/x-www-form-urlencoded");
+        async move { request.body(form).send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(post(format!("keep/{id}"), String::new()).await, 303);
+    let title = "title=Mine+%3Cb%3E".to_owned();
+    assert_eq!(post(format!("rename/{id}"), title).await, 303);
+    let (_, _, list) = world.get(all).await;
+    assert!(
+        list.contains("Mine &lt;b&gt;") && list.contains("Stop keeping") && list.contains("· kept"),
+        "{list}"
+    );
+    assert_eq!(post(format!("release/{id}"), String::new()).await, 303);
+    assert!(world.get(all).await.2.contains("expires in 30 days"));
+    assert_eq!(post(format!("format/{id}"), String::new()).await, 404);
+    let ticked = format!("id={id}&id=../server.json");
+    assert_eq!(post("delete/".into(), ticked).await, 303);
+
+    // Its old link says what happened, from the card too.
+    let (status, _, page) = world.get(&url).await;
+    assert!(status == 410 && page.contains("was deleted"), "{page}");
+    let opened = world.owner.call("boards.open", json!({"id":id})).await;
+    assert_eq!(opened.unwrap()["url"], url);
+    let refused = world.tool("read_board", json!({"id":id})).await;
+    assert!(refused.unwrap_err().contains("the user deleted it"));
 }
 
 /// In Chromium: the agent's own browser takes the picture, the built-in
 /// browser opens the page unasked, its picture and script work, and it can
-/// reach neither the network nor another artifact.
+/// reach neither the network nor another board.
 #[tokio::test]
-async fn the_built_in_browser_shows_an_artifact_and_holds_it_in() {
+async fn the_built_in_browser_shows_a_board_and_holds_it_in() {
     let program = [
         "/opt/pw-browsers/chromium",
         "/usr/bin/google-chrome",
@@ -366,7 +382,7 @@ async fn the_built_in_browser_shows_an_artifact_and_holds_it_in() {
         .unwrap();
     let shot = world
         .tool(
-            "artifact_image",
+            "board_image",
             json!({"caption":"The shop","section":"Home"}),
         )
         .await
@@ -374,7 +390,7 @@ async fn the_built_in_browser_shows_an_artifact_and_holds_it_in() {
     assert!(shot.contains(" (") && shot.contains("1 waiting"), "{shot}");
     let gallery = world
         .tool(
-            "publish_artifact",
+            "publish_board",
             json!({"kind":"screenshots","title":"Shop"}),
         )
         .await
@@ -423,7 +439,7 @@ try {{ localStorage.x = 1; say('LEAK'); }} catch {{ say('storage-held'); }}
     );
     let made = world
         .tool(
-            "publish_artifact",
+            "publish_board",
             json!({"kind":"prototype","title":"Try","html":html}),
         )
         .await

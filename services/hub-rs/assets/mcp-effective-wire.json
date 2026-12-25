@@ -2918,8 +2918,8 @@
         }
       }
     },
-    "artifact_image": {
-      "type": "artifactImageIn",
+    "board_image": {
+      "type": "boardImageIn",
       "rule": {
         "kind": "object",
         "fields": {
@@ -2946,8 +2946,8 @@
         }
       }
     },
-    "publish_artifact": {
-      "type": "publishArtifactIn",
+    "publish_board": {
+      "type": "publishBoardIn",
       "rule": {
         "kind": "object",
         "fields": {
@@ -2976,8 +2976,8 @@
         }
       }
     },
-    "read_artifact": {
-      "type": "readArtifactIn",
+    "read_board": {
+      "type": "readBoardIn",
       "rule": {
         "kind": "object",
         "fields": {

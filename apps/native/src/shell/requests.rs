@@ -37,13 +37,13 @@ pub enum Request {
     /// Ask the hub's diagnose harness to explain an error on screen
     /// (`app.diagnose`, see `crate::shell::diagnose`).
     Diagnose(crate::shell::diagnose::Subject),
-    /// Where the hub serves an artifact page, once it has the theme on screen.
-    OpenArtifact {
-        page: crate::shell::artifacts::Page,
-        theme: crate::shell::artifacts::Theme,
+    /// Where the hub serves a board page, once it has the theme on screen.
+    OpenBoard {
+        page: crate::shell::boards::Page,
+        theme: crate::shell::boards::Theme,
     },
-    /// How artifacts look: read, or make one change.
-    ArtifactDesign(crate::shell::artifacts::Change),
+    /// How boards look: read, or make one change.
+    BoardDesign(crate::shell::boards::Change),
     /// Whether a newer release is out (`crate::shell::updates::check`).
     Updates,
     /// Download and verify the installer from an `Updates` result's `asset`.
@@ -60,8 +60,8 @@ impl Policy for Request {
             | Self::HubSettings { .. }
             | Self::ClaudeProfiles { .. }
             | Self::Diagnose(_)
-            | Self::OpenArtifact { .. }
-            | Self::ArtifactDesign(_)
+            | Self::OpenBoard { .. }
+            | Self::BoardDesign(_)
             | Self::Updates
             | Self::DownloadUpdate { .. } => Vec::new(),
         }
@@ -75,8 +75,8 @@ impl Policy for Request {
             Self::HubSettings { .. } => "hub-settings",
             Self::ClaudeProfiles { .. } => "claude-profiles",
             Self::Diagnose(_) => "diagnose",
-            Self::OpenArtifact { .. } => "artifact-open",
-            Self::ArtifactDesign(_) => "artifact-design",
+            Self::OpenBoard { .. } => "board-open",
+            Self::BoardDesign(_) => "board-design",
             Self::Updates => "updates",
             Self::DownloadUpdate { .. } => "update-download",
         }
@@ -85,8 +85,8 @@ impl Policy for Request {
     fn method(&self) -> Option<&'static str> {
         match self {
             Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
-            Self::OpenArtifact { .. } => Some(methods::ARTIFACTS_OPEN),
-            Self::ArtifactDesign(_) => Some(methods::ARTIFACTS_DESIGN),
+            Self::OpenBoard { .. } => Some(methods::BOARDS_OPEN),
+            Self::BoardDesign(_) => Some(methods::BOARDS_DESIGN),
             Self::ClaudeProfiles { change: None } => Some(methods::PROFILES_LIST),
             Self::ClaudeProfiles {
                 change: Some(change),
@@ -97,15 +97,11 @@ impl Policy for Request {
 
     /// A second change to the design does not call off the first.
     fn queued(&self) -> bool {
-        matches!(self, Self::ArtifactDesign(_))
+        matches!(self, Self::BoardDesign(_))
     }
 
     fn keeps(&self, before: &Self, before_failed: bool) -> bool {
-        !before_failed
-            && matches!(
-                (self, before),
-                (Self::ArtifactDesign(_), Self::ArtifactDesign(_))
-            )
+        !before_failed && matches!((self, before), (Self::BoardDesign(_), Self::BoardDesign(_)))
     }
 }
 
@@ -215,17 +211,15 @@ impl Request {
                 })
             }
             Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
-            Self::OpenArtifact { page, theme } => {
+            Self::OpenBoard { page, theme } => {
                 // In the last theme it had, a page still opens.
                 let _ = backend
-                    .call(methods::ARTIFACTS_DESIGN, json!({"theme": theme.0}))
+                    .call(methods::BOARDS_DESIGN, json!({"theme": theme.0}))
                     .await;
-                backend.call(methods::ARTIFACTS_OPEN, page.params()).await
+                backend.call(methods::BOARDS_OPEN, page.params()).await
             }
-            Self::ArtifactDesign(change) => {
-                backend
-                    .call(methods::ARTIFACTS_DESIGN, change.params())
-                    .await
+            Self::BoardDesign(change) => {
+                backend.call(methods::BOARDS_DESIGN, change.params()).await
             }
             Self::Updates => {
                 crate::shell::updates::check(&crate::shell::updates::installed_version()).await

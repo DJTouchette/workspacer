@@ -974,13 +974,13 @@ impl Workspace {
                 |this, window, cx| this.show_own_browser(window, cx),
             ),
             (
-                "artifacts",
-                "Artifacts",
+                "boards",
+                "Boards",
                 "pages agents made report screenshots gallery html",
                 "",
                 IconName::LayoutDashboard,
-                self.artifacts_reachable(),
-                |this, _, cx| this.open_artifact(wks_native::shell::artifacts::Page::All, cx),
+                self.boards_reachable(),
+                |this, _, cx| this.open_board(wks_native::shell::boards::Page::All, cx),
             ),
             (
                 "open-editor",

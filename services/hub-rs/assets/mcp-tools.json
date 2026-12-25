@@ -3122,8 +3122,8 @@
       }
     },
     {
-      "name": "artifact_image",
-      "description": "Add a picture to the artifact you are making. Without path it takes your session's browser as it is now. Answers with the name to use as src, such as img-3f9a1c07b2.png.",
+      "name": "board_image",
+      "description": "Add a picture to the board you are making. Without path it takes your session's browser as it is now. Answers with the name to use as src, such as img-3f9a1c07b2.png.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3152,8 +3152,8 @@
       }
     },
     {
-      "name": "publish_artifact",
-      "description": "Make a page the user opens from the chat, in their own Workspacer design: an artifact. For screenshots of your work, reports, comparisons, plans, explainers, dashboards, reviews and prototypes. Read the artifacts skill first: it has the guide for each kind. For screenshots, add pictures with artifact_image and pass no html.",
+      "name": "publish_board",
+      "description": "Make a page the user opens from the chat, in their own Workspacer design: a board. For screenshots of your work, reports, comparisons, plans, explainers, dashboards, reviews and prototypes. Read the boards skill first: it has the guide for each kind. For screenshots, add pictures with board_image and pass no html.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3162,7 +3162,7 @@
             "type": "string"
           },
           "id": {
-            "description": "the artifact to replace; leave out for a new one",
+            "description": "the board to replace; leave out for a new one",
             "type": "string"
           },
           "kind": {
@@ -3200,13 +3200,13 @@
       }
     },
     {
-      "name": "read_artifact",
-      "description": "Without id: the user's own rules for artifacts, and the artifacts there are. Call it before you make one. With id: that artifact's content, to change it.",
+      "name": "read_board",
+      "description": "Without id: the user's own rules for boards, and the boards there are. Call it before you make one. With id: that board's content, to change it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "id": {
-            "description": "the artifact",
+            "description": "the board",
             "type": "string"
           }
         },

@@ -2,7 +2,7 @@
 //! settings, navigation, secondary views, bus commands and tall windows.
 use super::*;
 
-pub(super) mod artifacts;
+pub(super) mod boards;
 pub(super) mod bus_commands;
 pub(super) mod closing;
 pub(super) mod diagnose;

@@ -1073,7 +1073,7 @@ impl Workspace {
         if let Some(tool) = &row.tool {
             let live = namespace == "live";
             let input = tool.value();
-            let artifact = wks_native::conversation::artifacts::published(tool);
+            let board = wks_native::conversation::boards::published(tool);
             // Orchestration detail; live cards hold it inside the card body.
             let mut lead: Vec<gpui::AnyElement> = Vec::new();
             let mut trail: Vec<gpui::AnyElement> = Vec::new();
@@ -1194,8 +1194,8 @@ impl Workspace {
                     );
                 }
             }
-            if let Some(artifact) = &artifact {
-                body = body.child(self.artifact_card(row.key, artifact, cx));
+            if let Some(board) = &board {
+                body = body.child(self.board_card(row.key, board, cx));
             } else if live {
                 lead.append(&mut trail);
                 body = body.child(tools::card(

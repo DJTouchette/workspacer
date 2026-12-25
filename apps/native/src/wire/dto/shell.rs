@@ -44,8 +44,8 @@ impl Reply for ExternalMcp {
     }
 }
 
-/// `artifacts.open`; no answer without an address.
-impl Reply for crate::shell::artifacts::Opened {
+/// `boards.open`; no answer without an address.
+impl Reply for crate::shell::boards::Opened {
     fn parse(reply: &Value) -> Option<Self> {
         let url = reply["url"].as_str().filter(|url| !url.is_empty())?;
         Some(Self {
@@ -54,14 +54,15 @@ impl Reply for crate::shell::artifacts::Opened {
     }
 }
 
-/// `artifacts.design`: the choices as they now are.
-impl Reply for crate::shell::artifacts::Design {
+/// `boards.design`: the choices as they now are.
+impl Reply for crate::shell::boards::Design {
     fn parse(reply: &Value) -> Option<Self> {
         let text = |key: &str| reply[key].as_str().map(str::to_owned);
         Some(Self {
             font: text("font")?,
             width: text("width")?,
             spacing: text("spacing")?,
+            keep_for: text("keepFor")?,
             path: text("path"),
         })
     }

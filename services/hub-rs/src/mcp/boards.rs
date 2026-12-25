@@ -1,5 +1,5 @@
-//! The artifact tools: an agent makes a page for the user
-//! (`services::artifacts`). They act for the calling session and answer short
+//! The board tools: an agent makes a page for the user
+//! (`services::boards`). They act for the calling session and answer short
 //! text, not the bus's JSON.
 use crate::client::Client;
 use anyhow::{Result, bail};
@@ -15,9 +15,9 @@ pub(super) fn handles(name: &str) -> bool {
 /// The bus method each tool is authorized as.
 pub(super) fn method(name: &str) -> Option<&'static str> {
     Some(match name {
-        "artifact_image" => methods::ARTIFACTS_ADD_IMAGE,
-        "publish_artifact" => methods::ARTIFACTS_PUBLISH,
-        "read_artifact" => methods::ARTIFACTS_READ,
+        "board_image" => methods::BOARDS_ADD_IMAGE,
+        "publish_board" => methods::BOARDS_PUBLISH,
+        "read_board" => methods::BOARDS_READ,
         _ => return None,
     })
 }
@@ -35,17 +35,17 @@ pub(super) async fn call(
     }
     params["callerSessionId"] = json!(caller);
     let text = match name {
-        "artifact_image" => image(client, params, caller).await?,
-        "publish_artifact" => published(&client.call(methods::ARTIFACTS_PUBLISH, params).await?),
-        "read_artifact" => {
-            let value = client.call(methods::ARTIFACTS_READ, params).await?;
+        "board_image" => image(client, params, caller).await?,
+        "publish_board" => published(&client.call(methods::BOARDS_PUBLISH, params).await?),
+        "read_board" => {
+            let value = client.call(methods::BOARDS_READ, params).await?;
             if value["id"].is_string() {
                 one(&value)
             } else {
                 all(&value)
             }
         }
-        _ => bail!("unknown artifact tool {name}"),
+        _ => bail!("unknown board tool {name}"),
     };
     Ok(vec![Content::text(text)])
 }
@@ -87,7 +87,7 @@ async fn image(client: &Client, mut params: Value, caller: &str) -> Result<Strin
             fields.remove("path");
         }
     }
-    let added = client.call(methods::ARTIFACTS_ADD_IMAGE, params).await?;
+    let added = client.call(methods::BOARDS_ADD_IMAGE, params).await?;
     let size = match added["width"].as_u64() {
         Some(width) if width > 0 => format!(" ({width}x{})", added["height"]),
         _ => String::new(),
@@ -104,7 +104,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 /// The app reads the `id:` and `title:` lines for its card
-/// (`apps/native/src/conversation/artifacts.rs`).
+/// (`apps/native/src/conversation/boards.rs`).
 fn published(value: &Value) -> String {
     let mut out = format!(
         "published{}\nid: {}\ntitle: {}\nurl: {}\nThe user has a card in the chat to open it.",
@@ -124,8 +124,8 @@ fn published(value: &Value) -> String {
 
 fn all(value: &Value) -> String {
     let mut out = match text(value, "rules") {
-        "" => "The user has no rules of their own for artifacts.".to_owned(),
-        rules => format!("The user's own rules for artifacts:\n{rules}"),
+        "" => "The user has no rules of their own for boards.".to_owned(),
+        rules => format!("The user's own rules for boards:\n{rules}"),
     };
     let _ = write!(
         out,
@@ -133,14 +133,14 @@ fn all(value: &Value) -> String {
         text(value, "rulesPath"),
         text(value, "cssPath")
     );
-    let rows = value["artifacts"].as_array().map_or(&[][..], Vec::as_slice);
+    let rows = value["boards"].as_array().map_or(&[][..], Vec::as_slice);
     if rows.is_empty() {
-        out.push_str("\nNo artifacts yet.");
+        out.push_str("\nNo boards yet.");
         return out;
     }
     let _ = write!(
         out,
-        "\nArtifacts, newest first ({} of {}):",
+        "\nBoards, newest first ({} of {}):",
         rows.len(),
         value["total"]
     );

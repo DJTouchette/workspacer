@@ -6,9 +6,9 @@ You write no HTML. Add each picture, then publish without `html`: Workspacer
 lays them out, two beside each other and phones in a row.
 
 1. For each screen: `browser_open` it, bring it to the state worth showing, then
-   `artifact_image({caption, section})`. With no `path` it takes the picture of
+   `board_image({caption, section})`. With no `path` it takes the picture of
    your browser as it is now. For a picture file, pass its `path`.
-2. `publish_artifact({kind: "screenshots", title, summary})`.
+2. `publish_board({kind: "screenshots", title, summary})`.
 
 Defaults:
 

@@ -65,14 +65,15 @@ had is listed under [What is not here](#what-is-not-here).
 | Your own browser | Open any address in a browser no agent can reach, from the palette | Working |
 | Recordings | An agent's run is kept on the hub's machine for 7 days, up to 2 GiB, and plays back with each step marked. It stops while you drive. Delete one or all, or turn it off | Working |
 
-## Artifacts
+## Boards
 
 | Feature | What it does | State |
 |---|---|---|
-| Pages agents make for you | Juno, managers and ordinary agents can publish a page: a screenshot gallery, report, comparison, plan, explainer, dashboard, review or prototype. The chat has a card that opens it in the browser pane. See [artifacts.md](architecture/artifacts.md) | Working |
-| Your design | Pages wear your Workspacer theme. Settings → Integrations → Artifacts sets font, width and spacing, and opens your own stylesheet and rules for agents | Working |
-| All artifacts | A page listing every one, to open or delete. From the palette or Settings. They stay until deleted | Working |
-| On the phone and in the terminal client | Opening an artifact | Not yet |
+| Pages agents make for you | Juno, managers and ordinary agents can publish a page: a screenshot gallery, report, comparison, plan, explainer, dashboard, review or prototype. The chat has a card that opens it in the browser pane. See [boards.md](architecture/boards.md) | Working |
+| Your design | Pages wear your Workspacer theme. Settings → Integrations → Boards sets font, width and spacing, and opens your own stylesheet and rules for agents | Working |
+| All boards | A page listing every one with who made it, to open, rename, keep or delete, several at once. From the palette or Settings | Working |
+| Expiry | A board nobody opened for 30 days goes; Settings has 7 days, 90 days and Forever. One you keep never does | Working |
+| On the phone and in the terminal client | Opening a board | Not yet |
 
 ## Code, pull requests and tickets
 
