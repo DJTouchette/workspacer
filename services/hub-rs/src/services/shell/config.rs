@@ -55,7 +55,8 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         root.remove("acp");
         // The built-in browser: browser.path is argv[0] of a process the hub
         // starts, and record/keepRecordingsDays decide what the user can see
-        // afterwards of what an agent did there. The agent does not.
+        // afterwards of what an agent did there. allowAllSites answers for
+        // the user which sites an agent opens. The agent does none of it.
         root.remove("browser");
         for (section, key) in [
             ("agents", "binaries"),

@@ -865,6 +865,41 @@ async fn a_new_site_waits_for_the_user_and_the_hub_itself_is_never_reached() {
         })
         .await;
 
+    // All sites at once: the user's to say, never an agent's.
+    let third = world.agent("third").await;
+    let all = json!({"browser": {"allowAllSites": true}});
+    let _ = third.client.call("config.save", all.clone()).await;
+    let error = third.open(&two).await.unwrap_err();
+    assert!(error.contains("not answered"), "{error}");
+    let owner = Client::connect_remote(&world.bus, "browser-owner")
+        .await
+        .unwrap();
+    // A no for good stays one.
+    let refused = world.agent("refused").await;
+    let state = world.when("third", |s| s["asks"][0].is_object()).await;
+    let one_site = format!("http://one.test:{port}");
+    let _ = refused
+        .open(&format!("{one_site}/plain"))
+        .await
+        .unwrap_err();
+    let ask = world.state("refused").await["asks"][0]["id"].clone();
+    let no = json!({"sessionId": "refused", "id": ask, "allow": false, "remember": true});
+    world.own("decideSite", no).await.unwrap();
+    owner.call("config.save", all).await.unwrap();
+    assert_eq!(state["asks"].as_array().unwrap().len(), 1);
+    world
+        .when("third", |s| {
+            s["tabs"][0]["title"] == "Two" && s["asks"] == json!([])
+        })
+        .await;
+    let fourth = world.agent("fourth").await;
+    assert_eq!(fourth.open(&two).await.unwrap()["title"], "Two");
+    let error = fourth.open(&format!("{one_site}/plain")).await.unwrap_err();
+    assert!(error.contains("does not allow"), "{error}");
+    let list = world.own("list", json!({})).await.unwrap();
+    assert_eq!(list["sites"], json!([{"site": one_site, "allowed": false}]));
+    // What is never loaded still is not, from here on with that setting.
+
     // This hub's bus, for a page and for any script, and for the user too.
     let bus = world.bus.replace("ws://", "").replace("/bus", "");
     let hub_port = bus.rsplit(':').next().unwrap().to_owned();

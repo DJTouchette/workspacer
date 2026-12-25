@@ -102,6 +102,7 @@ impl Reply for HubSettings {
             browser_path: text(&reply["browserPath"]),
             browser_record: reply["browserRecord"] == true,
             browser_keep_days: reply["browserKeepDays"].as_u64().unwrap_or(7),
+            browser_allow_all_sites: reply["browserAllowAllSites"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

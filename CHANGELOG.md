@@ -15,7 +15,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own. The native app shows the same page beside the chat while the agent works
   (`Ctrl/Cmd+Shift+B`); use it too with mouse and keyboard, move it to a window of
   its own, or open any page in your own browser from the palette. Pages of this
-  machine open freely; any other site waits for you to allow it. Agent runs are
+  machine open freely; any other site waits for you to allow it, or turn on
+  "Allow all sites" in Settings → Integrations → Sites. Agent runs are
   recorded on this machine for 7 days and play back in the pane, with each step
   marked; delete them there, or turn recording off in Settings → Integrations →
   Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs

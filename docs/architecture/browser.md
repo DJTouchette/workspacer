@@ -73,7 +73,8 @@ status?, mimeType?, error?, ms?}`, oldest first.
 Refs come from the latest snapshot and are backend DOM node ids, so they go on
 working while the element exists. One that is gone stands for the element drawn
 in its place when that is certain: a role and name that one element had in the
-snapshot and one has now. Otherwise it is an error that asks for a new snapshot. Text from a page is external information; the MCP tools say so.
+snapshot and one has now. Otherwise it is an error that asks for a new snapshot.
+Text from a page is external information; the MCP tools say so.
 
 ## Owner methods
 
@@ -137,6 +138,10 @@ action, with where on the page it was, for the client to draw a pointer.
   `State.asks`. With `remember` the answer is kept in
   `<config>/browser-sites.json`; without, it lasts as long as the Browser. An
   agent's call waits up to 100 seconds, then says the user has not answered; the ask stays.
+- With `browser.allowAllSites` no Site asks: one without an answer counts as
+  allowed, devices on the local network included. A remembered no stays a no,
+  and what is never loaded stays that. A question that waits when it is
+  switched on is answered yes.
 - What the user does counts as their answer for that Browser: a URL they type,
   or a load that starts within 1 second of their own click or Enter.
 - Only top-level documents are asked about. A page's own scripts, images and
@@ -195,6 +200,8 @@ leaves the card.
 
 ## Settings
 
-`browser: {path: "", record: true, keepRecordingsDays: 7}` in `config.yaml`.
+`browser: {path: "", record: true, keepRecordingsDays: 7, allowAllSites: false}`
+in `config.yaml`.
 The whole section is host-trusted: `path` names a program the hub runs, and an
-agent must not be able to stop or shorten the recording of its own runs.
+agent must not be able to stop or shorten the recording of its own runs, nor to
+allow itself every site.
