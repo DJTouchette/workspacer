@@ -159,6 +159,8 @@ A recording is one agent run: it starts at the agent's first action and ends
 In `browser.recording`, `frames` is `[{at, width, height, data}]` and `steps`
 is `[{at, kind, label, url, x?, y?}]`, with `at` in milliseconds from the start;
 `from` is a frame index and `next` the one to ask for next.
+The first page (`from` 0 or absent) carries every step, so a player can mark them
+all at once; later pages carry none.
 
 ## Settings
 
