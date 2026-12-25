@@ -425,7 +425,7 @@ localStorage.setItem('wks.mnext.sidebarView', 'triage');
 {
   const css = fs.readFileSync(path.join(JS, '../app.css'), 'utf8').replace(/\/\*[^]*?\*\//g, '');
   const endless = [...css.matchAll(/animation:\s*([\w-]+)[^;}]*\binfinite\b/g)].map((m) => m[1]);
-  check('the endless animations are found', endless.includes('bounce') && endless.includes('spin'), endless.join(','));
+  check('the endless animations are found', endless.includes('breathe') && endless.includes('spin'), endless.join(','));
   for (const name of new Set(endless)) {
     const frames = new RegExp(`@keyframes ${name}\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)`).exec(css);
     const props = [...(frames ? frames[1] : '').matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]);

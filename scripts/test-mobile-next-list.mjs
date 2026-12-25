@@ -221,8 +221,8 @@ for (const view of ['status', 'triage']) {
   check(ran < 10, say('an idle list with working agents is not laid out every frame'), ran + ' layouts in a second');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await sleep(50);
-  const still = await page.evaluate(() => { const i = document.querySelector('.spin i'), t = i.parentElement; return i.getBoundingClientRect().x - t.getBoundingClientRect().x; });
-  check(still === 0, say('with reduced motion the bar rests at its start'), still);
+  const still = await page.evaluate(() => { const i = document.querySelector('.spin i'), b = i.getBoundingClientRect(), t = i.parentElement.getBoundingClientRect(); return { off: b.x + b.width / 2 - t.x - t.width / 2, opacity: getComputedStyle(i).opacity }; });
+  check(Math.abs(still.off) < 0.1 && still.opacity === '1', say('with reduced motion the bar rests in the centre at full strength'), JSON.stringify(still));
   await context.close();
 }
 await browser.close();

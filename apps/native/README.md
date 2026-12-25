@@ -1810,7 +1810,8 @@ For ordinary browsing and creation, omit `--session`.
 The compact title bar and rounded composer float above the full conversation.
 Scrollable space at both ends keeps the first and last messages reachable;
 the bottom spacing follows the growing composer and approval panels.
-The composer and session status use Electron's bouncing brace cursor while working.
+The composer and session status show `{ | }` while working: still, muted braces
+around a bar that fades.
 Assistant replies omit the repeated assistant heading. Pending approval, waiting for input, ready,
 and offline remain distinct states. Follow resumes when the painted latest message
 reaches the reading area above the composer, including after keyboard scrolling
