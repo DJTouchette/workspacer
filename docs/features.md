@@ -58,7 +58,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Agents test in a real browser | Tools to open a page, click, type, take a screenshot and read the console and network. Each session has its own Chromium profile. Needs Chromium, Chrome, Brave or Edge on the hub's machine. See [browser.md](architecture/browser.md) | Working |
+| Agents test in a real browser | Tools to open a page, click, type, take a screenshot and read the console and network. Each session's cookies and storage are its own. Needs Chromium, Chrome, Brave or Edge on the hub's machine. See [browser.md](architecture/browser.md) | Working |
 | Watch and take over | `Ctrl/Cmd+Shift+B` shows the agent's page beside the chat, live. Use it with mouse and keyboard, or move it to its own window. App only, not on the phone | Working |
 | Asking before a site opens | Pages of the hub's machine open freely. Any other site an agent opens waits for Allow once, Always allow or Don't allow | Working |
 | Your own browser | Open any address in a browser no agent can reach, from the palette | Working |
