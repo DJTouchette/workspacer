@@ -47,6 +47,8 @@ pre code { padding: 0; background: none; font-size: inherit; }
 .file { margin: 0 0 var(--gap); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .file > figcaption { margin: 0; padding: 8px 16px; background: var(--code-header); color: var(--muted); font: 12.5px/1.5 var(--font-mono); text-align: left; }
 .file > pre { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+/* As wide as the longest line, so that a change is colored to its end. */
+pre:has(> ins, > del) { display: grid; grid-template-columns: minmax(max-content, 1fr); }
 pre ins, pre del { display: block; margin: 0 -16px; padding: 0 16px; text-decoration: none; }
 pre ins { background: color-mix(in srgb, var(--success) 16%, transparent); }
 pre del { background: color-mix(in srgb, var(--error) 16%, transparent); }
@@ -57,12 +59,14 @@ caption { padding-bottom: 8px; color: var(--muted); font-size: 13px; text-align:
 th, td { padding: var(--cell) 20px var(--cell) 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 th:last-child, td:last-child { padding-right: 0; }
 th { color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
-tbody th { color: var(--text); font-size: inherit; }
+tbody th { color: var(--text); font-size: inherit; white-space: normal; }
+tbody th, td:not(.num) { min-width: 110px; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 
 /* Blocks */
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--gap); margin: 0 0 var(--gap); }
+.grid:has(> :nth-child(4):last-child) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .card { padding: var(--pad); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .card > :first-child { margin-top: 0; }
 .card > :last-child { margin-bottom: 0; }
@@ -86,10 +90,11 @@ tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .steps > li:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 32px; bottom: 6px; border-left: 1px solid var(--border); }
 .steps > li > :first-child { margin-top: 0; }
 .steps > li.done::before { content: "\2713"; border-color: var(--success); color: var(--success); }
+main > .flow { max-width: none; }
 .flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px 36px; margin: 0 0 var(--gap); padding: 0; list-style: none; }
-.flow > li { position: relative; flex: 1 1 140px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 14.5px; line-height: 1.45; }
+.flow > li { position: relative; flex: 1 1 110px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 14.5px; line-height: 1.45; }
 .flow > li:not(:last-child)::after { content: "\2192"; position: absolute; right: -26px; top: 50%; translate: 0 -50%; color: var(--muted); }
-.bars { display: grid; grid-template-columns: max-content 1fr max-content; gap: 8px 12px; align-items: center; margin: 0 0 var(--gap); font-size: 14px; }
+.bars { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr) max-content; gap: 8px 12px; align-items: center; margin: 0 0 var(--gap); font-size: 14px; }
 .bars > li { display: contents; }
 .bars { padding: 0; list-style: none; }
 .bars i { display: block; width: calc(var(--v) * 1%); min-width: 2px; height: 14px; border-radius: 3px; background: var(--accent); }
@@ -137,7 +142,7 @@ main > .list { max-width: none; }
 .list > li > input { margin-top: 5px; }
 .acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 16px; margin-top: 6px; }
 .acts details, #many details { margin: 0; border: 0; }
-.acts summary, #many summary, .acts > form > button { min-height: 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 13px; font-weight: 400; }
+.acts summary, #many summary, .acts > form > button { min-height: 0; padding: 0; border: 0; line-height: 20px; background: none; color: var(--muted); font-size: 13px; font-weight: 400; }
 .acts > form > button:hover { background: none; color: var(--text); }
 .acts details form { display: flex; gap: 8px; margin: 8px 0 0; }
 .acts input { min-width: 0; }

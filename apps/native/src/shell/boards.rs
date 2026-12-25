@@ -30,6 +30,11 @@ impl Page {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
     pub url: String,
+    /// The hub has a Chromium to show it in the pane.
+    pub chromium: bool,
+    /// The hub's machine is this one, so its address works here too. Only
+    /// asked without a Chromium.
+    pub here: bool,
 }
 
 /// A file of the user's own that boards follow.
@@ -49,8 +54,14 @@ pub struct Design {
     pub spacing: String,
     /// How long a board nobody uses stays.
     pub keep_for: String,
-    /// The file a [`Change::Edit`] asked for, on the hub's machine.
-    pub path: Option<String>,
+}
+
+/// The file a [`Change::Edit`] asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnFile {
+    pub path: String,
+    /// The hub's machine is this one.
+    pub here: bool,
 }
 
 pub const FONTS: [(&str, &str); 3] = [("sans", "Sans"), ("serif", "Serif"), ("mono", "Mono")];

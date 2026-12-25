@@ -1,6 +1,6 @@
 ---
 name: boards
-description: Make a board, a page the user opens from the chat, with publish_board. Use when the user asks for a board, a page or something to look at, after UI work that is best shown in screenshots, and when an answer is long, visual or worth keeping: a report, comparison, plan, explainer, dashboard, review or prototype.
+description: Make a board, a page the user opens from the chat, with publish_board. Use when the user asks for a board, a page or something to look at, after UI work that is best shown in screenshots, and when an answer is long, visual or worth keeping, such as a report, comparison, plan, explainer, dashboard, review or prototype.
 ---
 
 # Boards
@@ -8,7 +8,7 @@ description: Make a board, a page the user opens from the chat, with publish_boa
 You write the content; Workspacer adds the page, the title and the user's
 design. Do not design: pick the kind, follow its guide, use the blocks below.
 
-If you have another tool that also makes artifacts (Claude's own `Artifact`),
+If you have another tool that makes pages (such as Claude's own `Artifact`),
 use `publish_board` here unless the user names the other one.
 
 ## Is it a board?
@@ -25,7 +25,7 @@ work that a paragraph covers.
 
 1. Call `read_board` with no id. It answers with the user's own rules, which
    win over this guide, and the boards there are. To change one, publish with
-   its `id`; do not make a second.
+   its `id`; do not make a second. A title the user gave it stays theirs.
 2. Pick the first kind that fits and read its guide:
 
 | The user wants to | kind | Guide |
@@ -51,18 +51,19 @@ work that a paragraph covers.
 ## Rules for every page
 
 - Start with the answer. The title says what it is about in at most 8 words;
-  `summary` is the one sentence to remember. Both are on the page already: no
-  `<h1>`, and do not repeat them.
-- Use `<h2>` for sections, 3 to 6 of them. Sentence case, no emoji, no numbers
+  `summary` is the answer in one sentence. Both are on the page already: no
+  `<h1>`, and let the first paragraph go on from the summary with the reason or
+  the evidence, not say it again.
+- Use `<h2>` for the sections the guide names, at most 6. Sentence case, no emoji, no numbers
   in headings.
 - Send only content: no `<html>`, `<head>` or `<body>`.
 - Use the blocks below before you write any style. Need one anyway? Use the
   design's values: `var(--text)`, `var(--muted)`, `var(--accent)`,
   `var(--success)`, `var(--warning)`, `var(--error)`, `var(--surface)`,
-  `var(--border)`. Never a colour, font or shadow of your own.
+  `var(--border)`. Never a color, font or shadow of your own.
 - Nothing loads from the network: no CDN, web font or remote picture. A script
   in the content runs, but only write one when the reader has something to do.
-- Every picture has `alt`. Colour never says something alone: write the word too.
+- Every picture has `alt`. Color never says something alone: write the word too.
 - True or not there: no invented numbers, names or quotes. Say what you did not
   check.
 - No passwords, keys or tokens, in pictures either.
@@ -103,8 +104,10 @@ work that a paragraph covers.
   <figure><img src="img-3f9a1c07b2.png" alt="The cart, empty"><figcaption>Empty cart</figcaption></figure>
 </div>
 
-<figure class="file"><figcaption>src/cart.ts</figcaption><pre>unchanged
-<del>- removed</del><ins>+ added</ins></pre></figure>
+<figure class="file"><figcaption>src/cart.ts</figcaption><pre>  unchanged
+<del>- removed</del>
+<ins>+ added</ins>
+  unchanged</pre></figure>
 
 <details><summary>More</summary><p>What most readers can skip.</p></details>
 ```
@@ -116,5 +119,5 @@ work that a paragraph covers.
 - `--v` is a bar's length in percent of the longest one.
 - `shots` puts two pictures beside each other; add `phones` for phone screens
   and `one` for a single wide picture. A click shows a picture whole.
-- In `<pre>`, write `&lt;`, `&gt;` and `&amp;`, and put `<del>` and `<ins>` lines
-  directly after one another, without a line break between them.
+- In `<pre>`, write `&lt;`, `&gt;` and `&amp;`. In a diff, start a removed line with
+  `- ` in `<del>`, an added one with `+ ` in `<ins>`, and the others with two spaces.

@@ -6,7 +6,9 @@
 //!
 //! There is no sign-in: whoever knows an id reads that page and no other, and
 //! only `boards.open` tells the key. A page runs its own scripts, but in an
-//! origin of its own (`sandbox`), so none reads another's, and with no network.
+//! origin of its own (`sandbox`), so none reads another's, and it can load
+//! nothing from the network (what it can still send:
+//! `docs/native-threat-model.md`).
 use super::{Boards, page, store};
 use axum::{
     body::Body,

@@ -98,6 +98,11 @@ impl Shown {
         (asked, went)
     }
 
+    fn notice(&self) -> String {
+        self.workspace
+            .read_with(&self.visual, |ws, _| ws.extras.notice.clone())
+    }
+
     fn card(&mut self) -> &'static str {
         let key = self.workspace.read_with(&self.visual, |ws, _| {
             let rows = &ws.view.conversation.transcript.rows;
@@ -279,16 +284,33 @@ fn settings_change_the_design_and_open_your_own_files(cx: &mut TestAppContext) {
             "{selector}: {asked:?}"
         );
     }
-    // A file on another machine is named, not opened.
-    let reply = json!({"font": "sans", "width": "normal", "spacing": "comfortable", "keepFor": "month",
-        "path": "/not/here/board-design.css"});
-    shown.answer(
-        6,
-        ShellRequest::BoardDesign(Change::Edit(Own::Css)),
-        Ok(reply),
+    // A file on another machine is named, not opened, even where one of the
+    // same name is here.
+    let path = std::env::current_exe().unwrap().display().to_string();
+    let edit = ShellRequest::BoardDesign(Change::Edit(Own::Css));
+    shown.answer(6, edit, Ok(json!({"path": path, "here": false})));
+    assert!(shown.notice().contains(&path));
+
+    // A change that fails says so, and the design is read again.
+    let font = ShellRequest::BoardDesign(Change::Font("serif".into()));
+    shown.answer(7, font, Err("disk full"));
+    assert!(shown.notice().contains("disk full"));
+    let (asked, _) = shown.sent();
+    assert!(
+        matches!(&asked[..], [ShellRequest::BoardDesign(Change::None)]),
+        "{asked:?}"
     );
-    let notice = shown
-        .workspace
-        .read_with(&shown.visual, |ws, _| ws.extras.notice.clone());
-    assert!(notice.contains("/not/here/board-design.css"), "{notice}");
+}
+
+#[gpui::test]
+fn without_a_chromium_only_this_machines_pages_open_elsewhere(cx: &mut TestAppContext) {
+    for here in [false, true] {
+        let mut shown = Shown::new(cx, chat("a"));
+        shown.sent();
+        let reply = json!({"url": URL, "chromium": false, "here": here});
+        shown.answer(5, opened(), Ok(reply));
+        assert!(shown.sent().1.is_empty());
+        assert_eq!(shown.visual.opened_url().is_some(), here);
+        assert_eq!(shown.notice().contains("needs Chromium"), !here);
+    }
 }

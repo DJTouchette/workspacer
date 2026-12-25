@@ -3128,7 +3128,7 @@
         "additionalProperties": false,
         "properties": {
           "caption": {
-            "description": "what to notice in it, at most 12 words",
+            "description": "what to notice in it, at most 12 words. Shown on a page of kind screenshots; on others write a figcaption",
             "type": "string"
           },
           "fullPage": {
@@ -3162,7 +3162,7 @@
             "type": "string"
           },
           "id": {
-            "description": "the board to replace; leave out for a new one",
+            "description": "the board to replace; leave out for a new one. Send all of its content again; a summary left out stays",
             "type": "string"
           },
           "kind": {

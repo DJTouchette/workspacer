@@ -62,10 +62,11 @@ fn file(path: &str, limit: usize) -> Result<Vec<u8>> {
     let real = given
         .canonicalize()
         .with_context(|| format!("{path} cannot be read"))?;
-    let file = std::fs::File::open(&real).with_context(|| format!("{path} cannot be read"))?;
-    if !file.metadata()?.is_file() {
+    // Before it is opened: opening a named pipe waits for its other end.
+    if !real.metadata()?.is_file() {
         bail!("{path} is not a file.");
     }
+    let file = std::fs::File::open(&real).with_context(|| format!("{path} cannot be read"))?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
@@ -105,7 +106,7 @@ fn add(boards: &Boards, session: &str, p: AddPicture) -> Result<Value> {
 struct Publish {
     title: String,
     kind: String,
-    summary: String,
+    summary: Option<String>,
     html: Option<String>,
     path: Option<String>,
     id: Option<String>,
@@ -172,7 +173,7 @@ fn publish(boards: &Boards, session: &str, p: Publish) -> Result<Value> {
         id,
         title,
         kind: p.kind,
-        summary: store::line(&p.summary, 400),
+        summary: p.summary.map(|text| store::line(&text, 400)),
         session_id: session.to_owned(),
         content,
         pictures,
@@ -253,4 +254,18 @@ pub(super) fn install(registrar: &mut Registrar, boards: &Arc<Boards>) {
     on(registrar, methods::BOARDS_READ, boards, session, read);
     on(registrar, methods::BOARDS_OPEN, boards, user, show);
     on(registrar, methods::BOARDS_DESIGN, boards, user, look);
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_before_it_is_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        let pipe = folder.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let error = super::file(pipe.to_str().unwrap(), 10).unwrap_err();
+        assert!(error.to_string().contains("not a file"), "{error}");
+    }
 }

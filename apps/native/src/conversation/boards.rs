@@ -17,6 +17,11 @@ pub struct Published {
 /// The reply's text: as it is, or inside the MCP result some providers record
 /// whole.
 fn texts(output: &str) -> Vec<String> {
+    // Some versions of Codex put how long it took above it in their record.
+    let output = match output.split_once("\nOutput:\n") {
+        Some((head, rest)) if head.starts_with("Wall time:") => rest,
+        _ => output,
+    };
     let mut all = vec![output.to_owned()];
     let value: Value = serde_json::from_str(output).unwrap_or_default();
     let blocks = value.as_array().or_else(|| value["content"].as_array());
@@ -89,7 +94,14 @@ mod tests {
         let blocks = json!([{"type": "text", "text": text}]);
         assert_eq!(published(&call(&blocks.to_string())), Some(wanted.clone()));
         let whole = json!({"content": blocks}).to_string();
-        assert_eq!(published(&call(&whole)), Some(wanted));
+        assert_eq!(published(&call(&whole)), Some(wanted.clone()));
+        let timed = format!("Wall time: 0.0130 seconds\nOutput:\n{blocks}");
+        assert_eq!(published(&call(&timed)), Some(wanted.clone()));
+        for name in ["workspacer-publish_board", "workspacer_publish_board"] {
+            let mut tool = call(&text);
+            tool.name = name.into();
+            assert_eq!(published(&tool), Some(wanted.clone()), "{name}");
+        }
     }
 
     #[test]

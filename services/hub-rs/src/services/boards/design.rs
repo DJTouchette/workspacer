@@ -194,7 +194,7 @@ impl Own {
     fn starter(self) -> &'static str {
         match self {
             Self::Css => {
-                "/* Your own design for boards. It comes after Workspacer's, so what you write\n   here wins, in every board there is. Reload a page to see a change.\n\n   The colours follow your Workspacer theme: use var(--accent), var(--surface),\n   var(--border), var(--muted) and so on, or set them here:\n\n:root { --accent: #ff7a59; --page: 1100px; }\n.page-head h1 { font-size: 40px; }\n*/\n"
+                "/* Your own design for boards. It comes after Workspacer's, so what you write\n   here wins, in every board there is. Reload a page to see a change.\n\n   The colors follow your Workspacer theme: use var(--accent), var(--surface),\n   var(--border), var(--muted) and so on, or set them here:\n\n:root { --accent: #ff7a59; --page: 1100px; }\n.page-head h1 { font-size: 40px; }\n*/\n"
             }
             Self::Rules => {
                 "<!-- Your own rules for the boards agents make. Every agent reads this file\n     before it makes one, and it wins over Workspacer's guidelines. For example:\n\n- Write in Canadian English.\n- In a report, put the risks first.\n- Screenshots: always a phone and a desktop picture of each screen.\n-->\n"
@@ -210,17 +210,44 @@ pub(super) struct Designs {
 
 impl Designs {
     pub(super) fn open(folder: PathBuf) -> Self {
-        let now = std::fs::read(folder.join("board-design.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Design>(&bytes).ok())
-            .and_then(|design| {
-                let theme = design.theme.clone().checked().ok()?;
-                Some(Design { theme, ..design })
-            })
-            .unwrap_or_default();
+        let now = Self::kept(&folder.join("board-design.json"));
         Self {
             folder,
             now: Mutex::new(now),
+        }
+    }
+
+    /// Each choice by itself, so that one this hub does not know costs no
+    /// other. Boards are never deleted on a guess: a file that cannot be read
+    /// keeps them.
+    fn kept(path: &std::path::Path) -> Design {
+        fn choice<T: serde::de::DeserializeOwned>(
+            value: &serde_json::Value,
+            key: &str,
+        ) -> Option<T> {
+            serde_json::from_value(value.get(key)?.clone()).ok()
+        }
+        let read = std::fs::read(path);
+        if matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+            return Design::default();
+        }
+        let value = read
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| {
+                eprintln!("{} cannot be read; boards do not expire", path.display());
+                serde_json::json!({"keepFor": "forever"})
+            });
+        let theme = choice::<Theme>(&value, "theme").and_then(|theme| theme.checked().ok());
+        Design {
+            theme: theme.unwrap_or_default(),
+            font: choice(&value, "font").unwrap_or_default(),
+            width: choice(&value, "width").unwrap_or_default(),
+            spacing: choice(&value, "spacing").unwrap_or_default(),
+            keep_for: match value.get("keepFor") {
+                None => KeepFor::default(),
+                Some(_) => choice(&value, "keepFor").unwrap_or(KeepFor::Forever),
+            },
         }
     }
 
@@ -326,6 +353,24 @@ mod tests {
             assert!(change(bad).is_err());
         }
         assert!(serde_json::from_value::<Change>(json!({"font": "comic"})).is_err());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_lets_nothing_expire() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = |text: &str| {
+            std::fs::write(folder.path().join("board-design.json"), text).unwrap();
+            Designs::open(folder.path().into()).now()
+        };
+        for (text, keep) in [
+            ("{", KeepFor::Forever),
+            (r#"{"keepFor":"decade"}"#, KeepFor::Forever),
+            (r#"{"keepFor":"week","font":"comic"}"#, KeepFor::Week),
+            (r#"{"font":"serif"}"#, KeepFor::Month),
+        ] {
+            assert_eq!(read(text).keep_for, keep, "{text}");
+        }
+        assert_eq!(read(r#"{"font":"serif","width":"vast"}"#).font, Font::Serif);
     }
 
     #[test]

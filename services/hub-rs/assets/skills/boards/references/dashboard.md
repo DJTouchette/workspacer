@@ -15,7 +15,7 @@ Which one:
 - A change over time: one inline `<svg>` line, at most 3 lines, each named at its
   end. No legend.
 - Exact values, or more than 10 rows: a table with `num` columns.
-- Never a pie, 3D, two scales in one chart, or colour without a meaning.
+- Never a pie, 3D, two scales in one chart, or color without a meaning.
 
 Bars start at zero. Round to what matters: 1.8 s, not 1.8231 s. The page does not
 update itself, so say when the numbers are from.

@@ -2205,6 +2205,7 @@ impl Workspace {
                 self.load_titles(cx);
                 self.load_terminal_shell(cx);
                 self.load_provider_clis(cx);
+                self.read_board_design(cx);
             }
         }
         // Project names and icons appear beside every session, so the shared

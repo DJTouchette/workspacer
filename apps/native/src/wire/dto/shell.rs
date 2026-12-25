@@ -50,6 +50,8 @@ impl Reply for crate::shell::boards::Opened {
         let url = reply["url"].as_str().filter(|url| !url.is_empty())?;
         Some(Self {
             url: url.to_owned(),
+            chromium: reply["chromium"] != false,
+            here: reply["here"] == true,
         })
     }
 }
@@ -63,7 +65,16 @@ impl Reply for crate::shell::boards::Design {
             width: text("width")?,
             spacing: text("spacing")?,
             keep_for: text("keepFor")?,
-            path: text("path"),
+        })
+    }
+}
+
+/// `boards.design` with `edit`: where the file is.
+impl Reply for crate::shell::boards::OwnFile {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Self {
+            path: reply["path"].as_str()?.to_owned(),
+            here: reply["here"] == true,
         })
     }
 }

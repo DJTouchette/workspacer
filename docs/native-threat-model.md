@@ -195,18 +195,21 @@ trusted: an agent wrote it, and may have copied it from anywhere.
 
 - **What a page can do.** Every page is sent with a `default-src 'none'`
   policy and a `sandbox` without `allow-same-origin`. Its script runs in an
-  opaque origin with no network, storage, forms or way to another board. It
-  can open a tab, so an address it opens can carry out what is on that page.
+  opaque origin: it cannot load or fetch anything from the network, use
+  storage, send a form or read another board. It can still send out what is on
+  its own page, without a click: by going to an address or opening a tab,
+  which the built-in browser holds for the user's answer and the system browser
+  does not, and by WebRTC, which no policy stops.
 - **Who can reach it.** The hub serves boards on a loopback port of their
   own, never the bus's and never a remote one. An address holds a random
-  128-bit id, which is the access: a process of this user that learns an id
-  can read that page, and such a process could read the files too. The list
-  that can keep, rename and delete is behind a separate random key that only the server owner's
-  `boards.open` answers.
+  128-bit id, which is the access: any process on this machine that learns an
+  id can read that page. The list that can keep, rename and delete is behind a
+  separate random key that only the server owner's `boards.open` answers.
 - **Who can publish.** `admission::sanitize` stamps the session from its
-  token. Any of the user's own agents can read and replace a board whose
-  id it has; none can delete, rename or keep one, change the design, or edit the user's
-  stylesheet through the bus. A linked machine and a plugin can do neither.
+  token. Any of the user's own agents can list, read and replace
+  boards, those of other projects too; none can delete, rename or keep one, change the design, or edit the user's
+  stylesheet through the bus. A linked machine and a plugin can do none
+  of this.
 - **Files.** `path` reads a file as the hub's user, which the agent's own
   shell can do already. Only pictures and text under the size limits are kept.
 

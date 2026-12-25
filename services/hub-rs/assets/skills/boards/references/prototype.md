@@ -2,7 +2,7 @@
 
 For a screen to try before it is built.
 
-The page is yours here: no title or margins are added, and colours of your own are
+The page is yours here: no title or margins are added, and colors of your own are
 fine when the product has them.
 
 - The product exists? Read its styles first and make the prototype look like it, not

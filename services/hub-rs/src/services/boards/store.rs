@@ -24,6 +24,8 @@ pub(super) const CONTENT: usize = 2 * 1024 * 1024;
 pub(super) const PICTURE: usize = 16 * 1024 * 1024;
 /// Pictures a Session may have waiting to be published.
 const WAITING: usize = 80;
+/// Bytes of all of them together, apart from the boards'.
+const ALL_WAITING: u64 = 1024 * 1024 * 1024;
 /// How long they wait.
 const KEPT: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Bytes of all boards together. Beyond it the one unused longest goes first,
@@ -95,7 +97,8 @@ pub(super) struct New {
     pub id: Option<String>,
     pub title: String,
     pub kind: String,
-    pub summary: String,
+    /// None leaves the one it has.
+    pub summary: Option<String>,
     pub session_id: String,
     pub content: String,
     pub pictures: Vec<Shot>,
@@ -113,6 +116,8 @@ pub(super) struct Server {
 pub(super) struct Store {
     root: PathBuf,
     writing: Mutex<()>,
+    /// As kept in `server.json`, which may be impossible to write.
+    server: Mutex<Server>,
 }
 
 pub(super) fn is_id(text: &str) -> bool {
@@ -160,20 +165,14 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         }
-        let old = SystemTime::now() - KEPT;
-        for entry in std::fs::read_dir(&waiting)?.flatten() {
-            // A picture added changes its folder's time.
-            if entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| at < old)
-            {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
+        let mut server: Server = read(&root.join("server.json")).unwrap_or_default();
+        if !is_id(&server.key) {
+            server.key = new_id();
         }
         Ok(Self {
             root,
             writing: Mutex::new(()),
+            server: Mutex::new(server),
         })
     }
 
@@ -182,13 +181,13 @@ impl Store {
     }
 
     pub(super) fn server(&self) -> Server {
-        let mut server: Server = read(&self.root.join("server.json")).unwrap_or_default();
-        if !is_id(&server.key) {
-            server.key = new_id();
-        }
-        server
+        self.server
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
     pub(super) fn keep_server(&self, server: &Server) -> Result<()> {
+        *self.server.lock().unwrap_or_else(PoisonError::into_inner) = server.clone();
         let value = serde_json::to_value(server)?;
         atomic_json(&self.root.join("server.json"), &value, true)
     }
@@ -241,6 +240,11 @@ impl Store {
             bail!("{WAITING} pictures are waiting already. Publish them first.");
         }
         shots.push(shot.clone());
+        let more = bytes.len() as u64;
+        self.clear_waiting(&folder, ALL_WAITING.saturating_sub(more));
+        if size(&folder) + more > ALL_WAITING {
+            bail!("Too many pictures are waiting. Publish them first.");
+        }
         atomic_bytes(&folder.join(&shot.name), bytes, true)?;
         atomic_json(
             &folder.join("pictures.json"),
@@ -248,6 +252,29 @@ impl Store {
             true,
         )?;
         Ok(shot)
+    }
+
+    /// Under the lock: forget pictures that waited too long, then those of the
+    /// sessions idle longest until the rest fits. Never `but`'s.
+    fn clear_waiting(&self, but: &Path, limit: u64) {
+        let folders = std::fs::read_dir(self.root.join(".pictures"));
+        // A picture added changes its folder's time.
+        let mut folders: Vec<_> = folders
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+            .map(|(at, path)| (at, size(&path), path))
+            .collect();
+        folders.sort();
+        let mut total: u64 = folders.iter().map(|(_, bytes, _)| bytes).sum();
+        let old = SystemTime::now() - KEPT;
+        for (at, bytes, path) in folders {
+            if path != but && (at < old || total > limit) && std::fs::remove_dir_all(&path).is_ok()
+            {
+                total -= bytes;
+            }
+        }
     }
 
     pub(super) fn get(&self, id: &str) -> Result<Board> {
@@ -266,7 +293,11 @@ impl Store {
         if !is_id(id) {
             return Err(unknown());
         }
-        read(&self.root.join(id).join("board.json")).map_err(|_| unknown())
+        let mut board: Board =
+            read(&self.root.join(id).join("board.json")).map_err(|_| unknown())?;
+        // The folder's name decides: what the file says must not name another.
+        board.id = id.to_owned();
+        Ok(board)
     }
 
     pub(super) fn content(&self, id: &str) -> Result<String> {
@@ -298,9 +329,6 @@ impl Store {
         all
     }
 
-    pub(super) fn bytes(&self) -> u64 {
-        size(&self.root)
-    }
     pub(super) fn size(&self, id: &str) -> u64 {
         size(&self.root.join(id))
     }
@@ -348,9 +376,13 @@ impl Store {
         }
     }
 
-    /// Under the lock. The note is written first: a link that finds nothing
-    /// can then always say why.
+    /// Under the lock. The note is written first, so that a link that finds
+    /// nothing can say why; on a full disk, deleting matters more.
     fn remove(&self, board: &Board, why: Why) -> Result<()> {
+        // It becomes a path to delete.
+        if !is_id(&board.id) {
+            bail!("{:?} is no board's id", board.id);
+        }
         let mut gone = self.all_gone();
         gone.retain(|other| other.id != board.id);
         gone.push(Gone {
@@ -361,40 +393,62 @@ impl Store {
         });
         let extra = gone.len().saturating_sub(GONE);
         gone.drain(..extra);
-        atomic_json(
+        let noted = atomic_json(
             &self.root.join("gone.json"),
             &serde_json::to_value(&gone)?,
             true,
-        )?;
+        );
+        if let Err(error) = noted {
+            eprintln!("why the board {} went was not kept: {error:#}", board.id);
+        }
         std::fs::remove_dir_all(self.root.join(&board.id))?;
         Ok(())
     }
 
     /// Delete boards nobody used for `days`, then the ones unused longest
-    /// until the rest fits.
+    /// until the rest fits, and what was left lying about.
     pub(super) fn sweep(&self, days: Option<i64>) {
         let _writing = self.write();
+        self.clear_waiting(Path::new(""), ALL_WAITING);
+        // A folder without its `board.json` is a publish or a delete that
+        // stopped halfway.
+        for entry in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.file_name().to_str().is_some_and(is_id)
+                && matches!(entry.path().join("board.json").try_exists(), Ok(false))
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
         self.make_room(days, ALL, None);
     }
 
-    /// Never one the user keeps, nor `but`. Answers whether the rest fits.
+    /// Never one the user keeps, nor `but`. When those alone are too much it
+    /// deletes nothing for room, and answers false.
     fn make_room(&self, days: Option<i64>, limit: u64, but: Option<&str>) -> bool {
         let oldest = days.map(|days| chrono::Utc::now().timestamp_millis() - days * DAY);
-        let mut total = self.bytes();
-        let mut boards = self.list();
-        boards.retain(|board| !board.keep && but != Some(board.id.as_str()));
-        boards.sort_by_key(|board| board.used_at);
-        for board in boards {
+        let boards = self.list().into_iter();
+        let boards: Vec<_> = boards.map(|board| (self.size(&board.id), board)).collect();
+        let (fixed, mut loose): (Vec<_>, Vec<_>) = boards
+            .into_iter()
+            .partition(|(_, board)| board.keep || but == Some(board.id.as_str()));
+        let sum = |boards: &[(u64, Board)]| boards.iter().map(|(bytes, _)| bytes).sum::<u64>();
+        let fits = sum(&fixed) <= limit;
+        let mut total = sum(&fixed) + sum(&loose);
+        loose.sort_by_key(|(_, board)| board.used_at);
+        for (bytes, board) in loose {
             let why = if oldest.is_some_and(|oldest| board.used_at < oldest) {
                 Why::Expired
-            } else if total > limit {
+            } else if fits && total > limit {
                 Why::Room
             } else {
                 break;
             };
-            let bytes = self.size(&board.id);
             match self.remove(&board, why) {
-                Ok(()) => total = total.saturating_sub(bytes),
+                Ok(()) => total -= bytes,
                 Err(error) => eprintln!("the board {} was not deleted: {error:#}", board.id),
             }
         }
@@ -406,16 +460,36 @@ impl Store {
     pub(super) fn publish(&self, new: New) -> Result<Board> {
         let _writing = self.write();
         let before = new.id.as_deref().map(|id| self.get(id)).transpose()?;
-        if !self.make_room(None, ALL, new.id.as_deref()) {
+        let waiting = self.waiting_folder(&new.session_id);
+        let pictures = new.pictures.iter().map(|shot| waiting.join(&shot.name));
+        let needs = new.content.len() as u64
+            + pictures
+                .filter_map(|path| Some(path.metadata().ok()?.len()))
+                .sum::<u64>();
+        if !self.make_room(None, ALL.saturating_sub(needs), new.id.as_deref()) {
             bail!(
-                "The boards the user keeps take up {} GB, which is the most there may be. Ask them to delete some: Settings, Integrations, All boards.",
+                "There is no room for it: boards may take up {} GB, and the ones the user keeps fill that. Ask them to delete some: Settings, Integrations, All boards.",
                 ALL >> 30
             );
         }
         let id = before.as_ref().map_or_else(new_id, |a| a.id.clone());
         let folder = self.root.join(&id);
-        std::fs::create_dir_all(&folder)?;
-        let waiting = self.waiting_folder(&new.session_id);
+        let made = self.write_board(&folder, &waiting, id, new, before.as_ref());
+        if made.is_err() && before.is_none() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        made
+    }
+
+    fn write_board(
+        &self,
+        folder: &Path,
+        waiting: &Path,
+        id: String,
+        new: New,
+        before: Option<&Board>,
+    ) -> Result<Board> {
+        std::fs::create_dir_all(folder)?;
         for shot in &new.pictures {
             let to = folder.join(&shot.name);
             if !to.exists() {
@@ -427,20 +501,23 @@ impl Store {
         let now = chrono::Utc::now().timestamp_millis();
         let board = Board {
             id,
-            title: match &before {
+            title: match before {
                 Some(before) if before.named => before.title.clone(),
                 _ => new.title,
             },
             kind: new.kind,
-            summary: new.summary,
+            summary: match (new.summary, before) {
+                (Some(summary), _) => summary,
+                (None, before) => before.map(|b| b.summary.clone()).unwrap_or_default(),
+            },
             session_id: new.session_id.clone(),
-            created_at: before.as_ref().map_or(now, |a| a.created_at),
+            created_at: before.map_or(now, |a| a.created_at),
             updated_at: now,
-            revision: before.as_ref().map_or(0, |a| a.revision) + 1,
+            revision: before.map_or(0, |a| a.revision) + 1,
             pictures: new.pictures,
             used_at: now,
-            keep: before.as_ref().is_some_and(|b| b.keep),
-            named: before.as_ref().is_some_and(|b| b.named),
+            keep: before.is_some_and(|b| b.keep),
+            named: before.is_some_and(|b| b.named),
             agent: new.agent,
             project: new.project,
         };
@@ -452,7 +529,7 @@ impl Store {
         )?;
 
         let used: BTreeSet<_> = board.pictures.iter().map(|s| s.name.as_str()).collect();
-        for old in before.iter().flat_map(|a| &a.pictures) {
+        for old in before.into_iter().flat_map(|a| &a.pictures) {
             if !used.contains(old.name.as_str()) {
                 let _ = std::fs::remove_file(folder.join(&old.name));
             }
@@ -493,7 +570,7 @@ mod tests {
             id: id.map(str::to_owned),
             title: "T".into(),
             kind: "report".into(),
-            summary: String::new(),
+            summary: None,
             session_id: "../one".into(),
             content: "<p>x".into(),
             pictures,
@@ -564,11 +641,12 @@ mod tests {
 
         // Too much: unused longest first, never the kept one or the one named.
         let older = make(10, false);
-        let limit = store.bytes() - 1;
+        let limit = store.list().iter().map(|b| store.size(&b.id)).sum::<u64>() - 1;
         assert!(store.make_room(None, limit, Some(&fresh)));
         assert_eq!(store.gone(&older).unwrap().why, Why::Room);
+        // When what is kept is too much, deleting the rest would not help.
         assert!(!store.make_room(None, 0, None));
-        assert!(store.get(&kept).is_ok() && store.get(&fresh).is_err());
+        assert!(store.get(&kept).is_ok() && store.get(&fresh).is_ok());
 
         // Looking at it, and letting it go, both start the time again.
         store.change(&kept, |b| b.used_at = 0).unwrap();
@@ -578,6 +656,53 @@ mod tests {
         store.keep(&kept, false).unwrap();
         store.sweep(Some(7));
         assert!(store.get(&kept).is_ok());
+    }
+
+    #[test]
+    fn waiting_pictures_and_leftovers_never_cost_a_board() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("boards")).unwrap();
+        let id = store.publish(new(None, vec![])).unwrap().id;
+        for session in ["../one", "two"] {
+            store.add(session, &svg(1), "", "").unwrap();
+        }
+        // One session's pictures make way for another's, a board never.
+        store.clear_waiting(&store.waiting_folder("two"), 0);
+        assert_eq!(store.waiting("../one"), vec![]);
+        assert_eq!(store.waiting("two").len(), 1);
+
+        // A publish that fails leaves nothing, and half a board is cleared.
+        let lost = Shot {
+            name: "img-00.png".into(),
+            ..Default::default()
+        };
+        assert!(store.publish(new(None, vec![lost])).is_err());
+        std::fs::create_dir(store.root.join(new_id())).unwrap();
+        let folders = || {
+            let entries = std::fs::read_dir(&store.root).unwrap().flatten();
+            entries
+                .filter(|e| e.file_name().to_str().is_some_and(is_id))
+                .count()
+        };
+        assert_eq!(folders(), 2);
+        store.sweep(None);
+        assert_eq!(folders(), 1);
+    }
+
+    #[test]
+    fn a_boards_file_speaks_for_its_own_folder_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("boards")).unwrap();
+        let (one, two) = (
+            store.publish(new(None, vec![])).unwrap().id,
+            store.publish(new(None, vec![])).unwrap().id,
+        );
+        let wrong = format!(r#"{{"id":"{two}"}}"#);
+        std::fs::write(store.root.join(&one).join("board.json"), wrong).unwrap();
+        assert_eq!(store.get(&one).unwrap().id, one);
+        store.sweep(Some(30));
+        assert!(store.gone(&one).is_some() && store.get(&two).is_ok());
+        assert!(store.remove(&Board::default(), Why::Deleted).is_err());
     }
 
     #[test]

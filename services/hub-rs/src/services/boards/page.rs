@@ -3,7 +3,8 @@ use super::{
     check,
     store::{Board, DAY, Gone, Shot, Why},
 };
-use std::fmt::Write as _;
+use regex::Regex;
+use std::{fmt::Write as _, sync::LazyLock};
 
 const SCRIPT: &str = include_str!("../../../assets/boards/page.js");
 const SAMPLE: &str = include_str!("../../../assets/boards/sample.html");
@@ -71,7 +72,18 @@ pub(super) fn board(styles: &[String; 3], board: &Board, content: &str) -> Strin
         }
         heading(&board.title, &board.summary, &meta) + content
     };
-    document(styles, kind, &board.title, true, &main)
+    document(styles, kind, &board.title, true, &tidy(&main))
+}
+
+/// In a diff, a changed line is a block and so ends itself: a line break after
+/// it would show as an empty line.
+fn tidy(html: &str) -> std::borrow::Cow<'_, str> {
+    static PRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<pre\b.*?</pre>").unwrap());
+    static AFTER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(</(?:ins|del)>)\r?\n").unwrap());
+    PRE.replace_all(html, |pre: &regex::Captures| {
+        AFTER.replace_all(&pre[0], "$1").into_owned()
+    })
 }
 
 /// The content of a page of pictures: under their sections, phones together.
@@ -190,7 +202,7 @@ pub(super) fn all(styles: &[String; 3], boards: &[(u64, Board)], days: Option<i6
         "Boards",
         &match days {
             Some(days) => format!(
-                "Pages agents made for you. One you have not opened for {days} days expires, unless you keep it."
+                "Pages agents made for you. One that nobody opened or updated for {days} days expires, unless you keep it."
             ),
             None => "Pages agents made for you. They stay until you delete them.".to_owned(),
         },
@@ -267,6 +279,14 @@ mod tests {
         assert_eq!(html.matches("shots one").count(), 1);
     }
 
+    #[test]
+    fn a_changed_line_of_a_diff_ends_itself() {
+        assert_eq!(
+            tidy("<pre>a\n<del>- b</del>\n<ins>+ c</ins>\n  d</pre><p><ins>x</ins>\ny"),
+            "<pre>a\n<del>- b</del><ins>+ c</ins>  d</pre><p><ins>x</ins>\ny"
+        );
+    }
+
     /// The sample shows what the guides offer, and both are in the stylesheet.
     #[test]
     fn the_guides_name_only_what_the_design_has() {
@@ -276,6 +296,11 @@ mod tests {
             |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let mut texts = vec![("sample".to_owned(), SAMPLE.to_owned())];
         texts.push(("SKILL.md".into(), read(format!("{folder}/SKILL.md"))));
+        // `: ` twice on a line is no YAML, and a strict reader then drops the
+        // skill.
+        for line in texts[1].1.lines().skip(1).take_while(|line| *line != "---") {
+            assert_eq!(line.matches(": ").count(), 1, "{line}");
+        }
         for (kind, _) in check::KINDS {
             texts.push((
                 kind.to_string(),

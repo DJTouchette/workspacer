@@ -71,8 +71,8 @@ had is listed under [What is not here](#what-is-not-here).
 |---|---|---|
 | Pages agents make for you | Juno, managers and ordinary agents can publish a page: a screenshot gallery, report, comparison, plan, explainer, dashboard, review or prototype. The chat has a card that opens it in the browser pane. See [boards.md](architecture/boards.md) | Working |
 | Your design | Pages wear your Workspacer theme. Settings → Integrations → Boards sets font, width and spacing, and opens your own stylesheet and rules for agents | Working |
-| All boards | A page listing every one with who made it, to open, rename, keep or delete, several at once. From the palette or Settings | Working |
-| Expiry | A board nobody opened for 30 days goes; Settings has 7 days, 90 days and Forever. One you keep never does | Working |
+| All boards | A page listing every one with who made it, to open, rename or keep, and to delete one or several at once. From the palette or Settings | Working |
+| Expiry | A board nobody opened or updated for 30 days goes; Settings has 7 days, 90 days and Forever. One you keep never does | Working |
 | On the phone and in the terminal client | Opening a board | Not yet |
 
 ## Code, pull requests and tickets

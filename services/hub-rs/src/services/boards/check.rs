@@ -42,6 +42,8 @@ static COLOUR: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static OWN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>|<[a-z][^>]*>").unwrap());
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<h1[\s>]").unwrap());
 
 /// The names of the pictures `html` shows.
@@ -50,6 +52,13 @@ pub(super) fn pictures(html: &str) -> BTreeSet<String> {
         .captures_iter(html)
         .map(|found| found[1].trim_start_matches("./").to_owned())
         .collect()
+}
+
+/// The tags and stylesheets of `html`: what styles the page, without the text
+/// on it, such as code that is shown.
+fn styling(html: &str) -> String {
+    let parts: Vec<_> = OWN.find_iter(html).map(|found| found.as_str()).collect();
+    parts.join("\n")
 }
 
 /// Refuse what cannot work, and answer what could be better.
@@ -69,7 +78,8 @@ pub(super) fn content(kind: &str, html: &str, known: &BTreeSet<String>) -> Resul
             &found[3]
         );
     }
-    if IMPORT.is_match(html) {
+    let styling = styling(html);
+    if IMPORT.is_match(&styling) {
         bail!("A stylesheet or font from the network would not load: a board has no network.");
     }
     if let Some(missing) = pictures(html).iter().find(|name| !known.contains(*name)) {
@@ -86,9 +96,9 @@ pub(super) fn content(kind: &str, html: &str, known: &BTreeSet<String>) -> Resul
             "The page already shows the title: start with a paragraph or <h2>, not <h1>.".into(),
         );
     }
-    if let Some(found) = COLOUR.captures(html) {
+    if let Some(found) = COLOUR.captures(&styling) {
         notes.push(format!(
-            "{} does not follow the user's theme. Use a colour of the design, such as var(--accent) or var(--muted).",
+            "{} does not follow the user's theme. Use a color of the design, such as var(--accent) or var(--muted).",
             &found[1]
         ));
     }
@@ -145,6 +155,9 @@ mod tests {
             r##"<a href="#abc">x</a><p>Issue #123456, color: red</p>"##,
             r#"<header>x</header><script>el.innerHTML = `<img src="${name}">`</script>"#,
             r#"<i style="background:var(--accent)"></i>"#,
+            // Code that is shown is not the page's own.
+            r#"<pre>const std = @import("std"); <del>- color: #fff;</del></pre>"#,
+            r#"<pre>background: url(https://a.test/x)</pre>"#,
         ] {
             assert_eq!(
                 check("report", html).unwrap(),

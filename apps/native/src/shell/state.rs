@@ -43,6 +43,10 @@ pub struct ShellState {
     pub board_open: Slot<crate::shell::boards::Opened, ShellRequest>,
     /// How boards look; its request names the change.
     pub board_design: Slot<crate::shell::boards::Design, ShellRequest>,
+    /// The user's own file last asked for.
+    pub board_file: Slot<crate::shell::boards::OwnFile, ShellRequest>,
+    /// The theme boards were last given, apart from what Settings shows.
+    pub board_theme: Slot<crate::requests::Done, ShellRequest>,
     /// Whether a newer release is out.
     pub updates: Slot<UpdateCheck, ShellRequest>,
     /// The downloaded, verified installer.
@@ -78,6 +82,8 @@ crate::typed_slots!(ShellState {
     "diagnose" => diagnose,
     "board-open" => board_open,
     "board-design" => board_design,
+    "board-file" => board_file,
+    "board-theme" => board_theme,
     "updates" => updates,
     "update-download" => update_download,
 });

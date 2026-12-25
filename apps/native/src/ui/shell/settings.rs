@@ -1000,7 +1000,7 @@ impl Workspace {
             S::Integrations,
             "board-pages",
             "All boards",
-            "Every page agents made: open, rename, keep or delete them. One you have not opened for a while expires, unless you keep it. They stay on the hub's machine.",
+            "Every page agents made: open, rename, keep or delete them. One nobody opened or updated for a while expires, unless you keep it. They stay on the hub's machine.",
             "boards list all pages open delete rename keep expire storage",
             Layout::Block,
             self.render_board_pages(cx),

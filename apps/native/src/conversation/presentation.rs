@@ -5,7 +5,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn tool_name(name: &str) -> &str {
-    let name = name.strip_prefix("mcp_workspacer_").unwrap_or(name);
+    // Antigravity, Copilot and OpenCode, in that order.
+    let name = ["mcp_workspacer_", "workspacer-", "workspacer_"]
+        .iter()
+        .find_map(|server| name.strip_prefix(server))
+        .unwrap_or(name);
     let name = name.rsplit("__").next().unwrap_or(name);
     let name = name.rsplit(':').next().unwrap_or(name);
     name.rsplit('.').next().unwrap_or(name)

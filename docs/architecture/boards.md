@@ -72,8 +72,8 @@ which the built-in browser never opens.
 - `/<id>/` is a page. The id is random, and knowing it is the access.
 - `/<key>/` lists every board, with forms to keep, rename and delete them; `/<key>/design/` is the
   sample. Only `boards.open` tells the key.
-- Pages run in an opaque origin with no network (`sandbox`,
-  `default-src 'none'`). See [the threat model](../native-threat-model.md#boards).
+- Pages run in an opaque origin and can load nothing from the network (`sandbox`,
+  `default-src 'none'`). For what a script can still send out, see [the threat model](../native-threat-model.md#boards).
 
 ## How long they stay
 
@@ -97,15 +97,19 @@ expires. Agents can publish and update, not delete, rename or keep.
 that stands on its own, also in Simplified chat. **Open** asks for the address
 and shows it in the user's own browser, so the agent's page is not disturbed. It
 takes over a tab that shows a board or nothing, else opens a new one. With
-no Chromium on the hub's machine it opens in the system browser.
+no Chromium on the hub's machine it opens in the system browser, when that
+machine is this one.
 
 The app sends its theme with each opening, and when the theme changes after
 one was opened. An open page shows the new theme when reloaded.
 
 ## Limits
 
-- Content 2 MiB, a picture 16 MiB, 80 pictures waiting per session (for 7
-  days), 2 GiB in all.
+- Content 2 MiB, a picture 16 MiB, boards 2 GiB in all.
+- 80 pictures waiting per session, for 7 days, 1 GiB in all; past that the ones of
+  the sessions idle longest go. They do not count as boards.
+- OpenCode agents: claudemon reports no tool results for them, so the chat has no
+  card. The board is in the list.
 - The phone page and the terminal client cannot open one.
 - A board of a linked machine's agent stays there; its card says so.
 - Older revisions are not kept.
