@@ -118,10 +118,11 @@ build-shim-windows:
 check-version:
 	node scripts/check-version.mjs
 
-## landing-shots: restage the marketing page's native captures (landing/shots/native-*.webp)
-##             from the fixture hub. Linux only; needs Xvfb, openbox, xdotool and cwebp.
+## landing-shots: retake the website's pictures (landing/shots) from the real app and
+##             phone page. Linux only; landing/capture-shots.sh lists what it needs.
+##             WKS_NATIVE_BIN uses an app that is already built.
 landing-shots:
-	cd $(NATIVE) && cargo build --locked --bin wks-native --bin native-harness
+	[ -n "$$WKS_NATIVE_BIN" ] || (cd $(NATIVE) && cargo build --locked --bin wks-native)
 	landing/capture-shots.sh
 
 ## landing-plugin-md: regenerate landing/build-plugin.md, the plain-text twin of

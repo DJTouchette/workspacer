@@ -3,131 +3,22 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>work{spacer} :: docs</title>
-<meta name="description" content="Documentation for work{spacer}, a small native app for running coding agents: starting agents, agents that spawn agents across providers, the conversation, views, remote access, jobs and configuration." />
+<title>Docs · Workspacer</title>
+<meta name="description" content="How to use Workspacer, the app for running coding agents: getting started, approvals, agents that start agents, Juno, pull requests, tickets, jobs, your phone, other machines, and the command line." />
 <link rel="canonical" href="https://www.workspacer.app/docs.html" />
-<!-- The pages named JetBrains Mono without ever loading it. Prose is sans now;
-     mono is reserved for code, the wordmark, and terminal bodies. -->
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 63 48' fill='none' stroke='%2361a2f9' stroke-width='5'%3E%3Cpath id='b' d='M23 9h-3.5c-3.4 0-5 2.4-4.6 5.4l.6 4.2c.4 3-.9 5.4-4 5.4 3.1 0 4.4 2.4 4 5.4l-.6 4.2c-.4 3 1.2 5.4 4.6 5.4H23M12 24H6'/%3E%3Cpath transform='matrix(-1 0 0 1 63 0)' d='M23 9h-3.5c-3.4 0-5 2.4-4.6 5.4l.6 4.2c.4 3-.9 5.4-4 5.4 3.1 0 4.4 2.4 4 5.4l-.6 4.2c-.4 3 1.2 5.4 4.6 5.4H23M12 24H6'/%3E%3Crect x='28' y='11' width='7' height='26' rx='1.5' fill='%2361a2f9' stroke='none'/%3E%3C/svg%3E">
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    /* Shared with index.html: everforest ground, a text ramp that runs to
-       near-white, and green demoted to the single accent. The old variable
-       NAMES are kept so every page-specific rule below still resolves. */
-    --bg: #1b2023; --bg-2: #20262a; --panel: #232a2e;
-    --line: rgba(255,255,255,0.08); --line-soft: rgba(255,255,255,0.05);
-    --green: #a7c080; --green-dim: #7f9460;
-    --amber: #dbbc7f; --cyan: #7fbbb3; --aqua: #83c092; --orange: #e69875;
-    --ink: #f1f4f0; --ink-dim: #a7b1ab; --ink-faint: #7d8884;
-    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-    --sidew: 232px;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html { scroll-behavior: smooth; }
-  body {
-    background: var(--bg); color: var(--ink);
-    font-family: var(--font-sans);
-    line-height: 1.65; font-size: 15.5px; letter-spacing: -0.005em;
-    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
-  }
-  /* Everything used to inherit mono from body, so these need it stated now. */
-  code, pre, kbd, samp, .mono { font-family: var(--font-mono); }
-  /* A long inline path or JSON blob used to push the whole page sideways
-     on a phone. Inline code wraps; code inside a <pre> keeps its lines and
-     scrolls with the <pre> instead. */
-  code { overflow-wrap: anywhere; }
-  pre code { overflow-wrap: normal; }
-  .wordmark, .mark { font-family: var(--font-mono); }
-  a { color: var(--green); }
-  ::selection { background: var(--green); color: #1e2326; }
-
-  /* brand */
-  .wordmark { font-weight: 500; letter-spacing: -0.045em; color: var(--ink); white-space: nowrap; }
-  .wordmark .sp { color: var(--green); }
-  .mark { display: inline-flex; align-items: center; justify-content: center; font-weight: 700; color: var(--green); line-height: 1; user-select: none; }
-  .mark .bar { display: inline-block; width: 0.22em; height: 0.72em; margin: 0 0.06em; border-radius: 1px; background: var(--green); }
-
-  /* top nav */
-  nav { border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(30,35,38,0.92); backdrop-filter: blur(8px); z-index: 50; }
-  nav .inner { display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 22px; }
-  nav .brand { display: flex; align-items: center; gap: 9px; font-size: 16px; }
-  nav .links { display: flex; gap: 20px; font-size: 13px; }
-  nav .links a { color: var(--ink-dim); text-decoration: none; }
-  nav .links a:hover { color: var(--green); }
-
-  /* layout */
-  .shell { display: grid; grid-template-columns: var(--sidew) 1fr; max-width: 1180px; margin: 0 auto; }
-
-  /* sidebar */
-  aside { position: sticky; top: 56px; align-self: start; height: calc(100vh - 56px); overflow-y: auto; border-right: 1px solid var(--line); padding: 26px 18px 60px; }
-  aside .label { color: var(--ink-faint); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 12px; }
-  aside nav { position: static; border: none; background: none; }
-  aside a { display: block; color: var(--ink-dim); text-decoration: none; font-size: 13px; padding: 5px 10px; border-radius: 4px; border-left: 2px solid transparent; }
-  aside a::before { content: "/"; color: var(--ink-faint); margin-right: 5px; }
-  aside a:hover { color: var(--green); background: var(--bg-2); }
-  aside a.active { color: var(--green); border-left-color: var(--green); background: var(--bg-2); }
-
-  /* content */
-  main { padding: 38px 46px 120px; min-width: 0; }
-  .doc { padding: 30px 0 38px; border-bottom: 1px solid var(--line-soft); scroll-margin-top: 70px; }
-  .doc:last-child { border-bottom: none; }
-  .doc h2 { color: var(--ink); font-size: 31px; letter-spacing: -0.03em; font-weight: 600; margin-bottom: 6px; }
-  .doc h2::before { content: "# "; color: var(--green); }
-  .doc h3 { color: var(--cyan); font-size: 16.5px; letter-spacing: -0.01em; margin: 28px 0 4px; }
-  .doc h4 { color: var(--ink); font-size: 14.5px; margin: 20px 0 2px; }
-  .doc p { color: var(--ink-dim); margin: 12px 0; max-width: 78ch; }
-  .doc p strong, .doc li strong { color: var(--ink); font-weight: 600; }
-  .doc em { color: var(--ink); font-style: italic; }
-  .doc ul { list-style: none; margin: 12px 0; display: grid; gap: 8px; max-width: 80ch; }
-  .doc li { color: var(--ink-dim); padding-left: 20px; position: relative; }
-  .doc li::before { content: "\2192"; color: var(--green); position: absolute; left: 0; }
-  .doc a { text-decoration: none; border-bottom: 1px dotted var(--green-dim); }
-  .doc a:hover { border-bottom-style: solid; }
-  code { background: var(--panel); color: var(--amber); border: 1px solid var(--line-soft); border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-  pre { background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px; overflow-x: auto; margin: 14px 0; max-width: 100%; }
-  pre code { background: none; border: none; padding: 0; color: var(--ink); font-size: 13px; line-height: 1.7; }
-  blockquote { border-left: 2px solid var(--green-dim); background: var(--bg-2); padding: 10px 16px; margin: 14px 0; color: var(--ink-dim); border-radius: 0 4px 4px 0; max-width: 80ch; }
-
-  /* A second label inside the sidebar splits the app from the hub underneath. */
-  aside .label + nav + .label, aside .label.next { margin-top: 22px; }
-  aside a.out::before { content: "\2197"; }
-
-  /* Anchors that are not sections: old ids that now point at the Electron app docs. */
-  .doc [id] { scroll-margin-top: 70px; }
-  .doc ol { margin: 12px 0 12px 22px; display: grid; gap: 8px; max-width: 78ch; color: var(--ink-dim); }
-  .doc ol li { padding-left: 4px; }
-  .doc ol li::before { content: none; }
-  .doc h3 code { font-size: 0.78em; margin-left: 6px; color: var(--ink-dim); }
-
-  /* Captures of the real window. The link is the frame, so it drops the
-     dotted underline every other .doc link carries. */
-  .fig { margin: 18px 0 20px; max-width: 720px; }
-  .fig.wide { max-width: 860px; }
-  .fig a { display: block; line-height: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .fig a:hover { border: 1px solid rgba(255,255,255,0.16); }
-  .fig img { width: 100%; height: auto; display: block; }
-  .fig figcaption { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-faint); margin-top: 8px; line-height: 1.5; }
-
-  /* Key tables scroll sideways on a phone instead of widening the page. */
-  .tbl { overflow-x: auto; margin: 14px 0; max-width: 80ch; }
-  .doc table { border-collapse: collapse; width: 100%; font-size: 14px; }
-  .doc th { text-align: left; font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.1em;
-            text-transform: uppercase; color: var(--ink-faint); padding: 0 16px 8px 0; border-bottom: 1px solid var(--line); }
-  .doc td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line-soft); color: var(--ink-dim); vertical-align: top; }
-  .doc td:first-child { white-space: nowrap; }
-
-  .foot { color: var(--ink-faint); font-size: 12.5px; margin-top: 50px; padding-top: 22px; border-top: 1px solid var(--line); }
-
-  @media (max-width: 820px) {
-    .shell { grid-template-columns: 1fr; }
-    aside { display: none; }
-    main { padding: 26px 22px 90px; }
-    nav .links a:not(:last-child) { display: none; }
-  }
+/* This page only. The jobs heading is lower case because a hub test reads it that way. */
+.docs td:first-child { min-width: 72px; }
+#configuration td:first-child { min-width: 156px; }
+#jobs h2::first-letter { text-transform: uppercase; }
 </style>
+<script src="site.js"></script>
   <!-- PostHog web analytics (shared across every landing page) -->
   <script src="analytics.js"></script>
 <link rel="stylesheet" href="contact.css" />
@@ -135,453 +26,655 @@
 <script src="https://unpkg.com/@formspree/ajax@1.1.5/dist/global.js" defer></script>
 </head>
 <body>
-
-<nav><div class="inner">
-  <a class="brand" href="index.html" style="text-decoration:none;">
-    <span class="mark" style="font-size:17px;">{<span class="bar"></span>}</span>
-    <span class="wordmark" style="font-size:16px;">work<span class="sp">{spacer}</span></span>
-    <span style="font-size:10px;letter-spacing:0.09em;text-transform:uppercase;color:var(--amber);border:1px solid var(--amber);border-radius:3px;padding:1px 6px;">alpha</span>
-  </a>
-  <div class="links">
-    <a href="enterprise.html#pilot" data-contact-open>contact</a>
-    <a href="index.html">home</a>
-    <a href="build.html">build</a>
-    <a href="build-plugin.html">build a plugin</a>
-    <a href="build-client.html">build a client</a>
-    <a href="https://github.com/DJTouchette/workspacer">github</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<symbol id="logo" viewBox="4 6 55 36"><g fill="none" stroke="currentColor" stroke-width="4.8"><path d="M23 9h-3.5c-3.4 0-5 2.4-4.6 5.4l.6 4.2c.4 3-.9 5.4-4 5.4 3.1 0 4.4 2.4 4 5.4l-.6 4.2c-.4 3 1.2 5.4 4.6 5.4H23M12 24H6"/><g transform="matrix(-1 0 0 1 63 0)"><path d="M23 9h-3.5c-3.4 0-5 2.4-4.6 5.4l.6 4.2c.4 3-.9 5.4-4 5.4 3.1 0 4.4 2.4 4 5.4l-.6 4.2c-.4 3 1.2 5.4 4.6 5.4H23M12 24H6"/></g></g><rect x="28" y="11" width="7" height="26" rx="1.500" fill="currentColor"/></symbol>
+<symbol id="i-sun-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></symbol>
+</svg>
+<a class="skip" href="#content">Skip to the text</a>
+<div class="docs">
+<nav class="side" aria-label="Docs">
+  <div class="side-top">
+    <a class="brand" href="index.html" aria-label="work{spacer}, home"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><span class="word">work{spacer}</span></a>
+    <button class="btn toc-btn" type="button" aria-expanded="false" aria-controls="toc">Contents</button>
+    <button class="icon-btn needs-js" type="button" data-theme-toggle aria-label="Switch between light and dark"><svg class="i" aria-hidden="true"><use href="#i-sun-moon"/></svg></button>
   </div>
-</div></nav>
-
-<div class="shell">
-  <aside>
-    <div class="label">the app</div>
-    <nav id="toc">
-      <a href="#overview">overview</a>
-      <a href="#getting-started">getting started</a>
-      <a href="#agents-and-providers">running agents</a>
-      <a href="#spawning">agents that spawn agents</a>
-      <a href="#conversation">the conversation</a>
-      <a href="#views">views</a>
-      <a href="#keys">keys and navigation</a>
-      <a href="#attention">attention and notifications</a>
-      <a href="#remote">remote and other clients</a>
-      <a href="#settings">appearance and settings</a>
-      <div class="label next">the hub</div>
-      <a href="#jobs">jobs</a>
-      <a href="#extending">mcp, plugins, and the tui</a>
-      <a href="#configuration">configuration</a>
-      <div class="label next">before</div>
-      <a href="#legacy">the electron app</a>
-      <a class="out" href="docs-electron.html">Electron app docs</a>
-    </nav>
-  </aside>
+  <div id="toc">
+    <p class="label">Start here</p>
+    <a href="#overview">Overview</a>
+    <a href="#getting-started">Getting started</a>
+    <a href="#limits">Good to know</a>
+    <a href="#agents-and-providers">Running agents</a>
+    <a href="#sidebar">The sidebar</a>
+    <p class="label">Working with agents</p>
+    <a href="#conversation">The conversation</a>
+    <a href="#approvals">Approvals and questions</a>
+    <a href="#undo">Undoing a turn</a>
+    <a href="#switching">Switching provider</a>
+    <a href="#spawning">Agents that start agents</a>
+    <a href="#juno">Juno, the assistant</a>
+    <p class="label">Your work</p>
+    <a href="#views">Changes, files, views</a>
+    <a href="#pull-requests">Pull requests</a>
+    <a href="#tickets">Tickets</a>
+    <a href="#attention">Notifications</a>
+    <a href="#keys">Keys</a>
+    <a href="#settings">Settings</a>
+    <p class="label">Away from the desk</p>
+    <a href="#remote">Your phone</a>
+    <a href="#machines">Other machines</a>
+    <a href="#background">Agents with no window</a>
+    <p class="label">The hub</p>
+    <a href="#jobs">Jobs</a>
+    <a href="#extending">Tools and plugins</a>
+    <a href="#configuration">Configuration</a>
+    <p class="label">Before</p>
+    <a href="#legacy">The Electron app</a>
+    <a href="docs-electron.html">Electron app docs</a>
+  </div>
+  <div class="pages">
+    <a href="docs.html" aria-current="page">Docs</a>
+    <a href="build-plugin.html">Plugins</a>
+    <a href="build-client.html">API</a>
+    <a href="build.html">Internals</a>
+    <a href="enterprise.html">Enterprise</a>
+    <a href="https://github.com/DJTouchette/workspacer">GitHub</a>
+  </div>
+</nav>
+<div class="stage">
+<header class="bar">
+  <p class="pill">Docs <span>/</span> <strong></strong></p>
+  <div class="acts">
+    <a class="quiet" href="enterprise.html#pilot" data-contact-open>Contact</a>
+    <a class="btn go" href="index.html#get">Download</a>
+  </div>
+</header>
+<div id="content" tabindex="-1">
   <main>
-    <section id="overview" class="doc">
-<h2>overview</h2>
-<p>work{spacer} is a small native app for running coding agents on your own machine, with your own CLIs and subscriptions. It is one window: a list of sessions on the left and one conversation on the right. Nothing here is a hosted service.</p>
-<p>These docs cover the <strong>native app</strong> (<code>wks-native</code>). The Electron desktop app is deprecated (v0.170.0 was its final release); its docs are kept as they were on the <a href="docs-electron.html">Electron app docs</a> page.</p>
-<h3>the problem</h3>
-<p>One agent session is easy. You sit in the terminal it runs in and watch it. That breaks the moment you have more than one going. You lose track of which agent is working, which one is blocked on an approval, and which one finished ten minutes ago and is sitting idle.</p>
-<p>work{spacer} keeps that state in front of you. The sidebar groups sessions by what they need: the ones waiting on you first, then the ones working. Approvals and questions are answered in the conversation they belong to. And when one agent would be better off handing part of the job to another, it can: any agent work{spacer} starts can <a href="#spawning">spawn a child</a>, on the same provider or a different one, and get woken when the child is done.</p>
-<h3>the mental model</h3>
+<section id="overview" class="doc">
+<h2>Overview</h2>
+<p>Workspacer is an app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. It is one window: your sessions on the left, one conversation on the right. There is no Workspacer account and no server of ours in between.</p>
+<figure class="fig wide">
+<a class="d" href="shots/app-dark.webp" target="_blank"><img src="shots/app-dark.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window. On the left, sessions listed under Needs you and Working. On the right, the open chat, Fix uploads after sleep, ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
+<a class="l" href="shots/app-light.webp" target="_blank"><img src="shots/app-light.webp" width="1280" height="800" loading="lazy" alt="The Workspacer window in its light theme. On the left, sessions listed under Needs you and Working. On the right, the open chat ends in a card that asks to run cargo test --workspace, with the buttons Allow once, Deny and Deny with note." /></a>
+<figcaption>Several agents at once. The ones that need you are on top.</figcaption>
+</figure>
+<p>Four ideas explain most of it:</p>
 <ul>
-<li><strong>one agent = one session.</strong> Each session is one agent CLI (Claude Code, Codex, and so on) running in one working directory. It has a conversation, and around it a few views you open when you need them: its changes, its terminal, its files.</li>
-<li><strong>children nest under their parent.</strong> A session an agent spawned sits indented under the session that spawned it, grandchildren included. A child is a real session: open it, steer it, approve for it.</li>
-<li><strong>the window is a client of a hub.</strong> Sessions belong to a hub, the backend that launches the CLIs and owns their state. Started with <code>--local</code>, the app carries its own hub inside the same process. Without it, the app attaches to a hub that is already running somewhere else.</li>
-<li><strong>projects are folders.</strong> A session belongs to a project by its working directory. Projects are a shared list on the hub, so every client of that hub sees the same names and icons.</li>
+<li><strong>One agent is one session.</strong> A session is an agent CLI, such as Claude Code or Codex, working in one folder. It has a conversation, and around it the views you open when you need them: its changes, its terminal, its files.</li>
+<li><strong>Agents can start agents.</strong> A session another agent started sits under it in the list. It is a real session: open it, message it, approve for it.</li>
+<li><strong>A hub runs the sessions.</strong> The hub starts the agent CLIs and keeps their state. The app has one inside it. It can also run on its own, with <a href="#background">no window</a> or on <a href="#machines">another machine</a>. The app, your phone and the command line are all ways to look at a hub.</li>
+<li><strong>Projects are folders.</strong> A session belongs to a project by the folder it works in.</li>
 </ul>
-<h3>what's running on your machine</h3>
-<p>In local mode, one process. The window, the hub (the bus other clients connect to, the MCP tools agents use, jobs) and the session engine are compiled into the same binary and start and stop together. There is no separate daemon to install and no Node or browser runtime inside.</p>
-<p>The agent CLIs are still their own programs. work{spacer} launches <code>claude</code> or <code>codex</code> for you and drives it; it does not replace, resell or proxy them, and signing in stays with each CLI.</p>
-<p>Other clients can attach to the same hub: your phone, a terminal client, another MCP client. See <a href="#remote">remote and other clients</a>.</p>
+<p>Each agent CLI is its own program, signed in with your account, and talks to its own maker. Workspacer starts it, shows you what it does and passes on what you say. It does not resell or proxy it.</p>
 </section>
 
 <section id="getting-started" class="doc">
-<h2>getting started</h2>
-<p>You need at least one agent CLI installed and signed in on the machine that will run the agents: <strong>Claude Code</strong> or <strong>Codex</strong>. Git is needed for worktrees and the Changes view.</p>
-<h3>get the app</h3>
-<p>The builds are unsigned alpha builds, attached to each <a href="https://github.com/DJTouchette/workspacer/releases">release</a>. There is one per platform:</p>
+<h2>Getting started</h2>
+<p>You need at least one agent CLI on the machine that will run the agents, installed and signed in: Claude Code, Codex or Antigravity. Install Git too, for worktrees, the Changes view and undo.</p>
+<h3>Download</h3>
+<p>Every <a href="https://github.com/DJTouchette/workspacer/releases">release</a> has these downloads, each with a <code>.sha256</code> file beside it. They are alpha builds without a paid signing certificate, so Windows and macOS ask you to confirm them once.</p>
 <ul>
-<li><strong>Windows.</strong> An installer, <code>Workspacer-Setup-&lt;version&gt;-x64.exe</code>. It is unsigned, so SmartScreen warns and lets you through, and it updates in place from Settings → About. It installs the app, a standalone <code>workspacer-rust.exe</code>, its own Start menu shortcut and uninstaller, and keeps its data in <code>%LOCALAPPDATA%\Workspacer Native Rust Preview</code>. Uninstalling keeps that data.</li>
-<li><strong>macOS.</strong> An Apple Silicon disk image, <code>Workspacer-&lt;version&gt;-macos-arm64.dmg</code>, with a checksum beside it. It is signed ad hoc and not notarized, so macOS quarantines the download: drag the app to Applications, then run <code>xattr -cr /Applications/Workspacer.app</code> once. There is no Intel build. Opened from Finder, the app uses your login shell's <code>PATH</code> to find the agent CLIs and Git.</li>
-<li><strong>Linux.</strong> An x64 archive, <code>workspacer-&lt;version&gt;-linux-x64.tar.gz</code>, with a checksum beside it. Unpack it and run <code>./install.sh</code>, which installs for the current user into <code>~/.local</code> (set <code>PREFIX</code> for another place). <code>wks-native-uninstall</code> removes exactly the files the installer wrote; sessions, settings and logs are kept. There is also an AppImage built from the same archive, <code>Workspacer-&lt;version&gt;-linux-x64.AppImage</code>: make it executable and run it; it needs no <code>libfuse2</code> and installs nothing.</li>
+<li><strong>Windows</strong> (x64): run <code>Workspacer-Setup-&lt;version&gt;-x64.exe</code>. If SmartScreen stops it, choose <strong>More info</strong>, then <strong>Run anyway</strong>. It installs for your user, with no administrator needed. Uninstalling keeps your data.</li>
+<li><strong>macOS</strong>: open <code>Workspacer-&lt;version&gt;-macos-arm64.dmg</code> on Apple Silicon or <code class="n">-macos-x64.dmg</code> on an Intel Mac, and drag Workspacer to Applications. macOS blocks the first start of a download it cannot check. Clear that once in Terminal:
+<pre><code>xattr -cr /Applications/Workspacer.app</code></pre></li>
+<li><strong>Linux</strong> (x64 and arm64): unpack <code>workspacer-&lt;version&gt;-linux-x64.tar.gz</code> or <code class="n">-linux-arm64.tar.gz</code> and run <code>./install.sh</code>. It installs into <code>~/.local</code> for your user, or into <code>PREFIX</code> if you set it. <code class="n">wks-native-uninstall</code> removes it and keeps your sessions and settings. There is also an <code>.AppImage</code> for each: make it executable and run it. It adds no menu entry.</li>
 </ul>
-<p>Building from source on Linux needs a few system libraries first. On Debian or Ubuntu:</p>
-<pre><code>sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev \
-  libwayland-dev libssl-dev libasound2-dev libvulkan1 mesa-vulkan-drivers</code></pre>
-<p>Linux also needs a working X11 or Wayland display and a Vulkan driver. Windows needs the MSVC Rust toolchain and the Visual Studio C++ build tools. The <a href="build.html">build &amp; internals</a> page has the rest.</p>
-<h3>coming from the Electron app</h3>
-<p>The first time a fresh native install starts, it imports the Electron app's settings and sessions: <code>config.yaml</code>, profiles, the library, jobs, the hub's state and the session database. It reads a consistent snapshot, so it works while the Electron app is still running, and it leaves the Electron app's own data untouched.</p>
-<p>That happens once, and only into a native install that has no data yet. To import again over existing native data, run <code>wks-native --local --import-electron</code>; it first moves what is there to a backup directory beside it.</p>
-<h3>how it starts</h3>
-<p>The installed shortcut (Windows), the app opened from Finder or the Dock (macOS) and the launcher (Linux) start the app with <code>--local</code>, which is what you want on your own machine. The flags, when you run the binary yourself:</p>
+<p>Linux needs X11 or Wayland and a Vulkan driver. The x64 build runs on Ubuntu 22.04 or newer. The arm64 build needs Ubuntu 24.04, Debian 13 or newer. The <code class="n">workspacer-server</code> downloads on the same page are the hub and the command line without the app: see <a href="#background">agents with no window</a>. To build it yourself, see <a href="build.html#building">building from source</a>.</p>
+<h3>Your first session</h3>
+<ol>
+<li>Open the app and press <code>Ctrl/Cmd+N</code>, or <strong>+</strong> in the sidebar.</li>
+<li>Pick a folder, type what you want done, and choose a model.</li>
+<li>Press <strong>Start session</strong>.</li>
+</ol>
+<p><strong>Provider setup</strong> (<code class="n">g a</code>) shows which CLIs it found, can install or update them, and can test the connection. That test may use a little of your allowance.</p>
+<h3>Closing and quitting</h3>
+<p>Closing the window quits the app, and quitting stops its agents. They read <strong>Paused</strong> next time, and your next message picks the conversation up again. To keep them working, turn on <strong>Settings → General → Keep running when closed</strong>: closing then only minimizes, and <code>Cmd+Q</code> or <code>Ctrl+Shift+Q</code> still quits.</p>
+<p>An update or a crash of the app does not stop your agents. Each one runs under a small helper and the app finds it again when it starts. If nothing comes back within 30 minutes, the agent stops.</p>
+<h3>Updates</h3>
+<p>The app looks for a new version shortly after it starts and every six hours. An <strong>Update</strong> button then appears in the sidebar. <strong>Settings → About → Install and restart</strong> downloads it, checks it and restarts. On macOS and Linux the previous version is kept for 14 days: if the new one does not start, the app goes back by itself, and you can choose <strong>Roll back</strong> there. If the app sits in a folder it cannot write to, you get a download link instead.</p>
+<h3>Starting it from a terminal</h3>
+<p>The shortcuts start the app with <code class="n">--local</code>, which gives it its own hub. On Linux and from source, the program is <code class="n">wks-native</code>:</p>
 <ul>
-<li><code>wks-native --local</code>: the app owns its backend. The hub, the MCP tools and the session engine run inside the app's process, with their state under <strong>Workspacer Native</strong> (<strong>Workspacer Native Rust Preview</strong> in builds before the rename; the app renames the folder on first launch) in the platform's local-data directory.</li>
-<li><code>wks-native</code> with no flags: attach to a hub that is already running on this machine, at <code>ws://127.0.0.1:7895/bus</code>. That is a <code>workspacer serve</code>, or the Electron app's hub.</li>
-<li><code>wks-native --bus wss://host/bus --token-file /path/to/token</code>: attach to a hub on another machine. <code>WKS_HUB_BUS</code> can supply the URL. The credential comes from <code>--token-file</code>, then <code>HUB_TOKEN</code>, then the local <code>remote-token</code> file, and that last one is only ever used for a loopback URL: local credentials are never sent to a remote hub by default.</li>
-<li><code>wks-native --demo</code>: an isolated demo with a hundred fixture sessions and simulated streaming. It reads no credentials, launches no agent and calls no model. Starting agents is disabled there.</li>
-<li><code>--session &lt;id&gt;</code> opens one session at startup. <code>--rust-local-dir &lt;dir&gt;</code> is <code>--local</code> with its state in a directory you choose, for a second, isolated instance.</li>
+<li><code class="n">wks-native --local</code>: the app with its own hub, as the shortcuts do.</li>
+<li><code class="n">wks-native</code>: attach to a hub already running on this machine.</li>
+<li><code>wks-native --bus wss://host/bus --token-file &lt;file&gt;</code>: attach to a hub elsewhere. Closing the app then stops nothing.</li>
+<li><code class="n">wks-native --demo</code>: look around with a hundred made-up sessions. It starts no agent and calls no model.</li>
 </ul>
-<h3>first run</h3>
-<p>An empty workspace offers two things: <strong>Start a session</strong> and <strong>Set up an agent</strong>. Agent setup reports which CLIs are installed and can run an explicit connection check (which may use a little of your provider allowance). If a CLI is missing or signed out, fix that in the CLI itself; work{spacer} does not sign in for you.</p>
-<p>Then press <code>Ctrl/Cmd+N</code>, pick a folder, type a task, and press <strong>Start agent</strong>. <a href="#agents-and-providers">Running agents</a> goes through that page field by field.</p>
-<h3>closing, quitting and updating</h3>
-<p><strong>In local mode the window owns your agents.</strong> Closing the window quits by default, and quitting shuts down the hub, the session engine and the agent processes they started. A stopped Claude or Codex session can be resumed later from <a href="#views">History</a>.</p>
-<p>If you want agents to keep working with the window out of the way, turn on the keep-running preference in <strong>Settings → Workspace</strong> (or pass <code>--keep-running</code>): closing then minimizes instead, and only an explicit Quit stops the backend. When the app is attached to a hub it does not own, closing it stops nothing; that hub and its agents carry on.</p>
-<p>The app checks for a newer build a few seconds after launch and every six hours, and shows an <strong>Update</strong> pill in the sidebar when there is one. Settings → About shows the channel, the installed version and the latest. On Windows, <strong>Install and restart</strong> downloads and verifies the installer for you. On macOS, install the new <code>.dmg</code> yourself; on Linux, unpack the new archive and run <code>./install.sh</code> again.</p>
+<p>Coming from the Electron app? A fresh install brings in its settings and sessions the first time it starts, and leaves the old data alone. To do it again later, use <strong>Settings → About → Import from the Electron app</strong>.</p>
+</section>
+
+<section id="limits" class="doc">
+<h2>Good to know</h2>
+<ul>
+<li><strong>It is an alpha, made by one person.</strong> Things can break between releases.</li>
+<li><strong>The builds are not signed.</strong> Windows warns you, and macOS needs one command. <a href="#getting-started">Getting started</a> has the steps.</li>
+<li><strong>Quitting stops your agents.</strong> Turn on <strong>Keep running when closed</strong>, or use the background hub, if you want them to carry on.</li>
+<li><strong>It is not a sandbox.</strong> A worktree separates branches. Agents still share your machine, your files and your sign-ins.</li>
+<li><strong>The integrations are few.</strong> GitHub, GitHub Enterprise and Azure DevOps for pull requests, Jira for tickets.</li>
+<li><strong>The agents differ.</strong> Claude Code and Antigravity have five access levels and Codex has two. GitHub Copilot never asks for approval.</li>
+<li><strong>The phone does less.</strong> It has no terminal, and it cannot commit or push.</li>
+<li><strong>You bring the agents.</strong> Their command-line tools have to be installed and signed in with your own accounts.</li>
+</ul>
 </section>
 
 <section id="agents-and-providers" class="doc">
-<h2>running agents</h2>
-<p>The app starts two agent CLIs itself: <strong>Claude Code</strong> and <strong>Codex</strong>. Two more, <strong>OpenCode</strong> and <strong>GitHub Copilot</strong> (beta), can run as children that another agent <a href="#spawning">spawns</a>; there is no way to start them from New Agent. Pi is not offered at all, because its CLI has no MCP bridge for the work{spacer} tools.</p>
-<h3>new agent</h3>
-<p><strong>New session</strong> (<code>Ctrl/Cmd+N</code>, or <code>+</code> in the sidebar) opens a conversation that has not started yet. It is laid out like a live one rather than as a form.</p>
+<h2>Running agents</h2>
+<p>You can start <strong>Claude</strong>, <strong>Codex</strong> and <strong>Antigravity</strong>, plus any <a href="#acp">agent you add yourself</a>. GitHub Copilot can only be started by another agent or from the <a href="#background">command line</a>.</p>
+<h3>New session</h3>
 <figure class="fig">
-<a href="shots/native-new-agent.webp" target="_blank"><img src="shots/native-new-agent.webp" width="900" height="600" loading="lazy" alt="New Agent: the project's name, branch and uncommitted changes in the middle of the page, and a composer at the bottom with a Claude chip, a model menu, the access mode and a Start agent button" /></a>
-<figcaption>new agent: where it will work, and the first message</figcaption>
+<a href="shots/native-new-agent.webp" target="_blank"><img src="shots/native-new-agent.webp" width="1000" height="680" loading="lazy" alt="The New session page: the project it will work in, a box for the first message, one button for model, thinking level and access, and Start session." /></a>
+<figcaption>A new session: where it works, and the first message.</figcaption>
 </figure>
+<p>The page asks for a folder and a first message, and the message is optional. Then:</p>
 <ul>
-<li><strong>The title capsule</strong> names the project, then "New agent". Clicking the project reopens the chooser.</li>
-<li><strong>The page</strong> shows where the agent will work: the project's mark and name, and one line with what the hub reports about the folder (its branch and uncommitted changes, a plain folder, or a folder that does not exist), how many agents already run there, and its path.</li>
-<li><strong>The composer</strong> holds the first message, a chip naming the agent, the <strong>model</strong> menu, any non-default options as chips, and <strong>Start agent</strong>. <code>Ctrl/Cmd+Enter</code> starts it and <code>Esc</code> goes back. The message is optional: leave it empty and the agent starts idle.</li>
+<li><strong>Model, thinking level and access</strong> share one menu. Search across every provider, star the models you use, and press <code>Ctrl/Cmd+1</code> to <code>9</code> for your favorites. <strong>Custom ID…</strong> takes an exact model name.</li>
+<li><strong>Isolated worktree</strong> gives the agent its own branch in a separate folder, so two agents can work on one repository without touching each other's files. The choice is remembered per project. Workspacer never deletes a worktree or a branch. It does clean build output out of the worktrees of stopped sessions (<strong>Settings → Background</strong>).</li>
+<li><strong>Account</strong> appears when you have two or more Claude accounts set up.</li>
+<li><strong>Run on</strong> appears when other machines are <a href="#machines">linked</a>: this machine, one of them, or <strong>Best fit</strong>. <strong>Queue if busy</strong> waits for a free slot.</li>
 </ul>
-<p>The page answers one question at a time. Clicking the <strong>agent chip</strong> swaps it for the agent's settings: Claude or Codex, <strong>effort</strong>, the access mode, the context window, an optional session name, and Agent setup. Clicking the <strong>project</strong> swaps it for the chooser, which lists the hub's pinned and recent projects and the folders your sessions run in. Type to filter by name or path, move with <code>↑</code>/<code>↓</code> and <code>Enter</code>, paste an absolute path, or use <strong>Choose folder…</strong>. Paths are always paths on the hub's machine.</p>
-<p>A project can run any number of agents. Every row on the Projects page has <strong>New agent</strong>, and nothing launches until you confirm.</p>
-<h3>models</h3>
-<p>Claude choices come from the hub's family-alias catalog, one row per family with separate context-window choices. Codex choices come from the provider's own live catalog, as the installed CLI reports it. The menu marks the provider's default, and <strong>Custom model…</strong> takes an exact model ID or alias. If the catalog cannot be loaded, the error stays visible, and Provider default and Custom model remain available.</p>
-<p>To change the model of a running session, open <strong>Model…</strong> (<code>g m</code>).</p>
-<h3>access modes</h3>
-<p>An access mode is the provider's own permission setting, chosen per launch:</p>
-<ul>
-<li><strong>Claude:</strong> Ask to approve, Accept edits, Plan mode, or Full access.</li>
-<li><strong>Codex:</strong> Ask to approve, or Full access.</li>
-</ul>
-<p><strong>Settings → Agents</strong> saves a separate default for each provider. Both start at Ask to approve. These are provider-native permissions; they are not a sandbox, and worktrees are not one either. Agents share your machine, its dependencies, ports and network.</p>
-<h3>names</h3>
-<p>Leave the session name blank and the hub writes one after the agent's first answer. <strong>Settings → Agents → Name sessions automatically</strong> turns that on or off and picks the model that writes the title. A name you type at launch, or later under Session details, always wins.</p>
-<h3>when a launch fails</h3>
-<p>A failed launch keeps the form, with a short reason under the composer. If the connection drops before the hub acknowledges the launch, refresh the session list before trying again, so you do not start the same agent twice. A first message the hub did not confirm is kept as a draft in the new session's composer.</p>
-<h3>other machines</h3>
-<p>When the hub knows about other hosts, a <strong>Run on</strong> row appears under the project: This machine, each peer, or Best fit, with <strong>Queue if busy</strong>. Choosing a peer lists that machine's folders. With a single machine the row is not shown. See <a href="#views">Hosts</a>.</p>
+<p>Leave the name empty and the hub writes one after the first exchange. A name you type always wins. Turn automatic names off in <strong>Settings → Providers</strong>.</p>
+<h3>Access</h3>
+<p>Access decides when an agent has to ask you. It is the provider's own permission setting, chosen for each session:</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Mode</th><th>What it means</th><th>Offered for</th></tr></thead>
+<tbody>
+<tr><td>Ask to approve</td><td>Asks when a tool needs approval. This is the default.</td><td>All</td></tr>
+<tr><td>Accept edits</td><td>Edits files freely, may still ask for other tools.</td><td>Claude, Antigravity, ACP</td></tr>
+<tr><td>Auto</td><td>Approves edits and safe commands, asks before anything irreversible. The provider decides what is safe.</td><td>Claude, Antigravity, ACP</td></tr>
+<tr><td>Plan mode</td><td>Explores and writes a plan before changing anything.</td><td>Claude, Antigravity, ACP</td></tr>
+<tr><td>Full access</td><td>Runs tools without asking.</td><td>All</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Settings → Providers</strong> keeps a default for each provider. You can change model, thinking level and access while a session runs (<code class="n">g m</code>), and the chat marks where it changed.</p>
+<blockquote>None of these is a sandbox, and neither is a worktree. Agents share your machine, your logins, your ports and your network.</blockquote>
+<h3 id="acp">Antigravity and other ACP agents</h3>
+<p>Antigravity is in the menu beside Claude and Codex. Any other CLI that speaks the <a href="https://agentclientprotocol.com">Agent Client Protocol</a> can be added to the hub's <a href="#configuration"><code>config.yaml</code></a>. There is no form for it:</p>
+<pre><code>acp:
+  agents:
+    - id: my-agent
+      name: My agent
+      command: my-agent        # on PATH, an absolute path, or ~/…
+      args: ["--acp"]
+      env: {}</code></pre>
+<p>It then shows up under its own name in New session, starts in Ask to approve, and runs on this hub only. It gets the Workspacer tools if it accepts MCP servers over HTTP.</p>
+<h3>Quiet sessions pause</h3>
+<p>A Claude or Codex session that has been quiet for 30 minutes is paused to free memory. Its next message brings it back. A session that is working, waiting for you or running something in the background is never paused. Set <code>sessions.idleShutdownMinutes</code> in <code>config.yaml</code> to change the time, or to <code>0</code> to turn it off.</p>
 </section>
 
-<section id="spawning" class="doc">
-<h2>agents that spawn agents</h2>
-<p>Every agent work{spacer} starts carries a skill called <code>spawn-agent</code>. With it, an agent can start another agent as its child, hand it one task, end its turn, and be woken when the child reports back. The child can run on a different provider: a Claude session can spawn a Codex child, and the other way round.</p>
-<figure class="fig wide">
-<a href="shots/native-spawn.webp" target="_blank"><img src="shots/native-spawn.webp" width="1280" height="760" loading="lazy" alt="A Claude session's conversation with a Spawn agent card marked Dispatched, its child running on a Codex model, and the same child nested under its parent in the sidebar" /></a>
-<figcaption>a spawn in the parent's transcript, and the child nested under it in the sidebar</figcaption>
-</figure>
-<h3>asking for one</h3>
-<p>Say it in the prompt: "have Codex review this", "spin up an agent to fix the flaky test while you finish the client". The skill tells the agent to:</p>
+<section id="sidebar" class="doc">
+<h2>The sidebar</h2>
+<p>The list sorts itself by who needs you. Your <a href="#remote">phone</a> shows the same list, with the same order, names and menus.</p>
+<h3>Status view</h3>
+<p>This is the view you start with. It has three groups:</p>
 <ul>
-<li>give the child <strong>one self-contained first message</strong>: the objective, acceptance criteria, the files or findings it has verified, constraints, the checks it expects, and what to report back;</li>
-<li><strong>honor the provider or model you named</strong>. If you name nothing, your configured default applies;</li>
-<li>use a <strong>fresh git worktree</strong> for code changes that need isolation, and the current checkout for read-only work or when you explicitly want shared edits;</li>
-<li><strong>end its turn after spawning and not poll</strong>;</li>
-<li>check the child's reported outcome before presenting the work as done, and never widen the child's task or authority beyond what you asked for.</li>
+<li><strong>Needs you</strong>: an approval (<em>Needs approval</em>), a question (<em>Needs your input</em>), or a turn that ended and nobody has opened yet (<em>Finished</em>). Open it and it moves on.</li>
+<li><strong>Working</strong>: busy, or running something in the background.</li>
+<li><strong>Inactive</strong>: idle, paused or ended.</li>
 </ul>
-<p>The skill is a short markdown file, <code>services/hub-rs/assets/skills/spawn-agent/SKILL.md</code> in the repository. It is handed to each session at launch. Nothing is written into your project.</p>
-<h3>what a child is</h3>
-<p>A child is a full session with its own conversation, on its own CLI. It nests under its parent in the sidebar. In the parent's transcript it shows as a compact card under the tool call that dispatched it, with its status, model, tools, tokens, estimated cost and elapsed time. Selecting the card or the sidebar row opens the child.</p>
-<p>Provider-native subagents (Claude's and Codex's own) appear the same way with a different icon. Selecting one opens a read-only transcript under its card, because they are not work{spacer} sessions.</p>
-<h3>wakes</h3>
-<p>The parent does not watch its child. work{spacer} sends the parent a message when the child <strong>finishes</strong>, when it is <strong>blocked</strong> on an approval, a question or a decision it cannot make, when it reports <strong>progress</strong>, and as a catch-up if a finish was missed. The wake renders as a card naming each child, how it ended, and a link to open it. A failed child says why.</p>
-<figure class="fig wide">
-<a href="shots/native-wake.webp" target="_blank"><img src="shots/native-wake.webp" width="1280" height="760" loading="lazy" alt="A Worker finished card in a parent's conversation listing two sessions: a Codex child marked Finished and a Claude child marked Failed with its error" /></a>
-<figcaption>the wake: who finished, who failed and why</figcaption>
+<p>Sessions an agent started stay under it. When one of them needs you, the whole family moves up.</p>
+<h3>Triage view</h3>
+<figure class="fig">
+<a href="shots/native-triage.webp" target="_blank"><img src="shots/native-triage.webp" width="1280" height="800" loading="lazy" alt="The Triage view: Juno's row at the top of the sidebar, the sessions grouped below it, and the chat with Juno open on the right." /></a>
+<figcaption>The Triage view, for when you have many sessions.</figcaption>
 </figure>
-<p>Wakes go to the direct parent only. When a child is blocked on an approval or a question, you can answer it yourself in the child's conversation; the parent is woken too, and may answer if the decision is within its own task.</p>
-<h3>children and approvals</h3>
-<p>By default a child asks before privileged actions like any other agent. <strong>Settings → Agents → Child agents start with full access</strong> changes that for children whose parent is one of the hub's own sessions: a new child then skips its provider's approval prompts (Claude in bypass-permissions mode, Codex with full access). It is off unless you turn it on, it is a setting of the hub and so applies to every client of that hub, and it never changes a session that is already running.</p>
-<h3>the other skills</h3>
-<p>The same bundle carries three more skills for ordinary agents:</p>
+<p>Switch in <strong>Settings → General → Sidebar view</strong>, or in the phone's settings. The choice applies to every device on the hub. Triage puts <a href="#juno">Juno</a> on top and lets you put work aside: <strong>Pinned</strong>, <strong>Needs you</strong>, <strong>Working</strong>, <strong>Idle</strong>, <strong>Later</strong> and <strong>Done</strong>. Later and Done start folded.</p>
 <ul>
-<li><code>project-brief</code> keeps <code>&lt;project&gt;/.workspacer/brief.md</code>: one line at a time under Now, Direction or Recently, so the next agent in that project starts with what the last one learned.</li>
-<li><code>scheduled-jobs</code> writes a <a href="#jobs">job</a> spec and proposes it for you to approve.</li>
-<li><code>workspacer-response-cards</code> lets an agent answer with a structured card (a table, a checklist, a review summary) instead of a wall of prose.</li>
+<li><strong>Do later</strong> hides a session for an hour, until this evening, tomorrow, next week, or until you bring it back. It returns early if it needs an approval or an answer.</li>
+<li><strong>Mark done</strong> puts it away without ending the agent. It comes back when it needs you or when you message it.</li>
+<li><strong>Archive</strong> ends the agent and removes the row. Find it again in <strong>Session history</strong>, under <strong>Hidden</strong>.</li>
 </ul>
-<h3>continue with another provider</h3>
-<p><strong>Continue with Codex…</strong> (or <strong>Claude…</strong>) in a session's title bar hands its work to a new agent of the other provider. The hub writes a brief, and the successor starts in the same folder with a takeover message staged in its composer for you to read and send. You choose who writes the brief: the source agent itself (it takes one turn), a cheap model summarizing the conversation, or the hub's mechanical digest. <strong>Start fresh from a summary</strong> is the same thing with a new agent of the same provider. It is offered on a session that has sat idle long enough that resuming it would mean re-reading its whole context at full price.</p>
-<p>A handoff is a new agent reading a file. It does not move the provider's session or its private context, and it never stops or rewrites the source. The same button appears on the card that tells you an account has spent its usage window.</p>
+<h3>Finding things</h3>
+<p>Right-click a row for its menu: rename, stop the current turn, resume, start a new session in the same folder, show only this project. <code>Ctrl/Cmd+K</code> searches sessions, what was said in them, tickets, pull requests, projects, commands and settings.</p>
+<p>The strip at the bottom shows how much of each account's usage limit is spent. The tick marks an even pace. <strong>Workspace</strong> opens the pages that cover everything: projects, history, jobs, hosts, pull requests and tickets.</p>
 </section>
 
 <section id="conversation" class="doc">
-<h2>the conversation</h2>
-<p>The conversation is the main workspace. Everything else opens beside it or over it, and none of it sends or discards what you were typing.</p>
-<h3>reading it</h3>
+<h2>The conversation</h2>
+<p>A finished turn folds to one line, such as <em>Worked for 4 min</em>, with the reply under it. Open the line to see every command, edit and result. To always see them, turn off <strong>Settings → Chat → Simplified chat</strong>.</p>
 <ul>
-<li><strong>Tool calls</strong> are individual cards you can expand: the command or read, syntax-highlighted, with before/after or patch previews for edits. Results attach to the call that produced them, failures included.</li>
-<li><strong>Thinking</strong> is a quiet collapsed line above the reply. Click it to read the model's shown reasoning.</li>
-<li><strong>The task list</strong> (the agent's own plan or to-do list) is pinned under the title as <em>Tasks n/m done</em> with the running step, and folds to one line.</li>
-<li><strong>Changed files</strong> are summarized per turn, with a link into <a href="#views">Changes</a>.</li>
-<li><strong>Links work.</strong> Web links open your system browser. File paths, in prose or in tool output, open the file at that line. Commit hashes open Changes on that commit. Files are read by the hub on the machine that runs the session, so a remote hub's paths are never opened on your own disk.</li>
-<li>Opening a conversation lands on the latest message and follows new output. Scrolling up pauses that, and <strong>Jump to latest</strong> resumes it.</li>
+<li><strong>The rail</strong> on the left has a mark for each message you sent. Hover to preview, click to jump.</li>
+<li><strong>Tasks</strong> under the title is the agent's own to-do list.</li>
+<li><strong>Links work</strong>: a file path opens at that line, a commit hash opens in Changes, a web address opens in your browser.</li>
+<li><strong>Quote</strong> (<code>r</code>) puts text you selected into your next message.</li>
+<li><strong>Background work</strong>, such as a dev server the agent left running, has its own panel with the log and a Stop button.</li>
+<li><strong>Fork from here</strong> starts a new session with the conversation up to that point.</li>
 </ul>
-<p>A live conversation keeps at most 2,000 rows and 4 MiB of text in memory. Older history is still there: <strong>History</strong> pages through everything the hub retains.</p>
-<h3>approvals</h3>
-<p>When an agent needs permission, a card docks above the composer with what it wants to run and three buttons: <strong>Allow once</strong>, <strong>Deny</strong>, and <strong>Deny with note…</strong>, which denies the tool and hands the agent one line from you so it can change course.</p>
+<h3>Writing while it works</h3>
 <ul>
-<li>When the agent offers session-scoped grants, the card shows one button per grant in the agent's exact words, such as <em>Always allow Bash(npm test:*) this session</em>. There is no generic "allow everything" button.</li>
-<li>When Claude asks to leave plan mode, the card renders the plan as a document with <strong>Approve plan</strong> and <strong>Keep planning…</strong>.</li>
-<li>A decision is bound to the card you saw. If the request changed before your click arrived, the hub refuses it, nothing is resent, and the current card is shown instead.</li>
+<li><strong>Steer</strong> (<code>Ctrl/Cmd+Enter</code>): the agent reads it at its next step.</li>
+<li><strong>Queue</strong> (<code>Tab</code>): it waits until the turn ends. The queue sends one message per turn. You can reorder, edit, pause or empty it, and every device sees the same one.</li>
+<li><strong>Send now</strong> (<code>Ctrl/Cmd+Shift+Enter</code>): the agent reads it at once. Codex is interrupted for it.</li>
 </ul>
-<h3>questions</h3>
+<p>Plain <code>Enter</code> adds a line. <strong>Settings → Keyboard → Send messages with</strong> makes it send instead.</p>
+<h3>Commands, references and files</h3>
+<p>Type <code>/</code> for the agent's own commands and skills, and <code>#</code> to find a <a href="#pull-requests">pull request</a> or a <a href="#tickets">ticket</a>. Attach images and PDFs up to 8 MiB each, or paste a screenshot. Claude and Codex see up to eight images per message. Everything else reaches the agent as a file to read.</p>
+<h3>When the context fills up</h3>
+<p>The meter turns amber at 70% and red at 90%, where <strong>Compact now</strong> appears. Session details (<code class="n">g e</code>) has <strong>Compact context</strong> and <strong>Fork session</strong> at any time.</p>
+</section>
+
+<section id="approvals" class="doc">
+<h2>Approvals, questions and plans</h2>
+<p>When an agent needs you, a card appears at the end of its chat. If you have scrolled away, a <em>Waiting on you</em> button takes you to it. <code>Ctrl/Cmd+J</code> jumps to the next session that is waiting.</p>
+<h3>Permission</h3>
+<p>The card shows the command or the edit. Press <strong>Allow once</strong> (<code>y</code>), <strong>Deny</strong> (<code>x</code>), or <strong>Deny with note…</strong> to tell the agent what to do instead. When the agent offers a lasting permission, there is a button for it in the agent's own words, such as <em>Always allow Bash(npm test:*) this session</em>.</p>
+<h3>Questions</h3>
 <figure class="fig">
-<a href="shots/native-questions.webp" target="_blank"><img src="shots/native-questions.webp" width="900" height="600" loading="lazy" alt="An agent's three questions rendered in the chat: the first asks which migration strategy to use for the session store, with three numbered options, above the composer" /></a>
-<figcaption>a question set, docked above the composer</figcaption>
+<a href="shots/native-questions.webp" target="_blank"><img src="shots/native-questions.webp" width="1000" height="680" loading="lazy" alt="A question card in the chat, with options to choose from and a field to type a different answer." /></a>
+<figcaption>Pick an option, or type your own answer.</figcaption>
 </figure>
-<p>Questions dock above the composer as one card. Each shows whether to choose one or any, numbered or checkbox options with their descriptions, and a field for a typed answer. Nothing is sent until every question is answered and you press <strong>Send</strong> (or <code>Ctrl/Cmd+Enter</code> inside the card).</p>
-<p>Codex can also ask questions that do not block. Those are a card in the transcript where they were asked, and the agent keeps working while you answer. When an MCP server asks for information, the card says which server is asking, and nothing goes to it until you press Submit.</p>
-<h3>sending while the agent works</h3>
-<p>Idle, every send key is an ordinary send. While a turn is running, or an approval or question is open, you have three choices, and the hint line under the composer names the keys:</p>
+<p>Pick options or type an answer, then send. Nothing goes out until you do. Codex can also ask while it keeps working: answer those whenever you like. When an MCP server asks you for information, the card says which one is asking.</p>
+<h3>Plans</h3>
+<p>In plan mode the plan arrives as a document. <strong>Approve plan</strong> lets the agent start. <strong>Keep planning…</strong> sends your comments back.</p>
+<h3>Afterwards</h3>
+<p>The card turns into a receipt that stays in the chat: what was allowed or denied, your note, your answers, the plan. A decision only counts for the request you were looking at. If the agent moved on to another one first, the hub refuses the click and shows you the new card.</p>
+</section>
+
+<section id="undo" class="doc">
+<h2>Undoing a turn</h2>
+<p>In a Git repository, each turn that changed files ends in a card: how many files, how many lines, and the diff of each. To take changes back:</p>
 <ul>
-<li><strong>Steer</strong> (the normal send key): the message goes now and the agent reads it at its next step.</li>
-<li><strong>Queue</strong> (the button, or <code>Tab</code> with a draft): the message waits on the hub's queue and is sent when the turn ends. It is never sent over an open approval or question.</li>
-<li><strong>Send now</strong> (<code>Ctrl/Cmd+Shift+Enter</code>): the agent reads it immediately. Claude sets background work aside; Codex is interrupted and takes it as the next turn.</li>
+<li><strong>Claude</strong>: hover one of your messages and choose <strong>Rewind files to here</strong>. It shows what would change first.</li>
+<li><strong>Codex</strong>: <strong>Undo from here</strong> drops that message and everything after it from the conversation. It does not put files back. Use the diff, or Git.</li>
+<li><strong>Antigravity and other agents</strong>: <strong>Restore files to before this turn</strong>, with a preview, and <strong>Undo restore</strong> until the next turn starts.</li>
 </ul>
-<p>While anything is queued, a panel above the composer lists the entries. You can reorder, edit, send or remove each one, or clear the lot. The queue belongs to the hub, so every client of that session sees and edits the same one.</p>
-<p>By default <code>Ctrl/Cmd+Enter</code> sends and plain <code>Enter</code> adds a line. <strong>Settings → Keyboard → Send messages with</strong> switches the composer to Enter-to-send, with <code>Shift+Enter</code> for a new line.</p>
-<h3>slash commands</h3>
-<p>Typing <code>/</code> at the start of the composer opens a menu of the session's own commands: Claude's commands and skills, or Codex's skills. Type to filter, move with <code>↑</code>/<code>↓</code>, insert with <code>Enter</code> or <code>Tab</code>, close with <code>Esc</code>.</p>
-<h3>attachments</h3>
-<p><strong>Attach…</strong> takes images and PDFs up to 8 MiB, and <code>Ctrl/Cmd+V</code> pastes a screenshot from the clipboard. On Claude stream and Codex sessions, images reach the agent as images, up to eight per message. Larger images, PDFs, and attachments on other sessions are sent as a file path the agent reads. A message with images attached cannot be queued.</p>
-<h3>context and history</h3>
-<p>Session details (<code>g e</code>) has a <strong>Context and history</strong> card with <strong>Compact context</strong> and <strong>Fork session</strong>. At 90% context the title offers <strong>Compact now</strong>. Hovering one of your own messages on a Claude stream session offers <strong>Rewind files to here</strong>, which previews what would change before it restores anything.</p>
-<p>When the agent runs work beside the conversation (a background shell such as a dev server, an async subagent, a workflow), a chip in the title shows how many are still running and opens a panel with each one's status and log.</p>
-<p>When an account has spent its 5-hour or weekly window, a card says which window and when it resets, and offers to continue with the other provider or wait.</p>
-<p>The controls you see depend on what your connection may do. A connection with a read-only or triage token has the controls it cannot use hidden, rather than refused after a click. The app's own embedded hub, and an owner token, can do everything.</p>
+<p>Your branch, staged files and stash are left alone. Ignored files and submodules are not covered. The hub keeps 50 turns per session, 500 per repository, for up to 30 days. The newest ten of a session you still use are always kept.</p>
+</section>
+
+<section id="switching" class="doc">
+<h2>Switching to another provider</h2>
+<p>There are two ways. Both carry on from a written summary, because one provider cannot read another's memory.</p>
+<h3>In the same conversation</h3>
+<p>In a Claude or Codex session, open the model menu in the title and pick a model of the other one. The conversation continues in the same folder under a <em>Switched to</em> line. The old agent is ended and the sidebar keeps one row.</p>
+<h3>As a new session</h3>
+<p><strong>Continue with Codex…</strong> or <strong>Continue with Claude…</strong> starts a second session and leaves the first one running. It is offered in Claude, Codex and Antigravity sessions. You choose who writes the brief:</p>
+<ul>
+<li><strong>the agent itself</strong>, which takes one turn;</li>
+<li><strong>a fast model</strong> that summarizes the conversation;</li>
+<li><strong>Quick summary</strong>, made at once without a model.</li>
+</ul>
+<p>The brief also points to a file with the full transcript, so the new agent can look things up. Access is never wider than it was. <strong>Start fresh from a summary</strong> does the same with a new session of the same provider.</p>
+<h3>Out of usage</h3>
+<p>When an account has spent its 5-hour or weekly limit, a card says when it resets and offers to continue with the other provider or to wait.</p>
+</section>
+
+<section id="spawning" class="doc">
+<h2>Agents that start agents</h2>
+<p>Ask for it in plain words: "have Codex review this", or "start an agent on the flaky test while you finish the client". Every agent Workspacer starts carries a skill called <code class="n">spawn-agent</code> that tells it how. The new agent can run on another provider.</p>
+<figure class="fig wide">
+<a href="shots/native-spawn.webp" target="_blank"><img src="shots/native-spawn.webp" width="1280" height="800" loading="lazy" alt="A Claude session that started a Codex agent: the new agent has a card in the chat and its own row under its parent in the sidebar." /></a>
+<figcaption>Claude asked Codex for a review. The new session sits under its parent.</figcaption>
+</figure>
+<ul>
+<li><strong>It gets one task</strong>, with everything it needs to know in its first message, and its own worktree when it is going to change code.</li>
+<li><strong>The parent stops and waits.</strong> Workspacer wakes it when the child finishes, reports progress, or has been stuck on an approval or a question for 20 seconds.</li>
+<li><strong>It is a full session.</strong> Open it, message it, approve for it. You can always answer in place of the parent.</li>
+<li><strong>It asks for approval like any other session.</strong> To change that, turn on <strong>Settings → Providers → Child sessions start with full access</strong>. It is off by default.</li>
+</ul>
+<figure class="fig">
+<a href="shots/native-wake.webp" target="_blank"><img src="shots/native-wake.webp" width="1280" height="800" loading="lazy" alt="The same chat later. A card says that the worker Review the upload queue finished, with its last reply: a second wake can send chunk 4 twice. Claude fixes that, then asks to run the full test suite." /></a>
+<figcaption>The review comes back as a card, and Claude carries on from it.</figcaption>
+</figure>
+<p>Subagents that Claude and Codex run by themselves are listed too. You can read them, but only their parent talks to them.</p>
+<h3>Skills</h3>
+<p>Ordinary agents get three more skills: <code class="n">project-brief</code> keeps a short <code>.workspacer/brief.md</code> in the project for the next agent to read, <code class="n">scheduled-jobs</code> writes <a href="#jobs">jobs</a> for you to approve, and <code>workspacer-response-cards</code> lets an agent answer with a table or a checklist. Your own go in <code>~/.workspacer/skills/&lt;name&gt;/SKILL.md</code>, and every new session gets them. None of this is written into your project, except the brief.</p>
+</section>
+
+<section id="juno" class="doc">
+<h2>Juno, the assistant</h2>
+<p>Juno is one session that knows about all the others. Ask it what finished, what is stuck and what needs you. Its row is at the top of the <a href="#sidebar">Triage view</a>, and it does not show in the Status view.</p>
+<p>When you ask, Juno can:</p>
+<ul>
+<li>start a session, pick an old one up again, or pass a message to another agent;</li>
+<li>tell you when a session is done;</li>
+<li>ask a busy Claude session something without interrupting it, through a copy that is thrown away. For other agents it reads the transcript;</li>
+<li>tidy the sidebar. A row it moved says so, and why;</li>
+<li>save a request you keep making as a skill, or as a <a href="#jobs">job</a>. A job that only runs when asked needs no approval. A schedule waits for yours;</li>
+<li>remember preferences and promises between conversations.</li>
+</ul>
+<p>In its chat you can react to a message, and Juno can react to yours. A reaction never approves or answers anything.</p>
+<blockquote>
+<p><strong>Juno has full access by default, and so do the agents it starts.</strong> They run commands without asking you. Juno is told not to approve for you or edit code unless you say so, but that is an instruction and not a lock.</p>
+<p>To make Juno and its agents ask first, put this in the hub's <a href="#configuration"><code>config.yaml</code></a>. There is no switch in Settings.</p>
+<pre><code>agents:
+  lookout:
+    fullAccess: false</code></pre>
+</blockquote>
+<p><strong>Settings → Assistant</strong> has its name, its folder, its skills, and how long it rests before it starts a fresh conversation (8 hours unless you change it). <strong>Running summaries</strong> uses a small model on your account, up to 60 times an hour, to keep a line about each session. You can turn it off. <strong>Settings → Providers → Assistant provider</strong> picks the agent behind Juno: Claude unless you change it. There is one Juno per hub.</p>
 </section>
 
 <section id="views" class="doc">
-<h2>views</h2>
-<p>Each of these opens from the title bar, the sidebar or a key, and <code>Esc</code> returns to the conversation with your draft intact. The keys are the <a href="#keys">Normal-mode</a> ones.</p>
-<h3>changes <code>g d</code></h3>
+<h2>Changes, files and other views</h2>
+<p>Each view opens from the title, the <strong>Workspace</strong> menu or a key. <code>Esc</code> goes back to the chat with your draft as you left it.</p>
+<h3>Changes <code class="n">g d</code></h3>
 <figure class="fig">
-<a href="shots/native-changes.webp" target="_blank"><img src="shots/native-changes.webp" width="900" height="600" loading="lazy" alt="The Changes view: a unified diff of main.rs with old and new line numbers, beside the list of three changed files with stage buttons, a commit message box, and Commit and Push buttons" /></a>
-<figcaption>changes: the diff, the files, and the commit box</figcaption>
+<a class="d" href="shots/native-changes.webp" target="_blank"><img src="shots/native-changes.webp" width="1280" height="800" loading="lazy" alt="The Changes view. The diff of src/queue.rs is on the left. On the right, the Branch tab lists four changed files compared with origin/main." /></a>
+<a class="l" href="shots/native-changes-light.webp" target="_blank"><img src="shots/native-changes-light.webp" width="1280" height="800" loading="lazy" alt="The Changes view in the light theme. The diff of src/queue.rs is on the left, and the files the branch changed are on the right." /></a>
+<figcaption>Everything the branch changed, compared with main.</figcaption>
 </figure>
-<p>A git review of the session's repository. The diff fills the page with old and new line numbers; the files sit on the right.</p>
 <ul>
-<li><strong>Changed</strong> lists <code>git status</code>. Each row's <strong>+</strong>/<strong>−</strong> stages or unstages that file, and <strong>Stage all</strong>/<strong>Unstage all</strong> cover the repository. The box below commits what is staged.</li>
-<li><strong>Push</strong> appears when the branch is ahead of its upstream. A branch with no upstream yet, such as an agent's fresh worktree branch, offers <strong>Publish branch</strong>. <strong>Pull</strong> appears when it is behind, and only fast-forwards.</li>
-<li><strong>Discard…</strong> throws away one file's unstaged changes. It arms on the first click and acts on the second.</li>
-<li><strong>Files</strong> shows the whole project tree with changed files marked. <strong>Commits</strong> lists the last 50 commits, marks the ones not pushed, and shows any one's patch.</li>
+<li><strong>Branch</strong> shows all the branch changed, committed or not, against the base it guessed. Pick another base in the menu.</li>
+<li><strong>Changed</strong> is your working folder. Stage files, write a message, <strong>Commit</strong>, then <strong>Push</strong> or <strong>Publish branch</strong>. <strong>Pull</strong> only fast-forwards. <strong>Discard…</strong> asks twice.</li>
+<li><strong>Files</strong> is the whole project, with changed files marked. <strong>Commits</strong> has the last 50, with the ones you have not pushed marked.</li>
 </ul>
-<p>This is the working tree's state, edits outside the selected session included. It is not a claim about which agent changed what. When the agent you are reviewing finishes a turn, the status is read again.</p>
-<h3>terminal <code>Ctrl/Cmd+`</code> or <code>g t</code></h3>
+<p>The view reads the folder again when the agent ends a turn. It shows every change in the folder, including ones made by you or by another agent.</p>
+<h3>Files <code class="n">g f</code></h3>
+<p>An editor on the session's folder, beside the chat or in its own window. <code>Ctrl/Cmd+S</code> saves, and refuses if the file changed on disk since you opened it, so you never write over an agent's edit. Markdown opens as a page, with <strong>Preview</strong> and <strong>Source</strong>. Images open too.</p>
+<h3>Terminal <code class="n">g t</code></h3>
+<p>One shell per session, in its folder, under the chat. Hiding it keeps it running. It can move to its own window.</p>
 <figure class="fig">
-<a href="shots/native-terminal.webp" target="_blank"><img src="shots/native-terminal.webp" width="820" height="550" loading="lazy" alt="A terminal docked under the conversation, opened in the selected agent's folder, with the approval card and composer still visible above it" /></a>
-<figcaption>the agent's terminal, docked under its chat (shown here on the demo fixture, whose shell only echoes)</figcaption>
+<a href="shots/native-terminal.webp" target="_blank"><img src="shots/native-terminal.webp" width="1000" height="680" loading="lazy" alt="The terminal open under a chat, with the output of git status and a passing cargo test." /></a>
+<figcaption>A terminal in the session&rsquo;s own folder.</figcaption>
 </figure>
-<p>Each agent has one interactive shell of its own, started by the hub as a login shell in the agent's folder and docked under the conversation. Hiding the terminal keeps the shell running, and reopening it re-attaches to the same one. Paste is <code>Ctrl+Shift+V</code>.</p>
-<h3>files <code>Ctrl/Cmd+Shift+E</code> or <code>g f</code></h3>
-<p>An editor on the session's folder, with a file explorer beside it. Source is syntax-highlighted, searchable (<code>Ctrl+F</code>) and editable; <code>Ctrl/Cmd+S</code> saves through the hub, and only if the file still holds what the editor loaded, so you cannot silently overwrite an agent's edit. Markdown opens as a rendered document with a Preview / Source toggle, and images open as images. Git-ignored entries are hidden until <strong>Show ignored</strong>. Next to a wide enough conversation the viewer docks on the right; in a narrow window it is a sheet over it, and <strong>Pop out</strong> moves it to its own window.</p>
-<h3>history <code>g h</code></h3>
+<h3>Session history <code class="n">g h</code></h3>
+<p>Every session the hub knows, by project, including ended ones. Archived ones are under <strong>Hidden</strong>. Resume a Claude, Codex, Antigravity or ACP session from here. The search looks at names, folders, providers and models. To search what was said, use <code>Ctrl/Cmd+K</code>.</p>
 <figure class="fig">
-<a href="shots/native-history.webp" target="_blank"><img src="shots/native-history.webp" width="900" height="600" loading="lazy" alt="Session history: a search field, an All sessions / Hidden toggle, and sessions grouped by project with their provider and last activity" /></a>
-<figcaption>history: every session the hub knows about, grouped by project</figcaption>
+<a href="shots/native-history.webp" target="_blank"><img src="shots/native-history.webp" width="1000" height="680" loading="lazy" alt="Session history: 18 sessions in 4 projects, with a search field and a filter for hidden ones." /></a>
+<figcaption>Every session, also the ones that ended.</figcaption>
 </figure>
-<p>Every session the hub knows, ended ones included, grouped by project and ordered by latest activity. The search field matches name, project, folder, provider, model and id. <strong>Open</strong> reads an existing conversation; <strong>Resume</strong> opens a launch form with the session's identity and known model, and nothing starts until you confirm. Claude and Codex sessions can be resumed.</p>
-<p><strong>Session…</strong> (<code>g e</code>) renames a session, archives or restores it, and offers a confirmed <strong>End session</strong>. Archiving hides a session from the sidebar; it does not stop the agent or delete history.</p>
-<h3>projects <code>g p</code> or <code>Ctrl/Cmd+P</code></h3>
+<h3>Projects <code class="n">g p</code></h3>
+<p>The hub's list of folders. Give a project a name and an icon, pin it, or group several folders into one project. Opening a project filters the sidebar to it.</p>
 <figure class="fig">
-<a href="shots/native-projects.webp" target="_blank"><img src="shots/native-projects.webp" width="900" height="600" loading="lazy" alt="The Projects page: named projects with their folders and running counts, and a list of folders with pin and new-agent controls" /></a>
-<figcaption>projects: the hub's shared list of folders</figcaption>
+<a href="shots/native-projects.webp" target="_blank"><img src="shots/native-projects.webp" width="1000" height="680" loading="lazy" alt="The Projects view: the project Acme app with two folders, and below it every folder with a New session button." /></a>
+<figcaption>Projects, and the folders in them.</figcaption>
 </figure>
-<p>Projects are the hub's shared registry, the <code>projects</code> section of its <code>config.yaml</code>: pinned ones first, then by when they were last used, plus the folders your sessions run in. <strong>Pin project</strong> saves a path without creating a folder or launching anything. The palette button on a row sets the project's display name and icon, and those show everywhere that project appears, in every client of that hub.</p>
-<p>Opening a project filters the sidebar to its sessions. <strong>All</strong> clears the filter. <code>n</code> on a highlighted row opens New Agent on that folder.</p>
-<h3>jobs <code>g j</code></h3>
-<figure class="fig">
-<a href="shots/native-jobs.webp" target="_blank"><img src="shots/native-jobs.webp" width="820" height="550" loading="lazy" alt="The Jobs view: one job proposed by an agent waiting for approval with Reject and Approve buttons, above scheduled jobs with their schedules, last results, and Pause and Run now buttons" /></a>
-<figcaption>jobs: a proposal waiting for approval, above the scheduled ones</figcaption>
-</figure>
-<p>Work the hub runs on a schedule. There is no form here: you ask an agent for a job, and what it proposes waits at the top of this view, switched off, until you approve it. From here you approve, pause, run or remove jobs and read their history. The <a href="#jobs">jobs</a> section is the full reference.</p>
-<h3>hosts <code>g o</code></h3>
-<p>A card per host: this hub first, then any peers it is linked to. Each shows memory and disk pressure, its free slots, whether its work queue is accepting work and why not, and the items queued on it, with Cancel on the queued ones. The owner can edit the limits here. With one machine it is a single card.</p>
+<h3>Hosts <code class="n">g o</code></h3>
+<p>This machine and the ones <a href="#machines">linked</a> to it: free memory and disk, free slots, and the work waiting in each queue. You can change the queue limits here.</p>
 </section>
 
-<section id="keys" class="doc">
-<h2>keys and navigation</h2>
-<p>Vim-style navigation is on by default. The sidebar shows <strong>NORMAL</strong> when navigation has the keyboard and <strong>INSERT</strong> when a text field does. Text fields keep ordinary editing: this is app navigation, not a modal text editor. <code>v</code> in Settings turns it off, and the <code>Ctrl/Cmd</code> shortcuts below work either way.</p>
-<div class="tbl">
-<table>
-<thead><tr><th>keys</th><th>action</th></tr></thead>
-<tbody>
-<tr><td><code>Esc</code></td><td>leave a text field; press again to return to the conversation</td></tr>
-<tr><td><code>j</code> / <code>k</code></td><td>next / previous session, project or settings category</td></tr>
-<tr><td><code>gg</code> / <code>G</code></td><td>first / last session or project</td></tr>
-<tr><td><code>i</code></td><td>focus the composer (or the search or path field of the page you are on)</td></tr>
-<tr><td><code>/</code></td><td>focus the sidebar filter, or settings search in Settings</td></tr>
-<tr><td><code>g c</code></td><td>conversation</td></tr>
-<tr><td><code>g p</code> / <code>h</code></td><td>projects</td></tr>
-<tr><td><code>g s</code></td><td>settings</td></tr>
-<tr><td><code>g d</code>, <code>g h</code>, <code>g j</code>, <code>g o</code></td><td>changes, history, jobs, hosts</td></tr>
-<tr><td><code>g f</code>, <code>g t</code></td><td>files, terminal</td></tr>
-<tr><td><code>g e</code>, <code>g m</code>, <code>g a</code></td><td>session actions, model, agent setup</td></tr>
-<tr><td><code>Enter</code> / <code>l</code></td><td>open the highlighted project</td></tr>
-<tr><td><code>n</code></td><td>new session in the highlighted or open project</td></tr>
-<tr><td><code>Ctrl+U</code> / <code>Ctrl+D</code></td><td>scroll the conversation by half a window</td></tr>
-<tr><td><code>t</code> / <code>v</code> / <code>a</code> in Settings</td><td>cycle theme / toggle Vim / switch default agent</td></tr>
-</tbody>
-</table>
-</div>
-<p>These work whether or not Vim navigation is on:</p>
-<div class="tbl">
-<table>
-<thead><tr><th>keys</th><th>action</th></tr></thead>
-<tbody>
-<tr><td><code>Ctrl/Cmd+N</code></td><td>new session</td></tr>
-<tr><td><code>Ctrl/Cmd+K</code></td><td>open the session list with its search focused</td></tr>
-<tr><td><code>Alt+Up</code> / <code>Alt+Down</code></td><td>previous / next session</td></tr>
-<tr><td><code>Ctrl/Cmd+L</code></td><td>focus the composer</td></tr>
-<tr><td><code>Ctrl/Cmd+Enter</code></td><td>send, or start the agent</td></tr>
-<tr><td><code>Ctrl/Cmd+Shift+Enter</code></td><td>while the agent works: send now</td></tr>
-<tr><td><code>Tab</code></td><td>while the agent works, with a draft: queue it</td></tr>
-<tr><td><code>Ctrl/Cmd+P</code></td><td>projects</td></tr>
-<tr><td><code>Ctrl/Cmd+,</code></td><td>settings</td></tr>
-<tr><td><code>Ctrl/Cmd+Shift+E</code></td><td>files</td></tr>
-<tr><td><code>Ctrl/Cmd+`</code></td><td>show or hide the agent's terminal</td></tr>
-<tr><td><code>Ctrl/Cmd+S</code></td><td>save the file in the editor</td></tr>
-<tr><td><code>Ctrl/Cmd+R</code></td><td>refresh</td></tr>
-<tr><td><code>Tab</code> / <code>Shift+Tab</code>, <code>Enter</code> or <code>Space</code></td><td>move between controls, and activate the focused one</td></tr>
-</tbody>
-</table>
-</div>
-<h3>the sidebar</h3>
-<p>Drag the sidebar's right edge to resize it, or double-click the edge to reset it. The toggle beside the logo collapses it to a rail of icons; hovering a session there shows its name, project, provider and status. The search field filters by session name, path and project.</p>
-<p>A tall window, such as a portrait monitor, gets a tall layout: the file viewer and background tasks dock below the conversation, and the sidebar starts as its rail, with each session's initials in a ring colored by its state. <strong>Settings → Appearance → Window layout</strong> chooses Auto, Wide or Tall.</p>
+<section id="pull-requests" class="doc">
+<h2>Pull requests</h2>
+<p>Workspacer works with GitHub, GitHub Enterprise and Azure DevOps. It uses the sign-in you already have in <code>gh</code> or <code>az</code>, on the machine the hub runs on.</p>
+<h3>Open one</h3>
+<p>In <strong>Changes</strong>, press <strong>Create pull request</strong>. The title and description are filled in from the commits. <strong>Write with AI</strong> writes them again, and <strong>Undo</strong> brings yours back. You choose the base branch and whether it is a draft. An agent can also open one when you ask it to.</p>
+<h3>The agent hears back</h3>
+<figure class="fig">
+<a href="shots/native-pr.webp" target="_blank"><img src="shots/native-pr.webp" width="1280" height="800" loading="lazy" alt="A card in the chat that tells the agent about news on its pull request." /></a>
+<figcaption>News from the pull request arrives in the chat.</figcaption>
+</figure>
+<p>A session links to the open pull request of its branch by itself, or you paste an address. From then on the agent is told about new comments and reviews, failed checks by name, checks that pass again, conflicts with the base, and when it is merged or closed. It is told between turns, and at most every five minutes. It can fix things, answer and resolve threads, and it does so as you.</p>
+<p>To stop either part, use the two switches in <strong>Settings → Integrations</strong>. In the pull request view you can also send one thread, or all open ones, to the agent.</p>
+<h3>Your reviews <code class="n">g r</code></h3>
+<p>The <strong>Pull requests</strong> page lists those waiting for your review and your own open ones. It reads them when you open it or press <strong>Refresh</strong>. Write a comment, approve or request changes for the commit you looked at. If new commits came in, it asks you to look again.</p>
+<p><strong>Review with an agent</strong> gives Claude or Codex the pull request in a separate folder, in Ask to approve, without running the project's hooks, setup or MCP servers. It writes a draft for you. It posts nothing.</p>
+</section>
+
+<section id="tickets" class="doc">
+<h2>Tickets</h2>
+<p>Workspacer reads Jira, both Cloud and Server or Data Center. Connect it in <strong>Settings → Integrations</strong> with your site and an API token, or sign in once with <code class="n">acli jira auth login</code>. The <code>acli</code> sign-in can read but not write.</p>
+<figure class="fig">
+<a href="shots/native-tickets.webp" target="_blank"><img src="shots/native-tickets.webp" width="1280" height="800" loading="lazy" alt="The Tickets view: one Jira ticket, Show the time left on large uploads, with its description, a comment, and the buttons Send to agent and Start work." /></a>
+<figcaption>The Tickets page, <code class="n">g i</code>.</figcaption>
+</figure>
+<ul>
+<li><strong>Start work</strong> fills in a new session: a name, a first message with the ticket in it, a worktree and a branch named after it. Nothing starts until you press <strong>Start session</strong>. It can also move the ticket to In Progress.</li>
+<li><strong>Send to agent</strong> attaches the ticket to a session that is already open. The agent is told when somebody else comments, moves the ticket or changes its description, for up to five tickets per session.</li>
+<li><strong>You</strong> can comment, change the status and create tickets here.</li>
+<li><strong>An agent can only propose</strong> a comment, a move or a new ticket. You see the whole change, then approve, edit or reject it.</li>
+</ul>
+<p>That last rule covers the Workspacer tools. An agent that can use a signed-in <code>acli</code> or Jira's API from its shell can still change tickets without asking.</p>
 </section>
 
 <section id="attention" class="doc">
-<h2>attention and notifications</h2>
-<p>The point of the sidebar is that you do not have to go and look. Sessions are grouped by what they need from you, and the group at the top is the one that matters.</p>
-<ul>
-<li><strong>Needs you</strong> comes first: sessions holding an approval or a question, each labelled with which (<em>Needs approval</em>, <em>Needs your input</em>).</li>
-<li><strong>Working</strong> sessions follow, then the rest, with what they last did (<em>Finished</em>, <em>Completed</em>, <em>Idle</em>).</li>
-<li>Children stay under their parent wherever the parent sorts.</li>
-<li>The bottom of the sidebar shows each signed-in provider's usage window as a small meter.</li>
-</ul>
-<p>The title of a session carries its own status too: a running hook, failed MCP servers (which open a card where you can reconnect them), fast mode, a context notice near the limit.</p>
-<h3>notifications</h3>
-<p>When the window is not active, the app raises an OS notification on three transitions: an agent <strong>finished</strong>, an agent <strong>needs approval</strong>, an agent <strong>asked a question</strong>. Connecting to a hub does not replay old alerts. Clicking a notification brings the window forward on that session on Linux and Windows; macOS alerts do not report clicks. <strong>Settings → Workspace</strong> has the notification preferences, and your OS settings still govern delivery.</p>
+<h2>Notifications</h2>
+<p>When the window is not in front, the app sends a desktop notification for four things: an agent finished, needs an approval, asked a question, or has news from its pull request. Clicking one opens the session on Linux and Windows. macOS does not report the click. Turn them off in <strong>Settings → General</strong>.</p>
+<p>Your phone has its own, described <a href="#phone-notifications">below</a>.</p>
 </section>
 
-<section id="remote" class="doc">
-<h2>remote and other clients</h2>
-<p>The app's hub is a real hub. Other clients can attach to it, and the app can attach to someone else's. Nothing is reachable from off your machine until you turn it on.</p>
-<h3>your phone, over Tailscale</h3>
-<p><strong>Settings → Remote</strong> shares the connected hub with your phone over <a href="https://tailscale.com/download">Tailscale</a>. Both devices must be signed in to the same tailnet. Nothing is published to the internet.</p>
-<ol>
-<li><strong>Tailscale HTTPS</strong> runs <code>tailscale serve</code> for the hub's port on the hub's machine, so the hub answers at <code>https://&lt;node&gt;.ts.net</code>. HTTPS is what lets the phone client install as an app. Turning it off runs <code>tailscale serve reset</code>, which removes <em>every</em> Serve handler on that machine, so the app asks first.</li>
-<li><strong>Pair a phone</strong> creates a pairing link for one access level, and shows it as a QR code and a link you can copy.</li>
-<li><strong>Pairing links</strong> lists every link created on that machine. Revoking one disconnects that phone immediately.</li>
-</ol>
-<p>The three access levels:</p>
-<ul>
-<li><strong>Read-only</strong>: see the sessions and read their conversations.</li>
-<li><strong>Triage</strong>: read-only, plus approve, answer, chat and interrupt.</li>
-<li><strong>Full control</strong>: everything.</li>
-</ul>
-<p>All of it runs on the connected hub, as its owner. In local mode that is this app. A hub you reached with a pairing token rather than the owner token cannot change sharing. If Serve cannot be changed yet, the panel shows the one-time fix: on Linux, <code>sudo tailscale set --operator=$USER</code>.</p>
-<h3>the phone client</h3>
-<p>The pairing link opens the phone client at <code>/m</code>. It shows the hub's sessions as cards with their status, lets you clear approvals and questions inline, and opens any session's transcript with a composer.</p>
-<p style="display:flex;gap:12px;align-items:flex-start;max-width:520px">
-<a href="shots/mobile-fleet.webp" target="_blank" style="flex:1;line-height:0;border:0"><img src="shots/mobile-fleet.webp" width="640" height="859" loading="lazy" style="width:100%;height:auto;border:1px solid #2a3134;border-radius:12px" alt="The phone client's Fleet tab: filters for All / Waiting / In flight / Landed, and a card per agent with its project, task, status, model, context meter and cost" /></a>
-<a href="shots/mobile-chat.webp" target="_blank" style="flex:1;line-height:0;border:0"><img src="shots/mobile-chat.webp" width="640" height="1098" loading="lazy" style="width:100%;height:auto;border:1px solid #2a3134;border-radius:12px" alt="An agent transcript on the phone: collapsible work cards, diff counts, model and permission pills, and the composer" /></a>
-</p>
-<p>The phone client was built alongside the Electron app, so some of its tabs are about features the native app does not have a launcher for (the Fleet Manager's flows and briefs). The <a href="docs-electron.html#remote">Electron app docs</a> describe every tab. Push notifications from it are still being hardened and are not something to rely on.</p>
-<h3>attach the app to another hub</h3>
-<p>The native app is a client too. Point it at a hub on another machine and it shows that hub's sessions:</p>
-<pre><code>wks-native --bus wss://my-host/bus --token-file /path/to/token</code></pre>
-<p>Attached this way, the app owns nothing: closing it does not stop the hub or its agents. Paths in New Agent, Projects and the file viewer are paths on the hub's machine. The app lists the connected hub's own sessions. Peers that hub is linked to show up as places to run a new agent and in <a href="#views">Hosts</a>, not as sessions in the sidebar.</p>
-<h3>a hub with no window: workspacer serve</h3>
-<p>The same backend runs on its own, for a home server, a VM, or a box you only reach over Tailscale. The command is <code>workspacer serve</code> (the executable is <code>workspacer-rust</code>). It ships in the standalone server bundle on the releases page (<code>workspacer-server-&lt;os&gt;-&lt;arch&gt;</code>) and in the Windows native installer; the Linux native package contains only the app.</p>
-<pre><code>workspacer serve                 # session engine, bus and MCP tools in one process
-workspacer status                # what is running on the workspacer ports
-workspacer token create --scope view|triage|operator [--label "dana's phone"]
-workspacer token list
-workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
-<ul>
-<li><strong>It binds loopback only</strong> by default. Reaching it from another device is an explicit choice, <code>workspacer serve --host &lt;address&gt;</code>, and it is always token-gated. Keep it on a private network such as a tailnet, never the open internet.</li>
-<li><strong>It prints its endpoints and a pairing credential</strong> when it is ready. <code>--json</code> makes that machine-readable.</li>
-<li><strong>It will not silently mint a new identity.</strong> If its token file has gone missing while the rest of its state is still there, it refuses to start instead of adopting a new token that would lock out every phone and client already paired. Restore the file, or accept a new identity deliberately with <code>--allow-new-token</code>.</li>
-<li><strong>It runs in the foreground</strong>, so put it under systemd or tmux. An interrupt shuts down the backend it owns.</li>
-</ul>
-<h3>scoped tokens</h3>
-<p>You do not have to hand the owner credential to every device. A scoped token is enforced on every call to the bus:</p>
-<ul>
-<li><strong><code>view</code></strong>: read-only. Session lists, snapshots, transcripts, event streams.</li>
-<li><strong><code>triage</code></strong>: view, plus acting on attention: approve or deny, answer, send a message, interrupt.</li>
-<li><strong><code>operator</code></strong>: everything.</li>
-</ul>
-<p>A method outside a token's scope is denied, and so is an unknown method. A revoked token is also re-checked on connections that are already open. These are the same three levels the Pair a phone panel offers.</p>
-<h3>more than one machine</h3>
-<p>A hub can link to another machine's hub, so agents can be started and queued on either from one place. Peers are named in a <code>peers.json</code> in the hub's config directory, each with a name, a URL and a token minted on the other machine:</p>
-<pre><code>[{ "name": "work-pc", "url": "ws://work-pc:7895/bus", "token": "&lt;that token&gt;" }]</code></pre>
-<p>The token you mint is the ceiling on everything the link can do. Use your tailnet hostname, as with everything else here. The <a href="docs-electron.html#remote">Electron app docs</a> go deeper on federation, on remote worker nodes that can be switched off between uses, and on the browser client (<code>/remote</code>) that the standalone server also serves.</p>
+<section id="keys" class="doc">
+<h2>Keys</h2>
+<p>These always work. On a Mac, use <code>Cmd</code> where it says <code>Ctrl/Cmd</code>.</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Keys</th><th>What they do</th></tr></thead>
+<tbody>
+<tr><td><code>Ctrl/Cmd+N</code></td><td>New session</td></tr>
+<tr><td><code>Ctrl/Cmd+K</code></td><td>Search everything, and run commands</td></tr>
+<tr><td><code>Ctrl/Cmd+J</code></td><td>Next session that is waiting for you</td></tr>
+<tr><td><code>Alt+Up</code> / <code>Alt+Down</code></td><td>Previous or next session</td></tr>
+<tr><td><code>Ctrl/Cmd+L</code></td><td>Write a message</td></tr>
+<tr><td><code>Ctrl/Cmd+Enter</code></td><td>Send, or start the session</td></tr>
+<tr><td><code>Tab</code></td><td>Queue the message while the agent works</td></tr>
+<tr><td><code>Ctrl/Cmd+Shift+Enter</code></td><td>Send now, while the agent works</td></tr>
+<tr><td><code>Ctrl/Cmd+Shift+E</code></td><td>Files</td></tr>
+<tr><td><code>Ctrl/Cmd+`</code></td><td>Terminal</td></tr>
+<tr><td><code>Ctrl/Cmd+S</code></td><td>Save the open file</td></tr>
+<tr><td><code>Ctrl/Cmd+P</code></td><td>Projects</td></tr>
+<tr><td><code>Ctrl/Cmd+,</code></td><td>Settings</td></tr>
+<tr><td><code>Ctrl/Cmd+R</code></td><td>Refresh</td></tr>
+<tr><td><code>Ctrl/Cmd</code> with <code>+</code>, <code class="n">-</code>, <code>0</code></td><td>Interface size</td></tr>
+<tr><td><code>Cmd+Q</code> or <code>Ctrl+Shift+Q</code></td><td>Quit</td></tr>
+</tbody>
+</table>
+</div>
+<p>When you are not typing, single letters work too, in the style of Vim. The sidebar shows <strong>NORMAL</strong> or <strong>INSERT</strong> to tell you which. Turn this off in <strong>Settings → Keyboard</strong>.</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Keys</th><th>What they do</th></tr></thead>
+<tbody>
+<tr><td><code>Esc</code></td><td>Leave a text field, then go back to the chat</td></tr>
+<tr><td><code>j</code> / <code>k</code>, <code>gg</code> / <code>G</code></td><td>Next and previous, first and last session</td></tr>
+<tr><td><code>i</code>, <code>/</code></td><td>Write a message, filter the list</td></tr>
+<tr><td><code>n</code>, <code class="n">g n</code></td><td>New session, next one waiting</td></tr>
+<tr><td><code>y</code> / <code>x</code></td><td>Allow once, deny</td></tr>
+<tr><td><code>r</code></td><td>Quote the selected text</td></tr>
+<tr><td><code>Ctrl+U</code> / <code>Ctrl+D</code></td><td>Scroll half a page</td></tr>
+<tr><td><code class="n">g c</code>, <code class="n">g d</code>, <code class="n">g f</code>, <code class="n">g t</code></td><td>Chat, changes, files, terminal</td></tr>
+<tr><td><code class="n">g r</code>, <code class="n">g i</code>, <code class="n">g j</code></td><td>Pull requests, tickets, jobs</td></tr>
+<tr><td><code class="n">g p</code>, <code class="n">g h</code>, <code class="n">g o</code></td><td>Projects, history, hosts</td></tr>
+<tr><td><code class="n">g m</code>, <code class="n">g e</code></td><td>Model and access, session details</td></tr>
+<tr><td><code class="n">g a</code>, <code class="n">g s</code></td><td>Provider setup, settings</td></tr>
+</tbody>
+</table>
+</div>
 </section>
 
 <section id="settings" class="doc">
-<h2>appearance and settings</h2>
-<p><strong>Settings</strong> (<code>Ctrl/Cmd+,</code> or <code>g s</code>) has a category rail beside grouped cards: Appearance, Typography, Workspace, Remote, Agents, Chat, Keyboard, About. The search box (<code>/</code>) filters every preference across categories.</p>
+<h2>Settings and appearance</h2>
+<p>Open Settings with <code>Ctrl/Cmd+,</code> and type to search every option.</p>
 <figure class="fig">
-<a href="shots/native-settings.webp" target="_blank"><img src="shots/native-settings.webp" width="900" height="600" loading="lazy" alt="Settings → Appearance: a grid of theme previews (Dark, Light, Nord, Tokyo Night, Catppuccin Mocha, Gruvbox and more) with Dark selected" /></a>
-<figcaption>settings → appearance</figcaption>
+<a href="shots/native-settings.webp" target="_blank"><img src="shots/native-settings.webp" width="1000" height="680" loading="lazy" alt="The Settings page on General, with switches for Notifications and Keep running when closed, and the choice between the Status and Triage sidebar." /></a>
+<figcaption>General, the first page of Settings.</figcaption>
 </figure>
-<h3>themes</h3>
-<p>Eight themes ship: <strong>Dark</strong>, <strong>Light</strong>, <strong>Nord</strong>, and five ported from Omarchy's stock themes, <strong>Tokyo Night</strong>, <strong>Catppuccin Mocha</strong>, <strong>Catppuccin Latte</strong>, <strong>Gruvbox</strong> and <strong>Everforest</strong>. Switching applies immediately, to the chrome, the conversation and the code colors, without touching sessions or drafts. Omarchy itself is not required, and your system theme is never read or changed.</p>
-<p><strong>Match system</strong> follows the system's light or dark setting and keeps one theme for each: the one you pick while the system is light is used for light, and the one you pick while it is dark for dark.</p>
-<p><strong>Settings → Custom themes</strong> forks the theme in use so you can change any palette color and the corner shape. Themes made in the Electron app are not imported.</p>
-<figure class="fig">
-<a href="shots/native-light.webp" target="_blank"><img src="shots/native-light.webp" width="900" height="600" loading="lazy" alt="The same conversation and sidebar in the Light theme" /></a>
-<figcaption>the same window in Light</figcaption>
-</figure>
-<h3>typography</h3>
-<p><strong>Settings → Typography</strong> picks the interface and code fonts from the bundled defaults and the fonts installed on your device, and the text size. Inter and JetBrains Mono are embedded, so a fresh install has both. Changes apply immediately.</p>
-<h3>what is saved where</h3>
-<p>Two kinds of setting live in two places, and it helps to know which is which:</p>
 <ul>
-<li><strong>Preferences of this device</strong>: theme, fonts, keyboard preferences, sidebar width, window layout. They are saved in <code>workspacer/native-settings.json</code> and <code>workspacer/native-theme.json</code> under <code>$XDG_CONFIG_HOME</code> (otherwise <code>~/.config</code>), or <code>%APPDATA%</code> on Windows. They do not affect the hub or running agents.</li>
-<li><strong>Settings of the hub</strong>: the project list, automatic session names, whether children start with full access. They are read from the hub each time Settings opens and changed there, so every client of that hub sees the same thing. See <a href="#configuration">configuration</a>.</li>
+<li><strong>Appearance</strong> has eight themes, <strong>Match system</strong> for one light and one dark, the interface and code fonts, and the size from 70% to 200%. <strong>Custom themes</strong> changes any color of the one you use.</li>
+<li><strong>General</strong> has the sidebar view, notifications, Keep running when closed, and the window layout. A tall window, such as a portrait monitor, puts files and background work under the chat.</li>
+<li><strong>Providers</strong> has the defaults for each agent. <strong>Assistant</strong> is <a href="#juno">Juno</a>. <strong>Background</strong> has cleaning up and keeping usage windows warm. <strong>Integrations</strong> has pull requests and tickets. <strong>Remote</strong> has phones and linked machines.</li>
+</ul>
+<p>How the app looks and which keys you use belong to this device. Projects, agents, integrations and the sidebar view belong to the hub, so every device that uses the hub sees the same.</p>
+</section>
+
+<section id="remote" class="doc">
+<h2>Your phone</h2>
+<p>The hub has a page for your phone. It shows the same sessions as the app, lets you approve, reply and read, and can send you notifications. It runs in the phone's browser, with nothing to get from an app store. Your computer has to be awake, with Workspacer running.</p>
+<div class="pair">
+<a class="d" href="shots/phone-list-dark.webp" target="_blank"><img src="shots/phone-list-dark.webp" width="390" height="844" loading="lazy" alt="The phone page: sessions under Needs you, Working and Inactive. Fix uploads after sleep is first and needs approval." /></a>
+<a class="l" href="shots/phone-list-light.webp" target="_blank"><img src="shots/phone-list-light.webp" width="390" height="844" loading="lazy" alt="The phone page in the light theme, with the same list of sessions." /></a>
+<a class="d" href="shots/phone-approval-dark.webp" target="_blank"><img src="shots/phone-approval-dark.webp" width="390" height="844" loading="lazy" alt="An approval on the phone. The agent wants to run cargo test --workspace, with the buttons Deny, Allow once and Deny with a note." /></a>
+<a class="l" href="shots/phone-approval-light.webp" target="_blank"><img src="shots/phone-approval-light.webp" width="390" height="844" loading="lazy" alt="An approval on the phone in the light theme, with the buttons Deny, Allow once and Deny with a note." /></a>
+</div>
+<h3>Pair it</h3>
+<ol>
+<li>Install <a href="https://tailscale.com/download">Tailscale</a> on both and sign in to the same account. It connects your own devices privately.</li>
+<li>In <strong>Settings → Remote</strong>, turn on <strong>Share over Tailscale HTTPS</strong>. Until you do, only this computer can reach Workspacer. On Linux it may first ask you to run <code>sudo tailscale set --operator=$USER</code> once. Turning it off again removes every Tailscale Serve entry on the machine, so it asks.</li>
+<li>Under <strong>Pair a phone</strong>, choose a level and press <strong>Create pairing link</strong>. Scan the code. The link works once, within ten minutes.</li>
+</ol>
+<figure class="fig">
+<a href="shots/native-remote.webp" target="_blank"><img src="shots/native-remote.webp" width="1000" height="680" loading="lazy" alt="Settings, Remote: Pair a phone, with a choice of Read-only, Triage and Full control, a QR code, and a pairing link that works once." /></a>
+<figcaption>Pairing a phone. The code and address in this picture are made up.</figcaption>
+</figure>
+<p>A phone stays paired until 30 days after you last used it. <strong>Paired devices</strong> lists them all, and <strong>Revoke</strong> cuts one off at once.</p>
+<h3>On an iPhone or iPad</h3>
+<p>Add the page to your Home Screen first, with Share, then <strong>Add to Home Screen</strong>, and open it from there. The installed app has its own sign-in, so copy a fresh pairing link and paste it in. Notifications only reach the installed app.</p>
+<h3>Three levels</h3>
+<div class="tbl">
+<table>
+<thead><tr><th>Level</th><th>What the phone can do</th></tr></thead>
+<tbody>
+<tr><td>Read-only</td><td>See the sessions and read the chats. No notifications.</td></tr>
+<tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, stop a turn, attach photos, tidy the list, get notifications.</td></tr>
+<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, and manage jobs.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A phone on Triage cannot message an agent that runs with full access, because that would be the same as running commands. This includes <a href="#juno">Juno</a>. If you want it, turn on <strong>Can message agents that don't ask for permission</strong> when you pair. With Full control, a separate switch lets a phone approve <a href="#tickets">ticket changes</a>.</p>
+<p>With Full control, a phone also answers questions and shows the diff:</p>
+<div class="pair">
+<a class="d" href="shots/phone-question-dark.webp" target="_blank"><img src="shots/phone-question-dark.webp" width="390" height="844" loading="lazy" alt="A question on the phone: How should refunds show in the export, with two options and a field for another answer." /></a>
+<a class="l" href="shots/phone-question-light.webp" target="_blank"><img src="shots/phone-question-light.webp" width="390" height="844" loading="lazy" alt="A question on the phone: How should refunds show in the export, with two options and a field for another answer." /></a>
+<a class="d" href="shots/phone-changes-dark.webp" target="_blank"><img src="shots/phone-changes-dark.webp" width="390" height="844" loading="lazy" alt="A diff of src/queue.rs on the phone." /></a>
+<a class="l" href="shots/phone-changes-light.webp" target="_blank"><img src="shots/phone-changes-light.webp" width="390" height="844" loading="lazy" alt="A diff of src/queue.rs on the phone." /></a>
+</div>
+<p>No phone has a terminal or a file editor, or can commit, push or restore files. Do those at the computer.</p>
+<h3 id="phone-notifications">Phone notifications</h3>
+<p>Turn them on in the phone page's own settings. They need the HTTPS address from the steps above. Choose from: an agent needs you, a turn finished (any, or only after 1, 5 or 15 minutes), a session ended, one still working after 10 and 30 minutes, and ticket changes. You can hide the message text. Tap a notification to open the session. You approve there, not in the notification itself.</p>
+<p>Your hub sends them, encrypted, through the push service of your browser's maker, such as Apple or Google. <strong>Settings → Remote → Phone notifications</strong> on the computer can send a test.</p>
+</section>
+
+<section id="machines" class="doc">
+<h2>Other machines</h2>
+<h3>Link a machine</h3>
+<p>Link two hubs and the sessions of the other machine appear in your sidebar, marked with its name. You can read them, reply, approve, stop them and change their model. Files, terminal, Git and attachments stay on the machine they belong to.</p>
+<ol>
+<li>On the other machine, share its hub over Tailscale, and make a token for this one:
+<pre><code>workspacer token create --scope operator --label laptop</code></pre></li>
+<li>Put the token on one line in a file in this hub's config folder.</li>
+<li>In <strong>Settings → Remote → Linked machines</strong>, choose <strong>Link a machine</strong>. Give it a name, its address, such as <code>wss://studio.example.ts.net</code>, and the name of the file.</li>
+</ol>
+<p>It then says <em>Connected</em>, or why it could not connect. The scope of the token is the most this machine can do there: <code>view</code>, <code>triage</code> or <code>operator</code>. Keep both machines on the same release. <strong>Let this hub send dispatched work to it</strong> makes the other machine a choice under <a href="#agents-and-providers">Run on</a>.</p>
+<h3 id="serve">A hub that is always on</h3>
+<p>Run the hub alone on a home server or a cloud machine, and look at it from the app, your phone or the command line. It comes with the <a href="#background">workspacer command</a>:</p>
+<pre><code>workspacer serve                                # runs until you stop it
+workspacer status                               # what is running
+workspacer token pair --url https://my-host     # a pairing link for a phone
+workspacer token create --scope triage --label "dana's laptop"
+workspacer token list
+workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
+<ul>
+<li>It listens on this machine only. Put <code class="n">tailscale serve</code> in front of it for HTTPS, or give it <code class="n">--host</code> with <code class="n">--tls-cert</code> and <code class="n">--tls-key</code>. Without a certificate it refuses any address outside your Tailscale network. Keep it off the open internet.</li>
+<li>For a hub that comes back after a reboot, run it as a <a href="https://github.com/DJTouchette/workspacer/blob/main/docs/background-agents-cli.md#the-background-hub">systemd service</a>.</li>
+<li><code class="n">--server-mode</code> lets a machine that sleeps when idle do so. The hub pauses its sessions when nothing runs and nobody is connected, and wakes for the next request. There is a <a href="https://github.com/DJTouchette/workspacer/tree/main/deploy/railway">recipe for Railway</a>.</li>
+<li>If the hub loses its <code class="n">remote-token</code> file, it refuses to start, because a new one would lock out every paired device. Put the file back, or accept a new identity with <code class="n">--allow-new-token</code>.</li>
+</ul>
+</section>
+
+<section id="background" class="doc">
+<h2>Agents with no window</h2>
+<p>The <code>workspacer</code> command starts an agent from a terminal or a script and lets you walk away. It is the same kind of session as in the app.</p>
+<h3>Get the command</h3>
+<ul>
+<li><strong>Linux x64, Apple Silicon Mac, Windows x64:</strong> download <code>workspacer-server-&lt;os&gt;-&lt;arch&gt;</code> from the <a href="https://github.com/DJTouchette/workspacer/releases">releases page</a>, unpack it, and run <code>./workspacer install-cli</code> in its folder. On Linux and macOS this makes a link to that folder, so keep it where it is.</li>
+<li><strong>Windows with the app:</strong> the installer already brought it. Run <code>workspacer-rust.exe install-cli</code> in <code>%LOCALAPPDATA%\Programs\Workspacer Native</code>.</li>
+<li><strong>The macOS and Linux app downloads do not have it.</strong> On an Intel Mac or arm64 Linux, <a href="build.html#building">build it from source</a>.</li>
+</ul>
+<h3>Start one and come back</h3>
+<pre><code>$ workspacer run --name ship "Cut the release and open a pull request"
+3f2a91c0
+$ workspacer ps
+ID        STATE           NAME     PROVIDER  PERMISSIONS   ACTIVE  DIRECTORY
+3f2a91c0  needs approval  ship     claude    ask           12s     ~/code/api
+  Bash: make release
+  workspacer approve 3f2a91c0   or   workspacer deny 3f2a91c0 REASON
+77e01b4d  working         billing  codex     full-access   3s      ~/code/api
+$ workspacer approve ship
+Approved for 3f2a91c0: Bash: make release</code></pre>
+<p>An agent that needs you waits. Nothing is approved on a timer, and a paired phone is notified as usual.</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code class="n">run [PROMPT]</code></td><td>Start an agent here, or in <code class="n">--cwd</code>. Prints its short id. <code class="n">--wait</code> prints the reply instead, <code class="n">--follow</code> the whole transcript.</td></tr>
+<tr><td><code>ps</code></td><td>List agents, the ones that need you first. <code class="n">--all</code> adds ended ones.</td></tr>
+<tr><td><code class="n">logs AGENT</code></td><td>Print the transcript. <code class="n">--last</code> prints only the final reply, <code class="n">--follow</code> keeps going.</td></tr>
+<tr><td><code class="n">send AGENT TEXT</code></td><td>Send a message. <code class="n">--now</code> interrupts first, <code class="n">--wait</code> prints the reply.</td></tr>
+<tr><td><code class="n">wait AGENT…</code></td><td>Wait until each has finished or needs you.</td></tr>
+<tr><td><code class="n">approve AGENT</code></td><td>Allow what it asks for. <code class="n">--always=N</code> gives the lasting permission that <code>ps</code> lists as N.</td></tr>
+<tr><td><code class="n">deny AGENT [REASON]</code></td><td>Refuse, and say why.</td></tr>
+<tr><td><code class="n">answer AGENT ANSWER…</code></td><td>Answer its questions, one answer for each.</td></tr>
+<tr><td><code class="n">stop AGENT…</code></td><td>End it. <code class="n">--interrupt</code> ends only the current turn.</td></tr>
+<tr><td><code class="n">serve --detach</code></td><td>Start the background hub yourself.</td></tr>
+<tr><td><code>shutdown</code></td><td>Stop the background hub. It refuses while agents work, unless you add <code class="n">--force</code>.</td></tr>
+<tr><td><code class="n">link-app</code></td><td>Show the background hub's agents in the app.</td></tr>
+</tbody>
+</table>
+</div>
+<p>AGENT is a name, an id, or the first four characters or more of one.</p>
+<h3>Options for run</h3>
+<ul>
+<li><code class="n">--worktree</code> gives it a branch and folder of its own. If that is not possible, the command fails and starts nothing.</li>
+<li><code class="n">--provider</code> is <code>claude</code> unless you say <code>codex</code>, <code>antigravity</code>, <code>copilot</code> or <code>acp:&lt;id&gt;</code>. <code class="n">--model</code>, <code class="n">--effort</code> and <code class="n">--profile</code> work as in the app.</li>
+<li><code class="n">--permission-mode</code> is <code>ask</code>, <code class="n">accept-edits</code>, <code>plan</code>, <code>auto</code> or <code class="n">full-access</code>. Codex and Copilot take only <code>ask</code> and <code class="n">full-access</code>. Without it, the hub's default applies. Copilot never stops to ask, whichever you choose.</li>
+<li><code class="n">--timeout 10m</code> stops the waiting and leaves the agent running.</li>
+</ul>
+<h3>In scripts</h3>
+<pre><code>git diff main | workspacer run --wait --timeout 10m "Review this diff" - &gt; review.md</code></pre>
+<p>The reply goes to standard output and everything else to standard error. <code class="n">-</code> adds what you pipe in to the prompt, and <code class="n">--json</code> prints data. The exit code says how it went:</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Code</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>Done. With <code class="n">--wait</code>, the agent ended its turn. That does not say the task went well.</td></tr>
+<tr><td>1</td><td>Failed</td></tr>
+<tr><td>2</td><td>The command was typed wrong</td></tr>
+<tr><td>3</td><td>No hub to talk to</td></tr>
+<tr><td>4</td><td>The agent needs you</td></tr>
+<tr><td>124</td><td>The timeout passed</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Which hub it uses</h3>
+<p>The hub you name with <code class="n">--hub</code>, else one running alone on this machine, else the open app's. If there is none, <code>run</code> starts one in the background and says so. The other commands never start one.</p>
+<ul>
+<li><strong>With the app open</strong>, the agent shows in the app at once, and quitting the app pauses it.</li>
+<li><strong>To outlive the app</strong>, run <code>workspacer serve --detach</code> before you open the app. Then run <code class="n">workspacer link-app</code> once: the agents appear in the app under a machine called <em>background</em>.</li>
+<li>The background hub runs until <code>shutdown</code>, a restart of the machine or a crash. Agents it stops read Paused, and the next <code>send</code> picks them up. Its errors are in <code class="n">background-hub.log</code> in the <a href="#configuration">config folder</a>.</li>
+<li><strong>Inside an agent's session</strong>, <code>run</code> starts a child of that session, with that session's rights.</li>
 </ul>
 </section>
 
 <section id="jobs" class="doc">
 <h2>jobs</h2>
-<p>A <strong>job</strong> is work the hub does on your behalf without you being there: spawn an agent with a prompt, run a shell command, or call a bus capability, on an interval, at a time of day, once, or on demand. Jobs live in the <strong>hub</strong>, not the window. Under a headless <code>workspacer serve</code> they keep firing with nobody attached. The native app in local mode <em>is</em> its hub, so its jobs run for as long as the app is running, which includes sitting in the background with keep-running on. <strong>You create and change jobs by asking an agent</strong>, in any chat: say what you want to happen and when, and the agent writes the spec and proposes it (see <a href="#jobs-agents">below</a>). There is no form for it. You watch them in the <strong>Jobs</strong> view in the native app (<code>g j</code>), or in Settings &rarr; Jobs in the Electron app, where each row shows its next run, its last result, and an expandable run history, and where you approve, pause, run or remove them. There is also <code>workspacer jobs</code> in the terminal.</p>
-<p>The paths in this section are a standalone hub's. The native app's own hub keeps the same files in its own directory: see <a href="#configuration">configuration</a>.</p>
+<p>A job is work the hub starts for you: start an agent with a prompt, run a shell command, or call one of the hub's own methods. It runs every so many minutes, at a time of day, once, or when you press a button.</p>
+<p><strong>To make one, ask any agent</strong>, for example "every weekday at 7, run the tests and wake an agent if anything fails". The agent writes the job and proposes it. It arrives switched off and does nothing until you approve it. To change a job, ask again: you see the old one next to the proposed one, and the old one keeps running until you decide.</p>
+<figure class="fig">
+<a href="shots/native-jobs.webp" target="_blank"><img src="shots/native-jobs.webp" width="1000" height="680" loading="lazy" alt="The Jobs view: jobs that need your approval first, then the scheduled ones." /></a>
+<figcaption>The Jobs page, <code class="n">g j</code>. Approve, pause, run or remove a job, and see its past runs.</figcaption>
+</figure>
+<h3>When Workspacer is closed</h3>
+<p>Jobs run while their hub runs. For the app's own hub that means while the app is open, or minimized with <strong>Keep running when closed</strong>. A <a href="#serve">hub on its own</a> runs them with nobody there.</p>
+<p>Jobs survive a restart. One that came due while the hub was closed runs once at the next start. An interval carries on with the time it had left. A run that was cut short is marked as interrupted and is not run again.</p>
 
-<h3>triggers</h3>
-<p>Every job has exactly one trigger:</p>
+<h3>Triggers</h3>
+<p>Every job has exactly one:</p>
 <ul>
-<li><code>{"kind":"interval","everyMinutes":60}</code> : every N minutes (minimum 1). Restarting the hub does not start the wait over: it picks up where it was.</li>
-<li><code>{"kind":"daily","at":"09:00","days":[1,2,3,4,5]}</code> : at a time of day, hub-local. <code>days</code> is a weekday mask with <code>0</code> = Sunday; omit it for every day.</li>
-<li><code>{"kind":"once","once":"2026-09-01T09:00:00Z"}</code> : an RFC3339 timestamp. The job disables itself when it fires, so a failed run can't refire forever. A time that has already passed still fires once, because "run this at 9" set at 9:05 shouldn't silently mean never.</li>
-<li><code>{"kind":"manual"}</code> : only ever runs when you press <strong>Run now</strong>.</li>
+<li><code>{"kind":"interval","everyMinutes":60}</code>: every N minutes, at least 1.</li>
+<li><code>{"kind":"daily","at":"09:00","days":[1,2,3,4,5]}</code>: at a time of day on the hub's clock. In <code>days</code>, <code>0</code> is Sunday. Leave it out for every day.</li>
+<li><code>{"kind":"once","once":"2026-09-01T09:00:00Z"}</code>: one time, then the job switches itself off. A time that has already passed still runs once.</li>
+<li><code>{"kind":"manual"}</code>: only when you press <strong>Run now</strong>.</li>
 </ul>
-<p>The scheduler ticks every 30 seconds, so triggers are minute-precision by design. A due time that passed while the machine was asleep, or while the hub was not running, fires <em>once</em> on wake or start and then re-anchors, with no catch-up storm. A run the hub stopped in the middle of is recorded as failed, saying it was interrupted; it is not run again. If a job is still running when its next fire comes due, that fire is <strong>skipped, never queued</strong>, because a backlog of queued agent spawns would burn quota for nothing.</p>
+<p>The hub looks every 30 seconds. If a job is still running when its next time comes, that time is <strong>skipped</strong> and not saved up.</p>
 
-<h3>actions</h3>
+<h3>Actions</h3>
 <p>And exactly one action:</p>
 <ul>
-<li><strong>spawn</strong>: start an agent and send it a prompt. <code>cwd</code> and <code>prompt</code> are required, <code>provider</code>, <code>model</code>, <code>effort</code> and <code>permissionMode</code> optional. The agent appears in your fleet like any other.</li>
-<li><strong>shell</strong>: <code>command</code> (run through <code>/bin/sh -c</code>, or <code>cmd /C</code> on Windows) and an optional <code>cwd</code>.</li>
-<li><strong>call</strong>: one bus capability, <code>method</code> plus optional <code>params</code>.</li>
+<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code> and <code>permissionMode</code>. The session appears in your list like any other.</li>
+<li><strong>shell</strong>: a <code>command</code>, run with <code class="n">/bin/sh -c</code>, or <code class="n">cmd /C</code> on Windows, and an optional <code>cwd</code>.</li>
+<li><strong>call</strong>: one hub <code>method</code>, with optional <code>params</code>.</li>
 </ul>
-<p>A job's spawn goes out over the bus exactly like a remote spawn, so model ceilings and provider-native permission choices use the same path. Workspacer adds no separate child-grant clamp. Runs are capped at 15 minutes, and a failed run raises a notification.</p>
+<p>A run may take up to 15 minutes, and a failed one notifies you. For a spawn, success means the agent was started with its prompt. It does not mean the work went well.</p>
 
-<h3>run code first, then hand it to the agent</h3>
-<p>A spawn action can run <strong>context steps</strong> before the agent exists. Each step is a shell command (or a bus call) whose output is substituted into the prompt at <code>{{output}}</code>, or at <code>{{output.1}}</code>, <code>{{output.2}}</code>&hellip; when there are several. If the prompt mentions neither, the outputs are appended as fenced blocks rather than dropped. Up to four steps, each capped at 12,000 characters (an oversized one is elided in the middle, so both what ran and how it ended survive).</p>
-<p><strong>A step can also call the whole thing off</strong>, which is the more useful half. Each one carries three optional guards:</p>
+<h3>Check first, then start the agent</h3>
+<p>A spawn can run up to four context steps before the agent exists. Each is a shell command or a call, and its output goes into the prompt at <code>{{output}}</code>, or at <code>{{output.1}}</code>, <code>{{output.2}}</code> and so on when there are several. If the prompt names neither, the output is added at the end. Each step keeps up to 12,000 characters.</p>
+<p>A step can also call the run off, so that a quiet night costs no agent:</p>
 <ul>
-<li><code>skipIfEmpty</code>: no output means nothing happened, so don't wake a model. For a <code>call</code> step, JSON's several spellings of nothing count as empty too (<code>{}</code>, <code>[]</code>, <code>null</code>, <code>""</code>).</li>
-<li><code>skipUnlessMatch</code>: a regular expression; the agent spawns only if the output matches. An invalid pattern is refused when you save rather than at 3am.</li>
-<li><code>ignoreExitCode</code>: treat a nonzero exit as data rather than failure, for the guards that report "nothing found" that way (<code>grep</code>, most test runners). Only an exit <em>code</em> is forgiven. A timeout or an unstartable command still fails the run loudly.</li>
+<li><code>skipIfEmpty</code>: skip when there is no output. For a <code>call</code>, <code>{}</code>, <code>[]</code>, <code>null</code> and <code>""</code> count as empty.</li>
+<li><code>skipUnlessMatch</code>: skip unless the output matches this regular expression.</li>
+<li><code>ignoreExitCode</code>: accept a nonzero exit code, for commands such as <code>grep</code> and most test runners. A timeout still fails the run.</li>
 </ul>
-<p>Nothing is spawned until every step has run and every guard has passed, so a quiet night costs a shell command instead of an agent, a model call and a session to clean up. A guarded run records as <strong>skipped</strong> with the reason and, unlike a failure, stays silent, since a guard that fires nightly must not notify nightly. A healthy guarded job's history is mostly skips with the occasional real run in it.</p>
+<p>A run called off this way is listed as <strong>skipped</strong> with the reason, and does not notify you.</p>
 <pre data-job-example><code>{
-  "name": "Failing tests → agent",
+  "name": "Failing tests, then an agent",
   "enabled": true,
   "trigger": { "kind": "daily", "at": "07:00", "days": [1, 2, 3, 4, 5] },
   "action": {
@@ -589,7 +682,7 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
     "spawn": {
       "cwd": "/home/you/work/api-gateway",
       "provider": "claude",
-      "prompt": "Last night's test run:\n\n{{output}}\n\nTriage these failures and propose a fix for each.",
+      "prompt": "Last night's test run:\n\n{{output}}\n\nFind out why these fail and propose a fix for each.",
       "context": [
         {
           "kind": "shell",
@@ -601,23 +694,17 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
     }
   }
 }</code></pre>
-<p>Most mornings that job runs <code>go test</code>, sees no <code>FAIL</code>, and stops without spending anything. On the mornings something broke, an agent is already reading the failures when you sit down.</p>
 
-<h3>acting on an idle fleet</h3>
-<p>The hub publishes one read-only signal, <code>fleet.quiescence</code>, answering whether this machine's fleet is <strong>genuinely at rest</strong>. It exists so a job can act on "nothing is happening here" without you having to reimplement the safety logic in a shell script. Read it from a terminal or a script with <code>workspacer fleet quiescence</code>, which is exit-code gated: <strong>0</strong> at rest, <strong>1</strong> not at rest, <strong>2</strong> could not ask. Those last two are different answers and only the first two are knowledge, so a script that acts on success should never treat 2 as 1.</p>
-<p>The rule is <strong>refuse when unsure</strong>. It answers yes only when every one of these holds, and has held continuously for a dwell of several minutes:</p>
+<h3>Act when nothing is running</h3>
+<p><code>workspacer fleet quiescence</code> tells a script whether the machine is really at rest. It exits with <strong>0</strong> for yes, <strong>1</strong> for no, and <strong>2</strong> when it could not ask. Never treat 2 as an answer. It says yes only when all of this has been true for 12 minutes:</p>
 <ul>
-<li>every session that has not stopped is ready for input. A session that is <em>spawning</em> or resuming has not reported a state yet and does <strong>not</strong> count as idle;</li>
-<li>no session has a background task running, which is what a <code>run_in_background</code> shell (a dev server, a watcher, a poll loop) rides on: the session mode deliberately stays idle for those, so the count is the only sign they exist;</li>
-<li>nothing is waiting on a permission decision or an answer to a question;</li>
-<li><strong>no terminal is open.</strong> Nothing anywhere in work{spacer} tracks whether a terminal's shell is running a long command, so a live terminal blocks on presence alone, and keeps blocking until it is closed;</li>
-<li>no bus client is in use. Connection presence is not the test, or a phone with the mobile client parked in a background tab would hold the machine up forever; a client counts as in use until it has been <em>silent</em> for several minutes;</li>
-<li>no job is due to fire soon, and none is running;</li>
-<li>every federated peer is reachable and its own sessions are at rest. A peer that <em>cannot</em> be reached blocks: unreachable is unknown, not quiet.</li>
+<li>every session is ready for input, and none has background work or a request waiting for you;</li>
+<li>no terminal is open;</li>
+<li>no app, phone or other client has been used for several minutes;</li>
+<li>no job is running or about to run. Shell jobs do not count, or this check would block itself;</li>
+<li>every linked machine can be reached and is at rest too.</li>
 </ul>
-<p>When the answer is no it comes with a <strong>blocker per reason</strong>, each naming the session, job or peer responsible and saying what it is doing, so an unexpected no is something you can go and deal with rather than a bare false.</p>
-<p>Two limits worth knowing. <strong>A shell job does not count as a job about to fire</strong>, because a shell action is how you run this check, and a poller that counted itself would block forever; work you need protected belongs behind a spawn or call action. And an agent whose process has wedged mid-turn never reports its turn ending, so it reads as busy indefinitely and holds the machine up. That is the direction this is meant to fail in: it costs uptime rather than work.</p>
-<p>Wiring it up is an ordinary job. This check powers nothing down by itself; the script is yours, and what it does with a yes is entirely your call. The one machine work{spacer} can switch off on its own is a registered <a href="docs-electron.html#remote">remote worker node</a>, and that is a button somebody presses rather than anything a quiescence answer triggers.</p>
+<p>When the answer is no, it lists what is in the way. <code class="n">--json</code> prints that for a script. The check switches nothing off by itself. The script in this example is yours to write:</p>
 <pre data-job-example><code>{
   "name": "Power down when the fleet is quiet",
   "enabled": true,
@@ -627,28 +714,26 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
     "shell": { "command": "workspacer fleet quiescence --quiet &amp;&amp; /opt/wks/power-down.sh" }
   }
 }</code></pre>
-<p>Poll as often as you like; the check is cheap and the dwell, not your polling interval, is what decides how long the fleet must have been quiet. Use <code>--json</code> in a script that wants the blockers, and log them: the fastest way to find out what is really keeping a machine up is a week of "not at rest" reasons.</p>
-<p><strong>Ask an agent for this one.</strong> Tell it the path to your own power-down script and it proposes the job above with that path in place of <code>/opt/wks/power-down.sh</code>; like every proposal, it arrives <strong>switched off</strong> until you approve it. An agent without a script path from you should not propose it at all, because a job that runs a script nobody has written is not a job.</p>
 
-<h3>writing a job spec by hand (or having an agent write one)</h3>
-<p>There is no editor form: a job is just JSON, and the shape below is the whole language, enough for you (or the agent you ask) to write one from scratch. Anything the hub doesn't accept is refused at save time with a message naming the problem. The <code>//</code> notes below are annotations for you, not syntax: JSON has no comments, so strip them.</p>
+<h3>The whole job, field by field</h3>
+<p>A job is JSON. The <code>//</code> notes here are for you to read: JSON has no comments, so leave them out.</p>
 <pre data-job-spec><code>{
-  "id": "",                       // omit or leave blank to create; the hub mints one
+  "id": "",                       // leave out to create; the hub makes one
   "name": "Human-readable name",  // required
   "enabled": true,
   "proposedBy": "",               // set by the hub on an agent's proposal;
-                                  // while non-empty the job never runs
-  "replaces": "",                 // on a proposal: the id of the job it would change
-  "host": "",                     // "" runs inline; local | any | a peer name
-                                  // submits a work-queue item (spawn/shell only)
-  "priority": 0,                  // queue priority, higher first; only with host
-  "createdBy": "",                // "lookout" on a job the assistant wrote: then only
-                                  // a plain spawn, never with jobFullAccess
+                                  // the job never runs while it is there
+  "replaces": "",                 // on a proposal: the id of the job it changes
+  "host": "",                     // "" runs here at once; local | any | a machine's
+                                  // name goes through its queue (spawn, shell)
+  "priority": 0,                  // in the queue, higher first; only with host
+  "createdBy": "",                // "lookout" on a job Juno wrote: then only
+                                  // a plain spawn, never with full access
   "trigger": {
     "kind": "interval",           // interval | daily | once | manual
-    "everyMinutes": 60,           // interval: >= 1
-    "at": "09:00",                // daily: HH:MM, hub-local
-    "days": [1, 2, 3, 4, 5],      // daily: 0 = Sunday .. 6 = Saturday; omit = every day
+    "everyMinutes": 60,           // interval: at least 1
+    "at": "09:00",                // daily: HH:MM on the hub's clock
+    "days": [1, 2, 3, 4, 5],      // daily: 0 = Sunday; leave out for every day
     "once": "2026-09-01T09:00:00Z" // once: RFC3339
   },
   "action": {
@@ -656,18 +741,18 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
     "spawn": {
       "cwd": "/abs/path",         // required
       "prompt": "What the agent starts with", // required
-      "provider": "claude",       // claude | codex | copilot | opencode | pi
+      "provider": "claude",       // claude | codex | antigravity | copilot
       "model": "",                // blank = the provider's default
-      "effort": "",               // provider effort level, if it has one
-      "permissionMode": "",       // provider-native permission mode
+      "effort": "",               // thinking level, if the provider has one
+      "permissionMode": "",       // the provider's own access mode
       "context": [                // optional, max 4, run before the spawn
         {
           "kind": "shell",        // shell | call
           "shell": { "command": "git log --oneline -20", "cwd": "" },
           "call":  { "method": "layoutPresets.list", "params": {} },
-          "skipIfEmpty": true,    // no output -> skip the run, spawn nothing
-          "skipUnlessMatch": "",  // regex; spawn only on a match
-          "ignoreExitCode": false // nonzero exit is data, not failure
+          "skipIfEmpty": true,    // no output: skip the run
+          "skipUnlessMatch": "",  // regular expression; start only on a match
+          "ignoreExitCode": false // accept a nonzero exit code
         }
       ]
     },
@@ -675,178 +760,146 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
     "call":  { "method": "…", "params": {} }
   }
 }</code></pre>
-<p>Fill in only the branch you're using: one <code>trigger.kind</code> and its fields, one <code>action.kind</code> and its payload. A context step likewise carries <em>either</em> <code>shell</code> or <code>call</code>, matching its own <code>kind</code>. The rules the hub enforces:</p>
-<ul>
-<li>a job needs a <code>name</code>; a spawn needs <code>cwd</code> and <code>prompt</code>; a shell needs a <code>command</code>; a call needs a <code>method</code>;</li>
-<li>a <code>call</code>, as an action or as a context step, may not target <code>jobs.*</code> (that would recurse into the job system itself) or <code>hub:&lt;peer&gt;/</code> (job state doesn't federate; to run a spawn or shell job on another machine, set <code>host</code> as described <a href="#jobs-queue">below</a>);</li>
-<li>at most four context steps, and a <code>skipUnlessMatch</code> that doesn't compile is rejected;</li>
-<li><code>host</code> is <code>""</code>, <code>local</code>, <code>any</code> or a federation peer name (letters, digits, <code>-</code>, <code>_</code>), <code>priority</code> is an integer, and a <code>call</code> action may not carry a <code>host</code>.</li>
-</ul>
+<p>Fill in only the trigger, the action and the step kind you use. The hub refuses a job it does not understand and says why. A <code>call</code> may not use <code>jobs.*</code> or another machine's methods.</p>
 
-<h3 id="jobs-queue">running a job through the work queue</h3>
-<p>By default a job runs <em>inline</em>, the moment it fires. Set <code>host</code> on a spawn or shell job and it goes through the host <strong>work queue</strong> instead, which starts work only when a slot of its kind is free and the machine is not under memory, CPU or disk pressure. <code>"host": "local"</code> queues it on this machine; a peer name queues it on that federation peer (it must be configured, connected and dispatch-enabled); <code>"any"</code> picks the best eligible host, the same way <code>queue.targets</code> ranks them. <code>priority</code> (default 0) orders it in that queue, higher first.</p>
-<p>Context steps still run here, first, and their output is rendered into the prompt before the item is submitted, so the guards still cost nothing when there is nothing to do. The run's history row then reads <code>queued &lt;item id&gt; on &lt;host&gt;</code>; the item itself is followed in the Hosts view. While an item this job submitted is still queued or running, the next fire records <strong>skipped</strong>, and if the peer holding it cannot be asked, that counts as still running. A submission whose outcome is unknown (the peer dropped mid-call) is reported as an error and is never retried by itself. A shell job queued on a peer is accepted there only when that peer was paired with its own host credential.</p>
-<p>Specs are stored by the hub at <code><em>&lt;config-dir&gt;</em>/workspacer-hub/jobs.json</code>, mode <code>0600</code>, with run history beside it in <code>jobs-history.json</code> and when each job is next due in <code>jobs-state.json</code>. They do <em>not</em> live in your library or your layout. See <a href="#configuration">where everything goes</a> for why the hub keeps its own directory. To install a spec written elsewhere: have an agent propose it, run <code>workspacer jobs add -f &lt;file&gt;</code>, or edit <code>jobs.json</code> yourself, which is the next section.</p>
+<h3 id="jobs-queue">Running a job through the queue</h3>
+<p>Without <code>host</code>, a job runs the moment it is due. With it, a spawn or shell job waits in a machine's queue until a slot is free and the machine is not short of memory, processor or disk. <code>local</code> is this machine, a name is a <a href="#machines">linked one</a> that accepts dispatched work, and <code>any</code> picks the best. Context steps still run here first. Follow the item on the <strong>Hosts</strong> page. While it is queued or running, the job's next time is skipped. If the connection drops while the job is handed over, it is reported as an error and not sent twice.</p>
 
-<h3>editing jobs.json by hand</h3>
-<p><code>jobs.json</code> is a file you are meant to be able to open in an editor. The hub <strong>re-reads it by itself</strong>: the scheduler polls the file on the same 30-second tick it uses to fire jobs, so a saved edit takes effect within half a minute, on a running hub, with nothing restarted and no window open. It behaves the same under <code>workspacer serve</code>, because the watching happens in the hub rather than in any window.</p>
+<h3>The jobs file</h3>
+<p>The hub keeps jobs in <code>jobs.json</code>, mode <code>0600</code>. For a hub on its own that is <code>~/.config/workspacer-hub/jobs.json</code>. For the app's hub it is <code>hub/jobs.json</code> in the app's data folder. The runs are beside it in <code class="n">jobs-history.json</code>, and the next times in <code class="n">jobs-state.json</code>. See <a href="#configuration">where everything goes</a>.</p>
+<p>These steps are for editing jobs.json by hand. The hub notices the change and re-reads it by itself, on the same 30-second tick that starts jobs, with nothing restarted.</p>
 <ol>
-<li>Open <code><em>&lt;config-dir&gt;</em>/workspacer-hub/jobs.json</code>. On Linux that is <code>~/.config/workspacer-hub/jobs.json</code>. If it does not exist yet, create it with <code>{"jobs": []}</code> and add to that.</li>
-<li>Add, change or delete an entry in the <code>jobs</code> array, in the shape above. Save the file.</li>
-<li>Wait up to 30 seconds.</li>
-<li>Check that it took. <code>workspacer jobs list</code> prints each job with its next run; the Jobs view shows the same thing. A job you added by hand comes back with an <code>id</code> filled in, and that is the hub telling you it has read your edit.</li>
+<li>Open the file. If there is none, start with <code class="n">{"jobs": []}</code>.</li>
+<li>Add, change or delete an entry in <code>jobs</code>, and save. A new job needs <code class="n">"enabled": true</code>, or it stays off.</li>
+<li>Within half a minute, check it with <code class="n">workspacer jobs list</code> or on the Jobs page. A new job now has an <code>id</code>, which means the hub read it.</li>
 </ol>
-<p>Three fields are filled in for you so you never have to type them: <code>id</code>, <code>createdAt</code> and <code>updatedAt</code>. Leave <code>id</code> out and one is minted; leave two rows carrying the <em>same</em> id, which is what copy-pasting a block gives you, and they are split apart. All three are written back into the file. The one thing not guessed for you is <code>enabled</code>, which defaults to <code>false</code> when it is missing, so a new job needs <code>"enabled": true</code> or it will sit there doing nothing.</p>
-<p><strong>A mistake costs nothing.</strong> If the file does not parse, the hub keeps the schedule it is already running, logs what was wrong, and looks again on your next save. The same holds if the file briefly goes missing, which is what several editors do while saving. A single row the validator refuses is dropped on its own, with a log line naming it, and the other jobs keep running. Stopping everything is therefore something you have to mean: a file that parses, with an empty array, <code>{"jobs": []}</code>.</p>
-<p>Editing by hand and changing jobs from the app mix safely. Every hub write re-reads the file first, so approving or pausing one job from the app lands on top of what is on disk rather than on top of a snapshot from startup, and a job you typed into your editor a minute earlier is still there afterwards. Only the job you actually changed is re-anchored, so renaming one job does not quietly push every other interval job's next run forward.</p>
-<p><strong>Point at a script rather than inlining one.</strong> A <code>shell</code> action's <code>command</code> already goes through <code>/bin/sh -c</code>, so the tidiest thing to put in it is the path to a script: keep the script in <code>~/.workspacer/scripts/</code> and write <code>"command": "~/.workspacer/scripts/nightly-tests"</code>. (On Windows the command goes through <code>cmd /C</code>, so write <code>%USERPROFILE%\.workspacer\scripts\nightly-tests</code>.) A script is a file you can run, diff and review on its own; a shell blob wedged into a JSON string is none of those, and its quoting is where hand-written specs usually go wrong. Nothing in the spec knows about that directory and nothing needs to: it is a convention, not a feature.</p>
-<p>One more time, because it is the mistake that gets made most: <strong>JSON has no comments.</strong> The <code>//</code> notes in the reference block above are annotations for you. Copying them into the file makes it unparseable, and an unparseable file is a file the hub ignores.</p>
-<blockquote><strong><code>jobs.json</code> is executable configuration, and writing it is equivalent to writing a crontab.</strong> A shell action is a command run as you, on a timer, with nobody watching; a spawn action starts an agent the same way. No new capability is involved, since anything with a shell could already do this. Two things genuinely are new next to a session you are sitting in front of: it <em>persists</em>, and it runs <em>unattended</em>. Treat editing this file the way you treat <code>crontab -e</code>, and be as careful about what you paste into it.</blockquote>
+<p>If the file does not parse, the hub writes that to its log and keeps the schedule it is already running. One bad entry is left out and the others go on. When you approve or pause a job in the app, the hub re-reads the file first, so your edit is not lost.</p>
+<p>Put longer commands in a script and give the job its path. <code>~/.workspacer/scripts/</code> is a good place for them: it is a convention, not a feature.</p>
+<blockquote><strong>Writing this file is equivalent to writing a crontab.</strong> Its commands run as you, on a timer and unattended. Be as careful with what you paste into it.</blockquote>
 
-<h3>the command line</h3>
-<p>A spec written anywhere, by hand or by an agent you asked, becomes a real job with one command:</p>
-<pre><code>workspacer jobs add -f nightly-triage.json     # or: … -f -   to read stdin
-workspacer jobs list                           # next run + last result per job
-workspacer jobs show &lt;id&gt;                      # print one spec back as JSON
-workspacer jobs history &lt;id&gt;                   # recent runs, newest first
-workspacer jobs run &lt;id&gt;                       # fire it now
-workspacer jobs approve &lt;id&gt;                   # arm an agent's proposal
-workspacer jobs enable &lt;id&gt; | disable &lt;id&gt;
+<h3>From the command line</h3>
+<pre><code>workspacer jobs add -f nightly.json     # or -f - to read standard input
+workspacer jobs list                    # next run and last result
+workspacer jobs show &lt;id&gt;
+workspacer jobs history &lt;id&gt;
+workspacer jobs run &lt;id&gt;
+workspacer jobs approve &lt;id&gt;
+workspacer jobs enable &lt;id&gt;             # or disable
 workspacer jobs remove &lt;id&gt;</code></pre>
-<p>Ids can be shortened to any unique prefix. The spec is validated locally before it's sent, so a typo tells you what's wrong instead of failing as a connection error. Point it at another machine with <code>--host</code>/<code>--hub-port</code>, and at a specific credential with <code>--token</code> (it otherwise reuses the pairing token in your config dir). <code>--json</code> prints raw output for scripting.</p>
+<p>The start of an id is enough if only one job has it. These commands talk to a hub on port 7895 with the credential in the config folder. For the app's own hub, add <code class="n">--hub-port</code> and <code class="n">--token</code>. See <a href="#background">agents with no window</a> for where the command comes from.</p>
 
-<h3 id="jobs-agents">agents write jobs; you approve them</h3>
-<p>Agents ship with a <strong>jobs skill</strong>, so in any chat you can ask for "a job that checks the nightly build every morning and wakes an agent if it failed" and get one. An agent with the workspacer tools at the <strong>operator</strong> tier can read your jobs (<code>list_jobs</code>, <code>job_history</code>), run or delete an existing one, and <strong>propose</strong> new ones (<code>propose_job</code>). It cannot install one. A proposed job is saved <em>disabled</em> and stamped with a <code>proposedBy</code> name; the hub refuses to schedule it and refuses <code>run</code> on it, and it stays that way until you approve it, in the Jobs view (proposals sort to the top with an Approve button) or with <code>workspacer jobs approve</code>. You get a notification when one arrives. The assistant writes its own jobs with <code>write_job</code> instead: one that only starts a session, run on demand with no approval, while a schedule arrives as a proposal like any other.</p>
-<p><strong>Changing a job works the same way.</strong> The agent proposes the whole new spec with <code>"replaces"</code> set to the existing job's id. Nothing changes until you approve it; then the job takes the new name, trigger and action in place, keeping its id, its run history and whether it was paused. Removing a job withdraws any change still waiting on it.</p>
-<p>The reason for the split: a job is argv that runs unattended, on a schedule, indefinitely. Anything that talks its way into an agent, a poisoned README or a hostile issue comment, could otherwise buy itself a nightly foothold. There is no agent-facing tool for the ordinary write, so an agent's suggestion always lands in a review queue rather than in your crontab. Read the trigger and the action before approving; that click is the whole security boundary.</p>
-
-<h3>who can manage jobs</h3>
-<p>The <code>jobs.*</code> capabilities are <strong>host-authority only</strong>: the app as its hub's owner, a client on a full-control pairing, the <code>workspacer jobs</code> CLI, and operator-tier agent tokens. Plugin tokens and view/triage tiers are refused at call time and see no job tools at all. <code>jobs.list</code> is gated as tightly as the writes, because the list discloses your prompts and shell commands. Operator-tier agents are the half-exception described above: they hold the read side and <code>jobs.propose</code>, never <code>jobs.upsert</code>.</p>
+<h3 id="jobs-agents">Who can do what</h3>
+<p>An ordinary agent can read jobs, run or remove one, and propose. It cannot approve or switch one on. A job is a command that runs on a timer, and a hostile README or issue comment could talk an agent into one. Your approval is the check, so read what it runs and when.</p>
+<p><a href="#juno">Juno</a> is the exception. It can write a job that only runs on demand without asking you. Its schedules wait for approval, it can have 20 jobs, and they never start an agent with full access. <strong>Jobs start sessions with full access</strong>, under <strong>Settings → Providers</strong>, is off unless you turn it on. Read-only and Triage devices cannot see jobs at all.</p>
 </section>
 
 <section id="extending" class="doc">
-<h2>mcp, plugins, and the tui</h2>
-<p>Three ways past the window: let an <strong>agent drive the hub</strong> over MCP, load <strong>plugins</strong> that add tools, or run the <strong>terminal client</strong>. All three are the hub's doing, so they work the same whichever client you look through.</p>
-<h3>the work{spacer} tools (MCP)</h3>
-<p>The hub exposes itself to agents as MCP tools. Every supported agent work{spacer} starts receives them automatically, along with the tools of every enabled plugin: there is nothing to configure and nothing to paste. This is what makes <a href="#spawning">spawning</a> work. <code>spawn_agent</code> is one of these tools, and the wakes come back over the same connection.</p>
-<p>The driving set:</p>
+<h2>Tools, plugins and the terminal client</h2>
+<h3>Workspacer tools (MCP)</h3>
+<p>Every agent Workspacer starts gets its tools over MCP, with nothing to set up. They are what lets it start other agents, read and message sessions, propose jobs and work on its pull request. The ones you will see most:</p>
 <ul>
-<li><code>list_agents</code>, the running agents with their state, usage, and any pending asks.</li>
-<li><code>get_transcript</code>, read a session's conversation.</li>
-<li><code>spawn_agent</code> / <code>create_terminal</code>, start a new agent or shell.</li>
-<li><code>send_message</code>, send a prompt to an agent.</li>
-<li><code>approve</code> / <code>answer</code>, resolve a permission prompt or answer a question.</li>
-<li><code>signal</code> / <code>terminal_input</code>, interrupt or stop an agent, or type into a shell.</li>
-<li><code>notify</code>, raise a notification.</li>
+<li><code>spawn_agent</code>, <code>list_agents</code>, <code>get_conversation</code>, <code>send_message</code>: work with other sessions.</li>
+<li><code>approve</code>, <code>answer</code>, <code>signal</code>: settle a request or stop a session.</li>
+<li><code>notify_when</code>: hear when a session is done or stuck.</li>
+<li><code>pull_request</code>, <code>get_ticket</code>, <code>propose_job</code>: the features on this page.</li>
 </ul>
-<p>The full catalog is about a hundred tools: session snapshots and conversations, projects and config, briefs, jobs, file and search access. An agent can call the <code>help</code> tool for any of them. Each session's token identifies it and is revoked when the session ends; the provider's own permission mode remains the boundary on what the agent may execute. Pi is unsupported because it has no MCP client.</p>
-<p><strong>Callers with no token get nothing.</strong> The MCP endpoint listens on loopback over plain HTTP (port <code>7897</code> by default), and loopback is reachable by every other process and user account on the machine. So a request that presents no credential is answered with <code>401</code>, not with your sessions. Agents you start are unaffected, because each carries its own per-session token.</p>
-<p>To point your <em>own</em> MCP client at it, mint a token with <code>workspacer token create --scope operator --label "my client"</code> and send it as <code>Authorization: Bearer &lt;token&gt;</code>, or as <code>?t=&lt;token&gt;</code> on the URL for clients that cannot set headers. A <code>view</code> or <code>triage</code> token gets a correspondingly smaller set of tools. The <code>facade.untokenedAccess</code> config key is the escape hatch: see <a href="#configuration">configuration</a>. The endpoint details are on the <a href="build.html#mcp">build &amp; internals</a> page.</p>
-<h3>plugins</h3>
-<p>A plugin is a folder with a manifest. It can run a supervised <strong>sidecar</strong> process, contribute <strong>MCP tools</strong> that every agent then receives, and, in clients that can show them, add <strong>panes</strong>. The hub loads and supervises plugins, so the sidecars and the tools work under the native app's hub and under <code>workspacer serve</code>.</p>
-<p>What the native app does not have is plugin UI: it shows no plugin panes, and it has no plugin manager. Browsing the catalog, installing, enabling and disabling plugins has a UI in the Electron app only, described in the <a href="docs-electron.html#extending">Electron app docs</a>.</p>
-<blockquote>Enabled plugins are trusted local code running as your user, with your access to the machine. There is no sandbox. Only enable plugins you trust.</blockquote>
-<p>To write one, see <a href="build-plugin.html">build a plugin</a>.</p>
-<h3>the terminal client (wks-tui)</h3>
-<p><code>wks-tui</code> is a terminal client on the same bus, for when you would rather stay on the keyboard or the box has no display. It talks to the hub by default. If no hub is running on this machine it starts one (<code>workspacer-rust serve</code>) and stops it again on exit; <code>--no-spawn</code> turns that off, and a hub that was already running is left alone. Point it at another machine's bus to drive that one instead.</p>
-<p>Navigation is vim-first: <code>Ctrl-K</code> opens a fuzzy command palette and <code>j</code>/<code>k</code> move. Its config (theme and key remaps) lives at <code>~/.config/workspacer/tui.json</code>. The <a href="docs-electron.html#extending">Electron app docs</a> list its keys in full, and the <a href="build.html">build &amp; internals</a> page covers launching it from source.</p>
+<p>To connect your own MCP client, make a token with <code>workspacer token create --scope operator --label "my client"</code> and send it as <code>Authorization: Bearer &lt;token&gt;</code>. A hub on its own serves MCP on port 7897. A <code>view</code> or <code>triage</code> token gets fewer tools. Without a token, the answer is <code>401</code>. More under <a href="build.html#mcp">the MCP facade</a>.</p>
+<h3>Plugins</h3>
+<p>A plugin is a folder with a manifest. It can run a process of its own beside the hub and give every agent new tools. The app has no plugin page and shows no plugin windows: put the folder in the hub's <code>plugins/</code> folder and restart the hub. See <a href="build-plugin.html">build a plugin</a>.</p>
+<blockquote>A plugin is code that runs as you, with your access to the machine. There is no sandbox. Only use ones you trust.</blockquote>
+<h3>The terminal client</h3>
+<p><code class="n">wks-tui</code> shows a hub's sessions in a terminal: read, reply, approve, start agents. It is not in any download. Build it from the source with <code class="n">make build-tui</code>. Its keys and theme are in <code>~/.config/workspacer/tui.json</code>.</p>
 </section>
 
 <section id="configuration" class="doc">
-<h2>configuration</h2>
-<p>Almost everything is a plain file on disk that you can read, diff and edit. Which directory a file lives in depends on which hub owns it.</p>
-<h3>where config lives</h3>
-<p><strong>A standalone hub</strong> (<code>workspacer serve</code>), the Electron app and <code>wks-tui</code> share one config directory:</p>
+<h2>Configuration</h2>
+<p>Settings are plain files you can read and edit. Where they are depends on which hub they belong to.</p>
+<h3>Where everything goes</h3>
+<p><strong>The app's own hub</strong> keeps everything in one data folder:</p>
 <ul>
-<li>Linux: <code>$XDG_CONFIG_HOME/workspacer</code>, falling back to <code>~/.config/workspacer</code></li>
-<li>macOS: <code>~/.config/workspacer</code> (same XDG fallback)</li>
-<li>Windows: <code>%APPDATA%\workspacer</code> (else <code>~/AppData/Roaming/workspacer</code>)</li>
+<li>Linux: <code>~/.local/share/Workspacer Native</code></li>
+<li>macOS: <code>~/Library/Application Support/Workspacer Native</code></li>
+<li>Windows: <code>%LOCALAPPDATA%\Workspacer Native</code></li>
 </ul>
-<p>The files in it that the hub reads:</p>
+<p>In it, <code>config/</code> has <code>config.yaml</code>, tokens, linked machines and plugins, <code>hub/</code> has the jobs, and <code>state.db</code> has the sessions.</p>
+<p><strong>A hub on its own</strong>, started with <code class="n">workspacer serve</code> or in the background by <code class="n">workspacer run</code>, uses two folders:</p>
 <ul>
-<li><code>config.yaml</code>, the main settings file (YAML). Written with defaults on first run, deep-merged with your edits on load.</li>
-<li><code>remote-token</code>, the hub's own credential. It is the hub's identity, so losing it is not something to recover from by deleting it.</li>
-<li><code>tokens.json</code>, the scoped tokens you have minted with <code>workspacer token create</code> (mode <code>0600</code>).</li>
-<li><code>peers.json</code>, the <a href="#remote">other hubs</a> this one links out to.</li>
-<li><code>nodes.json</code>, the registry of remote worker nodes, mode <code>0600</code>. Read once at startup.</li>
-<li><code>plugins/</code> and <code>plugin-settings.json</code>, installed plugins and their settings.</li>
+<li><code>~/.config/workspacer/</code>, or <code>%APPDATA%\workspacer</code> on Windows: the config folder, with the same files as <code>config/</code> above.</li>
+<li><code>~/.config/workspacer-hub/</code>: the jobs.</li>
 </ul>
-<p><strong>The native app in local mode</strong> keeps its hub's state to itself, under <strong>Workspacer Native</strong> (formerly <strong>Workspacer Native Rust Preview</strong>) in the platform's local-data directory (<code>~/.local/share</code> on Linux, <code>%LOCALAPPDATA%</code> on Windows). Inside it:</p>
+<p>So the two do not share sessions, jobs or tokens. Jobs are per hub. Both use two more places:</p>
 <ul>
-<li><code>config/</code> is that hub's config directory: its own <code>config.yaml</code> and <code>peers.json</code>, and the ports it listens on.</li>
-<li><code>hub/</code> is that hub's state directory: <code>jobs.json</code> lives here.</li>
-<li><code>state.db</code> is the session engine's database.</li>
+<li><code>~/.workspacer/</code>: yours to open and edit. It has <code>skills/</code>, <code>scripts/</code>, <code>worktrees/</code>, Juno's folder and <code class="n">model-rates.json</code>.</li>
+<li><code>&lt;project&gt;/.workspacer/</code>: the same idea for one repository. Commit it or ignore it as you like. The project's <code>brief.md</code> is here.</li>
 </ul>
-<p>So a native install and a standalone hub on the same machine do not share sessions, jobs or tokens. They do share your home directory, which means they share <code>~/.workspacer/</code> below. Wherever the rest of these docs give a path under <code>~/.config/workspacer</code> or <code>~/.config/workspacer-hub</code>, the native app's own hub has the same file under its <code>config/</code> or <code>hub/</code> directory instead. Its bus and MCP ports are allocated for it and saved, so <code>workspacer</code> commands aimed at it need <code>--hub-port</code> and <code>--token</code>.</p>
-<p>The app's own look and keys are neither of those: they are device preferences, saved in <code>workspacer/native-settings.json</code> and <code>workspacer/native-theme.json</code> in the config location above. See <a href="#settings">appearance and settings</a>.</p>
-<h3>where everything goes</h3>
-<p>Four directories, and since three of them are called some version of "workspacer", the rule for which is which is worth stating plainly.</p>
-<ul>
-<li><strong>The config dir</strong>, <code>~/.config/workspacer</code> above: <strong>settings and state the hub owns</strong>, listed just above. Read by every client. It is also the one directory the file-access guard treats as secret wholesale, so an agent cannot write into it over the bus.</li>
-<li><strong><code>~/.workspacer/</code></strong>: <strong>your user-global working directory</strong>, meant to be opened, read and edited. <code>model-rates.json</code> lives here (hot-reloaded), as do <code>scripts/</code> (the scripts your <a href="#jobs">jobs</a> point at), <code>worktrees/</code>, <code>handoffs/</code> and <code>agent-skills/</code> (the skill bundles handed to sessions at launch). The rule for this directory: user-global, plain files, hand-editable, re-read while running where that matters.</li>
-<li><strong><code>&lt;project&gt;/.workspacer/</code></strong>: <strong>the same idea, per repository</strong>. It lives inside the repo, so you can commit it or ignore it as you like. The project <code>brief.md</code> and its archive live here.</li>
-<li><strong><code>~/.config/workspacer-hub/</code></strong>, a <em>sibling</em> of the config dir rather than a child: <strong>state the hub process owns</strong>. <code>jobs.json</code>, <code>jobs-history.json</code> and <code>jobs-state.json</code> live here, mode <code>0600</code>. The split is about ownership: the hub outlives any window, and these are the files it writes.</li>
-</ul>
-<p>Two consequences worth saying out loud rather than letting you discover them. <strong>Job specs are per hub, while <code>~/.workspacer/</code> is per user.</strong> Run two hubs on one machine and you get two job files and one shared working directory; job state does not federate to other machines either, by design. And <strong><code>model-rates.json</code> already follows the <code>~/.workspacer/</code> rule</strong> without having been changed to fit it: a plain JSON file, edited by hand, re-read while the hub runs. It is the rule's own worked example.</p>
-<p>Outside all four: the session engine's database, which is cache-shaped rather than something you edit, and each CLI's own directory (<code>~/.claude/</code> and the like), which belongs to that CLI.</p>
-<h3>model pricing</h3>
-<p>A session's cost readout is priced from a built-in per-model rate table (Claude and OpenAI list rates). Claude, Codex and GitHub Copilot costs are computed from it; neither Codex's nor Copilot's wire reports dollars, so those figures are estimates of the underlying model's list price rather than of what you are billed. List prices drift, so the table is editable: to correct a rate or add a model it does not know, drop a <code>~/.workspacer/model-rates.json</code>:</p>
+<p>In the config folder, <code class="n">remote-token</code> is the hub's identity. Do not delete it. <code>tokens.json</code> and <code>peers.json</code> have the paired devices and linked machines. An agent cannot write to this folder through Workspacer. The app's own look and keys are in <code class="n">native-settings.json</code> and <code class="n">native-theme.json</code> in <code>~/.config/workspacer</code>, or <code>%APPDATA%\workspacer</code>.</p>
+<h3>config.yaml, the hub's settings</h3>
+<p>Leave out what you do not want to change. The Settings pages edit most of this for you. These keys are useful to know, and some have no switch:</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Key</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>agents.lookout.fullAccess</code></td><td>Whether <a href="#juno">Juno</a> and the agents it starts run without asking. Default <code>true</code>.</td></tr>
+<tr><td><code>agents.childFullAccess</code></td><td>Whether <a href="#spawning">sessions started by agents</a> run without asking. Default <code>false</code>.</td></tr>
+<tr><td><code>agents.jobFullAccess</code></td><td>The same for sessions started by <a href="#jobs">jobs</a>. Default <code>false</code>.</td></tr>
+<tr><td><code>agents.binaries</code></td><td>Where to find each CLI, when it is not on <code>PATH</code>.</td></tr>
+<tr><td><code>agents.worktreeRoot</code></td><td>Where new worktrees go.</td></tr>
+<tr><td><code>acp.agents</code></td><td>The <a href="#acp">agents you add yourself</a>.</td></tr>
+<tr><td><code>projects</code></td><td>Your projects. For one of them, <code>worktreeSetup</code> lists commands to run in each new worktree.</td></tr>
+<tr><td><code>sessions.idleShutdownMinutes</code></td><td>When a quiet session pauses. Default 30, <code>0</code> for never.</td></tr>
+<tr><td><code>sessions.checkpoints</code></td><td>The <a href="#undo">undo</a> snapshots: <code>enabled</code>, <code>maxPerSession</code> and size limits.</td></tr>
+<tr><td><code>queue</code></td><td>How many agents and shell commands may run from the queue, and how busy the machine may be.</td></tr>
+<tr><td><code>tickets.jira</code></td><td>The Jira <code>site</code>, <code>email</code>, <code>tokenFile</code> and <code>projects</code>.</td></tr>
+<tr><td><code>facade.untokenedAccess</code></td><td>What an MCP client with no token may do: <code>deny</code> (default), <code>view</code> or <code>operator</code>. Anything but <code>deny</code> opens your sessions to every program on the machine.</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Prices</h3>
+<p>Costs in the app are estimates from list prices, never your bill. A model with no known price, such as GPT-5 and GPT-6, shows no cost. Add or correct prices in <code>~/.workspacer/model-rates.json</code>, in dollars per million tokens. The key is the start of the model's name:</p>
 <pre><code>{
   "gpt-5.4": { "input": 1.25, "output": 10.0, "cached_input": 0.125 }
 }</code></pre>
-<p>Keys are model-id prefixes (longest match wins), values are dollars per million tokens, and the file is hot-reloaded, so your overrides beat the built-ins.</p>
-<h3>config.yaml, the hub's settings</h3>
-<p>Missing keys fall back to defaults, so a partial file is fine. The native app's Settings pages edit a few of these for you, one field at a time, and read the result back. The keys that matter to the native app and to a standalone hub:</p>
+<h3>Ports</h3>
+<p>A hub on its own listens on 7895 (clients) and 7897 (MCP), and its session engine on 7890 and 7891. The app's hub tries 7895 and 7897 first and takes others if they are busy. It writes the ones it got to <code class="n">config/hub-port</code> and <code class="n">config/mcp-port</code>, and keeps them.</p>
+<h3>Environment variables</h3>
 <ul>
-<li><strong>projects</strong>: the shared project registry. Per-directory name and icon, pins and recency. Edited from the Projects page.</li>
-<li><strong>agents</strong>: <code>defaultProvider</code>, per-provider <code>binaries</code> (blank means "find it on <code>PATH</code>"), <code>autoTitle</code> (<code>enabled</code> and the <code>model</code> that writes session names), <code>childFullAccess</code> (whether <a href="#spawning">children</a> start with full access; off unless you set it), and <code>worktreeRoot</code>.</li>
-<li><strong>usage</strong>: <code>pollOnBoot: true</code>. When the session engine starts it reads each signed-in account's usage windows, so the meters are accurate with nothing running. Turn it off and it polls only accounts that have a live session.</li>
-<li><strong>facade</strong>: <code>untokenedAccess: deny</code>, what the MCP endpoint does with a request that carries <em>no</em> token. There is no Settings toggle for this one; it is a config-file key, and the default is the safe end. <code>deny</code> answers <code>401</code>. <code>view</code> hands an uncredentialed caller the read-only tier: no spawning or writing, but it can still list your agents and read every transcript, so treat it as "anything on this machine may read my work". <code>operator</code> hands it <em>everything</em>: spawn agents, write files, rewrite this config. Agents work{spacer} starts are never affected, because they carry a per-session token minted for them at launch.</li>
-</ul>
-<p>The file has more sections than these (<code>ui</code>, <code>terminal</code>, <code>browser</code>, <code>panes</code>, <code>keybindings</code> and others). They configure the Electron app's interface and are documented in the <a href="docs-electron.html#configuration">Electron app docs</a>; the native app keeps its own interface preferences on the device instead.</p>
-<h3>ports</h3>
-<p>A standalone hub binds these by default: the bus on <code>7895</code>, the MCP endpoint on <code>7897</code>, and the session engine's two loopback ports, <code>7890</code> and <code>7891</code>. The engine's ports are always loopback, and the bus is too unless you pass <code>--host</code>. The native app in local mode does not use fixed ports for its bus: it allocates loopback ports, and the bus keeps the one it first received so that Tailscale Serve still reaches it after a restart.</p>
-<h3>environment variables</h3>
-<ul>
-<li><code>WKS_HUB_BUS</code>, the bus URL the native app attaches to when it is not started with <code>--local</code>.</li>
-<li><code>HUB_TOKEN</code>, the credential for that hub, when no <code>--token-file</code> is given.</li>
-<li><code>XDG_CONFIG_HOME</code>, moves the shared config directory, and with it the native app's device preferences.</li>
+<li><code>WKS_HUB_BUS</code>: the hub the app attaches to when it starts without <code class="n">--local</code>.</li>
+<li><code>HUB_TOKEN</code>: the credential for it, when you give no <code class="n">--token-file</code>.</li>
+<li><code>XDG_CONFIG_HOME</code>, <code>XDG_DATA_HOME</code>: move the folders above on Linux.</li>
 </ul>
 </section>
 
 <section id="legacy" class="doc">
-<h2>the electron app</h2>
-<p>The Electron desktop app is deprecated. v0.170.0 was its final release, and its installers stay on <a href="https://github.com/DJTouchette/workspacer/releases/tag/v0.170.0">that release's page</a>; it gets no further updates. The native app <a href="#getting-started">imports its settings and sessions</a> on first launch. Its documentation is kept, unchanged, on the <a href="docs-electron.html">Electron app docs</a> page.</p>
-<p>Some of what it documents has no counterpart in the native app, on purpose. If you followed a link here looking for one of these, this is where it went:</p>
+<h2>The Electron app</h2>
+<p>The earlier desktop app ended with v0.170.0. Its installers are on <a href="https://github.com/DJTouchette/workspacer/releases/tag/v0.170.0">that release's page</a> and its docs are <a href="docs-electron.html">kept here</a>. If an old link brought you to one of these, this is where it went:</p>
 <ul class="moved">
-<li id="fleet-manager"><strong>The Fleet Manager</strong>, one manager agent that dispatches workers and is woken when they finish. The native app has no launcher for a manager, and the Fleet Manager is not coming to it; it does show a manager's wakes when it attaches to a hub that has one. In the native app, an agent hands work to another with <a href="#spawning">the spawn-agent skill</a>. <a href="docs-electron.html#fleet-manager">Electron app docs →</a></li>
-<li id="fleet-workflows"><strong>Configurable Fleet workflows</strong>: default and per-project workflows, role-based routing and pinned task definitions, set up in the Electron app's settings. They belong to the Fleet Manager and are not coming to the native app. <a href="docs-electron.html#fleet-workflows">Electron app docs →</a></li>
-<li id="briefs"><strong>Briefs and the brief board.</strong> The <code>brief.md</code> file itself is not Electron-only: agents the native app starts keep it with the <code>project-brief</code> <a href="#spawning">skill</a>. The board that shows briefs as cards is. <a href="docs-electron.html#briefs">Electron app docs →</a></li>
-<li id="agent-pane"><strong>The agent pane.</strong> Its native counterpart is <a href="#conversation">the conversation</a>. <a href="docs-electron.html#agent-pane">Electron app docs →</a></li>
-<li id="panes"><strong>Pane types</strong>: tiled terminal, browser, editor, review, library, analytics and plugin panes. The native app has <a href="#views">views</a> instead of panes, and no embedded browser. <a href="docs-electron.html#panes">Electron app docs →</a></li>
-<li id="layout-and-navigation"><strong>Layout and navigation</strong>: UI modes, layout templates, the command palette and prefix chords. For the native app see <a href="#keys">keys and navigation</a>. <a href="docs-electron.html#layout-and-navigation">Electron app docs →</a></li>
-<li id="launch-integrations"><strong>Optional Headroom routing</strong> and launch integrations: a plugin that prepares a session at launch, chosen in the Electron app's spawn dialog. New Agent in the native app has no launch-integration choice. <a href="docs-electron.html#launch-integrations">Electron app docs →</a></li>
+<li id="fleet-manager"><strong>Fleet Manager</strong>: replaced by <a href="#spawning">agents that start agents</a> and by <a href="#juno">Juno</a>. <a href="docs-electron.html#fleet-manager">Old docs</a></li>
+<li id="fleet-workflows"><strong>Fleet workflows</strong>: gone with the Fleet Manager. <a href="docs-electron.html#fleet-workflows">Old docs</a></li>
+<li id="briefs"><strong>Briefs</strong>: agents still keep a project's <code>brief.md</code>, through a <a href="#spawning">skill</a>. The board is gone. <a href="docs-electron.html#briefs">Old docs</a></li>
+<li id="agent-pane"><strong>Agent pane</strong>: now <a href="#conversation">the conversation</a>. <a href="docs-electron.html#agent-pane">Old docs</a></li>
+<li id="panes"><strong>Panes</strong>: now <a href="#views">views</a>. There is no browser inside the app. <a href="docs-electron.html#panes">Old docs</a></li>
+<li id="layout-and-navigation"><strong>Layout and navigation</strong>: see <a href="#sidebar">the sidebar</a> and <a href="#keys">keys</a>. <a href="docs-electron.html#layout-and-navigation">Old docs</a></li>
+<li id="launch-integrations"><strong>Headroom and launch integrations</strong>: New session has no choice for these. <a href="docs-electron.html#launch-integrations">Old docs</a></li>
 </ul>
 </section>
-    <div class="foot">work{spacer} :: a small native app for coding agents :: open source (MIT) :: <a href="enterprise.html#pilot" data-contact-open>contact</a></div>
   </main>
 </div>
-
-<script>
-  // highlight the section in view
-  const links = Array.from(document.querySelectorAll('#toc a[href^="#"]'));
-  const map = new Map(links.map(a => [a.getAttribute('href').slice(1), a]));
-  const obs = new IntersectionObserver((entries) => {
-    entries.forEach(e => {
-      if (e.isIntersecting) {
-        links.forEach(l => l.classList.remove('active'));
-        const a = map.get(e.target.id);
-        if (a) a.classList.add('active');
-      }
-    });
-  }, { rootMargin: '-60px 0px -70% 0px', threshold: 0 });
-  document.querySelectorAll('section.doc').forEach(s => obs.observe(s));
-</script>
+<footer class="foot">
+  <a class="brand" href="index.html"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><span class="word">work{spacer}</span></a>
+  <ul>
+    <li><a href="docs.html">Docs</a></li>
+    <li><a href="build-plugin.html">Plugins</a></li>
+    <li><a href="build-client.html">API</a></li>
+    <li><a href="build.html">Internals</a></li>
+    <li><a href="enterprise.html">Enterprise</a></li>
+    <li><a href="https://github.com/DJTouchette/workspacer/releases">Releases</a></li>
+    <li><a href="https://github.com/DJTouchette/workspacer">GitHub</a></li>
+    <li><a href="enterprise.html#pilot" data-contact-open>Contact</a></li>
+  </ul>
+  <p>Alpha. MIT license.</p>
+</footer>
+</div>
+</div>
 
 </body>
 </html>

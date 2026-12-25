@@ -47,7 +47,7 @@ def fence(body):
         lang = ""
     return f"```{lang}\n{body}\n```"
 
-blocks = ["# How to build a work{spacer} plugin", "> HTML version: build-plugin.html"]
+blocks = ["# How to build a Workspacer plugin", "> HTML version: build-plugin.html"]
 token = re.compile(
     r"<h2>(?P<h2>.*?)</h2>|<h3>(?P<h3>.*?)</h3>|<p>(?P<p>.*?)</p>|<ul>(?P<ul>.*?)</ul>"
     r"|<pre><code>(?P<pre>.*?)</code></pre>|<div class=\"callout\">(?P<callout>.*?)</div>"

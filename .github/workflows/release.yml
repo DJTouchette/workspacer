@@ -241,8 +241,8 @@ jobs:
           2. Run `./workspacer serve`.
 
           The Rust executable owns the session engine, hub, desktop services,
-          and MCP facade in one process, and serves the browser (/remote) and
-          phone (/m) clients. examples/ contains optional plugins. External
+          and MCP facade in one process, and serves the phone client
+          (/m-next/). examples/ contains optional plugins. External
           provider CLIs and plugin sidecars may need their own runtimes,
           including Node.
 
