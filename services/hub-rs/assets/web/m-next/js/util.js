@@ -89,9 +89,9 @@ export const ic = (name, cls = '') =>
   `<svg class="ic ${cls}" aria-hidden="true"><use href="./icons.svg#i-${name}"/></svg>`;
 /** A provider mark: Claude keeps its clay, Codex (OpenAI) takes text. */
 export const mark = (provider, cls = '') => {
-  const p = provider === 'codex' ? 'codex' : provider === 'claude' || !provider ? 'claude' : 'other';
+  const p = ['codex', 'antigravity'].includes(provider) ? provider : provider === 'claude' || !provider ? 'claude' : 'other';
   if (p === 'other') return `<svg class="pm other ${cls}" aria-hidden="true"><use href="./icons.svg#i-bot"/></svg>`;
-  return `<svg class="pm ${p} ${cls}" aria-hidden="true"><use href="./icons.svg#b-${p === 'codex' ? 'openai' : 'claude'}"/></svg>`;
+  return `<svg class="pm ${p} ${cls}" aria-hidden="true"><use href="./icons.svg#b-${p === 'codex' ? 'openai' : p}"/></svg>`;
 };
 /** Native's working indicator: the brand mark with its bar fading. */
 export const spinner = (cls = '') => `<span class="spin ${cls}" aria-hidden="true">{<span class="trk"><i></i></span>}</span>`;

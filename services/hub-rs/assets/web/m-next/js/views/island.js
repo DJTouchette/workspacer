@@ -8,34 +8,16 @@ import {
   sessions, status, isLive, isWorking, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
   costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
-  triageView, triageOf, isPinned, canTriage, rootOf, listedPins, pinRoot, unpinRoot, doneRoot, restoreRoot, movePin, untilLabel,
 } from '../store.js';
 import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, providerName } from '../util.js';
 import * as act from '../actions.js';
 import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } from '../ui.js';
 import { openTasks } from './tasks.js';
-import { chooseLater } from './sessions.js';
+import { menuGroups, runItem } from './sessionmenu.js';
 
-/** The Triage view's items for a lineage root: Pin/Unpin and moves, Do
- *  later, Bring back, Mark done (native session_menu.rs). Empty for a child,
- *  a peer's session, the Status view, or a hub without triage. */
-function triageItems(id) {
-  if (!triageView() || rootOf(id) !== id || !canTriage(id, 'sessionTriage.get')) return '';
-  const mark = triageOf(id);
-  const out = [];
-  if (isPinned(id)) {
-    if (canTriage(id, 'sessionTriage.unpin')) out.push(`<button class="mi" data-tunpin>${ic('pin')}Unpin</button>`);
-    const pins = listedPins(), at = pins.indexOf(id);
-    if (canTriage(id, 'sessionTriage.reorder') && at > 0) out.push(`<button class="mi" data-tmove="-1">${ic('arrow-up')}Move up</button>`);
-    if (canTriage(id, 'sessionTriage.reorder') && at >= 0 && at < pins.length - 1) out.push(`<button class="mi" data-tmove="1">${ic('arrow-down')}Move down</button>`);
-  } else if (canTriage(id, 'sessionTriage.pin')) out.push(`<button class="mi" data-tpin>${ic('pin')}Pin</button>`);
-  if (mark && (mark.kind === 'later' || mark.kind === 'done') && canTriage(id, 'sessionTriage.restore')) {
-    out.push(`<button class="mi" data-tback>${ic('rotate-ccw')}Bring back<span class="v">${esc(mark.kind === 'later' ? 'Later · ' + untilLabel(mark.until).replace(/^until /, '') : 'Done')}</span></button>`);
-  }
-  if (!(mark && mark.kind === 'later') && canTriage(id, 'sessionTriage.later')) out.push(`<button class="mi" data-tlater>${ic('clock')}Do later…<span class="v">${ic('chevron-right', 's14')}</span></button>`);
-  if (!(mark && mark.kind === 'done') && canTriage(id, 'sessionTriage.done')) out.push(`<button class="mi" data-tdone>${ic('check')}<span class="tx">Mark done<span class="s">Hides it without ending its agent; it comes back when it needs you</span></span></button>`);
-  return out.length ? `<div class="group menu">${out.join('')}</div>` : '';
-}
+/** What the session's menu in the list offers and this one does not have in
+ *  its own words. */
+const FROM_LIST = (item, words) => words.group === 1 || ['rename', 'new-here', 'copy-id'].includes(item);
 
 const overlay = () => document.getElementById('overlay');
 
@@ -88,7 +70,7 @@ export function openMenu(s, { go }) {
         ${can('sessionArchive.set') ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
         ${live && !ro && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
       </div>
-      ${triageItems(id)}
+      ${menuGroups(id, FROM_LIST)}
     </div>`;
   };
   root.innerHTML = render();
@@ -135,19 +117,7 @@ export function openMenu(s, { go }) {
       notice(err ? 'Failed: ' + err : on ? 'Archived — it stays in History' : 'Restored', err ? 'error' : '');
       return;
     }
-    if (b.hasAttribute('data-tpin') || b.hasAttribute('data-tunpin') || b.hasAttribute('data-tdone') || b.hasAttribute('data-tback') || b.dataset.tmove) {
-      close();
-      const [what, run] = b.hasAttribute('data-tpin') ? ['pin the session', () => pinRoot(id)]
-        : b.hasAttribute('data-tunpin') ? ['unpin the session', () => unpinRoot(id)]
-        : b.hasAttribute('data-tdone') ? ['mark the session done', () => doneRoot(id)]
-        : b.hasAttribute('data-tback') ? ['bring the session back', () => restoreRoot(id)]
-        : ['move the pin', () => movePin(id, Number(b.dataset.tmove), (x) => listedPins().includes(x))];
-      const err = await run();
-      const said = err ? `Could not ${what}: ${err}` : b.hasAttribute('data-tdone') ? 'Done — it comes back when it needs you' : b.hasAttribute('data-tback') ? 'Brought back' : '';
-      if (said) notice(said, err ? 'error' : '');
-      return;
-    }
-    if (b.hasAttribute('data-tlater')) { close(); chooseLater(id); return; }
+    if (b.dataset.item) { close(); runItem(id, b.dataset.item, { go }); return; }
     if (b.hasAttribute('data-end')) {
       close();
       if (await ask({ title: 'End this session?', body: 'Unlike Interrupt, this ends the agent’s process — the current turn is lost. The conversation stays, and you can resume it later.', confirm: 'End session', danger: true })) act.endSession(id);

@@ -11,9 +11,8 @@ use wks_native::sessions::history::HistoryRow;
 use wks_native::sessions::history::{self, Entry, Group, GroupKind};
 use wks_native::workspace::projects;
 
-const CLEARED_TOOLTIP: &str =
-    "Cleared from the sidebar on this device · show it under its parent again";
-const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good. Names are saved on this device.";
+const CLEARED_TOOLTIP: &str = "Cleared from the sidebar · show it under its parent again";
+const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good. A new name shows on every client.";
 /// How long typing pauses before the hub is asked to search too.
 const SEARCH_DEBOUNCE_MS: u64 = 300;
 const SEARCH_PLACEHOLDER: &str = "Search by name, project, folder, provider or model";
@@ -900,7 +899,7 @@ impl Workspace {
         let reveal = selected || confirming;
         let depth = entry.depth.min(NEST_MAX);
         let mut actions: Vec<Stateful<Div>> = Vec::new();
-        // A child cleared from the sidebar on this device comes back here;
+        // A child cleared from the sidebar comes back here;
         // that is not an archive restore.
         if self.clear_marked(s.id.as_str()) {
             let id = s.id.clone();

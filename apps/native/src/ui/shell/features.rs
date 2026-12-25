@@ -24,7 +24,7 @@ const MODEL_APPLY_NOTE: &str =
     "Applies to the session’s next work. A busy agent may queue the change.";
 const HISTORY_DESCRIPTION: &str =
     "A snapshot of retained conversation history. Live messages continue in chat.";
-const NAME_DESCRIPTION: &str = "Shown on this device. Leave empty to use the agent’s own title.";
+const NAME_DESCRIPTION: &str = "Shown on every client of this hub.";
 const END_CONFIRMATION: &str =
     "End this session? Its current work stops. You can resume its conversation later.";
 const HISTORY_TRIMMED: &str =
@@ -1435,8 +1435,31 @@ impl Workspace {
         }
     }
 
-    /// Save the Session details name for this device; empty restores the
-    /// agent's own title.
+    /// A name this device saved that the hub now holds too is the hub's:
+    /// kept here as well, it would hide a rename made on another client.
+    pub(in crate::ui) fn drop_shared_names(&mut self, cx: &mut Context<Self>) {
+        if !self.view.shell.connected {
+            return;
+        }
+        let Some(names) = self.settings.names.get_mut(&self.project_scope) else {
+            return;
+        };
+        let before = names.len();
+        for session in self.view.sessions.roster.iter() {
+            if names
+                .get(session.id.as_str())
+                .is_some_and(|name| *name == session.label)
+            {
+                names.remove(session.id.as_str());
+            }
+        }
+        if names.len() != before {
+            self.save_settings(cx);
+        }
+    }
+
+    /// Save the Session details name: on the hub, for every client, and here
+    /// until it has it. Empty forgets a name only this device has.
     pub(in crate::ui) fn save_session_name(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;
@@ -1451,14 +1474,18 @@ impl Workspace {
                 .entry(self.project_scope.clone())
                 .or_default();
             if name.is_empty() {
-                names.remove(id.as_str());
+                if names.remove(id.as_str()).is_none() {
+                    self.extras.notice = "Type a name to save.".into();
+                    cx.notify();
+                    return;
+                }
             } else {
                 names.insert(id.to_string(), name.clone());
             }
             self.save_settings(cx);
             self.extras.notice = "Name saved".into();
             // The hub's own name too (every client, and a Codex thread),
-            // where the hub offers it; the device name above stays either way.
+            // where the hub offers it; the device's own goes once it is there.
             if !name.is_empty()
                 && self.view.shell.connected
                 && self.view.may_call(methods::SESSIONS_RENAME)

@@ -376,23 +376,24 @@ fn session_status(session: &Session, p: Palette) -> (&str, u32) {
     state_label(session.display_state(Overlays::NONE), p)
 }
 
-/// The label and colour a Display state reads as. Archived is a list
-/// filter, not a label: an archived session reads Ended.
-fn state_label(state: DisplayState<'_>, p: Palette) -> (&str, u32) {
-    match state {
-        DisplayState::Paused => ("Paused", p.accent),
-        DisplayState::Archived | DisplayState::Ended => ("Ended", p.muted),
-        DisplayState::Approval => ("Needs approval", p.warning),
-        DisplayState::Question => ("Needs your input", p.warning),
-        DisplayState::Starting => ("Starting", p.muted),
-        DisplayState::Responding => ("Working", p.busy),
-        DisplayState::Background => ("Background", p.muted),
-        // Seen and waiting for the next message; a turn nobody has opened
-        // reads as Finished (`Workspace::status_of`).
-        DisplayState::Input => ("Idle", p.muted),
-        DisplayState::Unreported => ("Session", p.muted),
-        DisplayState::Other(mode) => (mode, p.muted),
+/// The palette colour of a shared status tone.
+fn tone_color(tone: wks_native::kernel::sidebar::status::Tone, p: Palette) -> u32 {
+    use wks_native::kernel::sidebar::status::Tone;
+    match tone {
+        Tone::Muted => p.muted,
+        Tone::Disabled => p.disabled,
+        Tone::Busy => p.busy,
+        Tone::Warning => p.warning,
+        Tone::Success => p.success,
+        Tone::Error => p.error,
+        Tone::Accent => p.accent,
     }
+}
+
+/// The label and colour a Display state reads as.
+fn state_label(state: DisplayState<'_>, p: Palette) -> (&str, u32) {
+    let word = wks_native::kernel::sidebar::status::display(state);
+    (word.label, tone_color(word.tone, p))
 }
 
 fn session_badge(session: &Session, p: Palette, connected: bool) -> Div {
@@ -781,6 +782,7 @@ pub struct Workspace {
     lookout: sessions::lookout::LookoutUi,
     /// The Triage view's one-time tidy offer: its Undo, and the answers
     /// already handled.
+    shared_sidebar: sessions::shared_sidebar::SharedSidebar,
     first_tidy: sessions::first_tidy::FirstTidyUi,
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
@@ -1298,6 +1300,7 @@ impl Workspace {
             sidebar_shape: Default::default(),
             triage: Default::default(),
             lookout: Default::default(),
+            shared_sidebar: Default::default(),
             first_tidy: Default::default(),
             seen_sent: None,
             seen_failed: (0, None),
@@ -2124,6 +2127,8 @@ impl Workspace {
         self.mark_viewed_seen(window, cx);
         self.note_conversation_read();
         self.settle_resumes(window, cx);
+        self.sync_shared_sidebar(reconnected, cx);
+        self.drop_shared_names(cx);
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);

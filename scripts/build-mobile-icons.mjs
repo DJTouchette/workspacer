@@ -23,7 +23,8 @@ const names = ['plus', 'folder', 'folder-open', 'book-open', 'settings', 'search
   'message-square-plus', 'reply', 'megaphone', 'gallery-vertical-end', 'square', 'pause', 'play', 'snowflake',
   'sparkles', 'git-branch', 'git-pull-request', 'paperclip', 'ellipsis', 'archive', 'history', 'shield-check', 'type', 'smartphone',
   'server', 'zap', 'list-checks', 'clock', 'refresh-cw', 'circle-stop', 'pin', 'trash-2', 'rotate-ccw', 'wifi-off',
-  'image', 'moon', 'sun', 'power', 'file-text', 'pencil', 'list-todo', 'ticket', 'smile-plus'];
+  'image', 'moon', 'sun', 'power', 'file-text', 'pencil', 'list-todo', 'ticket', 'smile-plus',
+  'star-off', 'replace', 'undo'];
 let out = '<svg xmlns="http://www.w3.org/2000/svg">\n';
 for (const n of names) {
   const src = fs.readFileSync(path.join(lucide, 'dist/esm/icons', n + '.js'), 'utf8');
@@ -33,10 +34,10 @@ for (const n of names) {
     .map(([k, v]) => `${k}="${v}"`).join(' ') + '/>').join('');
   out += `<symbol id="i-${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</symbol>\n`;
 }
-for (const b of ['claude', 'openai']) {
+for (const b of ['claude', 'openai', 'antigravity']) {
   const svg = fs.readFileSync(path.join(brands, b + '.svg'), 'utf8');
   const inner = svg.replace(/^[\s\S]*?<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '');
   out += `<symbol id="b-${b}" viewBox="0 0 24 24" fill="currentColor">${inner}</symbol>\n`;
 }
 fs.writeFileSync(path.join(ROOT, 'services/hub-rs/assets/web/m-next/icons.svg'), out + '</svg>\n');
-console.log('icons:', names.length + 2);
+console.log('icons:', names.length + 3);
