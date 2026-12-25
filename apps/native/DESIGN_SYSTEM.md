@@ -70,7 +70,8 @@ Surfaces take their radius from the palette, so a custom theme's **Corners** set
 (Crisp 6/8/12 · Soft 12/16/24 · Round 16/20/28) reshapes everything together:
 
 - `p.control_radius` — buttons, rows, fields
-- `p.panel_radius` — `card()`, settings groups, tiles
+- `p.panel_radius` — `card()`, settings groups, tiles; in the chat, your message's bubble
+  and every `chat_card`
 - `p.composer_radius` — the composer
 - `rounded_full()` — pills: composer actions, icon buttons, status badges, segmented groups
 
@@ -83,6 +84,29 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 `_5` = 20, `_6` = 24, `_8` = 32. Cards pad `p_4`; stacked cards and page sections gap
 `gap_4`–`gap_5`; a label above its control gaps `gap_1`/`gap_2`.
 
+### The transcript
+
+`chat::` holds its measures, and `/m-next` draws with the same ones: they reach its
+`tokens.css` (`--wks-chat-*`, next to the type scale) through
+`scripts/gen-mobile-tokens.py`, and a check fails when the two drift. Change them there,
+then regenerate.
+
+| Token | px | Use |
+|---|---|---|
+| `PAD_X` / `PAD_Y` | 14 / 8 | Inside your message's bubble |
+| `META_HEIGHT` | 22 | The line under a message, as tall as its actions |
+| `META_GAP_ABOVE` / `META_GAP_BELOW` | 2 / 4 | Around that line: it belongs to what is above it |
+
+- **One left edge.** Replies, cards and quiet lines start where the composer does.
+- **Your message** is as wide as its words, up to 85%, at the right edge. No name on it:
+  the side says whose it is. Its words stay as typed; only closed code fences, opening
+  quotes and attachments are drawn as what they are.
+- **The line under a message** has its time, reactions and actions: at the right under
+  yours, at the left under a reply. Actions appear under the pointer and move nothing.
+- **A quiet line starts with its words** ("Worked for 4 min", "Thought for 9s", "Task list
+  updated"); its arrow or spinner comes after them.
+- **Every card** has the `chat_card` surface.
+
 ## 6. Components
 
 | Need | Use | Notes |
@@ -93,10 +117,12 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 | Header/inline action with icon | `quiet_button` | No fill at rest |
 | Composer action | `pill_button` | 32 px pill, primary or tonal |
 | Icon-only | `icon_button` / `primary_icon_button` | 28 px (`control::HEIGHT_SM`), always a tooltip |
+| Action on a message or chat card | `message_icon_button` | 22 px (`control::HEIGHT_XS`), shown under the pointer. The phone keeps 44 px to tap |
 | Small enumeration | `segmented` / `segmented_enabled` | 28 px options |
 | Model, thinking level and access | `launch::model_menu` | One tonal pill (New Agent's composer; the title's model chip on a session) opening one popover toward the room: a rail (Favorites, each harness), searchable model rows with a star and the `Ctrl/⌘ 1–9` favorite shortcuts, a Thinking level / Context window column, and access in the footer. Escape or an outside click closes it. On a session it offers only the session's harness and applies each pick live |
 | On/off preference | `Switch` (gpui-component) | |
 | Raised group | `chrome::card(p)` | |
+| Card in the chat | `chrome::chat_card(p)` | Tool activity, receipts, changes, wakes, updates, sub-agents |
 | Moving through a long chat | `conversation::turn_rail` | One mark per message you sent, in the chat's left gutter: `disabled` out of view, `text` in view, `accent` under the pointer. Its card waits 120 ms, so crossing it flashes nothing. One canvas painted after the list: add to what it paints, not elements per turn |
 | Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards |
 | What the agent waits on | `render_decision_in_chat` | The question or approval card, last in the chat, never over the composer (the dock takes it only when there is no chat to end, or a subagent is open). `render_waiting_pill` leads back to it when it is out of view |

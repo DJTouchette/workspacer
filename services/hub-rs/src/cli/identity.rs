@@ -106,8 +106,17 @@ fn host_token(
         &neutral.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
     );
     if !evidence.is_empty() && !allow_new {
+        // Only what a person may have written before a first start.
+        let first = if evidence
+            .iter()
+            .all(|name| name == "config.yaml" || name == "config.yaml.lock")
+        {
+            " If this is its first start and you wrote config.yaml yourself, nothing is lost: start once with a new identity."
+        } else {
+            ""
+        };
         bail!(
-            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. {ways}",
+            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. {ways}.{first}",
             directory.display(),
             crate::state_loss::describe(&evidence),
         )

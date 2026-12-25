@@ -126,6 +126,13 @@
       "rule": {
         "kind": "object",
         "fields": {
+          "answerKinds": {
+            "kind": "array",
+            "omit": "empty",
+            "item": {
+              "kind": "string"
+            }
+          },
           "answers": {
             "kind": "array",
             "omit": "empty",
@@ -141,6 +148,10 @@
             "kind": "number",
             "omit": "nil",
             "pointer": true
+          },
+          "requestId": {
+            "kind": "string",
+            "omit": "zero"
           },
           "sessionId": {
             "kind": "string"
@@ -166,6 +177,10 @@
             "omit": "zero"
           },
           "reason": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "requestId": {
             "kind": "string",
             "omit": "zero"
           },
@@ -798,6 +813,10 @@
             "kind": "boolean",
             "omit": "zero"
           },
+          "limit": {
+            "kind": "number",
+            "omit": "zero"
+          },
           "sessionId": {
             "kind": "string"
           },
@@ -1043,7 +1062,13 @@
     "list_agents": {
       "type": "listAgentsIn",
       "rule": {
-        "kind": "object"
+        "kind": "object",
+        "fields": {
+          "includeEnded": {
+            "kind": "boolean",
+            "omit": "zero"
+          }
+        }
       }
     },
     "list_dir": {
@@ -1421,6 +1446,13 @@
           "notifySessionId": {
             "kind": "string",
             "omit": "zero"
+          },
+          "on": {
+            "kind": "array",
+            "omit": "empty",
+            "item": {
+              "kind": "string"
+            }
           },
           "sessionId": {
             "kind": "string"

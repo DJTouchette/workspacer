@@ -84,6 +84,18 @@ pub type ProviderBinaryResolver = std::sync::Arc<dyn Fn(&str) -> Option<String> 
 pub(crate) static PROVIDER_BINARIES: std::sync::RwLock<Option<ProviderBinaryResolver>> =
     std::sync::RwLock::new(None);
 
+/// Answers "which config folder does the launch profile `<id>` sign in from?"
+/// for `/providers/claude/models?profile=<id>`: blank for the default login,
+/// `None` for a profile the hub does not have.
+pub type ProfileRootResolver = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The active daemon's [`ProfileRootResolver`]. Like [`PROVIDER_BINARIES`],
+/// only the daemon's owner installs it
+/// ([`embedded::EmbeddedClient::set_profile_roots`]): that route is a plain
+/// `GET`, so it takes a profile id and never a folder.
+pub(crate) static PROFILE_ROOTS: std::sync::RwLock<Option<ProfileRootResolver>> =
+    std::sync::RwLock::new(None);
+
 /// The active daemon's lookup of a configured ACP agent by id
 /// ([`crate::providers::acp_agent::AcpAgentResolver`]): what
 /// `/providers/acp/models?agent=<id>` runs. Like [`PROVIDER_BINARIES`], only
@@ -110,6 +122,7 @@ impl Drop for DaemonLease {
         *API_BASE.0.write().unwrap() = None;
         *HOOK_LAUNCH.write().unwrap() = None;
         *PROVIDER_BINARIES.write().unwrap() = None;
+        *PROFILE_ROOTS.write().unwrap() = None;
         *ACP_AGENTS.write().unwrap() = None;
         crate::agent_shim::reset();
         RUNNING.store(false, std::sync::atomic::Ordering::Release);

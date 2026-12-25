@@ -146,6 +146,16 @@ pub(crate) async fn foreign_code_guard(cwd: &Path) -> Result<Vec<String>> {
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// A pull request's commits may be many and the connection slow.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+/// A commit runs the repository's hooks, which may lint, build or test.
+/// Ends before the bus call's own budget (`protocol::provider_timeout`), so
+/// the caller hears what happened.
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(590);
+/// A push or a pull: the transfer, and the repository's hooks.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(290);
+/// The most of a patch one answer carries, as JSON. An answer over a client's
+/// frame limit (16 MB in the native app) would drop its whole connection, and
+/// no client shows this much.
+const PATCH_LIMIT: usize = 4 * 1024 * 1024;
 
 async fn run(cwd: &Path, argv: &[String]) -> Result<Output> {
     run_within(cwd, argv, COMMAND_TIMEOUT).await
@@ -380,6 +390,40 @@ async fn connection_overrides(cwd: &Path) -> Option<Withheld> {
 /// whatever the repository's config allows. `core.askPass` stays cleared,
 /// and `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` (every git call)
 /// mean a missing credential fails at once instead of waiting on a prompt.
+/// A patch as `{ diff, truncated? }`, cut at [`PATCH_LIMIT`].
+fn patch(mut text: String) -> Value {
+    let Some(end) = patch_end(&text, PATCH_LIMIT) else {
+        return json!({"diff":text});
+    };
+    text.truncate(end);
+    json!({"diff":text,"truncated":true})
+}
+
+/// Where to cut `text` so it takes at most `limit` bytes as a JSON string:
+/// after a whole line, or inside the first one when that alone is too long.
+/// None when all of it fits.
+fn patch_end(text: &str, limit: usize) -> Option<usize> {
+    // At most six bytes for each.
+    if text.len() <= limit / 6 {
+        return None;
+    }
+    let (mut size, mut line) = (0, 0);
+    for (at, c) in text.char_indices() {
+        size += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        };
+        if size > limit {
+            return Some(if line > 0 { line } else { at });
+        }
+        if c == '\n' {
+            line = at + 1;
+        }
+    }
+    None
+}
+
 async fn run_remote(cwd: &Path, argv: &[String]) -> Result<Output> {
     run_remote_within(cwd, argv, COMMAND_TIMEOUT).await
 }
@@ -563,14 +607,17 @@ async fn root(cwd: &Path) -> Result<PathBuf> {
     }
     Ok(root)
 }
+/// `path` relative to `root`, contained in it. The folders on the way are
+/// resolved, but a link in the last place is itself what git tracks: a
+/// command on it must never reach the file it points to.
 fn operand(root: &Path, path: &str) -> Result<String> {
-    let path = Path::new(path);
-    let anchored = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
+    // Joined piece by piece, which drops a trailing separator (one would
+    // follow the link).
+    let anchored: PathBuf = root.join(path).components().collect();
+    let canonical = match (anchored.parent(), anchored.file_name()) {
+        (Some(folder), Some(name)) if is_link(&anchored) => paths::canonicalize(folder)?.join(name),
+        _ => paths::canonicalize(&anchored)?,
     };
-    let canonical = paths::canonicalize(&anchored)?;
     if !paths::contained(&canonical, root) {
         bail!("path is outside the selected repository");
     }
@@ -580,6 +627,19 @@ fn operand(root: &Path, path: &str) -> Result<String> {
     } else {
         relative.to_string_lossy().into()
     })
+}
+/// [`operand`] for `git diff --no-index`, which shows a link to a file as the
+/// link, but looks inside a link to a folder, wherever that is.
+fn new_file(root: &Path, path: &str) -> Result<String> {
+    let file = operand(root, path)?;
+    let full = root.join(&file);
+    if is_link(&full) && full.is_dir() {
+        bail!("a new link to a folder has no diff to show");
+    }
+    Ok(file)
+}
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 fn read_error(output: &Output, fallback: &str) -> anyhow::Error {
     anyhow!(
@@ -693,7 +753,8 @@ fn log_rows(text: &str) -> Vec<Value> {
 /// must never turn a single-file stage into stage-all.
 fn admit(method: &str, params: &Value) -> Result<()> {
     let strings: &[&str] = match method {
-        "git.diff" | "git.stage" | "git.unstage" | "git.discard" => &["cwd", "path"],
+        "git.diff" => &["cwd", "path", "oldPath"],
+        "git.stage" | "git.unstage" | "git.discard" => &["cwd", "path"],
         "git.commitDiff" => &["cwd", "hash", "path"],
         "git.commit" => &["cwd", "message"],
         "git.branchChanges" => &["cwd", "base"],
@@ -792,14 +853,18 @@ struct Log {
     #[serde(deserialize_with = "lenient")]
     limit: Option<i64>,
 }
-/// `git.diff { cwd, path?, staged?, untracked? }`.
+/// `git.diff { cwd, path?, oldPath?, staged?, untracked? }`. `oldPath` is a
+/// rename's other name (`orig_path` in `git.status`): with the new one alone
+/// git reports the whole file as added.
 #[derive(Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct Diff {
     #[serde(deserialize_with = "lenient")]
     cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     path: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    old_path: Option<String>,
     #[serde(deserialize_with = "lenient")]
     staged: Option<bool>,
     #[serde(deserialize_with = "lenient")]
@@ -924,21 +989,27 @@ async fn diff(params: Diff) -> Result<Value> {
             bail!("untracked diff path is a directory");
         }
         argv.extend(args(&["--no-index", "--", "/dev/null"]));
-        argv.push(operand(&root, path)?);
+        argv.push(new_file(&root, path)?);
     } else {
         if params.staged.unwrap_or(false) {
             argv.push("--staged".into());
         }
         if !path.is_empty() {
+            let old = params.old_path.as_deref().filter(|old| !old.is_empty());
+            if old.is_some() {
+                argv.push("-M".into());
+            }
             argv.push("--".into());
-            argv.push(operand(&root, path)?);
+            for name in old.into_iter().chain([path]) {
+                argv.push(operand(&root, name)?);
+            }
         }
     }
     let result = run(&root, &argv).await?;
     if !result.ok && !(untracked && !result.stdout.is_empty()) {
         return Err(read_error(&result, "git diff failed"));
     }
-    Ok(json!({"diff":result.stdout}))
+    Ok(patch(result.stdout))
 }
 
 /// `git.numstat`: added and removed lines per file.
@@ -972,7 +1043,7 @@ async fn commit_diff(params: CommitDiff) -> Result<Value> {
     if !result.ok {
         return Err(read_error(&result, "git show failed"));
     }
-    Ok(json!({"diff":result.stdout}))
+    Ok(patch(result.stdout))
 }
 
 /// `git.discard`: one file's unstaged changes, never a folder or the whole
@@ -985,7 +1056,8 @@ async fn discard(params: FileTarget) -> Result<Value> {
         bail!("discard requires a file path");
     }
     let target = operand(&root, path)?;
-    if root.join(&target).is_dir() {
+    let file = root.join(&target);
+    if file.is_dir() && !is_link(&file) {
         bail!("discard takes one file, not a folder");
     }
     let status = run(
@@ -1054,13 +1126,23 @@ async fn commit(params: Commit) -> Result<Value> {
     if message.trim().is_empty() {
         bail!("empty commit message");
     }
-    act(&root, args(&["commit", "-m", message])).await
+    let argv = args(&["commit", "-m", message]);
+    acted(run_within(&root, &argv, COMMIT_TIMEOUT).await?, &argv)
 }
 
-/// `git.pull`: fast-forward only, never a merge commit, never an editor.
+/// `git.pull`: fast-forward only, never a merge commit, never an editor. It
+/// signs in as a push does ([`run_remote`]), so like one it never runs an
+/// `uploadpack` command from the repository's config and never fetches a
+/// submodule (see [`publish_args`]).
 async fn pull(params: Repo) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
-    act(&root, args(&["pull", "--ff-only"])).await
+    let argv = args(&[
+        "pull",
+        "--ff-only",
+        "--recurse-submodules=no",
+        "--upload-pack=git-upload-pack",
+    ]);
+    act_remote(&root, argv).await
 }
 
 /// `git.push`: the checked-out branch, published under its own name exactly
@@ -1186,7 +1268,10 @@ async fn act(root: &Path, argv: Vec<String>) -> Result<Value> {
 
 /// [`act`] for a command that talks to a remote ([`run_remote`]).
 async fn act_remote(root: &Path, argv: Vec<String>) -> Result<Value> {
-    acted(run_remote(root, &argv).await?, &argv)
+    acted(
+        run_remote_within(root, &argv, TRANSFER_TIMEOUT).await?,
+        &argv,
+    )
 }
 
 fn acted(result: Output, argv: &[String]) -> Result<Value> {
@@ -1297,6 +1382,14 @@ mod tests {
             ]
         );
         assert!(log_rows("abc\0s\0notanumber\n\0empty hash\x001700000000\n").is_empty());
+    }
+    #[test]
+    fn a_patch_is_cut_by_what_its_json_takes() {
+        assert_eq!(patch_end("ab\ncd\n", 100), None);
+        assert_eq!(patch_end("ab\ncd\n", 8), None);
+        assert_eq!(patch_end("ab\ncd\n", 7), Some(3), "after a whole line");
+        assert_eq!(patch_end("aé\u{1}bcdef", 9), Some(4), "inside the first");
+        assert_eq!(patch_end("\"\"\"\"\"", 7), Some(3));
     }
     #[test]
     fn real_command_prefix_applies_to_the_diff_family() {

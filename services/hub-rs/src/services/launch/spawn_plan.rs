@@ -58,6 +58,65 @@ fn pinned(args: &[String], flag: &str) -> bool {
 /// The provider a spawn that names none launches on (the manager aside, which
 /// reads `agents.managerProvider`).
 pub const DEFAULT_PROVIDER: &str = "claude";
+/// The provider this launch runs on: the one it names, else a manager's
+/// configured one, else [`DEFAULT_PROVIDER`].
+pub fn launch_provider(params: &Value, config: &Value) -> String {
+    if let Some(named) = params["provider"].as_str().filter(|p| !p.is_empty()) {
+        return named.to_owned();
+    }
+    let configured = text(&config["agents"], "managerProvider").trim();
+    if params["manager"] == true
+        && [
+            "claude",
+            "codex",
+            "antigravity",
+            "copilot",
+            "opencode",
+            "pi",
+        ]
+        .contains(&configured)
+    {
+        configured.into()
+    } else {
+        DEFAULT_PROVIDER.into()
+    }
+}
+/// A profile the launch did not name brings its account, not its choices:
+/// a model or effort the launch asks for wins over the profile's pin, and
+/// its access is only ever what the launch says.
+pub fn yield_to_launch(profile: &mut Profile, params: &Value) {
+    if !text(params, "model").trim().is_empty() || !text(params, "modelIdentity").trim().is_empty()
+    {
+        unpin(&mut profile.extra_args, "--model", true);
+    }
+    if !text(params, "effort").trim().is_empty() {
+        unpin(&mut profile.extra_args, "--effort", true);
+    }
+    unpin(&mut profile.extra_args, "--permission-mode", true);
+    for flag in [
+        "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--yolo",
+    ] {
+        unpin(&mut profile.extra_args, flag, false);
+    }
+}
+/// Drop `flag` (and its separate value, where it takes one) from `args`.
+fn unpin(args: &mut Vec<String>, flag: &str, valued: bool) {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut rest = std::mem::take(args).into_iter().peekable();
+    while let Some(arg) = rest.next() {
+        if arg == flag {
+            if valued {
+                rest.next_if(|value| !value.starts_with("--"));
+            }
+        } else if !arg.starts_with(&format!("{flag}=")) {
+            kept.push(arg);
+        }
+    }
+    *args = kept;
+}
 /// The model a profile's own CLI arguments pin (`--model`), if any.
 pub fn profile_model(args: &[String]) -> Option<String> {
     let mut model = None;
@@ -135,6 +194,7 @@ pub fn resolve(
         "parentSessionId",
         "jobId",
         "continuesFrom",
+        "accountFrom",
         "role",
         "message",
         "messageUuid",
@@ -171,42 +231,18 @@ pub fn resolve(
     }
     let manager = params["manager"] == true;
     let resume = text(params, "resumeSessionId");
-    let provider = if !text(params, "provider").is_empty() {
-        text(params, "provider").to_owned()
-    } else if manager {
-        let configured = text(&config["agents"], "managerProvider").trim();
-        if [
-            "claude",
-            "codex",
-            "antigravity",
-            "copilot",
-            "opencode",
-            "pi",
-        ]
-        .contains(&configured)
-        {
-            configured.into()
-        } else {
-            DEFAULT_PROVIDER.into()
-        }
-    } else {
-        DEFAULT_PROVIDER.into()
-    };
+    let provider = launch_provider(params, config);
     if provider == "pi" {
         bail!(
             "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
         );
     }
-    if ![
-        "claude",
-        "codex",
-        "antigravity",
-        "copilot",
-        "opencode",
-        "acp",
-    ]
-    .contains(&provider.as_str())
-    {
+    if provider == "opencode" {
+        bail!(
+            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider"
+        );
+    }
+    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider.as_str()) {
         bail!("unknown provider");
     }
     // An ACP launch names a configured agent; its command, argv and env come
@@ -258,15 +294,7 @@ pub fn resolve(
     }
     // Profiles carry extra argv and env for a built-in provider; an ACP
     // agent's whole launch is its config entry.
-    let profile = profile.filter(|p| {
-        if acp.is_some() {
-            false
-        } else if provider == "claude" {
-            p.provider.is_empty()
-        } else {
-            p.provider == provider
-        }
-    });
+    let profile = profile.filter(|p| acp.is_none() && p.serves(&provider));
     let mut mcp_item_ids = match params.get("mcpItemIds") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(values)) => values
@@ -792,7 +820,7 @@ mod isolation_tests {
             codex.request["env"]["GIT_CONFIG_PARAMETERS"],
             r"'core.hooksPath=/dev/null' 'filter.o'\''x.clean='"
         );
-        for provider in ["opencode", "copilot", "antigravity"] {
+        for provider in ["copilot", "antigravity"] {
             assert!(plan(provider, "stream").is_err(), "{provider}");
         }
     }
@@ -854,7 +882,7 @@ mod contract_delivery_tests {
         for (provider, transport) in [
             ("claude", "stream"),
             ("codex", "stream"),
-            ("opencode", "stream"),
+            ("copilot", "stream"),
         ] {
             let mut managed = plan(provider, transport, false);
             assert_eq!(managed.endpoint, "/sessions/spawn-managed");

@@ -1833,3 +1833,107 @@ async fn the_launcher_is_told_the_assistant_asked_for_a_spawn() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0]["parentSessionId"], "juno", "{}", seen[0]);
 }
+
+/// Approving, answering, watching and reading as an agent does: what the tools
+/// refuse, and what they put on the bus.
+#[tokio::test]
+async fn agents_name_the_request_they_settle_and_are_woken_themselves() {
+    let directory = tempfile::tempdir().unwrap();
+    let tokens = directory.path().join("tokens.json");
+    let agent = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    let echo = |_: workspacer_hub::Caller, params: Value| async move { anyhow::Ok(params) };
+    let mut options = Options::default()
+        .handler("sessions.approve", echo)
+        .handler("sessions.answer", echo)
+        .handler("fleet.notifyWhen", echo)
+        .handler("sessions.conversation", echo)
+        .handler("sessions.snapshot", |_, params| async move {
+            Ok(if params["sessionId"] == "unnamed" {
+                json!({"sessionId":"unnamed","pendingApproval":{"toolName":"Bash"}})
+            } else {
+                json!({"sessionId":"worker","pendingRequestId":"r2"})
+            })
+        });
+    options.scoped_tokens = Some(tokens);
+    options.token = "host-fixture".into();
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("MCP unavailable"),
+    };
+    let client = reqwest::Client::new();
+    let call = async |tool: &str, arguments: Value| {
+        let params = json!({"name":tool,"arguments":arguments});
+        let reply = result(rpc(&client, &address, &agent.token, "tools/call", params).await).await;
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
+        if reply["result"]["isError"] == true {
+            Err(text.to_owned())
+        } else {
+            Ok(serde_json::from_str::<Value>(text).unwrap())
+        }
+    };
+
+    for (tool, arguments) in [
+        ("approve", json!({"sessionId":"worker","decision":"yes"})),
+        ("answer", json!({"sessionId":"worker","option":1})),
+    ] {
+        let refused = call(tool, arguments.clone()).await.unwrap_err();
+        assert!(
+            refused.contains("requestId is required"),
+            "{tool}: {refused}"
+        );
+        assert!(
+            !refused.contains("r2"),
+            "the id must be read with the request: {refused}"
+        );
+        let mut named = arguments;
+        named["requestId"] = json!("r1");
+        // Forwarded as given: the engine is what refuses a stale one.
+        assert_eq!(call(tool, named.clone()).await.unwrap(), named);
+    }
+    // A request that has no id cannot be named.
+    let unnamed = json!({"sessionId":"unnamed","decision":"no"});
+    assert_eq!(call("approve", unnamed.clone()).await.unwrap(), unnamed);
+
+    let typed = call(
+        "answer",
+        json!({"sessionId":"worker","requestId":"r2","text":"3"}),
+    );
+    assert_eq!(
+        typed.await.unwrap(),
+        json!({"sessionId":"worker","requestId":"r2","answers":["3"],"answerKinds":["text"]})
+    );
+    let ambiguous = json!({"sessionId":"worker","requestId":"r2","answers":["3"]});
+    assert!(
+        call("answer", ambiguous)
+            .await
+            .unwrap_err()
+            .contains("answerKinds")
+    );
+
+    let watch = call(
+        "notify_when",
+        json!({"sessionId":"worker","on":["finished"]}),
+    );
+    assert_eq!(
+        watch.await.unwrap(),
+        json!({"sessionId":"worker","on":["finished"],"notifySessionId":"juno"})
+    );
+    let other = json!({"sessionId":"worker","usd":1,"notifySessionId":"parent"});
+    assert_eq!(
+        call("notify_when", other).await.unwrap()["notifySessionId"],
+        "parent"
+    );
+    assert_eq!(
+        call("get_conversation", json!({"sessionId":"worker","limit":5}))
+            .await
+            .unwrap(),
+        json!({"sessionId":"worker","limit":5})
+    );
+    hub.shutdown().unwrap();
+}

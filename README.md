@@ -1,7 +1,7 @@
 # Workspacer
 
 **A control plane and IDE for coding agents.** Run a whole fleet of
-long-lived coding agents — Claude Code, Codex, GitHub Copilot, and OpenCode — side by side
+long-lived coding agents — Claude Code, Codex, Antigravity, and GitHub Copilot — side by side
 in one local-first desktop app. Watch every agent's state at a glance, step in
 only when one actually needs you, and review and ship the code they write
 without leaving the window.
@@ -42,14 +42,14 @@ something:
   and push from a built-in review pane instead of dropping to a shell.
 
 Typical uses: run several agents across different repos at once; babysit a long
-refactor while doing other work; dispatch a Fleet Manager that coordinates the
-rest of the fleet; clear approvals and questions from your phone.
+refactor while doing other work; ask Juno, the assistant that watches every
+session, what needs you; clear approvals and questions from your phone.
 
 ## What you get
 
 - **Multi-agent workspaces** — one agent = one long-lived session = one
   workspace, keyed by working directory, with its own tabs and panes.
-- **Four agent backends** — Claude Code, Codex, GitHub Copilot, and OpenCode, all
+- **Four agent backends** — Claude Code, Codex, Antigravity, and GitHub Copilot, all
   landing in the same fleet with the same state, telemetry, and approval
   prompts.
 - **A real GUI for each agent** — approve/deny in one key, answer questions
@@ -69,7 +69,7 @@ rest of the fleet; clear approvals and questions from your phone.
   Tailscale-friendly, and capability-scoped (`view` / `triage` / `operator`).
 - **Extensible** — a plugin system (drop in a manifest, get a supervised
   sidecar with its own panes) and an MCP facade that exposes the fleet as tools
-  a Fleet Manager can drive. A dozen official plugins — fleet dashboards,
+  your agents can use. A dozen official plugins — fleet dashboards,
   policy auto-approval, budget brakes, Slack/phone bridges, and more — live in
   the [plugin catalog](https://github.com/DJTouchette/workspacer-plugins),
   installable from the command palette.

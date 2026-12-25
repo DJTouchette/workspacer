@@ -988,3 +988,48 @@ fn start_work_needs_a_connection_that_may_launch(cx: &mut TestAppContext) {
         assert!(!this.new_session);
     });
 }
+
+#[gpui::test]
+fn a_ticket_a_session_works_on_is_marked_and_leads_to_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let mut view = state("a");
+    let session = Arc::make_mut(&mut view.sessions.roster)
+        .iter_mut()
+        .find(|s| s.id == *"b")
+        .unwrap();
+    session.merge(&json!({"references": [{"kind": "ticket", "key": "proj-7", "source": "user"}]}));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    open_page(&workspace, &mut visual, &mut commands);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+        10,
+        tracker(true),
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketsMine),
+        11,
+        json!({"tickets": [summary("PROJ-7", "Login fails on Safari"), summary("PROJ-9", "Docs")],
+            "truncated": false}),
+    );
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("ticket-session-PROJ-9").is_none());
+    effects(&mut commands);
+    tap(&mut visual, "ticket-session-PROJ-7");
+    assert!(
+        effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Select(id) if id.as_str() == "b"))
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.screen, Screen::Conversation);
+        assert!(this.tickets.selected.is_none(), "the row did not open too");
+    });
+}

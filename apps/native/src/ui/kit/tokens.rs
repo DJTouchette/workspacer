@@ -68,10 +68,28 @@ pub(in crate::ui) mod radius {
 /// Control geometry. Every button and segmented option of one size shares
 /// a height, so a row of mixed controls lines up.
 pub(in crate::ui) mod control {
+    /// Actions on a message or a card in the chat, shown under the pointer:
+    /// they sit in a line of metadata without making it taller.
+    pub const HEIGHT_XS: f32 = 22.;
     /// Icon-only buttons, segmented options and compact chips.
     pub const HEIGHT_SM: f32 = 28.;
     /// Text buttons (primary, secondary, danger) and pill actions.
     pub const HEIGHT: f32 = 32.;
+}
+
+/// The transcript's rhythm. `/m-next` draws the same chat with the same
+/// values (`--wks-chat-*`, generated from here).
+pub(in crate::ui) mod chat {
+    /// Inside a message bubble and a card's rows, left and right.
+    pub const PAD_X: f32 = 14.;
+    /// Inside a message bubble, above and below its words.
+    pub const PAD_Y: f32 = 8.;
+    /// The line under a message (its time, reactions and actions): as tall as
+    /// its actions, so showing them moves nothing.
+    pub const META_HEIGHT: f32 = super::control::HEIGHT_XS;
+    /// From a message to the line under it, and from that line to the next.
+    pub const META_GAP_ABOVE: f32 = 2.;
+    pub const META_GAP_BELOW: f32 = 4.;
 }
 
 /// Washes of the palette's text color (see `chrome::tonal`) for tonal

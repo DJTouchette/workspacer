@@ -208,7 +208,13 @@ is true, see `providers/adapter.rs`) after `sessions.idleShutdownMinutes` (defau
 off; read live from hub config on each one-minute sweep through
 `EmbeddedClient::set_idle_shutdown_source`). `SessionStore::stop_idle_sessions`
 only takes a session at its prompt with no card, compaction, running subagent
-or background task, no attached terminal and no execution engine. Its fence:
+or background task, no attached terminal, and nothing the agent scheduled for
+itself (`ScheduleWakeup`, `CronCreate`: the timer lives in the CLI's process, so
+stopping it would lose the wake). Every session spawned over the API is bound to
+an execution engine; only one bound to an engine other than the built-in one is
+skipped (`EngineRegistry::pausable`). Test this through
+`POST /sessions/spawn-managed`, not by registering a row by hand: skipping every
+bound session once kept all of them from pausing with the tests green. Its fence:
 every managed submit bumps a per-session activity sequence before looking up
 the input channel, and the sweep removes the channel only if that sequence is
 unchanged and the row is still idle, under the channel map's write lock. A
@@ -216,6 +222,17 @@ racing message either cancels the shutdown or is refused; it is never accepted
 into a driver that is then torn down. Mode writes bump the sequence while
 holding the row lock, so the fence reads the activity guard and the row in
 separate statements (holding both would deadlock).
+
+A provider process that ends by itself leaves `exit_reason` on the row
+(`exitReason` from the hub), such as "it was stopped by signal 9". The test is
+whether the input channel was still open: every stop from our side closes it
+first. A start that failed says `start_failed` instead. While Claude waits to
+send a failed API request again, the row carries `api_retry`; the next frame that
+shows the API answered clears it.
+
+A live Codex model or effort switch goes with the next `turn/start`, which keeps
+it for later turns. `thread/settings/update` needs the experimental API, and
+Codex refuses it from a client that did not opt in at `initialize`.
 
 The stopped row carries `stop_reason: "idle"` (cleared by `register_managed` /
 `register_spawn`). `session_open` gives it no `ended` mark, so it reads Paused.
@@ -601,3 +618,20 @@ message queue reads the engine's row right before it sends (`row_now`) and
 ignores rows older than the send when it counts turn ends. A snapshot is built
 and published under `publishing`, or one built before a change would go out
 after it. To test for this, delay `refresh` before and after its read.
+
+### An ended row may only be paused
+
+A session stopped to save memory (`sessions.idleShutdownMinutes`) has an ended
+row and resumes when it is next messaged. Ask `Row::over()` when deciding
+whether anyone is still there: hidden from `list_agents`, dropped as the target
+of a wake, a progress update or a watch. `Row::ended()` only says that no
+process runs.
+
+## A paused assistant is open, but no process runs
+
+The idle shutdown stops the assistant's Session too. `lookout.open` then
+answers `started: false` and starts nothing, because its next message wakes it.
+So a client must not wait for a live row after `lookout.open`: a Paused one
+opens as it is (native `sync_lookout`). Its folder (`agents.lookout` or
+`~/.workspacer/lookout`) is no project and no repository: do not offer it as a
+default project, and do not warn there about skipped turn checkpoints.

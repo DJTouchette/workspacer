@@ -25,9 +25,15 @@ pub(in crate::ui) struct DecisionUi {
     arrived: Option<std::time::Instant>,
     /// What became of the last decision sent from an approval card.
     sent: Option<(String, Sent)>,
+    /// The card pending on the open session, and since when.
+    noted: Option<(String, std::time::Instant)>,
     /// The layout the chat row draws the card with.
     layout: Option<ChatLayout>,
 }
+
+/// A card that only just appeared takes no key: it was meant for what was
+/// there before.
+pub(in crate::ui) const KEY_GUARD: std::time::Duration = std::time::Duration::from_millis(500);
 
 enum Sent {
     Waiting,
@@ -63,7 +69,7 @@ fn chip(icon: Icon, label: String, color: u32, p: Palette) -> Div {
         .flex()
         .items_center()
         .gap_1()
-        .px(px(7.))
+        .px_2()
         .py(px(1.))
         .rounded_full()
         .bg(gpui::Hsla::from(rgb(color)).opacity(if color == p.muted { 0.10 } else { 0.12 }))
@@ -136,7 +142,6 @@ pub(in crate::ui) fn decision_line(
     div()
         .debug_selector(|| "decision-line".into())
         .w_full()
-        .px_3()
         .py_1()
         .flex()
         .flex_col()
@@ -362,16 +367,8 @@ impl Workspace {
             "question-receipt"
         };
         Some(
-            div()
+            chrome::chat_card(p)
                 .debug_selector(move || selector.into())
-                .w_full()
-                .rounded(px(p.panel_radius))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
                 .child(
                     div()
                         .px_3()
@@ -622,15 +619,90 @@ impl Workspace {
                                 .flex_shrink_0()
                                 .text_color(rgb(p.muted)),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.follow = true;
-                            // Placed as if it had just arrived.
-                            this.decision.height = Default::default();
-                            this.scroll_to_tail();
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.show_decision(cx))),
                 ),
         )
+    }
+
+    /// Before `next` lands: when the open session's card appeared.
+    pub(in crate::ui) fn note_pending(&mut self, next: &View) {
+        let key = pending_key(next);
+        if self.decision.noted.as_ref().map(|(key, _)| key) != key.as_ref() {
+            self.decision.noted = key.map(|key| (key, std::time::Instant::now()));
+        }
+    }
+
+    /// Whether `y` and `x` answer the pending request: its card is what this
+    /// screen shows, and no text field has the focus.
+    pub(in crate::ui) fn decision_keys_live(&self, window: &Window) -> bool {
+        self.screen == Screen::Conversation
+            && !self.new_session
+            && !self.usage_open
+            && self.extras.closing.asking.is_empty()
+            && self.view.sessions.child.is_none()
+            && self.focus.is_focused(window)
+            && self
+                .selected_session()
+                .is_some_and(|session| session.approval.is_some())
+            && self.decision.layout.is_some_and(|layout| layout.enabled)
+    }
+
+    /// `y` or `x`: what Allow once and Deny do on the card (a plan's Approve
+    /// plan and Keep planning).
+    pub(in crate::ui) fn answer_by_key(
+        &mut self,
+        allow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.decision_keys_live(window) || self.deciding() {
+            return;
+        }
+        // Never an answer to a card the reader cannot see: show it instead.
+        if self.decision.hidden {
+            self.show_decision(cx);
+            return;
+        }
+        let settled = |(_, since): &(String, std::time::Instant)| since.elapsed() >= KEY_GUARD;
+        if !self.decision.noted.as_ref().is_some_and(settled) {
+            return;
+        }
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        let card = session.card();
+        let plan = session.approval.as_ref().is_some_and(|a| a.plan.is_some());
+        if plan && !allow {
+            self.open_deny_note(card, window, cx);
+        } else {
+            self.decide(Action::Approve(allow, card), cx);
+        }
+    }
+
+    /// The keys that answer the card, said on it while they work.
+    pub(super) fn decision_key_hint(&self, plan: bool, window: &Window) -> Option<Div> {
+        let p = self.palette();
+        self.decision_keys_live(window).then(|| {
+            div()
+                .debug_selector(|| "decision-keys".into())
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(keycap("y", p))
+                .child(if plan { "approve" } else { "allow once" })
+                .child(keycap("x", p))
+                .child(if plan { "keep planning" } else { "deny" })
+        })
+    }
+
+    fn show_decision(&mut self, cx: &mut Context<Self>) {
+        self.follow = true;
+        // Placed as if it had just arrived.
+        self.decision.height = Default::default();
+        self.scroll_to_tail();
+        cx.notify();
     }
 
     /// Send a decision from an approval card; the card then says how it went.

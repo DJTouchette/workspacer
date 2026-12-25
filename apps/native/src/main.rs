@@ -386,9 +386,26 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    // With no hub named, join the app already running here: its token and
+    // port live in its own data folder, not where `workspacer serve` keeps them.
+    let joining = args.bus.is_none()
+        && !args.local
+        && args.rust_local_dir.is_none()
+        && !args.demo
+        && args.token_file.is_none()
+        && std::env::var_os("HUB_TOKEN").is_none();
+    let running = joining
+        .then(directories::BaseDirs::new)
+        .flatten()
+        .and_then(|base| {
+            wks_native::shell::instance::running(&wks_native::shell::data_dir::located(
+                base.data_local_dir(),
+            ))
+        });
     let bus_url = args
         .bus
         .clone()
+        .or_else(|| running.as_ref().map(|app| app.bus_url.clone()))
         .unwrap_or_else(|| "ws://127.0.0.1:7895/bus".into());
     let local_requested = args.local;
     #[cfg(feature = "rust-hub")]
@@ -444,6 +461,8 @@ fn main() -> Result<()> {
             Some(std::fs::read_to_string(path).context("Read token file")?)
         } else if let Ok(token) = std::env::var("HUB_TOKEN") {
             Some(token)
+        } else if let Some(app) = running {
+            app.token
         } else {
             // Local identity is never implicitly forwarded to a remote endpoint.
             let url = url::Url::parse(&bus_url).context("Invalid hub URL")?;
@@ -475,16 +494,25 @@ fn main() -> Result<()> {
     {
         eprintln!("Could not load model versions: {error}");
     }
-    let settings_path = settings_path();
-    let settings = settings_path
-        .as_ref()
-        .map(|p| Settings::load(p))
-        .transpose()
-        .unwrap_or_else(|error| {
-            eprintln!("Could not load native settings: {error}");
-            None
-        })
-        .unwrap_or_default();
+    let (settings_path, settings, settings_problem) = match settings_path() {
+        None => (None, Settings::default(), None),
+        Some(path) => match Settings::load_with_problem(&path) {
+            Ok((settings, problem)) => (Some(path), settings, problem),
+            // Never saved over: the file may hold settings that are only
+            // out of reach right now.
+            Err(error) => (
+                None,
+                Settings::default(),
+                Some(format!(
+                    "The settings in {} could not be read, so this run uses the defaults and changes are not saved: {error}",
+                    path.display()
+                )),
+            ),
+        },
+    };
+    if let Some(problem) = &settings_problem {
+        eprintln!("{problem}");
+    }
     let project_scope = if args.demo {
         "demo".to_owned()
     } else if local_requested {
@@ -606,6 +634,7 @@ fn main() -> Result<()> {
                     let view = cx.new(|cx| {
                         let mut view = ui::Workspace::new(controller, args.demo, window, cx);
                         view.configure_settings(settings, settings_path, project_scope, window, cx);
+                        view.report_settings_problem(settings_problem, cx);
                         view.configure_local(local_requested, keep_running.clone());
                         view.configure_electron_import(electron_offer);
                         view.set_appearance(appearance, window, cx);

@@ -95,9 +95,18 @@ impl Lock {
     }
 }
 impl Drop for Lock {
+    /// Windows can refuse to read or delete a file for a moment while another
+    /// writer or a scanner has it open. A lock left behind then outlives every
+    /// waiting writer's deadline, so the release is tried again for a second.
     fn drop(&mut self) {
-        if self.assert_owned().is_ok() {
-            let _ = std::fs::remove_file(&self.path);
+        for _ in 0..if cfg!(windows) { 100 } else { 1 } {
+            match std::fs::read_to_string(&self.path) {
+                // Someone else's lock, or none: nothing of ours to release.
+                Ok(owner) if owner != self.owner => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Ok(_) if std::fs::remove_file(&self.path).is_ok() => return,
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
         }
     }
 }
@@ -120,7 +129,7 @@ impl Briefs {
     }
     /// `briefs.check`: the brief's entries against the live sessions `rows`.
     fn check(&self, params: Check, rows: &[Value]) -> Result<Value> {
-        let path = confined(&project(&params.project), "brief.md")?;
+        let path = confined(&brief_home(project(&params.project)), "brief.md")?;
         Ok(report::check(
             &read(&path)?.unwrap_or_default(),
             rows,
@@ -129,7 +138,7 @@ impl Briefs {
     }
     /// `briefs.append`: one dated line under a section.
     fn append(&self, params: Append) -> Result<Value> {
-        let project = project(&params.project);
+        let project = brief_home(project(&params.project));
         let path = confined(&project, "brief.md")?;
         let section = section(&params.section)?;
         let date = today();
@@ -150,7 +159,7 @@ impl Briefs {
         self.archive_observed(params, |_| {})
     }
     fn archive_observed(&self, params: Archive, before_commit: impl FnMut(&Path)) -> Result<Value> {
-        let project = project(&params.project);
+        let project = brief_home(project(&params.project));
         let path = confined(&project, "brief.md")?;
         let section = section(&params.section)?;
         let date = today();
@@ -275,6 +284,58 @@ fn project(project: &Option<ProjectPath>) -> PathBuf {
     project
         .as_ref()
         .map_or_else(PathBuf::new, |project| project.as_path().to_path_buf())
+}
+/// Where `project`'s brief is kept: a linked worktree's is its main
+/// checkout's, since a copy in the worktree is seen by no other session and
+/// goes when the worktree does. A brief the worktree has checked out from Git
+/// stays there, where its branch carries it to the others.
+fn brief_home(project: PathBuf) -> PathBuf {
+    main_checkout(&project).unwrap_or(project)
+}
+fn main_checkout(project: &Path) -> Option<PathBuf> {
+    let (worktree, git_dir) =
+        crate::services::workspace::worktrees::artifact_cleanup::linked_worktree(project)
+            .ok()??;
+    // Git's own two links must agree, so a `.git` file cannot send a brief
+    // to a repository this folder is not a worktree of. A submodule has none.
+    let link = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let common = std::fs::canonicalize(git_dir.join(link("commondir")?.trim())).ok()?;
+    let marker = std::fs::canonicalize(git_dir.join(link("gitdir")?.trim())).ok()?;
+    if marker != std::fs::canonicalize(worktree.join(".git")).ok()? || common.file_name()? != ".git"
+    {
+        return None;
+    }
+    let inside = paths::canonicalize(project).ok()?;
+    let home = common.parent()?.join(
+        inside
+            .strip_prefix(paths::canonicalize(&worktree).ok()?)
+            .ok()?,
+    );
+    (home.is_dir() && !tracked_brief(&inside)).then_some(home)
+}
+/// Whether Git tracks `project`'s brief there. When Git cannot say, it does:
+/// the brief then stays where it is.
+fn tracked_brief(project: &Path) -> bool {
+    if !project.join(".workspacer/brief.md").is_file() {
+        return false;
+    }
+    let mut command = std::process::Command::new("git");
+    command.current_dir(project).arg("--no-replace-objects");
+    for key in crate::services::workspace::files::GIT_NO_EXEC {
+        command.args(["-c", key]);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+        .args(["ls-files", "--error-unmatch", "--", ".workspacer/brief.md"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_or(true, |status| status.code() != Some(1))
 }
 /// The section a call names, in its canonical spelling.
 fn section(section: &Option<String>) -> Result<String> {

@@ -575,6 +575,33 @@ fn clicking_a_recorded_lookout_whose_session_ended_asks_the_hub_to_open_it(
     assert_eq!(selections(&mut commands), ["look"]);
 }
 
+/// The hub answers for an idle-paused one without starting it: its next
+/// message does, so there is no process to wait for.
+#[gpui::test]
+fn a_lookout_paused_by_the_idle_shutdown_opens_as_it_is(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = roster_with_lookout();
+    Arc::make_mut(&mut view.sessions.roster)
+        .last_mut()
+        .unwrap()
+        .mode = Some("stopped".into());
+    view.sessions
+        .set_open(Some(super::kept_sessions::open_set(&["look"], &[])));
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle"}),
+    ));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let _ = effects(&mut commands);
+    click(&mut visual, "sidebar-lookout");
+    assert_eq!(lookout_requests(&mut commands).len(), 1);
+    view.put_request(open_reply(
+        4,
+        serde_json::json!({"sessionId": "look", "started": false}),
+    ));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    assert_eq!(selections(&mut commands), ["look"]);
+}
+
 #[gpui::test]
 fn the_lookouts_own_question_needs_your_answer_and_next_attention_reaches_it(
     cx: &mut TestAppContext,

@@ -54,7 +54,8 @@ pub use channels::{
     SessionControlAction, MODEL_SWITCH_CONFIRM_TIMEOUT,
 };
 use channels::{ManagedChannels, ManagedInput};
-pub use lifecycle::{IdleShutdownSource, STATUS_PUBLISH_DEBOUNCE};
+use lifecycle::ScheduledWakes;
+pub use lifecycle::{IdleShutdownSource, ScheduledWake, STATUS_PUBLISH_DEBOUNCE};
 use messages::PendingMessage;
 pub use messages::{Delivery, MessageOutcome, MessageSender};
 pub use pending::PostSwitchContextConfirmation;
@@ -203,6 +204,8 @@ pub struct SessionStore {
     /// managed driver is registered; see [`SessionStore::stop_idle_sessions`].
     managed_activity: Arc<DashMap<String, (tokio::time::Instant, u64)>>,
     activity_seq: Arc<AtomicU64>,
+    /// Wakes an agent arranged for itself, per session (see [`ScheduledWake`]).
+    scheduled_wakes: Arc<DashMap<String, ScheduledWakes>>,
     /// Idle shutdown threshold in seconds; 0 = off. Host-set at runtime.
     idle_shutdown_secs: Arc<AtomicU64>,
     /// When set, the host's live source for that threshold, read on every
@@ -253,6 +256,7 @@ impl SessionStore {
             heartbeat_ids: Arc::new(DashSet::new()),
             managed_activity: Arc::new(DashMap::new()),
             activity_seq: Arc::new(AtomicU64::new(0)),
+            scheduled_wakes: Arc::default(),
             idle_shutdown_secs: Arc::new(AtomicU64::new(0)),
             idle_shutdown_source: Arc::new(std::sync::RwLock::new(None)),
             proof_retries: Arc::default(),

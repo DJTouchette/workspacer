@@ -1590,6 +1590,20 @@ fn fleet_wakes_render_as_named_worker_cards_not_user_bubbles(cx: &mut TestAppCon
     workspace.read_with(&visual, |this, _| {
         assert_eq!(status(this), "Needs approval")
     });
+    // A watch for a moment is no crossed threshold; a number is.
+    workspace.read_with(&visual, |this, _| {
+        for (what, want) in [
+            ("finished its turn", "Finished"),
+            ("waiting for approval; arm another watch", "Waiting"),
+            ("ended; this watch is over", "Ended"),
+            ("tokens 1,000 ≥ 900", "Threshold crossed"),
+        ] {
+            let wake = format!("[fleet] A threshold you asked to be told about has been crossed:\n- Worker (session:worker-1, cwd /p) — crossed: {what}");
+            let fleet = wks_native::conversation::presentation::fleet(&wake).unwrap();
+            let got = fleet_card::entry_status(fleet.kind, &fleet.entries[0], None, this.palette());
+            assert_eq!(got.0, want);
+        }
+    });
     // Open selects the direct worker; Reply keeps the draft.
     visual.simulate_click(open.center(), gpui::Modifiers::default());
     visual.run_until_parked();
@@ -1790,6 +1804,46 @@ fn ordinary_user_messages_keep_their_bubble(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("last-transcript-row").is_some());
 }
 
+/// Your message is as wide as its words, up to a limit, and its time sits in
+/// the line under it, at the bubble's right edge.
+#[gpui::test]
+fn your_message_is_as_wide_as_its_words_with_its_time_under_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    let mut show = |id: &str, text: &str| {
+        let mut view = state(id);
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items: vec![Item {
+                kind: "user_message".into(),
+                text: text.into(),
+                timestamp: Some(chrono::Utc::now().to_rfc3339()),
+                ..Default::default()
+            }],
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        (
+            visual.debug_bounds("sent-message").unwrap(),
+            visual.debug_bounds("message-timestamp-footer").unwrap(),
+            visual.debug_bounds("chat-content-column").unwrap(),
+        )
+    };
+    let (short, time, column) = show("a", "Continue");
+    let (long, _, _) = show("b", &"Please carry on with the queue. ".repeat(30));
+    assert!(short.size.width < px(160.), "{short:?}");
+    assert!(short.size.height < px(48.), "one line: {short:?}");
+    assert!(time.top() >= short.bottom(), "{time:?} under {short:?}");
+    assert!((time.right() - short.right()).abs() < px(1.));
+    assert!((short.right() - column.right()).abs() < px(1.));
+    assert!((long.right() - column.right()).abs() < px(1.));
+    let share = long.size.width / column.size.width;
+    assert!((0.8..=0.86).contains(&share), "wraps at a limit: {share}");
+}
+
 #[gpui::test]
 fn timestamps_keep_clear_space_from_neighbouring_cards(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);
@@ -1832,11 +1886,11 @@ fn timestamps_keep_clear_space_from_neighbouring_cards(cx: &mut TestAppContext) 
     let above = footer.top() - card.bottom();
     let below = next.top() - footer.bottom();
     assert!(
-        above >= px(transcript::META_GAP_ABOVE - 0.5),
+        above >= px(crate::ui::tokens::chat::META_GAP_ABOVE - 0.5),
         "card→time {above:?}"
     );
     assert!(
-        below >= px(transcript::META_GAP_BELOW - 0.5),
+        below >= px(crate::ui::tokens::chat::META_GAP_BELOW - 0.5),
         "time→next {below:?}"
     );
     // Deliberate, not huge.
@@ -1885,6 +1939,41 @@ fn usage_limit_replies_render_as_a_card(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("usage-limit-reset").is_some());
     assert!(visual.debug_bounds("usage-limit-details").is_none());
     assert!(card.size.height <= px(72.), "card {:?}", card.size);
+}
+
+/// `/login` cannot run in a chat: the reply comes with the way to sign in,
+/// under the profile the session runs with.
+#[gpui::test]
+fn a_signed_out_reply_offers_the_sign_in_window(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as Term;
+    let (workspace, mut visual, mut commands, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = limit_reply_view("Not logged in · Please run /login");
+            let mut roster = (*view.sessions.roster).clone();
+            for session in roster.iter_mut() {
+                session.status.profile_id = Some("work".into());
+            }
+            view.sessions.roster = Arc::new(roster);
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("signed-out-card").is_some());
+    while commands.try_effect().is_ok() {}
+    let button = visual.debug_bounds("signed-out-sign-in").unwrap();
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let sent: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok()).collect();
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            Command::Terminal(Term::Open { agent, .. }) if agent == "sign-in:work"
+        )),
+        "no sign-in terminal among {} commands",
+        sent.len()
+    );
 }
 
 #[gpui::test]

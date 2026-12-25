@@ -38,6 +38,16 @@ pub fn keep_agents_through_restart() -> bool {
     false
 }
 
+/// The programs running in terminals this app would end by closing: only a
+/// local engine's, and none while an update keeps them running.
+pub fn running_terminal_jobs() -> Vec<String> {
+    #[cfg(feature = "rust-hub")]
+    if !claudemon::agent_shim::detaching() {
+        return claudemon::shell_jobs::running();
+    }
+    vec![]
+}
+
 /// What shutdown did with agents before `keep_agents_through_restart`:
 /// 0 unchanged, 1 stop them, 2 leave them (`WORKSPACER_AGENT_SHIM=detach`).
 #[cfg(feature = "rust-hub")]

@@ -73,6 +73,8 @@ pub struct WorkspaceState {
     pub review_pr_branch: Slot<BranchLookup, WorkspaceRequest>,
     /// A proposed title and description for the reviewed branch.
     pub pr_draft: Slot<Proposal, WorkspaceRequest>,
+    /// The same, written by the hub's model because the user asked.
+    pub pr_write: Slot<Proposal, WorkspaceRequest>,
     /// A pull request opened (or found open) from Review.
     pub pr_create: Slot<Opened, WorkspaceRequest>,
     /// The pull request provider a folder resolves to.
@@ -162,6 +164,7 @@ crate::typed_slots!(WorkspaceState {
     "pr-branch" => pr_branch,
     "review-pr-branch" => review_pr_branch,
     "pr-draft" => pr_draft,
+    "pr-write" => pr_write,
     "pr-create" => pr_create,
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,

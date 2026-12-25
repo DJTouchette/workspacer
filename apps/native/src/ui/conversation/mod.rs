@@ -815,6 +815,7 @@ impl Workspace {
                 d.child(self.render_deny_note(enabled, "Deny and tell it", cx))
             })
             .children(self.decision_status())
+            .children(self.decision_key_hint(false, window))
             .child(
                 div()
                     .flex()
@@ -882,12 +883,7 @@ impl Workspace {
                                     .when(enabled, |d| {
                                         let card = card.clone();
                                         d.on_click(cx.listener(move |this, _, window, cx| {
-                                            this.tools.deny_card = card.clone();
-                                            this.extras.deny_open = true;
-                                            this.extras
-                                                .deny_note
-                                                .update(cx, |input, cx| input.focus(window, cx));
-                                            cx.notify();
+                                            this.open_deny_note(card.clone(), window, cx)
                                         }))
                                     }),
                             )
@@ -955,6 +951,7 @@ impl Workspace {
                 d.child(self.render_deny_note(enabled, "Keep planning", cx))
             })
             .children(self.decision_status())
+            .children(self.decision_key_hint(true, window))
             .child(
                 div()
                     .flex()
@@ -974,12 +971,7 @@ impl Workspace {
                                 .debug_selector(|| "plan-revise".into())
                                 .when(enabled, |d| {
                                     d.on_click(cx.listener(move |this, _, window, cx| {
-                                        this.tools.deny_card = note_card.clone();
-                                        this.extras.deny_open = true;
-                                        this.extras
-                                            .deny_note
-                                            .update(cx, |input, cx| input.focus(window, cx));
-                                        cx.notify();
+                                        this.open_deny_note(note_card.clone(), window, cx)
                                     }))
                                 }),
                         )
@@ -1126,6 +1118,21 @@ impl Workspace {
                         )
                     }),
             )
+    }
+
+    /// Open the note box on `card`, ready to type in.
+    pub(super) fn open_deny_note(
+        &mut self,
+        card: Option<wks_native::kernel::PendingRequestId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.deny_card = card;
+        self.extras.deny_open = true;
+        self.extras
+            .deny_note
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
     }
 
     /// Deny with the typed note; an empty note focuses the box instead.
@@ -1490,13 +1497,20 @@ impl Workspace {
         } else if self.composer_held() {
             Some("Sending…".to_owned())
         } else if starting {
-            Some("Starting…".to_owned())
+            let step = self.view.setup_step();
+            Some(step.map_or_else(|| "Starting…".to_owned(), |step| step.label()))
         } else if let Some(resting) = layout
             .working
             .then(|| self.selected_session().and_then(|s| s.resting_label(now)))
             .flatten()
         {
             Some(resting)
+        } else if let Some(retry) = layout
+            .working
+            .then(|| self.selected_session()?.status.api_retry.as_ref())
+            .flatten()
+        {
+            Some(retry.label())
         } else if layout.working {
             Some(
                 clock

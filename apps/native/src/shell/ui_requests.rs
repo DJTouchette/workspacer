@@ -41,6 +41,8 @@ pub enum Intent {
         session_id: String,
         /// Shown in the window only: `silent` or `inAppOnly` was set.
         quiet: bool,
+        /// About a job (`paneSection: "jobs"`): it opens the Jobs page.
+        jobs: bool,
     },
     Terminal {
         cwd: String,
@@ -138,6 +140,7 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
                     body,
                     session_id: string(data, "sessionId")?,
                     quiet: flag("silent")? || flag("inAppOnly")?,
+                    jobs: string(data, "paneSection")? == "jobs",
                 },
                 vec!["title", "body", "sessionId", "level", "url"],
             )
@@ -203,7 +206,7 @@ mod tests {
     }
     #[test]
     fn a_notification_is_shown_never_applied_as_navigation() {
-        let data = json!({"title":"Job failed: nightly","body":"exit 2","level":"error","key":"job-1","sessionId":"abc","paneType":"settings","inAppOnly":true});
+        let data = json!({"title":"Job failed: nightly","body":"exit 2","level":"error","key":"job-1","sessionId":"abc","paneType":"settings","paneSection":"jobs","inAppOnly":true});
         let (intent, payload) = parse("notifications.posted", &data).unwrap().unwrap();
         assert_eq!(
             intent,
@@ -211,7 +214,8 @@ mod tests {
                 title: "Job failed: nightly".into(),
                 body: "exit 2".into(),
                 session_id: "abc".into(),
-                quiet: true
+                quiet: true,
+                jobs: true
             }
         );
         assert!(payload.get("paneType").is_none());
@@ -277,6 +281,7 @@ pub enum Effect {
         body: String,
         session: String,
         quiet: bool,
+        jobs: bool,
     },
     /// A command the hub asks to run in a terminal. Receiving it starts
     /// nothing: the window shows it and the person runs it, or does not.
@@ -420,7 +425,7 @@ pub fn effect(intent: &Intent) -> Effect {
    other=>Effect::Unsupported(format!("The native client does not support the {other} pane.")),
   },
   Intent::Terminal{cwd,command,label,parent_session_id}=>Effect::OfferCommand(TerminalRequest{cwd:cwd.clone(),command:command.clone(),label:label.clone(),parent_session_id:parent_session_id.clone()}),
-  Intent::Notify{title,body,session_id,quiet}=>Effect::Notify{title:title.clone(),body:body.clone(),session:session_id.clone(),quiet:*quiet},
+  Intent::Notify{title,body,session_id,quiet,jobs}=>Effect::Notify{title:title.clone(),body:body.clone(),session:session_id.clone(),quiet:*quiet,jobs:*jobs},
   Intent::OpenGuide=>Effect::Unsupported("The native client has no Workspacer Guide pane. Read native guide opens documentation for its supported controls.".into()),
   Intent::OpenPlugin(name)=>Effect::Unsupported(format!("The native client cannot render plugin pane {name}.")),
   Intent::RunAction{action,..}=>match action.as_str(){

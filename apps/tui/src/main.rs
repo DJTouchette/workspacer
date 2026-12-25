@@ -25,6 +25,7 @@ mod profiles;
 mod projects;
 mod providers;
 mod render;
+mod running_app;
 mod runs;
 mod store;
 mod terminal;
@@ -57,7 +58,7 @@ struct Cli {
     #[arg(
         long,
         env = "WKS_CLAUDEMON_URL",
-        default_value = "http://127.0.0.1:7891"
+        default_value = DEFAULT_CLAUDEMON_URL
     )]
     claudemon_url: String,
 
@@ -86,13 +87,30 @@ struct Cli {
 /// The built-in hub bus address. Also the sentinel for "the user didn't pass
 /// `--bus`": only then may tui.json's `hubUrl` take over.
 const DEFAULT_BUS_URL: &str = "ws://127.0.0.1:7895/bus";
+/// The same for `--claudemon-url`.
+const DEFAULT_CLAUDEMON_URL: &str = "http://127.0.0.1:7891";
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     // Config is loaded before the daemons come up because it can name the hub
     // (`hubUrl` / `hubToken` in tui.json).
     let config = config::load();
+
+    // With no address or token given anywhere, join the desktop app running on
+    // this machine: its hub, engine and token are its own.
+    let running = (cli.bus == DEFAULT_BUS_URL
+        && cli.claudemon_url == DEFAULT_CLAUDEMON_URL
+        && cli.bus_token.is_none()
+        && config.hub_url.is_none()
+        && config.hub_token.is_none())
+    .then(running_app::find)
+    .flatten();
+    if let Some(app) = &running {
+        cli.bus = app.bus_url.clone();
+        cli.claudemon_url = app.claudemon_url.clone();
+        cli.bus_token = app.token.clone();
+    }
 
     // Bus by default; `--direct` opts back into talking to claudemon directly.
     // Address precedence: --bus/WKS_HUB_BUS, then tui.json `hubUrl`, then the
@@ -105,11 +123,11 @@ async fn main() -> Result<()> {
         }
     });
 
-    // When the desktop app is running it owns the hub and guards `/bus` with the
-    // token it persists at `~/.config/workspacer/remote-token`. An explicit
+    // A hub started by `workspacer serve` guards `/bus` with the token it
+    // persists at `~/.config/workspacer/remote-token`. An explicit
     // `--bus-token`/`HUB_TOKEN` wins, then tui.json `hubToken`; otherwise
-    // discover that token so the TUI can join a desktop-owned bus instead of
-    // being rejected with 401 and hanging in reconnect. Harmless against a
+    // discover that token so the TUI can join that bus instead of being
+    // rejected with 401 and hanging in reconnect. Harmless against a
     // token-less hub (it's ignored).
     let mut bus_token = cli
         .bus_token
@@ -119,7 +137,11 @@ async fn main() -> Result<()> {
 
     // Start the shared Rust backend (or direct claudemon) before taking over
     // the screen. The guard stops only resources this TUI started.
-    let _daemons = daemons::ensure(&cli.claudemon_url, bus_url.as_deref(), !cli.no_spawn);
+    let _daemons = daemons::ensure(
+        &cli.claudemon_url,
+        bus_url.as_deref(),
+        !cli.no_spawn && running.is_none(),
+    );
     // A backend first started above may just have created the pairing token.
     if bus_token.is_none() {
         bus_token = config::hub_token();

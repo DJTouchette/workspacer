@@ -22,6 +22,7 @@ pub mod protocol;
 pub mod provider_group;
 pub mod providers;
 pub mod session;
+pub mod shell_jobs;
 pub mod store;
 /// Test-only scratch paths (see the module docs): one pruned directory for
 /// every throwaway sqlite file the suites create, instead of loose /tmp debris.

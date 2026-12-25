@@ -6,11 +6,12 @@
 //! - each linked pull request is re-read every few minutes, which refreshes
 //!   what its row shows: state, unresolved count, CI, review decision;
 //! - what its agent has not been told yet is news (`pullRequests.notifyAgent`):
-//!   comments, submitted reviews, CI failing or passing again, merged, closed.
+//!   comments, submitted reviews, CI failing or passing again, conflicts with
+//!   the target branch, merged, closed.
 //!
 //! A session that reviews somebody else's pull request (`Role::Review`) is not
 //! its author: it hears of new commits and of the end, as information, and
-//! never of comments, reviews or CI.
+//! never of comments, reviews, CI or conflicts.
 //!
 //! What is there when a link is first read is taken as told, part by part:
 //! reviews that only became readable later are not news either. Comments this
@@ -26,7 +27,7 @@ use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
     Service,
     links::{Link, Role, Source, Told, linked},
-    model::{CheckState, Checks, PullRequest, Reading, Review, State, Threads, Verdict},
+    model::{CheckState, Checks, Mergeable, PullRequest, Reading, Review, State, Threads, Verdict},
     remote::PrRef,
 };
 use anyhow::{Result, anyhow};
@@ -57,6 +58,8 @@ struct News {
     /// CI on the last commit: failing, or passing again after a failure the
     /// agent was told about.
     ci: Option<Checks>,
+    /// The target branch it no longer merges into.
+    conflicts: Option<String>,
     reviews: Vec<Review>,
     /// (thread id, comment id).
     comments: Vec<(String, String)>,
@@ -92,6 +95,12 @@ impl News {
             };
             news.ci = new.then(|| checks.clone());
         }
+        if !ended
+            && told.conflicts == Some(false)
+            && details.mergeable == Some(Mergeable::Conflicts)
+        {
+            news.conflicts = Some(details.target_branch.clone());
+        }
         if let (Some(told), Some(reviews)) = (&told.reviews, &details.reviews) {
             news.reviews = reviews
                 .iter()
@@ -120,6 +129,7 @@ impl News {
         usize::from(self.ended.is_some())
             + usize::from(self.pushed.is_some())
             + usize::from(self.ci.is_some())
+            + usize::from(self.conflicts.is_some())
             + self.reviews.len()
             + self.comments.len()
     }
@@ -146,6 +156,17 @@ impl News {
                 "pushed",
             ));
             inform = true;
+        }
+        if let Some(target) = &self.conflicts {
+            let target = match target.trim() {
+                "" => "its target branch",
+                target => target,
+            };
+            entries.push(link_updates::event(
+                &format!("Conflicts with {target}"),
+                "conflicts",
+            ));
+            asks.push("conflicts");
         }
         if let Some(checks) = &self.ci {
             entries.push(ci_entry(checks));
@@ -337,6 +358,14 @@ fn note_told(told: &mut Told, details: &PullRequest, everything: bool) {
                 told.retain(|id| current.contains(id));
             }
             told => *told = Some(ids().collect()),
+        }
+    }
+    // Not known for a while after either branch moves, which changes nothing.
+    // Resolved is not news, but conflicting again after it is.
+    if let Some(mergeable) = &details.mergeable {
+        let conflicts = *mergeable == Mergeable::Conflicts;
+        if everything || told.conflicts.is_none() || !conflicts {
+            told.conflicts = Some(conflicts);
         }
     }
     if let Some(checks) = &details.checks {
@@ -614,6 +643,7 @@ mod tests {
                 ended: serde_json::from_value(given("ended")).unwrap(),
                 pushed: serde_json::from_value(given("pushed")).unwrap(),
                 ci: serde_json::from_value(given("ci")).unwrap(),
+                conflicts: serde_json::from_value(given("conflicts")).unwrap(),
                 reviews: serde_json::from_value::<Option<_>>(given("reviews"))
                     .unwrap()
                     .unwrap_or_default(),

@@ -112,12 +112,26 @@
       "name": "analytics_summary"
     },
     {
-      "description": "Answer an agent's AskUserQuestion picker by option number, free text, or a list of answers.",
+      "description": "Answer an agent's AskUserQuestion picker by option number, free text, or a list of answers. Name the question you read with requestId.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "answerKinds": {
+            "description": "one per entry of answers: \"option\" (the entry is an option number) or \"text\" (taken literally). Required when an entry is a bare number; otherwise text",
+            "items": {
+              "enum": [
+                "option",
+                "text"
+              ],
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
           "answers": {
-            "description": "a list of answers for a multi-part question",
+            "description": "a list of answers for a multi-part question, one per question in order: an option's label, an option's number, or typed text. Say which with answerKinds when one is a number",
             "items": {
               "type": "string"
             },
@@ -137,12 +151,16 @@
               "integer"
             ]
           },
+          "requestId": {
+            "description": "the Pending request this settles: the pendingRequestId on the session's list_agents or get_snapshot row, read together with what it asks. Required whenever the row has one; refused when that request is no longer the one waiting",
+            "type": "string"
+          },
           "sessionId": {
             "description": "the target session id",
             "type": "string"
           },
           "text": {
-            "description": "a free-text answer",
+            "description": "a free-text answer, always taken literally: use option to pick by number",
             "type": [
               "null",
               "string"
@@ -157,7 +175,7 @@
       "name": "answer"
     },
     {
-      "description": "Resolve a pending permission prompt for an agent: 'yes', 'no', or 'always'.",
+      "description": "Resolve a pending permission prompt for an agent: 'yes', 'no', or 'always'. Name the prompt you read with requestId, so it can never land on a newer one.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -171,6 +189,10 @@
           },
           "reason": {
             "description": "optional reason to record with the decision",
+            "type": "string"
+          },
+          "requestId": {
+            "description": "the Pending request this settles: the pendingRequestId on the session's list_agents or get_snapshot row, read together with what it asks. Required whenever the row has one; refused when that request is no longer the one waiting",
             "type": "string"
           },
           "sessionId": {
@@ -768,6 +790,11 @@
             "description": "return just the session's FINAL assistant message as { seq, lastMessage } — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
             "type": "boolean"
           },
+          "limit": {
+            "description": "return only the newest this many items (of what textOnly leaves, when set); omit for all of them, which for a long session can be megabytes",
+            "minimum": 1,
+            "type": "integer"
+          },
           "sessionId": {
             "description": "the target session id",
             "type": "string"
@@ -993,10 +1020,16 @@
       }
     },
     {
-      "description": "List live agent state and attention needs across local and federated hubs. Preserve remote rows' hub on subsequent calls.",
+      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Preserve remote rows' hub on subsequent calls.",
       "inputSchema": {
         "additionalProperties": false,
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "includeEnded": {
+            "description": "also list sessions that have ended or were stopped, which the hub keeps for days; omit for the ones running now",
+            "type": "boolean"
+          }
+        }
       },
       "name": "list_agents"
     },
@@ -1286,7 +1319,7 @@
       "name": "notify"
     },
     {
-      "description": "Arm a one-shot wake: contextUsedPct for confirmed active-context health OR tokens/usd/idleSeconds for cumulative/idle thresholds. Never poll.",
+      "description": "Arm a one-shot wake: on (finished, blocked, ended) to hear when a session is done or needs someone, contextUsedPct for confirmed active-context health, OR tokens/usd/idleSeconds for cumulative/idle thresholds. Never poll.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1299,8 +1332,20 @@
             "type": "number"
           },
           "notifySessionId": {
-            "description": "the session to wake when it crosses; omit to wake the watched session's parent (which is you, for a worker you dispatched)",
+            "description": "the session to wake when it crosses; omit to wake yourself",
             "type": "string"
+          },
+          "on": {
+            "description": "moments to be woken for, whichever comes first: \"finished\" (its turn ends), \"blocked\" (it has waited 20 seconds for an approval or an answer), \"ended\" (the session is over; always reported). The reply's state says whether it is working, blocked or idle now: only a finish after arming counts, so read an idle one instead of waiting. Cannot be combined with contextUsedPct",
+            "items": {
+              "enum": [
+                "finished",
+                "blocked",
+                "ended"
+              ],
+              "type": "string"
+            },
+            "type": "array"
           },
           "sessionId": {
             "description": "the session to watch",
@@ -2871,7 +2916,7 @@
   ],
   "triage": [
     {
-      "description": "Resolve a pending permission prompt for an agent: 'yes', 'no', or 'always'.",
+      "description": "Resolve a pending permission prompt for an agent: 'yes', 'no', or 'always'. Name the prompt you read with requestId, so it can never land on a newer one.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2885,6 +2930,10 @@
           },
           "reason": {
             "description": "optional reason to record with the decision",
+            "type": "string"
+          },
+          "requestId": {
+            "description": "the Pending request this settles: the pendingRequestId on the session's list_agents or get_snapshot row, read together with what it asks. Required whenever the row has one; refused when that request is no longer the one waiting",
             "type": "string"
           },
           "sessionId": {
@@ -2937,6 +2986,11 @@
           "lastMessage": {
             "description": "return just the session's FINAL assistant message as { seq, lastMessage } — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
             "type": "boolean"
+          },
+          "limit": {
+            "description": "return only the newest this many items (of what textOnly leaves, when set); omit for all of them, which for a long session can be megabytes",
+            "minimum": 1,
+            "type": "integer"
           },
           "sessionId": {
             "description": "the target session id",
@@ -3026,10 +3080,16 @@
       "name": "help"
     },
     {
-      "description": "List live agent state and attention needs across local and federated hubs. Preserve remote rows' hub on subsequent calls.",
+      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Preserve remote rows' hub on subsequent calls.",
       "inputSchema": {
         "additionalProperties": false,
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "includeEnded": {
+            "description": "also list sessions that have ended or were stopped, which the hub keeps for days; omit for the ones running now",
+            "type": "boolean"
+          }
+        }
       },
       "name": "list_agents"
     },
@@ -3239,6 +3299,11 @@
             "description": "return just the session's FINAL assistant message as { seq, lastMessage } — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
             "type": "boolean"
           },
+          "limit": {
+            "description": "return only the newest this many items (of what textOnly leaves, when set); omit for all of them, which for a long session can be megabytes",
+            "minimum": 1,
+            "type": "integer"
+          },
           "sessionId": {
             "description": "the target session id",
             "type": "string"
@@ -3327,10 +3392,16 @@
       "name": "help"
     },
     {
-      "description": "List live agent state and attention needs across local and federated hubs. Preserve remote rows' hub on subsequent calls.",
+      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Preserve remote rows' hub on subsequent calls.",
       "inputSchema": {
         "additionalProperties": false,
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "includeEnded": {
+            "description": "also list sessions that have ended or were stopped, which the hub keeps for days; omit for the ones running now",
+            "type": "boolean"
+          }
+        }
       },
       "name": "list_agents"
     },

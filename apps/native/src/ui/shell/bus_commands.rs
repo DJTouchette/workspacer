@@ -20,6 +20,8 @@ pub(in crate::ui) struct UiState {
 pub(in crate::ui) enum Offer {
     Command(TerminalRequest),
     Page(String),
+    /// The Jobs page, from a notice about a job.
+    Jobs,
 }
 #[cfg(test)]
 impl UiState {
@@ -83,7 +85,9 @@ impl Workspace {
                     body,
                     session,
                     quiet,
+                    jobs,
                 } => {
+                    self.ui_bus.offer = jobs.then_some(Offer::Jobs);
                     self.ui_bus.notice = match (title.trim(), body.trim()) {
                         (title, "") => title.to_owned(),
                         ("", body) => body.to_owned(),
@@ -96,7 +100,12 @@ impl Workspace {
                             vec![super::features::Alert {
                                 title,
                                 body,
-                                session,
+                                opens: if jobs {
+                                    super::features::AlertTarget::Jobs
+                                } else {
+                                    super::features::AlertTarget::Session(session)
+                                },
+                                settled: None,
                             }],
                             self.extras.alert_clicks.clone(),
                             cx,
@@ -196,31 +205,8 @@ impl Workspace {
                 Effect::PreviousAgent => self.move_selection(-1, cx),
                 Effect::NextAgent => self.move_selection(1, cx),
                 Effect::NextAttention => {
-                    // The Lookout's own Session is behind its row in the
-                    // Triage view: its questions come first.
-                    let ids: Vec<_> = self
-                        .lookout_needing_answer(cx)
-                        .into_iter()
-                        .chain(
-                            self.visible_sessions(cx)
-                                .into_iter()
-                                .map(|i| &self.view.sessions.roster[i]),
-                        )
-                        .collect();
-                    let start = ids
-                        .iter()
-                        .position(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
-                        .map(|n| n + 1)
-                        .unwrap_or(0);
-                    let next = (0..ids.len())
-                        .map(|offset| ids[(start + offset) % ids.len()])
-                        .find(|s| s.approval.is_some() || s.questions.is_some())
-                        .map(|s| s.id.clone());
-                    if let Some(id) = next {
-                        self.show_screen(Screen::Conversation, window, cx);
-                        self.command(Command::Select(id), cx);
-                    } else {
-                        self.ui_bus.notice = "No visible session is waiting for a decision.".into();
+                    if !self.select_next_waiting(window, cx) {
+                        self.ui_bus.notice = NOBODY_WAITING.into();
                     }
                 }
             }
@@ -392,6 +378,22 @@ impl Workspace {
                                         }))
                                     }),
                                 ),
+                                Offer::Jobs => d.child(
+                                    self.quiet_button(
+                                        "open-ui-jobs",
+                                        "Open Jobs",
+                                        IconName::Calendar,
+                                        true,
+                                    )
+                                    .debug_selector(|| "open-ui-jobs".into())
+                                    .py_1()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.ui_bus.notice.clear();
+                                        this.ui_bus.offer = None;
+                                        this.ui_bus.payload = None;
+                                        this.open_feature(Screen::Jobs, window, cx)
+                                    })),
+                                ),
                                 Offer::Page(url) => d.child(
                                     self.quiet_button(
                                         "open-ui-page",
@@ -444,5 +446,53 @@ impl Workspace {
                     )
                 }),
         )
+    }
+}
+
+/// Jump to next waiting, when no session is.
+pub(in crate::ui) const NOBODY_WAITING: &str = "No visible session is waiting for a decision.";
+
+impl Workspace {
+    /// Ctrl/Cmd+J: the next session waiting on a decision, after the open one.
+    pub(in crate::ui) fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.select_next_waiting(window, cx) {
+            // Its card is answered from the keyboard, so the composer does
+            // not take the focus.
+            window.focus(&self.focus);
+        } else {
+            self.extras.notice = NOBODY_WAITING.into();
+        }
+        cx.notify();
+    }
+
+    /// Open the next waiting session in the sidebar's order; `false` when
+    /// none is.
+    fn select_next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The Lookout's own Session is behind its row in the Triage view:
+        // its questions come first.
+        let ids: Vec<_> = self
+            .lookout_needing_answer(cx)
+            .into_iter()
+            .chain(
+                self.visible_sessions(cx)
+                    .into_iter()
+                    .map(|i| &self.view.sessions.roster[i]),
+            )
+            .collect();
+        let start = ids
+            .iter()
+            .position(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
+            .map(|n| n + 1)
+            .unwrap_or(0);
+        let next = (0..ids.len())
+            .map(|offset| ids[(start + offset) % ids.len()])
+            .find(|s| s.approval.is_some() || s.questions.is_some())
+            .map(|s| s.id.clone());
+        let Some(id) = next else {
+            return false;
+        };
+        self.show_screen(Screen::Conversation, window, cx);
+        self.command(Command::Select(id), cx);
+        true
     }
 }

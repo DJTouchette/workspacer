@@ -439,7 +439,7 @@ async fn launch_permission_truth_agrees_across_result_projection_and_reopen_with
         ),
         ("codex", "stream", false, "plan", "ask"),
         ("codex", "stream", true, "", "yolo"),
-        ("opencode", "stream", true, "", "yolo"),
+        ("copilot", "stream", true, "", "yolo"),
         ("copilot", "stream", false, "", "ask"),
     ];
     for (index, (provider, transport, skip, mode, expected)) in cases.into_iter().enumerate() {

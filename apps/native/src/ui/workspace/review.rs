@@ -62,6 +62,8 @@ pub(in crate::ui) struct ReviewUi {
     seen: u64,
     /// The last `git-action` answer acted on.
     action_seen: u64,
+    /// Each folder's commit message.
+    messages: super::drafts::Drafts,
     /// The last status the hub answered, parsed once. A refresh keeps showing
     /// it (for the same folder) until the new answer lands, so the list never
     /// blanks and nothing is re-parsed per frame.
@@ -89,6 +91,7 @@ struct Status {
 #[derive(Clone, Debug)]
 struct Change {
     path: String,
+    old_path: Option<String>,
     absolute: Option<String>,
     staged: String,
     unstaged: String,
@@ -115,6 +118,7 @@ fn review_changes_of(status: &GitStatus, root: &str) -> Vec<Change> {
             absolute: links::join_within(root, &file.path),
             letter: diff::status_letter(&file.staged, &file.unstaged),
             path: file.path.clone(),
+            old_path: file.old_path.clone(),
             staged: file.staged.clone(),
             unstaged: file.unstaged.clone(),
         })
@@ -206,6 +210,7 @@ impl Workspace {
             WorkspaceRequest::Diff {
                 cwd,
                 path: change.path.clone(),
+                old_path: change.old_path.clone(),
                 staged,
                 untracked: change.untracked() && !staged,
             },
@@ -285,7 +290,10 @@ impl Workspace {
             return;
         };
         match mode {
-            Mode::Files => self.explore(&root, cx),
+            Mode::Files => {
+                self.explore(&root, cx);
+                self.reread_explorer(&root, cx);
+            }
             Mode::Commits => {
                 self.request(WorkspaceRequest::Log { cwd }, cx);
                 if let Some(hash) = self.review.commit.clone() {
@@ -341,7 +349,11 @@ impl Workspace {
         };
         let ok = state.error.is_none();
         let cwd = action.cwd().to_owned();
+        // Another folder's, since the user moved on: its state is read when
+        // it is opened again.
+        let shown = self.review_paths().is_some_and(|(shown, _)| shown == cwd);
         if ok
+            && shown
             && matches!(
                 action,
                 GitAction::Commit { .. } | GitAction::Push { .. } | GitAction::Pull { .. }
@@ -350,17 +362,17 @@ impl Workspace {
         {
             self.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
         }
-        self.reread_review(&cwd, cx);
+        if shown {
+            self.reread_review(&cwd, cx);
+        }
         if !ok {
             return;
         }
         match &action {
             GitAction::Commit { message, .. } => {
-                if self.extras.commit_message.read(cx).value().trim() == message {
-                    self.extras
-                        .commit_message
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                }
+                self.review
+                    .messages
+                    .sent(&cwd, message, &self.extras.commit_message, window, cx);
                 self.extras.notice = "Committed.".into();
             }
             GitAction::Push { .. } => {
@@ -428,6 +440,7 @@ impl Workspace {
         }
         self.finish_git_action(window, cx);
         self.finish_pr_create(cx);
+        self.finish_pr_write(window, cx);
         self.sync_changes(cx);
         self.sync_branch(cx);
     }
@@ -487,6 +500,11 @@ impl Workspace {
                             Some(*staged)
                         }
                         _ => None,
+                    })
+                    // Staging, unstaging or a commit may have emptied that side.
+                    .filter(|staged| match staged {
+                        true => change.has_staged(),
+                        false => change.has_unstaged(),
                     });
                 self.show_diff(&change, staged, cx)
             }
@@ -510,6 +528,11 @@ impl Workspace {
             .debug_selector(|| "feature-back".into())
             .on_click(cx.listener(|this, _, window, cx| this.back_from_feature(window, cx)));
         let paths = self.review_paths();
+        if let Some((cwd, _)) = &paths {
+            self.review
+                .messages
+                .bind(cwd, &self.extras.commit_message, window, cx);
+        }
         let branch = self
             .review_status()
             .and_then(|s| s.branch.clone())
@@ -673,7 +696,8 @@ impl Workspace {
             .p_6()
             .text_size(px(chrome::scale::META))
             .text_color(rgb(p.muted))
-            .child(text.into())
+            // Free to shrink, so a long line wraps instead of running off both sides.
+            .child(div().min_w_0().text_center().child(text.into()))
     }
 
     /// The parsed rows of a loaded diff (kept while it is read again), parsed
@@ -699,7 +723,9 @@ impl Workspace {
                 parsed.clone()
             }
             _ => {
-                let diff = Arc::new(diff::parse(&text.0));
+                let mut diff = diff::parse(&text.text);
+                diff.truncated |= text.truncated;
+                let diff = Arc::new(diff);
                 let widest = diff
                     .rows
                     .iter()
@@ -708,6 +734,7 @@ impl Workspace {
                     .map_or(0, |(ix, _)| ix);
                 let parsed = ParsedDiff {
                     diff: diff.clone(),
+                    partial: text.truncated,
                     widest,
                     highlights: Arc::default(),
                 };
@@ -748,12 +775,14 @@ impl Workspace {
             .bg(rgb(p.code_header))
     }
 
-    /// The header of one file's diff: status letter, name, folder and counts.
+    /// The header of one file's diff: status letter, name, folder and
+    /// counts, which come from `counted` when the diff is only its start.
     fn diff_file_header(
         &self,
         letter: Option<char>,
         path: &str,
         parsed: Option<&ParsedDiff>,
+        counted: Option<(u64, u64)>,
     ) -> Div {
         let p = self.palette();
         let (name, dir) = match path.rsplit_once(['/', '\\']) {
@@ -797,9 +826,7 @@ impl Workspace {
                             .child(dir),
                     ),
             )
-            .when_some(parsed, |d, parsed| {
-                d.child(Self::diff_counts(&parsed.diff, p))
-            })
+            .children(parsed.and_then(|parsed| Self::diff_counts(parsed, counted, p)))
     }
 
     /// Open the diff's file, unless it is gone (`None`).
@@ -816,23 +843,23 @@ impl Workspace {
         })
     }
 
-    fn diff_counts(parsed: &diff::Diff, p: Palette) -> Div {
-        div()
+    /// Lines added and removed; nothing when only part of the diff is here
+    /// and nobody counted the rest.
+    fn diff_counts(parsed: &ParsedDiff, counted: Option<(u64, u64)>, p: Palette) -> Option<Div> {
+        let (added, removed) = if parsed.partial {
+            counted?
+        } else {
+            (parsed.diff.added as u64, parsed.diff.removed as u64)
+        };
+        let counts = div()
             .flex_shrink_0()
             .flex()
             .gap_1()
             .font_family(mono_font())
             .text_size(px(chrome::scale::CAPTION))
-            .child(
-                div()
-                    .text_color(rgb(p.success))
-                    .child(format!("+{}", parsed.added)),
-            )
-            .child(
-                div()
-                    .text_color(rgb(p.error))
-                    .child(format!("−{}", parsed.removed)),
-            )
+            .child(div().text_color(rgb(p.success)).child(format!("+{added}")))
+            .child(div().text_color(rgb(p.error)).child(format!("−{removed}")));
+        Some(counts)
     }
 
     /// The diff rows under `panel`, or the state that stands in for them.
@@ -860,6 +887,7 @@ impl Workspace {
             diff: parsed,
             widest,
             highlights,
+            ..
         }) = parsed
         else {
             return panel;
@@ -906,10 +934,7 @@ impl Workspace {
             )
             .when(parsed.truncated, |d| {
                 d.child(div().px_4().py_2().child(chrome::notice_line(
-                    format!(
-                        "Showing the first {} diff lines. {open_hint}",
-                        diff::MAX_ROWS
-                    ),
+                    format!("Showing the first {count} diff lines. {open_hint}"),
                     chrome::Tone::Info,
                     p,
                 )))
@@ -957,6 +982,7 @@ impl Workspace {
             change.as_ref().map(|c| c.letter),
             &selected,
             parsed.as_ref(),
+            None,
         );
         if let Some(change) = change.clone()
             && change.has_unstaged()
@@ -1107,9 +1133,11 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject),
             )
-            .when_some(parsed.as_ref(), |d, parsed| {
-                d.child(Self::diff_counts(&parsed.diff, p))
-            });
+            .children(
+                parsed
+                    .as_ref()
+                    .and_then(|parsed| Self::diff_counts(parsed, None, p)),
+            );
         self.diff_body(
             panel.child(header),
             state.as_ref(),
@@ -1821,6 +1849,8 @@ fn file_letter(letter: char, p: Palette) -> Div {
 #[derive(Clone)]
 struct ParsedDiff {
     diff: Arc<diff::Diff>,
+    /// The hub sent only the start of it: its line counts are short.
+    partial: bool,
     /// The row with the longest text, which sizes the list's width.
     widest: usize,
     highlights: Arc<syntax::RowHighlights>,
@@ -1897,4 +1927,13 @@ pub(in crate::ui) fn diff_row(
                     StyledText::new(row.text.clone()).with_highlights(highlights.to_vec())
                 }),
         )
+        .when(row.cut, |d| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .pr_4()
+                    .text_color(rgb(p.muted))
+                    .child("… line shortened"),
+            )
+        })
 }

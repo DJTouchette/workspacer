@@ -292,6 +292,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "pty.desync",
     "pty.exit",
     "queue.changed",
+    "jobs.changed",
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
@@ -307,6 +308,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "workflow.completed",
     "workflow.failed",
     "workflow.started",
+    "launch.progress",
 ];
 
 /// Bus method names (`namespace.verb`).
@@ -872,6 +874,8 @@ pub mod events {
     pub const PTY_EXIT: &str = "pty.exit";
     /// `queue.changed`
     pub const QUEUE_CHANGED: &str = "queue.changed";
+    /// `jobs.changed`
+    pub const JOBS_CHANGED: &str = "jobs.changed";
     /// `sessionArchive.changed`
     pub const SESSION_ARCHIVE_CHANGED: &str = "sessionArchive.changed";
     /// `sessionOpen.changed`
@@ -902,4 +906,6 @@ pub mod events {
     pub const WORKFLOW_FAILED: &str = "workflow.failed";
     /// `workflow.started`
     pub const WORKFLOW_STARTED: &str = "workflow.started";
+    /// `launch.progress`
+    pub const LAUNCH_PROGRESS: &str = "launch.progress";
 }

@@ -116,6 +116,60 @@
       "note": "Mythos"
     },
     {
+      "model": "claude-fable-5-1",
+      "input": 10,
+      "output": 50,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-fable-5-2",
+      "input": 8,
+      "output": 40,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-mythos-5-2",
+      "input": 8,
+      "output": 40,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-opus-5-20260601",
+      "input": 5,
+      "output": 25,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-opus-5-5",
+      "input": 4,
+      "output": 20,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-opus-5-6",
+      "input": 4,
+      "output": 20,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-opus-5.6",
+      "input": 4,
+      "output": 20,
+      "note": "Anthropic price page, 2026-12-24 (Copilot's dotted spelling)"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "input": 2,
+      "output": 10,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "input": 2,
+      "output": 10,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
       "model": "gpt-5-codex",
       "input": 1.25,
       "output": 10,
@@ -236,6 +290,40 @@
       "ephemeral1h": 0,
       "expectedUSD": 1.25,
       "note": "haiku input 1/M -> 1.25x = 1.25/M"
+    },
+    {
+      "name": "Opus 5.6 cache reads bill at their own rate",
+      "model": "claude-opus-5-6",
+      "cacheWriteTokens": 0,
+      "cacheReadTokens": 1000000,
+      "expectedUSD": 0.2,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "name": "Sonnet 5.6 cache reads bill at their own rate",
+      "model": "claude-sonnet-5-6",
+      "cacheWriteTokens": 0,
+      "cacheReadTokens": 1000000,
+      "expectedUSD": 0.1,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "name": "Haiku 5.5 at 100K tokens of prompt is the short-prompt price",
+      "model": "claude-haiku-5-5",
+      "cacheWriteTokens": 0,
+      "inputTokens": 100000,
+      "expectedUSD": 0.01,
+      "note": "Anthropic price page, 2026-12-24"
+    },
+    {
+      "name": "Haiku 5.5 over 100K tokens costs five times more, cached prompt included",
+      "model": "claude-haiku-5-5",
+      "cacheWriteTokens": 0,
+      "inputTokens": 10000,
+      "cacheReadTokens": 100000,
+      "outputTokens": 9000,
+      "expectedUSD": 0.0325,
+      "note": "Anthropic price page, 2026-12-24"
     }
   ]
 }

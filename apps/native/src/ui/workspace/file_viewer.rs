@@ -920,9 +920,11 @@ impl PreviewPane {
                 }
             }
         }
-        self.explorer.root = root;
+        self.explorer.root = root.clone();
         self.explorer.open = true;
         self.explore_open_folders(cx);
+        // What was listed before may have changed since.
+        self.workspace_call_app(cx, move |ws, cx| ws.reread_explorer(&root, cx));
         cx.notify();
     }
 
@@ -943,6 +945,10 @@ impl PreviewPane {
             .filter(|cwd| !cwd.is_empty())
             .or_else(|| self.target().map(|t| links::parent(&t.path)))
             .unwrap_or_default()
+    }
+
+    pub(in crate::ui) fn lists_files(&self) -> bool {
+        self.explorer.open
     }
 
     /// List the root and every expanded folder (cached ones return at once).
@@ -1922,9 +1928,18 @@ impl Workspace {
             .or_else(|| self.chat.viewer.pane.clone())
     }
 
-    /// The main window is closing. `false` keeps it open while the editor
-    /// asks about unsaved edits (Save / Discard then close it).
+    /// The main window is closing. `false` keeps it open while the app asks
+    /// about a command still running in a terminal, or the editor about
+    /// unsaved edits (their answers then close it).
     pub fn confirm_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.ask_about_terminal_jobs(window, cx) && self.confirm_unsaved_close(window, cx)
+    }
+
+    pub(in crate::ui) fn confirm_unsaved_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.confirm_close(Pending::CloseWindow, window, cx)
     }
 

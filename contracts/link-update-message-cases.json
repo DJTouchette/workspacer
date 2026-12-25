@@ -472,6 +472,40 @@
       }
     },
     {
+      "name": "conflicts with its target branch",
+      "pullRequest": {
+        "provider": "github",
+        "url": "https://github.com/acme/app/pull/12",
+        "repo": "acme/app",
+        "number": 12,
+        "title": "Add export",
+        "state": "open",
+        "sourceBranch": "export",
+        "targetBranch": "main",
+        "author": "sam"
+      },
+      "url": "https://github.com/acme/app/pull/12",
+      "news": {
+        "conflicts": "main"
+      },
+      "threads": [],
+      "expected": "[pull request] Updates on acme/app #12 https://github.com/acme/app/pull/12 (1 new):\n\n- Conflicts with main (event conflicts)\n\nThis branch no longer merges cleanly: bring in its target branch, resolve the conflicts so that both sides' changes are kept, run the tests, and push.",
+      "card": {
+        "source": "pull-request",
+        "subject": "acme/app #12",
+        "url": "https://github.com/acme/app/pull/12",
+        "count": 1,
+        "truncated": false,
+        "entries": [
+          {
+            "place": "Conflicts with main",
+            "event": "conflicts",
+            "comments": []
+          }
+        ]
+      }
+    },
+    {
       "name": "approved without a word",
       "pullRequest": {
         "provider": "github",

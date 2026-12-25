@@ -1451,6 +1451,61 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_turn_that_ends_lists_the_open_folders_again(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, WorkspaceRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let turn = |visual: &mut VisualTestContext, mode: &str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                if view.sessions.selected.is_none() {
+                    view = state("a");
+                }
+                let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+                session.cwd = "/work/proj".into();
+                session.mode = Some(mode.into());
+                this.update_view(Arc::new(view), window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    let list = || {
+        ContextRequest::Workspace(WorkspaceRequest::ListDir {
+            path: "/work/proj".into(),
+            include_ignored: false,
+        })
+    };
+    let listed = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands)
+            .iter()
+            .filter(|c| {
+                matches!(c, Command::Request(ContextRequest::Workspace(
+                    WorkspaceRequest::ListDir { path, .. })) if path == "/work/proj")
+            })
+            .count()
+    };
+    let file = |name: &str| serde_json::json!({"name": name, "path": format!("/work/proj/{name}"), "isDir": false});
+    turn(&mut visual, "input");
+    visual.simulate_keystrokes("ctrl-shift-e");
+    visual.run_until_parked();
+    settle(&mut visual);
+    assert_eq!(listed(&mut commands), 1);
+    let first = serde_json::json!({"entries": [file("old.rs")]});
+    request_state(&workspace, &mut visual, list(), 1, first);
+    turn(&mut visual, "responding");
+    assert_eq!(listed(&mut commands), 0, "nothing while it works");
+    turn(&mut visual, "input");
+    assert_eq!(listed(&mut commands), 1);
+    assert!(
+        visual.debug_bounds("file-viewer-tree-row-old.rs").is_some(),
+        "the listing stays until the new one arrives"
+    );
+    let second = serde_json::json!({"entries": [file("new.rs"), file("old.rs")]});
+    request_state(&workspace, &mut visual, list(), 2, second);
+    assert!(visual.debug_bounds("file-viewer-tree-row-new.rs").is_some());
+}
+
+#[gpui::test]
 fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppContext) {
     use wks_native::requests::ContextRequest;
     use wks_native::requests::WorkspaceRequest;
@@ -1582,6 +1637,7 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
                 Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff {
                     cwd,
                     path,
+                    old_path: None,
                     staged,
                     untracked,
                 })),
@@ -1599,6 +1655,7 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
         ContextRequest::Workspace(WorkspaceRequest::Diff {
             cwd: "/repo/sub".into(),
             path: "src/lib.rs".into(),
+            old_path: None,
             staged: false,
             untracked: false,
         }),
@@ -1731,6 +1788,21 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
             }
             other => panic!("expected one git write, got {} commands", other.len()),
         };
+    let shown = WorkspaceRequest::Diff {
+        cwd: "/repo/sub".into(),
+        path: "src/lib.rs".into(),
+        old_path: None,
+        staged: false,
+        untracked: false,
+    };
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(shown),
+        1,
+        serde_json::json!({"diff": "@@ -1 +1 @@\n-a\n+b\n"}),
+    );
+    effects(&mut commands);
     // A row's own button stages it, without also opening its diff.
     click(&mut visual, "review-stage-src/lib.rs");
     let stage = git(&mut commands);
@@ -1766,7 +1838,10 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
         &workspace,
         &mut visual,
     );
-    effects(&mut commands);
+    // Its change is staged now, so that is the side shown.
+    assert!(effects(&mut commands).iter().any(|command| matches!(command,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff { path, staged: true, .. }))
+            if path == "src/lib.rs")));
     // No message: nothing is sent and the box asks for one.
     click(&mut visual, "review-commit");
     assert!(effects(&mut commands).is_empty());
@@ -2458,4 +2533,72 @@ fn a_documents_own_pictures_are_read_from_the_session_and_drawn_inline(cx: &mut 
     deliver(&mut visual, vec!["/repo/docs/img/flow.png".into()], 6);
     pane.read_with(&visual, |pane, _| assert_eq!(pane.pictures_for_test(), 1));
     parsed(&pane, &mut visual);
+}
+
+/// Each folder keeps its own commit message, and a commit clears only the
+/// one it was made from. A staged rename is read with both of its names.
+#[gpui::test]
+fn a_commit_message_belongs_to_its_folder(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, WorkspaceRequest};
+    use wks_native::workspace::requests::GitAction;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    let mut number = 0;
+    let mut open = |visual: &mut VisualTestContext, cwd: &str| {
+        number += 1;
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = before_branch_review((*this.view).clone());
+                if view.sessions.roster.is_empty() {
+                    view = before_branch_review(state("a"));
+                }
+                Arc::make_mut(&mut view.sessions.roster)[0].cwd = cwd.into();
+                this.update_view(Arc::new(view), window, cx);
+                this.open_feature(Screen::Changes, window, cx);
+            })
+        });
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::Changes { cwd: cwd.into() }),
+            number,
+            serde_json::json!({"branch": "main", "root": cwd, "files": [
+                {"path": "new.rs", "orig_path": "old.rs", "staged": "R", "unstaged": " "}]}),
+        );
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+    };
+    let message = workspace.read_with(&visual, |this, _| this.extras.commit_message.clone());
+    let typed = |visual: &VisualTestContext| {
+        message.read_with(visual, |input, _| input.value().to_string())
+    };
+    open(&mut visual, "/one");
+    assert!(effects(&mut commands).iter().any(|c| matches!(c,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff {
+            path, old_path: Some(old), staged: true, untracked: false, ..
+        })) if path == "new.rs" && old == "old.rs")));
+    visual.update(|window, cx| {
+        message.update(cx, |input, cx| input.set_value("For one", window, cx))
+    });
+    open(&mut visual, "/two");
+    assert_eq!(typed(&visual), "");
+    visual.update(|window, cx| {
+        message.update(cx, |input, cx| input.set_value("For two", window, cx))
+    });
+    // One's commit ends while two is on screen.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Commit {
+            cwd: "/one".into(),
+            message: "For one".into(),
+        })),
+        50,
+        serde_json::json!({"ok": true}),
+    );
+    assert_eq!(typed(&visual), "For two");
+    open(&mut visual, "/one");
+    assert_eq!(typed(&visual), "");
+    open(&mut visual, "/two");
+    assert_eq!(typed(&visual), "For two");
 }

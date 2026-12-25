@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) mod bus_commands;
+pub(super) mod closing;
 pub(super) mod diagnose;
 pub(super) mod features;
 pub(super) mod hub_settings;

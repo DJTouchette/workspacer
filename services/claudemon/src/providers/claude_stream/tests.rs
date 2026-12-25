@@ -1847,7 +1847,7 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
     );
     assert!(matches!(
         &after[items.len()],
-        ConversationItem::UserMessage { text, .. } if text == "carry on from there"
+        ConversationItem::UserMessage { text, timestamp: Some(_), .. } if text == "carry on from there"
     ));
     // The CLI was started for a resume of this very session.
     assert!(settles(|| !logged(&log).is_empty()).await);

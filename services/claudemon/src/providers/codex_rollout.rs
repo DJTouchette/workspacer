@@ -100,6 +100,18 @@ fn message_text(payload: &Value) -> String {
     }
 }
 
+/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md): sent
+/// to the model with the prompt, never typed by anyone.
+fn injected_context(text: &str) -> bool {
+    [
+        "<environment_context",
+        "<user_instructions",
+        "# AGENTS.md instructions for",
+    ]
+    .iter()
+    .any(|start| text.trim_start().starts_with(start))
+}
+
 fn translate_response_item(payload: &Value) -> Vec<AgentUpdate> {
     let mut out = Vec::new();
     match payload.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -110,6 +122,7 @@ fn translate_response_item(payload: &Value) -> Vec<AgentUpdate> {
                 return out;
             }
             match role {
+                "user" if injected_context(&text) => {}
                 "user" => out.push(AgentUpdate::UserText(text)),
                 "assistant" => out.push(AgentUpdate::AssistantText(text)),
                 _ => {} // system / developer instructions — not conversation
@@ -562,8 +575,12 @@ pub fn replay_conversation(path: &Path) -> Vec<ConversationItem> {
 pub(crate) fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
     rows.filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .flat_map(|v| translate(&v))
-        .filter_map(|u| super::conversation_item(&u))
+        .flat_map(|v| {
+            // The row says when it happened; reading it again is not that.
+            let at = v.get("timestamp").and_then(Value::as_str);
+            let item = |u: &_| super::updates::conversation_item_at(u, at.map(str::to_owned));
+            translate(&v).iter().filter_map(item).collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -1033,6 +1050,16 @@ mod tests {
             item(json!({ "type": "message", "role": "user",
                 "content": [{ "type": "input_text", "text": "hi" }] }))
             .to_string(),
+            // What Codex tells the model about its surroundings is not a
+            // message anyone wrote.
+            item(json!({ "type": "message", "role": "user",
+                "content": [{ "type": "input_text",
+                    "text": "<environment_context>\n  <cwd>/p</cwd>\n</environment_context>" }] }))
+            .to_string(),
+            item(json!({ "type": "message", "role": "user",
+                "content": [{ "type": "input_text",
+                    "text": "# AGENTS.md instructions for /p\n\nBe brief." }] }))
+            .to_string(),
             // Non-conversational noise must be skipped, not break the replay.
             json!({ "type": "turn_context", "payload": { "model": "gpt-5-codex" } }).to_string(),
             item(json!({ "type": "message", "role": "assistant",
@@ -1046,6 +1073,21 @@ mod tests {
         assert!(matches!(&items[0], ConversationItem::UserMessage { text, .. } if text == "hi"));
         assert!(matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "OK"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replayed_item_keeps_the_time_its_row_was_written() {
+        let mut row = item(json!({ "type": "message", "role": "assistant",
+            "content": [{ "type": "output_text", "text": "OK" }] }));
+        let time = |row: &Value| {
+            serde_json::to_value(&replay_rows(std::iter::once(row.to_string().as_str()))[0])
+                .unwrap()["timestamp"]
+                .clone()
+        };
+        row.as_object_mut().unwrap().remove("timestamp");
+        assert_eq!(time(&row), Value::Null, "unknown, not now");
+        row["timestamp"] = json!("2026-12-24T22:30:33.042Z");
+        assert_eq!(time(&row), "2026-12-24T22:30:33.042Z");
     }
 
     /// Read a row at a time, a rollout replays exactly as its whole text

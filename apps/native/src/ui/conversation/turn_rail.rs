@@ -231,7 +231,7 @@ impl Workspace {
                 let pointed = hover.map(|h| track.mark_of(h.turn));
                 let lit = (!shown.is_empty())
                     .then(|| track.mark_of(shown.start)..=track.mark_of(shown.end - 1));
-                let (thick, inset) = (px(2.), px(if gutter > *WIDTH.end() { 8. } else { 4. }));
+                let (thick, inset) = (px(2.), px(if gutter > *WIDTH.end() { 8. } else { 2. }));
                 for mark in 0..track.marks {
                     let in_view = lit.as_ref().is_some_and(|lit| lit.contains(&mark));
                     let near = pointed

@@ -748,7 +748,7 @@ async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms(
     };
     for (provider, transport) in [
         ("codex", "stream"),
-        ("opencode", "stream"),
+        ("copilot", "stream"),
         ("claude", "pty"),
     ] {
         for extras in [

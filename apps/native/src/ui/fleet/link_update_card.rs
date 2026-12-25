@@ -43,7 +43,8 @@ fn face(source: LinkSource) -> Face {
 fn event_color(kind: &str, p: Palette) -> u32 {
     match kind {
         "ci-failed" => p.error,
-        "changes-requested" | "closed" | "ticket-reopened" | "rejected" | "dismissed" => p.warning,
+        "changes-requested" | "conflicts" | "closed" | "ticket-reopened" | "rejected"
+        | "dismissed" => p.warning,
         "approved" | "ci-recovered" | "ticket-done" => p.success,
         "merged" => p.accent,
         _ => p.text,

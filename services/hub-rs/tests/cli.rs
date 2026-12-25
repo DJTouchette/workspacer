@@ -228,6 +228,7 @@ fn a_preseeded_config_alone_is_a_lost_identity_only_off_the_desktop() {
         error.contains("--allow-new-token"),
         "serve's own flag: {error}"
     );
+    assert!(error.contains("wrote config.yaml yourself"), "{error}");
     let root = seeded();
     let before = Snapshot::take(root.path());
     let token = load_or_create_desktop_host_token_after(root.path(), false, &before).unwrap();

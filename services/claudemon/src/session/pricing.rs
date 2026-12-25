@@ -53,11 +53,15 @@ const fn rates(input: f64, output: f64, cached_input: Option<f64>) -> ModelRates
     }
 }
 
-/// List pricing as of 2026-07. Longest matching prefix wins; overrides from
+/// List pricing. Anthropic's rows were read from its own pricing page on
+/// 2026-12-24 (platform.claude.com/docs/en/about-claude/pricing). Longest
+/// matching prefix wins (see [`builtin_match`]); overrides from
 /// `~/.workspacer/model-rates.json` win length ties.
 const BUILTIN: &[(&str, ModelRates)] = &[
-    // Anthropic (2026-06 list): Fable/Mythos $10/$50, Opus 4.5+ $5/$25,
-    // Sonnet $3/$15, Haiku $1/$5; Opus 4.1 and older kept $15/$75.
+    // Anthropic. A family row prices the generations without a row of their
+    // own: Fable/Mythos 5 $10/$50, Opus 4.5 to 5 $5/$25, Sonnet 4.x $3/$15,
+    // Haiku 4.5 $1/$5; Opus 4.1 and older kept $15/$75. Cache reads are 0.1x
+    // input unless the row names a rate.
     //
     // NOTE on the legacy Opus keys (kept in lock-step with modelUsage.ts's
     // MODEL_RATES): transcripts carry the *dated* ids. Opus 4.0 is
@@ -76,16 +80,30 @@ const BUILTIN: &[(&str, ModelRates)] = &[
     // held a window was one of the five parallel window tables, and the two it
     // covered (these) disagreed with none of them only by luck.
     ("claude-fable", rates(10.0, 50.0, None)),
+    ("claude-fable-5-1", rates(10.0, 50.0, Some(0.25))),
+    ("claude-fable-5-2", rates(8.0, 40.0, Some(0.20))),
     ("claude-mythos", rates(10.0, 50.0, None)),
+    ("claude-mythos-5-1", rates(10.0, 50.0, Some(0.25))),
+    ("claude-mythos-5-2", rates(8.0, 40.0, Some(0.20))),
     ("claude-opus", rates(5.0, 25.0, None)),
+    ("claude-opus-5-5", rates(4.0, 20.0, Some(0.20))),
+    ("claude-opus-5-6", rates(4.0, 20.0, Some(0.20))),
     ("claude-opus-4-1-", rates(15.0, 75.0, None)),
     ("claude-opus-4-0", rates(15.0, 75.0, None)),
     ("claude-opus-4-20", rates(15.0, 75.0, None)),
     ("claude-3-opus", rates(15.0, 75.0, None)),
     ("claude-sonnet", rates(3.0, 15.0, None)),
+    ("claude-sonnet-5", rates(2.0, 10.0, None)),
+    ("claude-sonnet-5-5", rates(2.0, 10.0, Some(0.10))),
+    ("claude-sonnet-5-6", rates(2.0, 10.0, Some(0.10))),
     ("claude-haiku", rates(1.0, 5.0, None)),
+    // Prompts over 100K tokens cost more: see `LONG_PROMPT`.
+    (HAIKU_5_5, rates(0.10, 0.50, None)),
     // OpenAI (Codex models). Cached input is billed at its own (much lower)
     // rate; the wire reports cached as a subset of input tokens.
+    // The dotted generations (gpt-5.5, gpt-5.6) and gpt-6 are NOT PRICED:
+    // their list prices could not be confirmed, and these rows do not stand
+    // in for them.
     ("gpt-5", rates(1.25, 10.0, Some(0.125))),
     ("gpt-5-codex", rates(1.25, 10.0, Some(0.125))),
     ("gpt-5-mini", rates(0.25, 2.0, Some(0.025))),
@@ -108,9 +126,37 @@ const BUILTIN: &[(&str, ModelRates)] = &[
     // See `copilot_catalog_pricing_coverage_is_explicit` below.
 ];
 
-/// Expose the same estimates to the native settings editor without a second table.
-pub fn builtin_rates() -> &'static [(&'static str, ModelRates)] {
-    BUILTIN
+const HAIKU_5_5: &str = "claude-haiku-5-5";
+/// The one model priced by prompt length: a request whose whole prompt (cache
+/// reads and writes included) is over this many tokens costs this many times
+/// more, in every column.
+const LONG_PROMPT: (u64, f64) = (100_000, 5.0);
+
+/// Whether `prefix` names `model`. Claude ids match in GitHub Copilot's
+/// dotted spelling too (`claude-opus-5.6`); a GPT row prices its own
+/// generation only, so `gpt-5` says nothing about `gpt-5.6`.
+fn names(prefix: &str, model: &str) -> bool {
+    if model.starts_with("claude-") && model.contains('.') {
+        return model.replace('.', "-").starts_with(prefix);
+    }
+    model
+        .strip_prefix(prefix)
+        .is_some_and(|rest| !rest.starts_with('.'))
+}
+
+/// The built-in rates for one request of `prompt_tokens`, and the length of
+/// the prefix that matched (a user's override wins ties).
+pub fn builtin_match(model: &str, prompt_tokens: u64) -> Option<(ModelRates, usize)> {
+    let (prefix, mut found) = BUILTIN
+        .iter()
+        .filter(|(prefix, _)| names(prefix, model))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .copied()?;
+    if prefix == HAIKU_5_5 && prompt_tokens > LONG_PROMPT.0 {
+        found.input *= LONG_PROMPT.1;
+        found.output *= LONG_PROMPT.1;
+    }
+    Some((found, prefix.len()))
 }
 
 /// The user's editable overrides file.
@@ -215,23 +261,22 @@ fn parse_one_override(value: &serde_json::Value) -> Option<ModelRates> {
 /// (Claude costing has a default rate; managed cost estimation stays blank
 /// rather than invent numbers).
 pub fn rates_for(model: &str) -> Option<ModelRates> {
-    let user = overrides();
-    rates_for_in(model, BUILTIN, &user)
+    rates_for_prompt(model, 0)
+}
+
+/// [`rates_for`] one request whose whole prompt is `prompt_tokens` long.
+pub fn rates_for_prompt(model: &str, prompt_tokens: u64) -> Option<ModelRates> {
+    rates_for_in(model, prompt_tokens, &overrides())
 }
 
 fn rates_for_in(
     model: &str,
-    builtin: &[(&str, ModelRates)],
+    prompt_tokens: u64,
     user: &HashMap<String, ModelRates>,
 ) -> Option<ModelRates> {
-    let mut best: Option<ModelRates> = None;
-    let mut best_len = 0usize;
-    for (prefix, r) in builtin {
-        if model.starts_with(prefix) && prefix.len() > best_len {
-            best = Some(*r);
-            best_len = prefix.len();
-        }
-    }
+    let builtin = builtin_match(model, prompt_tokens);
+    let mut best = builtin.map(|(rates, _)| rates);
+    let mut best_len = builtin.map_or(0, |(_, len)| len);
     for (prefix, r) in user {
         // `>=` so a user entry beats the built-in of the same prefix.
         if model.starts_with(prefix.as_str()) && prefix.len() >= best_len {
@@ -321,19 +366,19 @@ mod tests {
     #[test]
     fn longest_prefix_wins() {
         assert_eq!(
-            rates_for_in("gpt-5-codex-preview", BUILTIN, &HashMap::new())
+            rates_for_in("gpt-5-codex-preview", 0, &HashMap::new())
                 .unwrap()
                 .input,
             1.25
         );
         // gpt-5-mini must not fall back to the shorter gpt-5 entry.
         assert_eq!(
-            rates_for_in("gpt-5-mini-2027", BUILTIN, &HashMap::new())
+            rates_for_in("gpt-5-mini-2027", 0, &HashMap::new())
                 .unwrap()
                 .input,
             0.25
         );
-        assert!(rates_for_in("gemini-3", BUILTIN, &HashMap::new()).is_none());
+        assert!(rates_for_in("gemini-3", 0, &HashMap::new()).is_none());
     }
 
     #[test]
@@ -346,7 +391,7 @@ mod tests {
         // protecting; it just no longer travels through the pricing table.
         let mut user = HashMap::new();
         user.insert("claude-fable".to_string(), rates(8.0, 40.0, None));
-        let r = rates_for_in("claude-fable-5", BUILTIN, &user).unwrap();
+        let r = rates_for_in("claude-fable-5", 0, &user).unwrap();
         assert_eq!(r.input, 8.0);
         assert_eq!(r.output, 40.0);
         assert_eq!(
@@ -403,8 +448,7 @@ mod tests {
         assert_eq!(r.output, 90.0);
 
         // End-to-end: the override actually beats the built-in 1.25/10.
-        let priced =
-            rates_for_in("gpt-5-codex", BUILTIN, &table).expect("gpt-5-codex must resolve");
+        let priced = rates_for_in("gpt-5-codex", 0, &table).expect("gpt-5-codex must resolve");
         assert_eq!(priced.input, 9.0, "override must win over built-in");
         assert_eq!(priced.output, 90.0);
     }
@@ -425,8 +469,7 @@ mod tests {
             r#"{"claude-sonnet":{"input":5,"output":25,"context_limit":-1}}"#,
         ] {
             let table = parse_overrides(std::path::Path::new("model-rates.json"), json);
-            let r =
-                rates_for_in("claude-sonnet-4-6", BUILTIN, &table).expect("sonnet must resolve");
+            let r = rates_for_in("claude-sonnet-4-6", 0, &table).expect("sonnet must resolve");
             assert_eq!(
                 r.input, 5.0,
                 "override input must apply despite the wrong-typed optional field ({json})"
@@ -447,10 +490,10 @@ mod tests {
     fn user_override_beats_builtin_of_same_prefix() {
         let mut user = HashMap::new();
         user.insert("gpt-5-codex".to_string(), rates(9.0, 90.0, Some(0.9)));
-        let r = rates_for_in("gpt-5-codex", BUILTIN, &user).unwrap();
+        let r = rates_for_in("gpt-5-codex", 0, &user).unwrap();
         assert_eq!(r.input, 9.0);
         // Unrelated models still hit the built-ins.
-        assert_eq!(rates_for_in("gpt-5", BUILTIN, &user).unwrap().input, 1.25);
+        assert_eq!(rates_for_in("gpt-5", 0, &user).unwrap().input, 1.25);
     }
 
     #[test]
@@ -468,7 +511,7 @@ mod tests {
             ("claude-opus-4-8-20260101", 5.0, 25.0),
         ];
         for (model, input, output) in cases {
-            let r = rates_for_in(model, BUILTIN, &HashMap::new())
+            let r = rates_for_in(model, 0, &HashMap::new())
                 .unwrap_or_else(|| panic!("{model} must have a built-in rate"));
             assert_eq!(r.input, *input, "input rate for {model}");
             assert_eq!(r.output, *output, "output rate for {model}");
@@ -500,11 +543,29 @@ mod tests {
             serde_json::from_str(FIXTURE).expect("model-pricing-cases.json parses");
         assert!(!contract.cases.is_empty(), "fixture has cases");
         for case in &contract.cases {
-            let r = rates_for_in(&case.model, BUILTIN, &HashMap::new())
+            let r = rates_for_in(&case.model, 0, &HashMap::new())
                 .unwrap_or_else(|| panic!("no built-in rate for contract model {}", case.model));
             assert_eq!(r.input, case.input, "input rate for {}", case.model);
             assert_eq!(r.output, case.output, "output rate for {}", case.model);
         }
+    }
+
+    #[test]
+    fn the_long_prompt_price_applies_past_its_threshold_only() {
+        let none = HashMap::new();
+        let rate = |tokens| {
+            let r = rates_for_in("claude-haiku-5-5", tokens, &none).unwrap();
+            (r.input, r.output)
+        };
+        assert_eq!(rate(100_000), (0.10, 0.50));
+        assert_eq!(rate(100_001), (0.50, 2.50));
+        // Copilot's spelling, and a model with one price at any length.
+        let dotted = rates_for_in("claude-opus-5.6", 900_000, &none).unwrap();
+        assert_eq!((dotted.input, dotted.cached_input), (4.0, Some(0.20)));
+        // What a user wrote is what they get, at any length.
+        let user = HashMap::from([("claude-haiku-5-5".to_owned(), rates(7.0, 8.0, None))]);
+        let own = rates_for_in("claude-haiku-5-5", 900_000, &user).unwrap();
+        assert_eq!(own.input, 7.0);
     }
 
     /// The Copilot catalog spans four vendors, and this build prices two of
@@ -521,19 +582,25 @@ mod tests {
             "claude-opus-4.6",
             "claude-sonnet-4.6",
             "claude-haiku-4.5",
-            "gpt-5.3-codex",
             "gpt-5-mini",
             "gpt-4.1",
         ] {
             assert!(
-                rates_for_in(model, BUILTIN, &HashMap::new()).is_some(),
+                rates_for_in(model, 0, &HashMap::new()).is_some(),
                 "{model} is reachable through copilot and must have a rate"
             );
         }
         // Not priced, on purpose — blank beats invented.
-        for model in ["gemini-3-pro", "gemini-3.5-flash", "grok-4.6"] {
+        for model in [
+            "gemini-3-pro",
+            "gemini-3.5-flash",
+            "grok-4.6",
+            "gpt-5.3-codex",
+            "gpt-5.6-sol",
+            "gpt-6-sol",
+        ] {
             assert!(
-                rates_for_in(model, BUILTIN, &HashMap::new()).is_none(),
+                rates_for_in(model, 0, &HashMap::new()).is_none(),
                 "{model} has no defensible list price in this build; if you are \
                  adding one, update modelUsage.ts and contracts/model-pricing-cases.json \
                  in the same commit"

@@ -834,6 +834,44 @@ async fn pushes_use_global_credential_helpers_never_the_repositorys() {
     );
 }
 
+/// `git.pull` signs in as a push does: with the user's helpers, never the
+/// repository's.
+#[tokio::test]
+async fn a_pull_uses_global_credential_helpers_never_the_repositorys() {
+    let repos = github_repos();
+    let remote = locked_remote().await;
+    let dir = repos.work.parent().unwrap();
+    let credentials = global_helpers(dir, &remote.base());
+    let url = format!("{}/o/r.git", remote.base());
+    let local = format!(
+        "!f() {{ echo local >> '{}'; }}; f",
+        credentials.log.display()
+    );
+    for (key, value) in [
+        ("remote.origin.url", url.as_str()),
+        (&format!("branch.{BRANCH}.remote"), "origin"),
+        (
+            &format!("branch.{BRANCH}.merge"),
+            &format!("refs/heads/{BRANCH}"),
+        ),
+        ("credential.helper", &local),
+    ] {
+        git(&repos.work, &["config", key, value]);
+    }
+    let pulled = git::TEST_GIT_ENV
+        .scope(
+            credentials.env.clone(),
+            git::call("git.pull", json!({"cwd": repos.work})),
+        )
+        .await;
+    remote.server.abort();
+    assert!(pulled.is_err(), "the remote refuses everyone");
+    assert!(remote.authorized() > 0, "the saved credential was not used");
+    let used = credentials.used();
+    assert!(used.contains(&"global".to_owned()), "{used:?}");
+    assert!(!used.contains(&"local".to_owned()), "{used:?}");
+}
+
 /// An `ssh` remote is reached with the user's own ssh, plain or as their
 /// global config has it, never with the command a repository names.
 #[cfg(unix)]
@@ -1369,4 +1407,80 @@ fn mechanical_drafts_and_model_replies() {
     assert_eq!(body.chars().count(), super::super::azure::DESCRIPTION_LIMIT);
     assert_eq!(parse_written("## \"Quoted\"", None).unwrap().0, "Quoted");
     assert!(parse_written("", None).is_none());
+}
+
+#[test]
+fn a_draft_names_the_ticket_its_branch_is_for() {
+    let ticket = |key: &str, url: Option<&str>| Ticket {
+        key: key.into(),
+        url: url.map(str::to_owned),
+    };
+    let page = "https://example.atlassian.net/browse/PROJ-7";
+    let seven = ticket("PROJ-7", Some(page));
+    let draft = |title: &str, body: &str, t: &Ticket| {
+        name_ticket((title.into(), body.into()), t, Some(Kind::Github))
+    };
+    let line = format!("Ticket: [PROJ-7]({page})");
+    assert_eq!(
+        draft("Fix login", "Why.", &seven),
+        ("PROJ-7: Fix login".into(), format!("Why.\n\n{line}"))
+    );
+    // The title made from Start work's branch spells the key already.
+    assert_eq!(draft("Proj 7 fix login", "", &seven).0, "PROJ-7: fix login");
+    assert_eq!(draft("Proj 71 fix", "", &seven).0, "PROJ-7: Proj 71 fix");
+    // Named by the commit or the model: left as they are.
+    let named = draft("proj-7: fix login", &format!("See {page}"), &seven);
+    assert_eq!(named.0, "proj-7: fix login");
+    assert_eq!(named.1, format!("See {page}"));
+    // A key with a repository in it stays out of the title.
+    let issue = ticket("acme/app#12", Some("https://github.com/acme/app/issues/12"));
+    let (title, body) = draft("Fix login", "", &issue);
+    assert_eq!(title, "Fix login");
+    assert_eq!(
+        body,
+        "Ticket: [acme/app#12](https://github.com/acme/app/issues/12)"
+    );
+    // Azure DevOps takes few characters: the link is what stays.
+    let long = "word ".repeat(2_000);
+    let (_, body) = name_ticket(("T".into(), long), &seven, Some(Kind::AzureDevops));
+    assert!(body.chars().count() <= super::super::azure::DESCRIPTION_LIMIT);
+    assert!(body.ends_with(&line));
+
+    let eight = ticket("PROJ-8", None);
+    let both = || vec![seven.clone(), eight.clone(), seven.clone()];
+    assert_eq!(branch_ticket(vec![], "wks/proj-7-fix"), None);
+    assert_eq!(
+        branch_ticket(vec![eight.clone()], "main-2"),
+        Some(eight.clone())
+    );
+    assert_eq!(branch_ticket(both(), "wks/proj-8-fix"), Some(eight.clone()));
+    assert_eq!(branch_ticket(both(), "wks/proj-81-fix"), None);
+    assert_eq!(branch_ticket(both(), "feature/login"), None);
+}
+
+#[tokio::test]
+async fn both_kinds_of_draft_name_the_folders_ticket() {
+    let repos = github_repos();
+    let (mut service, _) = fake(github(vec![vec![]], Ok(node(9, BRANCH)))).await;
+    let work = crate::services::platform::paths::canonicalize(&repos.work).unwrap();
+    let asked = work.clone();
+    service.set_ticket_lookup(Arc::new(move |cwd| {
+        assert_eq!(cwd, asked);
+        vec![Ticket {
+            key: "PROJ-7".into(),
+            url: Some("https://example.atlassian.net/browse/PROJ-7".into()),
+        }]
+    }));
+    service.writer = Some(writer(true, 0, Ok("Add a login page\n\nAdds the page.")));
+    for (generate, title) in [
+        (false, "PROJ-7: Add login page"),
+        (true, "PROJ-7: Add a login page"),
+    ] {
+        let reply = draft(&service, &caller(true, "operator"), &work, None, generate)
+            .await
+            .unwrap();
+        assert_eq!(reply["generated"], generate);
+        assert_eq!(reply["title"], title);
+        assert!(reply["body"].as_str().unwrap().contains("/browse/PROJ-7)"));
+    }
 }

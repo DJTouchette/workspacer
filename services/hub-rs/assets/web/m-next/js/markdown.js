@@ -103,7 +103,7 @@ function codeBlock(lines, lang) {
 }
 
 // ── tables ───────────────────────────────────────────────────────────────
-const RE_TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const RE_TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const cells = (line) => {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);

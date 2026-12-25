@@ -84,10 +84,41 @@ impl ControllerLoop {
         if self.view.launch.catalog.key.provider.is_claude() {
             crate::launch::relabel_claude_models(&mut self.view.launch.catalog.models);
         }
-        let claude_slot = crate::launch::catalog_slot(&Provider::Claude, "");
-        if let Some(models) = self.view.launch.known.get_mut(&claude_slot) {
-            crate::launch::relabel_claude_models(models);
+        let claude_slot = crate::launch::account_slot("");
+        let accounts = format!("{claude_slot}@");
+        for (slot, models) in &mut self.view.launch.known {
+            if *slot == claude_slot || slot.starts_with(&accounts) {
+                crate::launch::relabel_claude_models(models);
+            }
         }
+    }
+
+    /// The hub's launch profiles were read: when another account is the
+    /// default now, the list held for "the default account" is not its.
+    pub(crate) fn default_account_read(&mut self) {
+        let profiles = self.view.shell.claude_profiles.value.as_deref();
+        let Some(id) = profiles
+            .and_then(|p| p.default_profile())
+            .map(|p| p.id.clone())
+        else {
+            return;
+        };
+        let before = self.default_account.replace(id.clone());
+        if before.is_none_or(|before| before == id) {
+            return;
+        }
+        self.catalogs.remove(&(Provider::Claude, String::new()));
+        self.view
+            .launch
+            .known
+            .remove(&crate::launch::account_slot(""));
+        let key = &self.view.launch.catalog.key;
+        if key.provider.is_claude() && key.agent.is_empty() {
+            let key = key.clone();
+            self.view.launch.catalog = Catalog::default();
+            self.load_models(key, true);
+        }
+        self.dirty = true;
     }
 
     /// Load each catalog not yet known or loading, beside whatever New Agent
@@ -140,10 +171,10 @@ impl ControllerLoop {
         if key.provider.is_claude() {
             crate::launch::relabel_claude_models(&mut models);
         }
-        self.view.launch.known.insert(
-            crate::launch::catalog_slot(&key.provider, &key.agent),
-            models.clone(),
-        );
+        self.view
+            .launch
+            .known
+            .insert(key.known_slot(), models.clone());
         self.catalogs.insert(
             slot,
             Catalog {
@@ -432,9 +463,77 @@ impl ControllerLoop {
     /// Whether `id` is a launch shown ahead of its receipt: the hub may not
     /// know the session yet, so nothing is read or subscribed for it.
     pub(crate) fn launching(&self, id: &SessionId) -> bool {
-        self.launch_shown
-            .as_ref()
-            .is_some_and(|shown| &shown.session == id)
+        self.launches_shown().any(|shown| &shown.session == id)
+    }
+
+    /// Every launch shown ahead of its receipt.
+    pub(crate) fn launches_shown(&self) -> impl Iterator<Item = &LaunchShown> {
+        self.launch_shown.iter().chain(self.background.values())
+    }
+
+    /// `launch.progress`: the hub is running a setup command in a new
+    /// session's worktree. That can take minutes, so the launch goes on in
+    /// the background from here: its session is shown as setting up, and
+    /// this window (its form, its screens, the next launch) is free. The
+    /// receipt it gets now says only that it is under way; `spawned` settles
+    /// it later through [`crate::launch::LaunchState::late`].
+    pub(crate) fn launch_progress(&mut self, data: &Value) {
+        let Some(id) = crate::wire::dto::session::named_session(data) else {
+            return;
+        };
+        let Some(command) = data["command"]
+            .as_str()
+            .filter(|_| data["stage"] == "setup")
+        else {
+            return;
+        };
+        if !self.launching(&id) {
+            return;
+        }
+        let step = crate::launch::state::SetupStep {
+            command: command.to_owned(),
+            index: data["index"].as_u64().unwrap_or(0),
+            total: data["total"].as_u64().unwrap_or(0),
+        };
+        self.view.launch.setting_up.insert(id.clone(), step);
+        if let Some(shown) = self.launch_shown.take_if(|shown| shown.session == id) {
+            self.view.launch.creating = false;
+            self.view.launch.shown = None;
+            self.view.shell.notice.clear();
+            self.view.launch.spawn_receipt = Some(SpawnReceipt {
+                number: shown.number,
+                session: Some(id),
+                error: None,
+                unsent_message: None,
+            });
+            self.background.insert(shown.number, shown);
+            self.urgent = true;
+        }
+        self.dirty = true;
+    }
+
+    /// Say how a launch left to the background ended.
+    fn settle_background(
+        &mut self,
+        number: u64,
+        shown: &LaunchShown,
+        request: &NewSession,
+        error: Option<String>,
+        unsent_message: Option<String>,
+    ) {
+        const KEPT: usize = 8;
+        let late = &mut self.view.launch.late;
+        late.push(crate::launch::state::LateLaunch {
+            number,
+            session: shown.session.clone(),
+            error,
+            unsent_message,
+            cwd: request.cwd.clone(),
+            label: request.label.clone(),
+        });
+        if late.len() > KEPT {
+            late.remove(0);
+        }
     }
 
     /// Settle a request about a launch shown ahead of its receipt without
@@ -497,7 +596,20 @@ impl ControllerLoop {
     /// is made once that write settles (now, if it has), unless the slot
     /// has been asked something else since.
     fn replay_starting_reads(&mut self, shown: &SessionId, confirmed: bool) {
+        // Another launch still out keeps the reads asked about it.
+        let others: Vec<SessionId> = self
+            .launches_shown()
+            .map(|other| other.session.clone())
+            .filter(|other| other != shown)
+            .collect();
         for (key, (read, behind)) in std::mem::take(&mut self.starting_reads) {
+            if others
+                .iter()
+                .any(|id| read.sessions().contains(&id.as_str()))
+            {
+                self.starting_reads.insert(key, (read, behind));
+                continue;
+            }
             if let Some(write) = behind {
                 let status = self.view.slot(key).and_then(|slot| slot.status());
                 let Some(status) = status.filter(|status| status.number == write) else {
@@ -541,9 +653,11 @@ impl ControllerLoop {
     /// Take back a launch shown early: its row and bubble go, and what was
     /// open before it is open again.
     async fn unshow_launch(&mut self, shown: &LaunchShown) {
-        self.view.launch.shown = None;
-        // What was seen at work while it was shown named no launch.
-        self.seen_at_work.clear();
+        if self.view.launch.shown.as_ref() == Some(&shown.session) {
+            self.view.launch.shown = None;
+            // What was seen at work while it was shown named no launch.
+            self.seen_at_work.clear();
+        }
         self.replay_starting_reads(&shown.session, false);
         self.sessions.remove(&shown.session);
         self.fleet_dirty = true;
@@ -845,10 +959,10 @@ impl ControllerLoop {
                 self.view.launch.catalog.models = models;
                 self.view.launch.catalog.error = None;
                 let key = &self.view.launch.catalog.key;
-                self.view.launch.known.insert(
-                    crate::launch::catalog_slot(&key.provider, &key.agent),
-                    self.view.launch.catalog.models.clone(),
-                );
+                self.view
+                    .launch
+                    .known
+                    .insert(key.known_slot(), self.view.launch.catalog.models.clone());
                 self.catalogs.insert(
                     (key.provider.clone(), key.agent.clone()),
                     self.view.launch.catalog.clone(),
@@ -964,15 +1078,28 @@ impl ControllerLoop {
         handoff: Option<HandoffSpawn>,
         result: Result<Value>,
     ) -> bool {
-        self.view.launch.creating = false;
-        self.view.launch.resuming = None;
+        // One left to the background: another launch may be out now, and
+        // nothing of that one is this answer's.
+        let background = self.background.remove(&number);
+        let detached = background.is_some();
+        if let Some(shown) = &background {
+            self.view.launch.setting_up.remove(&shown.session);
+        } else {
+            self.view.launch.creating = false;
+            self.view.launch.resuming = None;
+        }
         // The window that launched is waiting on this receipt.
         self.urgent = true;
-        let resume_shown = self.resume_shown.take().filter(|r| r.number == number);
+        let resume_shown = self.resume_shown.take_if(|_| !detached);
+        let resume_shown = resume_shown.filter(|r| r.number == number);
         // From here the session is the hub's to name: reads and
         // subscriptions for it go ahead.
-        let mut launch_shown = self.launch_shown.take().filter(|l| l.number == number);
+        let mut launch_shown = background.or_else(|| {
+            let shown = self.launch_shown.take();
+            shown.filter(|l| l.number == number)
+        });
         if let Err(error) = &result
+            && !detached
             && let Some(shown) = launch_shown.take()
         {
             match self.repropose(shown, &request, error).await {
@@ -984,9 +1111,13 @@ impl ControllerLoop {
                 Some(shown) => launch_shown = Some(shown),
             }
         }
-        self.view.launch.shown = None;
         // What the hub reported at work while the launch was out.
-        let seen_at_work = std::mem::take(&mut self.seen_at_work);
+        let seen_at_work = if detached {
+            Default::default()
+        } else {
+            self.view.launch.shown = None;
+            std::mem::take(&mut self.seen_at_work)
+        };
         let result = result.and_then(|value| {
             let spawned = Spawned::parse(&value);
             let id = spawned.session().cloned().ok_or_else(|| {
@@ -1107,12 +1238,20 @@ impl ControllerLoop {
                         !fresh,
                     );
                 }
-                self.select(Some(id.clone())).await;
+                // One left to the background never takes the user back from
+                // where they have gone since.
+                let open = launch_shown.as_ref().is_some_and(|shown| {
+                    self.view.sessions.selected.as_ref() == Some(&shown.session)
+                });
+                if !detached || open {
+                    self.select(Some(id.clone())).await;
+                }
                 // What was asked about the session while it was only shown.
                 if let Some(shown) = &launch_shown {
                     self.replay_starting_reads(&shown.session, shown.session == id);
                 }
-                if fresh && self.view.conversation.transcript.rows.is_empty() {
+                if fresh && (!detached || open) && self.view.conversation.transcript.rows.is_empty()
+                {
                     // A session that has only just started has nothing to
                     // load: no loader between the form and its first rows.
                     self.view.conversation.loading = false;
@@ -1130,7 +1269,7 @@ impl ControllerLoop {
                             "Session resumed".into()
                         }
                     });
-                self.view.shell.notice = if unsent_message.is_some() {
+                let notice = if unsent_message.is_some() {
                     format!(
                         "{created}. Initial message delivery was not confirmed; check the conversation before sending the retained draft."
                     )
@@ -1139,12 +1278,25 @@ impl ControllerLoop {
                 } else {
                     String::new()
                 };
-                self.view.launch.spawn_receipt = Some(SpawnReceipt {
-                    number,
-                    session: Some(id.clone()),
-                    error: None,
-                    unsent_message,
-                });
+                match launch_shown.filter(|_| detached) {
+                    Some(mut shown) => {
+                        if open || unsent_message.is_some() {
+                            self.view.shell.notice = notice;
+                        }
+                        // The draft goes to the session the hub started.
+                        shown.session = id.clone();
+                        self.settle_background(number, &shown, &request, None, unsent_message);
+                    }
+                    None => {
+                        self.view.shell.notice = notice;
+                        self.view.launch.spawn_receipt = Some(SpawnReceipt {
+                            number,
+                            session: Some(id.clone()),
+                            error: None,
+                            unsent_message,
+                        });
+                    }
+                }
                 if let Some(handoff) = handoff {
                     // One conversation runs one agent: the source's ends now
                     // that its successor has started (its history stays).
@@ -1203,7 +1355,15 @@ impl ControllerLoop {
                     // Starting: it is read again once that one lands.
                     self.fetch_fleet_fresh();
                 }
-                self.launch_failed(number, request, handoff, error);
+                match launch_shown.filter(|_| detached) {
+                    Some(shown) => {
+                        let message = request.message.trim();
+                        let unsent = (!message.is_empty()).then(|| request.message.clone());
+                        let error = Some(error.to_string());
+                        self.settle_background(number, &shown, &request, error, unsent);
+                    }
+                    None => self.launch_failed(number, request, handoff, error),
+                }
             }
         }
         true

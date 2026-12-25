@@ -26,7 +26,7 @@ export function mount(root, ctx) {
       <div class="seg self-start" role="tablist"><button role="tab" data-tab="all">All sessions</button><button role="tab" data-tab="hidden">Hidden</button></div>
       <div data-list></div>
       <div data-more></div>
-      <p class="muted small">Hide takes a session off every sidebar on this hub and keeps it here; it never stops an agent. Delete removes a stopped session from history for good.</p>
+      <p class="muted small">Archiving a session ends its agent and takes it off every sidebar on this hub; it stays here, and sending it a message brings it back. Delete removes a stopped session from history for good.</p>
     </div>
   </div>`;
   const $ = (s) => root.querySelector(s);

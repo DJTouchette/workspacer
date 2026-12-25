@@ -366,6 +366,92 @@ pub fn image_paths(text: &str, user: bool, cwd: &str) -> Vec<(String, String)> {
     }
     out
 }
+/// What a sent message carried: a file its words name in a marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    pub image: bool,
+    pub path: String,
+}
+impl Attachment {
+    /// The file's name, without its folder.
+    pub fn name(&self) -> &str {
+        self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
+    }
+}
+/// Your message without its attachment markers, and the files they name.
+pub fn attachments(text: &str) -> (String, Vec<Attachment>) {
+    let (mut words, mut files) = (String::new(), vec![]);
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        let (before, marker) = rest.split_at(start);
+        words.push_str(before);
+        let found = ["[Image: ", "[PDF: ", "[File: "].iter().find_map(|kind| {
+            let (path, after) = marker.strip_prefix(kind)?.split_once(']')?;
+            let path = path.trim();
+            (!path.is_empty() && !path.contains('\n')).then(|| {
+                files.push(Attachment {
+                    image: *kind == "[Image: ",
+                    path: path.into(),
+                });
+                after.trim_start()
+            })
+        });
+        rest = found.unwrap_or_else(|| {
+            words.push('[');
+            &marker[1..]
+        });
+    }
+    words.push_str(rest);
+    if files.is_empty() {
+        return (text.into(), files);
+    }
+    (words.trim().into(), files)
+}
+
+/// A part of your own message: your words as typed, or a fenced block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SentPart<'a> {
+    Words(&'a str),
+    Code(&'a str),
+}
+/// Your message, its closed code fences set apart. Nothing else in it is read
+/// as Markdown, and a fence left open stays the words it is.
+pub fn sent_parts(text: &str) -> Vec<SentPart<'_>> {
+    let mut parts = vec![];
+    let mut at = 0;
+    let mut open: Option<(usize, usize)> = None;
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        let end = line_start + line.len();
+        if line.trim_start().starts_with("```") {
+            match open.take() {
+                // A closing fence is only backticks.
+                Some((fence, code)) if line.trim().chars().all(|c| c == '`') => {
+                    let words = text[at..fence].trim_matches('\n');
+                    if !words.trim().is_empty() {
+                        parts.push(SentPart::Words(words));
+                    }
+                    parts.push(SentPart::Code(
+                        text[code..line_start].trim_end_matches('\n'),
+                    ));
+                    at = end;
+                }
+                Some(fence) => open = Some(fence),
+                None => open = Some((line_start, end)),
+            }
+        }
+        line_start = end;
+    }
+    let words = match at {
+        0 => text,
+        _ => text[at..].trim_matches('\n'),
+    };
+    if !words.trim().is_empty() || parts.is_empty() {
+        parts.push(SentPart::Words(words));
+    }
+    parts
+}
+
 fn raster(path: &str) -> bool {
     path.rsplit('.').next().is_some_and(|ext| {
         matches!(
@@ -983,6 +1069,30 @@ fn strip_error_marker(text: &str) -> &str {
     text
 }
 
+/// Whether the whole row is Claude saying it has no working login ("Not
+/// logged in · Please run /login", "Please run /login · API Error: 401 …"; run
+/// without a terminal, "Failed to authenticate. API Error: 401 …").
+/// `/login` cannot run in a chat, so the row needs another way in.
+pub fn signed_out(text: &str) -> bool {
+    let text = strip_error_marker(text);
+    if text.len() > 400 || text.contains("\n\n") {
+        return false;
+    }
+    let headless = text
+        .strip_prefix("Failed to authenticate")
+        .is_some_and(|rest| {
+            [
+                ". API Error: 401",
+                ": OAuth ",
+                ": this login ",
+                ": your claude.ai login ",
+            ]
+            .iter()
+            .any(|why| rest.starts_with(why))
+        });
+    headless || text.starts_with("Please run /login") || text.contains(" · Please run /login")
+}
+
 /// `Some` only when the whole row is a usage-limit notice: a short, single
 /// paragraph, so an agent that merely talks about limits keeps its prose.
 pub fn usage_limit(text: &str) -> Option<UsageLimit> {
@@ -1104,6 +1214,27 @@ impl Tool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_missing_login_is_told_from_prose_about_one() {
+        for text in [
+            "Not logged in · Please run /login",
+            "Please run /login · API Error: 401 OAuth token has expired",
+            "⚠️ Error: Invalid API key · Please run /login\n",
+            "Failed to authenticate. API Error: 401 OAuth token has expired",
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+        ] {
+            assert!(signed_out(text), "{text}");
+        }
+        for text in [
+            "The CLI prints \"Please run /login\" when the token expired.",
+            "Not logged in",
+            "Failed to authenticate: the test server refused the password.",
+            "",
+        ] {
+            assert!(!signed_out(text), "{text}");
+        }
+    }
+
     #[test]
     fn usage_limit_reads_each_providers_wording() {
         let text = |s: &str| Some(LimitReset::Text(s.into()));
@@ -1469,6 +1600,32 @@ mod tests {
             vec![("[Image: screen.png]".into(), "C:\\repo\\screen.png".into())]
         );
         assert_eq!(image_paths("See `/tmp/plot.png`.", false, "").len(), 1);
+    }
+    #[test]
+    fn attachments_leave_the_words_and_name_their_files() {
+        let (words, files) =
+            attachments("[Image: /a/shot.png]\n[PDF: C:\\docs\\plan.pdf] see [1] and [File: ");
+        // An unfinished marker stays words; only the space at the end goes.
+        assert_eq!(words, "see [1] and [File:");
+        let named: Vec<_> = files.iter().map(|f| (f.image, f.name())).collect();
+        assert_eq!(named, [(true, "shot.png"), (false, "plan.pdf")]);
+        assert_eq!(attachments(" as typed ").0, " as typed ");
+    }
+    #[test]
+    fn a_closed_fence_in_your_message_is_code_and_the_rest_stays_as_typed() {
+        use SentPart::{Code, Words};
+        assert_eq!(
+            sent_parts("Fails:\n\n```rust\n  a < b\n\n```\nWhat does **that** mean?"),
+            [
+                Words("Fails:"),
+                Code("  a < b"),
+                Words("What does **that** mean?")
+            ]
+        );
+        assert_eq!(sent_parts("```\nleft open"), [Words("```\nleft open")]);
+        assert_eq!(sent_parts(" plain\n"), [Words(" plain\n")]);
+        assert_eq!(sent_parts("```\nx\n```"), [Code("x")]);
+        assert_eq!(sent_parts(""), [Words("")]);
     }
     #[test]
     fn cards_only_activate_closed_top_level_valid_fences() {

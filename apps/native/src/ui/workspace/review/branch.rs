@@ -368,7 +368,12 @@ impl Workspace {
             })
             .flatten();
         let header = self
-            .diff_file_header(Some(file.letter), &file.path, parsed.as_ref())
+            .diff_file_header(
+                Some(file.letter),
+                &file.path,
+                parsed.as_ref(),
+                file.added.zip(file.deleted),
+            )
             .child(self.open_file_button(target, cx));
         self.diff_body(
             panel.child(header),

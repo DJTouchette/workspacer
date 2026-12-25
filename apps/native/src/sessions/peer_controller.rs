@@ -43,10 +43,11 @@ impl ControllerLoop {
             return;
         }
         let backend = self.backend.clone();
-        let epoch = self.epoch;
+        let (epoch, news) = (self.epoch, self.peers_news);
         self.push_in_flight(Box::pin(async move {
             Completion::Peers(
                 epoch,
+                news,
                 backend.call(methods::FEDERATION_PEERS, json!({})).await,
             )
         }));
@@ -142,6 +143,7 @@ impl ControllerLoop {
         };
         let host = host.to_owned();
         let connected = topic == events::HUB_PEER_CONNECTED;
+        self.peers_news += 1;
         let peers = &self.view.topology.peers;
         if !connected && peers.read && !peers.links.contains_key(&host) {
             // A link removed from the peers file says goodbye after the
@@ -179,6 +181,7 @@ impl ControllerLoop {
             && !link.connected
         {
             link.connected = true;
+            self.peers_news += 1;
             self.fleet_dirty = true;
             self.seed_peer(host.to_owned());
         }

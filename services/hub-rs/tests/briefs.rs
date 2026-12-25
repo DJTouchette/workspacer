@@ -585,3 +585,60 @@ fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
         );
     }
 }
+
+#[test]
+fn a_linked_worktrees_brief_is_its_main_checkouts() {
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    };
+    let append = |project: &std::path::Path| {
+        Briefs::new()
+            .call(
+                "briefs.append",
+                json!({"project":project,"section":"Now","line":"in flight"}),
+                &[],
+            )
+            .unwrap()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (main, tree) = (root.path().join("main"), root.path().join("tree"));
+    std::fs::create_dir_all(main.join("web")).unwrap();
+    std::fs::write(main.join("web/a"), "").unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "one"]);
+    git(&main, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    append(&tree);
+    append(&tree.join("web"));
+    for home in ["", "web/"] {
+        assert!(main.join(format!("{home}.workspacer/brief.md")).is_file());
+        assert!(!tree.join(format!("{home}.workspacer")).exists());
+    }
+
+    // One the branch carries stays on the branch.
+    git(&tree, &["checkout", "-q", "-b", "kept"]);
+    std::fs::create_dir(tree.join(".workspacer")).unwrap();
+    std::fs::write(tree.join(".workspacer/brief.md"), "# Brief\n\n## Now\n").unwrap();
+    git(&tree, &["add", "-f", ".workspacer/brief.md"]);
+    let before = std::fs::read(main.join(".workspacer/brief.md")).unwrap();
+    append(&tree);
+    assert_eq!(
+        std::fs::read(main.join(".workspacer/brief.md")).unwrap(),
+        before
+    );
+    let kept = std::fs::read_to_string(tree.join(".workspacer/brief.md")).unwrap();
+    assert!(kept.contains("in flight"));
+
+    // A `.git` file that only claims to be a worktree of `main` is not one.
+    let fake = root.path().join("fake");
+    std::fs::create_dir(&fake).unwrap();
+    std::fs::copy(tree.join(".git"), fake.join(".git")).unwrap();
+    append(&fake);
+    assert!(fake.join(".workspacer/brief.md").is_file());
+}

@@ -8,7 +8,7 @@ import {
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, needsYou, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
-import { transcriptBlocks, askText, tickWorked } from './transcript.js';
+import { transcriptBlocks, askText, sentHtml, tickWorked } from './transcript.js';
 import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
@@ -347,8 +347,7 @@ export function mount(root, ctx, sessionId) {
     pendingSends.set(sessionId, pend);
     for (const p of pend) {
       asks.push({ block: blocks.length, text: askText({ content: p.text }), answer: '' });
-      blocks.push(`<div class="you pending"><div class="lbl">You</div><div class="tx">${esc(p.text)}</div>` +
-        `<div class="meta">${p.steers ? 'Sent · the agent reads it at its next step' : 'Sent'}</div></div>`);
+      blocks.push(sentHtml(p.text, p.steers ? 'Sent · the agent reads it at its next step' : 'Sent', true));
     }
     if (!blocks.length) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
@@ -435,7 +434,7 @@ export function mount(root, ctx, sessionId) {
       const access = act.accessLabel(act.accessWire(providerOf(s) === 'codex' ? 'codex' : 'claude', permissionOf(s)));
       const model = modelName(modelOf(s));
       notes.push(isPaused(s)
-        ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">Paused when the app closed</div><div class="nb">Send a message to pick up where it left off: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`
+        ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">${(s.stop_reason || s.stopReason) === 'idle' ? 'Paused after a while idle' : 'Paused when the app closed'}</div><div class="nb">Send a message to pick up where it left off: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`
         : `<div class="ns">${ic('circle-stop', 's16')}<div><div class="nt">This session ended</div><div class="nb">Send a message to resume it: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`);
     }
     const cold = coldCache(s);
@@ -565,8 +564,8 @@ export function mount(root, ctx, sessionId) {
     if (note && note.key !== askKey(s)) note = null;
     const always = plan || !card || !allowed ? [] : (a.alwaysOptions || []).filter((o) => o && typeof o.id === 'string' && o.id && o.label);
     const no = plan ? 'Keep planning' : 'Deny';
-    return `<div class="ask" data-card="${esc(card)}" role="region" aria-label="${plan ? 'Plan to approve' : 'Needs approval'}">
-      <div class="ah"><span class="dot"></span>${plan ? 'Plan ready' : 'Needs approval'}</div>
+    return `<div class="ask${plan ? ' plan' : ''}" data-card="${esc(card)}" role="region" aria-label="${plan ? 'Plan to approve' : 'Needs approval'}">
+      <div class="ah"><span class="dot"></span>${plan ? 'Plan ready · review it before Claude starts' : 'Needs approval'}</div>
       ${plan ? '' : `<div class="ap">${ic(/bash|shell|command/i.test(a.toolName || '') ? 'square-terminal' : 'shield-check', 's18 t-accent')}<div><div class="tn">${esc(a.toolName || 'Tool')}</div>${desc ? `<div class="td muted">${esc(desc)}</div>` : ''}</div></div>`}
       ${approvalBody(a)}
       ${plan ? '' : `<button class="disc" data-details>${ic(details ? 'chevron-down' : 'chevron-right', 's14')}Details</button>
