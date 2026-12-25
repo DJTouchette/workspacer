@@ -930,7 +930,7 @@ impl Browsers {
         let page = self.page(key)?;
         // What a script does is not repeated: it may hold a password.
         self.step(key, "evaluate", "Run a script".into(), None);
-        let value = page.evaluate(expression, Duration::from_secs(25)).await?;
+        let value = page.evaluate(expression, Duration::from_secs(12)).await?;
         let size = value.to_string().len();
         if size > VALUE_LIMIT {
             bail!(

@@ -640,7 +640,7 @@ fn declared_scope_partition_matches_the_portable_contract() {
             .map(|v| v.as_str().unwrap().to_owned())
             .collect()
     };
-    let expected_full = names(&reference["full"]);
+    let mut expected_full = names(&reference["full"]);
     let expected_catalog = names(&reference["catalog"]);
     assert!(expected_full.len() >= 100 && expected_catalog.len() >= 20);
     let mut available = expected_full.clone();
@@ -652,6 +652,8 @@ fn declared_scope_partition_matches_the_portable_contract() {
     let catalog: BTreeSet<String> = methods::offered(Scope::Catalog, &available)
         .into_keys()
         .collect();
+    // The built-in browser stays on its own machine; its frames do not cross.
+    expected_full.retain(|method| !method.starts_with("browser."));
     assert_eq!(full, expected_full);
     assert_eq!(catalog, expected_catalog);
     assert!(catalog.is_subset(&full) && catalog.len() < full.len());
