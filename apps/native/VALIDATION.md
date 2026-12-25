@@ -1,5 +1,45 @@
 # Native client validation — 2026-09-27
 
+## What the working indicator costs (2026-12-24)
+
+The bouncing `{ | }` against the fading one, and the fading one with fewer
+redraws (`motion::breathing`, 160 ms; `/m-next` fades in 16 steps). Means of
+two 6 s samples, percent of one core.
+
+| Native, 1300 × 850 | | bouncing | fading | fading, fewer redraws |
+| --- | --- | --- | --- | --- |
+| Window in front, nothing working | renders/s | 0.7 | 0.6 | 0.5 |
+| | UI thread / software GPU | 0.9 / 4.4 | 0.7 / 4.2 | 0.6 / 3.2 |
+| 1 working | renders/s | 8.3 | 8.2 | 5.3 |
+| | UI thread / software GPU | 5.5 / 85 | 5.4 / 84 | 3.8 / 54 |
+| 6 working | renders/s | 8.5 | 8.0 | 5.3 |
+| | UI thread / software GPU | 5.9 / 87 | 5.4 / 83 | 3.7 / 53 |
+| Another window in front, 1 or 6 working | renders/s | 1.8 | 1.9 | 1.8 |
+| | UI thread / software GPU | 1.7 / 20 | 1.6 / 20 | 1.7 / 21 |
+| Minimized | renders/s | 0 | 0 | 0 |
+
+| `/m-next`, 390 × 844 at 2x | | bouncing | fading | fading in steps |
+| --- | --- | --- | --- | --- |
+| Nothing working | frames/s | 0 | 0 | 0 |
+| 1 working | frames/s | 60 | 60 | 6.7 |
+| | page / GPU process | 2.7 / 3.3 | 2.7 / 3.1 | 1.3 / 1.9 |
+| 8 working (7 on screen) | frames/s | 60 | 60 | 6.7 |
+| | page / GPU process | 3.0 / 3.9 | 3.0 / 3.8 | 1.8 / 2.0 |
+| Tab in the background | frames/s | 0-1 | 0-1 | 0-1 |
+
+Method: Xvfb, Openbox, lavapipe, 4 cores, release builds without LTO, `--bus`
+to a separate `native-harness serve --sessions 8 --turns 40` whose rows were
+made to report `responding`; per-thread CPU from `/proc`, renders from
+`logs/perf.jsonl`. The page ran in headed Chromium against the scripted bus of
+`scripts/test-mobile-next-list.mjs`; CPU from `SystemInfo.getProcessInfo`,
+frames from `Display::DrawAndSwap` in a trace; no layouts in any case.
+
+The number of indicators hardly matters: one redraws the native window whole.
+Other loops on screen (a tool card's loader, the live thinking line) still ask
+for 12.5 redraws a second. Not measured: a real GPU, battery, Wayland, macOS,
+Windows, a phone, or displays above 60 Hz. The software GPU column is drawing a
+real GPU would do, so it is not what a desktop would show as CPU.
+
 ## Linux launch and idle cost (2026-12-22)
 
 Three changes to the vendored GPUI (`vendor/gpui/WORKSPACER-PATCHES.md`):
