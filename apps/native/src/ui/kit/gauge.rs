@@ -393,9 +393,11 @@ impl Workspace {
     /// Whether the title capsule carries the context gauge now. Otherwise
     /// the composer keeps its meter. It decides for both, so the two never
     /// show at once. A subagent's capsule never carries it, because its
-    /// chat has no composer and the gauge belongs to the parent.
+    /// chat has no composer and the gauge belongs to the parent. A title
+    /// the actions squeeze counts as wide as it was: dropping the gauge would
+    /// make room to put it back, forever.
     pub(in crate::ui) fn title_carries_context(&self) -> bool {
-        self.view.sessions.child.is_none() && capsule_fits(self.title_base_width)
+        self.view.sessions.child.is_none() && capsule_fits(self.title_rest_width.0)
     }
 
     #[cfg(test)]
