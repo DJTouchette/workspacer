@@ -180,9 +180,10 @@ fn chromium() -> Option<PathBuf> {
         .into_iter()
         .chain([
             "/opt/pw-browsers/chromium".into(),
+            // First of the installed ones: Ubuntu lets it run its sandbox.
+            "/usr/bin/google-chrome".into(),
             "/usr/bin/chromium".into(),
             "/usr/bin/chromium-browser".into(),
-            "/usr/bin/google-chrome".into(),
         ])
         .find(|path| path.exists());
     if found.is_none() {

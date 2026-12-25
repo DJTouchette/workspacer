@@ -28,6 +28,9 @@ const TOLD_LINES: usize = 5;
 /// What to install, for a machine with no Chromium.
 const NONE_FOUND: &str = "No Chromium-based browser was found on the machine that runs Workspacer. Install Chromium, Google Chrome, Brave or Microsoft Edge there, or set `browser.path` in config.yaml to its program.";
 
+/// Ubuntu lets only the browsers it knows make the namespaces a sandbox needs.
+const NO_SANDBOX: &str = "This system does not let it run its sandbox. Install Google Chrome from its own package, which Ubuntu allows, or name another browser in `browser.path` in config.yaml.";
+
 /// The screens Chromium is told it has, one for each sharpness. A screencast
 /// frame has the pixels of the screen its window is on, whatever device scale
 /// a page is told, so a page watched on a HiDPI display is put on one of the
@@ -252,7 +255,7 @@ impl Process {
         #[cfg(not(windows))]
         let mut child = started;
 
-        let errors = Arc::new(Mutex::new(VecDeque::new()));
+        let errors = Arc::new(Mutex::new(VecDeque::<String>::new()));
         if let Some(stderr) = child.stderr.take() {
             let kept = errors.clone();
             let _ = std::thread::Builder::new()
@@ -262,7 +265,9 @@ impl Process {
                         let line = String::from_utf8_lossy(&line).trim().to_owned();
                         let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
                         if kept.len() == KEPT_LINES {
-                            kept.pop_front();
+                            // The reason for a crash comes before its trace.
+                            let keep = kept.iter().position(|l| l.contains(":FATAL:"));
+                            kept.remove(usize::from(keep == Some(0)));
                         }
                         kept.push_back(line);
                     }
@@ -285,17 +290,32 @@ impl Process {
         self.child.id()
     }
 
-    /// The last things Chromium said, for the error that it did not start.
+    /// Why Chromium said it stopped, for the error that it did not start.
     pub(super) fn last_words(&self) -> String {
         let errors = self.errors.lock().unwrap_or_else(PoisonError::into_inner);
-        let said: Vec<&str> = errors
-            .iter()
-            // It complains about a missing D-Bus on every headless machine.
-            .filter(|line| !line.is_empty() && !line.contains("dbus/"))
-            .map(String::as_str)
-            .collect();
-        said[said.len().saturating_sub(TOLD_LINES)..].join("\n")
+        why(&errors)
     }
+}
+
+/// What it died of, else the last things it said. A crash prints the reason
+/// first and then its stack and registers, which tell a user nothing.
+fn why(said: &VecDeque<String>) -> String {
+    if let Some((_, fatal)) = said.iter().find_map(|line| line.split_once(":FATAL:")) {
+        if fatal.contains("No usable sandbox") {
+            return NO_SANDBOX.into();
+        }
+        return fatal
+            .split_once("] ")
+            .map_or(fatal, |(_, reason)| reason)
+            .to_owned();
+    }
+    let told: Vec<&str> = said
+        .iter()
+        // It complains about a missing D-Bus on every headless machine.
+        .filter(|line| !line.is_empty() && !line.contains("dbus/"))
+        .map(String::as_str)
+        .collect();
+    told[told.len().saturating_sub(TOLD_LINES)..].join("\n")
 }
 
 impl Drop for Process {
@@ -447,6 +467,29 @@ mod tests {
         assert_eq!(
             given.contains(&"--no-sandbox".to_owned()),
             unsafe { libc::geteuid() } == 0
+        );
+    }
+
+    #[test]
+    fn a_crash_is_told_by_its_reason() {
+        let said =
+            |lines: &[&str]| why(&lines.iter().map(|&l| l.to_owned()).collect::<VecDeque<_>>());
+        let trace = "#0 0x55a324eae1a3 (/usr/lib/chromium/chromium+0x76591a2)";
+        assert_eq!(
+            said(&[
+                "[1:1:1225/08:FATAL:content/x.cc:9] Out of [shared] memory",
+                trace
+            ]),
+            "Out of [shared] memory"
+        );
+        let sandbox = said(&[
+            "[1:1:1225/08:FATAL:zygote.cc:145] No usable sandbox! If you want to live dangerously, --no-sandbox",
+            trace,
+        ]);
+        assert!(sandbox.contains("browser.path") && !sandbox.contains("--no-sandbox"));
+        assert_eq!(
+            said(&["one", "", "[1:ERROR:dbus/bus.cc:1] no", "two"]),
+            "one\ntwo"
         );
     }
 }

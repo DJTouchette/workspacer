@@ -247,7 +247,7 @@ mod tests {
             json!({
                 "recording":{"id":"r","sessionId":"s","startedAt":10,"endedAt":30,"frames":9,"bytes":5},
                 "frames":[{"at":100,"width":2,"height":2,"data":"x"}],
-                "steps":[{"at":90,"kind":"click","label":"Go","url":"u"}],
+                "steps":[{"at":90,"kind":"click","label":"Click Go","url":"u"}],
                 "next":5
             }),
         );
