@@ -97,6 +97,14 @@ impl Pane {
         self.visual.run_until_parked();
     }
 
+    fn address(&mut self) -> String {
+        let pane = self
+            .workspace
+            .read_with(&self.visual, |ws, _| ws.browser_pane())
+            .unwrap();
+        pane.read_with(&self.visual, |pane, cx| pane.address_text(cx))
+    }
+
     fn sent(&mut self) -> Vec<B> {
         effects(&mut self.commands)
             .into_iter()
@@ -168,7 +176,7 @@ fn opens_beside_the_chat_and_closes(cx: &mut TestAppContext) {
     );
     assert!(own.left() >= chat.center().x, "beside the conversation");
     pane.click("browser-close");
-    assert!(!pane.on_screen("browser-pane"));
+    assert!(!pane.on_screen("browser-slot"));
     assert!(matches!(&pane.sent()[..], [B::Hide { session }] if session == "a"));
 }
 
@@ -207,6 +215,36 @@ fn it_follows_the_selected_session_and_is_the_users_own_without_one(cx: &mut Tes
         ),
         "{sent:?}"
     );
+}
+
+#[gpui::test]
+fn another_browsers_address_does_not_stay(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.browser(open("a"));
+    pane.toggle();
+    assert!(!pane.address().is_empty());
+    let workspace = pane.workspace.clone();
+    pane.visual
+        .update(|window, cx| workspace.update(cx, |ws, cx| ws.show_own_browser(window, cx)));
+    pane.redraw();
+    assert_eq!(pane.address(), "");
+}
+
+#[gpui::test]
+fn shortcuts_outlive_the_button_that_was_pressed(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.visual.simulate_resize(size(px(1800.), px(1000.)));
+    pane.browser(open("a"));
+    pane.toggle();
+    pane.click("browser-recordings");
+    pane.click("recordings-back");
+    pane.redraw();
+    pane.visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    pane.visual.run_until_parked();
+    press(&mut pane.visual, "ctrl-shift-b");
+    assert!(!pane.on_screen("browser-slot"));
 }
 
 #[gpui::test]
@@ -366,7 +404,7 @@ fn a_focused_page_takes_the_keys_but_not_the_apps(cx: &mut TestAppContext) {
     pane.visual.simulate_keystrokes("ctrl-shift-b");
     pane.visual.run_until_parked();
     assert_eq!(pane.input("a"), []);
-    assert!(!pane.on_screen("browser-pane"));
+    assert!(!pane.on_screen("browser-slot"));
 }
 
 /// Text an input method composed arrives whole.
@@ -482,14 +520,16 @@ fn the_strip_says_who_drives_and_the_pointer_where(cx: &mut TestAppContext) {
     assert!(!pane.on_screen("browser-agent-pointer"));
     let mut driven = open("a");
     driven.driver = Driver::Agent;
+    driven.recording = Some("r1".into());
     driven.step = Some(Step {
         kind: "click".into(),
-        label: "“Pay”".into(),
+        label: "Click “Pay”".into(),
         at: 10,
         point: Some((200., 125.)),
     });
-    pane.browser(driven);
-    assert!(pane.on_screen("browser-strip"));
+    pane.browser(driven.clone());
+    assert!(!pane.on_screen("browser-recording-paused"));
+    assert!(pane.on_screen("browser-strip") && pane.on_screen("browser-step"));
     // Its tip is where the step was.
     let at = pane.at(200., 125.);
     let arrow = bounds_of(&mut pane.visual, "browser-agent-pointer");
@@ -498,6 +538,12 @@ fn the_strip_says_who_drives_and_the_pointer_where(cx: &mut TestAppContext) {
         f32::from(off.x).abs() < 5. && f32::from(off.y).abs() < 5.,
         "{off:?}"
     );
+    // Once the user drives, the agent's last step is not what happens now.
+    driven.driver = Driver::User;
+    driven.recording_paused = true;
+    pane.browser(driven);
+    assert!(pane.on_screen("browser-recording-paused"));
+    assert!(!pane.on_screen("browser-step"));
 }
 
 #[gpui::test]
@@ -543,7 +589,7 @@ fn it_pops_out_and_comes_back(cx: &mut TestAppContext) {
     pane.sent();
     pane.click("browser-popout");
     pane.visual.run_until_parked();
-    assert!(!pane.on_screen("browser-pane"));
+    assert!(!pane.on_screen("browser-slot"));
     let (window, view) = pane
         .workspace
         .read_with(&pane.visual, |ws, _| ws.browser_popout())

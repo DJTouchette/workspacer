@@ -341,6 +341,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Settings can tell whether any current Codex version is signed in.
 
 ### Fixed
+- Keyboard shortcuts in the native app keep working after a click removes the
+  button that was clicked.
 - An always-on host goes to sleep when idle: Workspacer's own library
   watcher counted as a client, so it never did. A host with a scheduled job stays
   awake for it, since nothing could wake it in time.

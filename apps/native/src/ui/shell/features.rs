@@ -380,6 +380,23 @@ impl Extras {
                 this.refresh_pr_lookup(cx);
             }
         });
+        // A pressed button that goes away takes the focus with it, and without
+        // any the window hears no shortcut. What was given the focus just
+        // before it is drawn gets a moment to appear.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
         let (alert_clicks, clicked) = async_channel::unbounded::<AlertTarget>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
             while let Ok(target) = clicked.recv().await {
