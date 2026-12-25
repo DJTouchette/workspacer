@@ -1,6 +1,7 @@
 # How to build a Workspacer plugin
 
-> HTML version: build-plugin.html
+> Plugins do not work in the native app yet, so this guide is not on the website.
+> It was the `build-plugin.html` page there. The hub side it describes exists.
 
 ## What a plugin can do
 
@@ -375,7 +376,7 @@ The program and the folder cannot be changed. If your method fails, or returns a
 
 A manifest can also describe a user interface: `ui` (a folder of static files, used instead of `server`), `panes`, `widgets` and `hotkeys`. The hub still checks these fields, serves the `ui` folder at `/plugins/ui/<id>/` and lists them in `GET /plugins`.
 
-**No current client draws them.** The last one that did was the [Electron app](docs-electron.html#extending), whose final release was v0.170.0. A plugin that is only a pane has nowhere to appear, and that includes two of the bundled examples, `editor` and `transcript-timeline`.
+**No current client draws them.** The last one that did was the Electron app, whose final release was v0.170.0. A plugin that is only a pane has nowhere to appear, and that includes two of the bundled examples, `editor` and `transcript-timeline`.
 
 If your plugin needs a page, let its program serve one on its own port and open it in a browser.
 

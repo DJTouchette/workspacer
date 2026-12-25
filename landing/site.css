@@ -85,7 +85,7 @@ html:not(.js) .needs-js { display: none !important; }
 .icon-btn.round { border-radius: 50%; }
 
 
-/* ---------- the reference pages (docs, build, API, plugins) ----------
+/* ---------- the reference pages (docs, build, API) ----------
    The same frame as the home page: a sidebar card on the left, the text on the
    right. The markup is shared, so a change here reaches all of them. */
 .docs { display: grid; grid-template-columns: 296px minmax(0, 1fr); padding-left: 8px; }
@@ -144,9 +144,8 @@ html:not(.js) .needs-js { display: none !important; }
 .docs td:first-child { white-space: nowrap; }
 .docs code.n { white-space: nowrap; }
 .verb { color: var(--link); font: 500 14px var(--mono); } .verb.post { color: var(--amber); }
-.callout, .legacy { border: 1px solid var(--line); border-radius: 16px; background: var(--card); padding: 16px 20px; margin: 20px 0; max-width: 72ch; }
-.callout.legacy, div.legacy { border-color: var(--amber-line); }
-.legacy p + p { margin-top: 10px; } .callout p:last-child, .legacy p:last-child { margin-bottom: 0; }
+.callout { border: 1px solid var(--line); border-radius: 16px; background: var(--card); padding: 16px 20px; margin: 20px 0; max-width: 72ch; }
+.callout p:last-child { margin-bottom: 0; }
 
 .foot { width: 100%; margin: 0 auto; padding: 32px var(--pad) 40px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; font-size: 15px; color: var(--mute); }
 .docs .foot { max-width: 940px; margin: 0; }

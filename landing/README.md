@@ -14,14 +14,13 @@ The build settings are in Cloudflare's dashboard, not in this repository.
 | `docs.html` | User docs for the app and the hub. |
 | `build.html` | How it is built, for contributors. |
 | `build-client.html` | The session engine's HTTP and SSE API. |
-| `build-plugin.html` | How to write a plugin. `build-plugin.md` is its plain-text twin and is **generated**: edit the HTML, then run `make landing-plugin-md`. The generator refuses markup it cannot convert. |
-| `docs-electron.html` | The docs of the old Electron app (last release v0.170.0). Frozen under a banner. |
+| `docs-electron.html`, `build-plugin.html` | Old addresses. They only send people on to the docs. |
 | `site.css`, `site.js` | Shared by every page. |
 | `contact.css`, `contact.js` | The enquiry form and dialog. |
 | `analytics.js` | PostHog. |
 | `llms.txt` | A plain-text map of the site for language models. |
 
-Every page loads, in the head: `site.css`, `site.js`, `analytics.js`,
+Every other page loads, in the head: `site.css`, `site.js`, `analytics.js`,
 `contact.css`, then deferred `contact.js` and the pinned Formspree script. A
 page without `analytics.js` is invisible in PostHog. The key in that file is a
 PostHog *project* key, which is public by design.
@@ -123,7 +122,6 @@ native-jobs` retakes one picture. Captures are 2x; the `width` and
 at every picture before committing it**: a key press now and then lands before a
 view is ready.
 
-`mobile-fleet`, `mobile-chat` and `sidebar-recent` belong to `docs-electron.html`.
 `social.png` is the picture other sites show for a link.
 
 ## Docs
@@ -131,7 +129,7 @@ view is ready.
 `docs.html` documents the native app first (overview, getting started, running
 agents, agents that spawn agents, the conversation, views, keys, attention,
 remote, settings, the command line), then the hub topics that apply to any client (jobs,
-MCP and plugins, configuration). It is written from
+MCP, configuration). It is written from
 `apps/native/README.md` and the shipped skills; when the README changes, this
 page is what goes stale.
 
@@ -142,16 +140,13 @@ Two things are load-bearing:
   `<pre data-job-example>` block through the real validator, and checks that
   the spec's field and kind names are still documented. After touching the
   section, run `cargo test --locked --lib docs_tests` in `services/hub-rs`.
-- **Old anchors still resolve.** Sections that moved to `docs-electron.html`
+- **Old anchors still resolve.** Topics of the old Electron docs
   (`#fleet-manager`, `#fleet-workflows`, `#briefs`, `#agent-pane`, `#panes`,
-  `#layout-and-navigation`, `#launch-integrations`) are short stubs under
-  `#legacy` that link to the same anchor on the legacy page, because the app,
-  plugin READMEs and old links point at them. Don't delete a stub without
-  checking who links to it.
+  `#layout-and-navigation`) are one line each under `#legacy`, saying what
+  replaced them. `docs-electron.html` passes its anchor on, so old links land there.
 
-`docs-electron.html` is frozen: it is not being extended, and where it says
-"the desktop app" it means the Electron app. Architecture internals live in
-`build.html`.
+**Plugins are not on the site**, because they do not work in the native app yet.
+The guide is kept in `docs/plugins/build-a-plugin.md` for when they do.
 
 ## Enterprise enquiries
 

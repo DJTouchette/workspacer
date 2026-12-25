@@ -37,14 +37,11 @@
     <a href="#architecture">Architecture</a>
     <a href="#cli">Agents from the command line</a>
     <a href="#providers">How agents are driven</a>
-    <a href="#plugins">Plugins</a>
     <a href="#mcp">The MCP facade</a>
     <a href="#federation">Linked hubs</a>
-    <a href="#electron">The Electron app</a>
   </div>
   <div class="pages">
     <a href="docs.html">Docs</a>
-    <a href="build-plugin.html">Plugins</a>
     <a href="build-client.html">API</a>
     <a href="build.html" aria-current="page">Internals</a>
     <a href="enterprise.html">Enterprise</a>
@@ -63,7 +60,7 @@
   <main>
     <section id="building" class="doc">
 <h2>Building from source</h2>
-<p>This page is for people who build Workspacer from the repository or work on it. If you want to use it, read the <a href="docs.html">docs</a>. If you want to add to it, see <a href="build-plugin.html">build a plugin</a> and <a href="build-client.html">build a client</a>.</p>
+<p>This page is for people who build Workspacer from the repository or work on it. If you want to use it, read the <a href="docs.html">docs</a>. If you want to write your own front end for it, see <a href="build-client.html">build a client</a>.</p>
 <pre><code>git clone https://github.com/DJTouchette/workspacer
 cd workspacer
 make run-native-local</code></pre>
@@ -74,7 +71,7 @@ make run-native-local</code></pre>
 <thead><tr><th>Folder</th><th>What it is</th></tr></thead>
 <tbody>
 <tr><td><code>apps/native</code></td><td>The desktop app, <code class="n">wks-native</code>, drawn with GPUI. No browser engine inside.</td></tr>
-<tr><td><code class="n">services/hub-rs</code></td><td>The hub: bus, services, plugins, MCP tools, phone page and the <code>workspacer</code> command. The source tree calls the executable <code class="n">workspacer-rust</code>.</td></tr>
+<tr><td><code class="n">services/hub-rs</code></td><td>The hub: bus, services, MCP tools, phone page and the <code>workspacer</code> command. The source tree calls the executable <code class="n">workspacer-rust</code>.</td></tr>
 <tr><td><code class="n">services/claudemon</code></td><td>The session engine: it runs the agents and keeps their conversations.</td></tr>
 <tr><td><code>apps/tui</code></td><td><code>wks-tui</code>, a terminal client. It is in no download, so build it here.</td></tr>
 <tr><td><code class="n">crates/workspacer-shim</code></td><td><code class="n">wks-shim</code>, the small helper each agent runs under. See <a href="#architecture">below</a>.</td></tr>
@@ -140,7 +137,7 @@ make test                 # all of them</code></pre>
 <p>There are two halves: a backend that owns the agents, and clients that show them. The desktop app is a client that can carry the backend inside it.</p>
 <h3>The pieces</h3>
 <ul>
-<li><strong>The hub.</strong> It owns the bus (a WebSocket at <code>/bus</code>) and the services behind it: sessions, launching, git, files, jobs, plugins and linked machines. It also serves the phone page and the MCP tools.</li>
+<li><strong>The hub.</strong> It owns the bus (a WebSocket at <code>/bus</code>) and the services behind it: sessions, launching, git, files, jobs and linked machines. It also serves the phone page and the MCP tools.</li>
 <li><strong>The session engine.</strong> It starts the agents, follows them, and turns what each one says into one shared conversation format. It has an HTTP API of its own: see <a href="build-client.html">build a client</a>.</li>
 <li><strong>The helper, <code>wks-shim</code>.</strong> Each agent runs under one. It holds the agent's input and output, so when the app crashes or restarts for an update, the agent keeps working and the new engine picks it up where it was.</li>
 <li><strong>The clients.</strong> The desktop app, the phone page at <code>/m-next</code>, the terminal client, the <code>workspacer</code> command and any MCP client. They all use the same bus, so a session started in one shows up in the others.</li>
@@ -156,7 +153,7 @@ make test                 # all of them</code></pre>
 <table>
 <thead><tr><th>Port</th><th>What</th><th>Option</th></tr></thead>
 <tbody>
-<tr><td>7895</td><td>The hub: bus, phone page, plugin routes</td><td><code class="n">--hub-port</code></td></tr>
+<tr><td>7895</td><td>The hub: bus and phone page</td><td><code class="n">--hub-port</code></td></tr>
 <tr><td>7897</td><td>MCP tools</td><td><code class="n">--mcp-port</code>, <code class="n">--no-mcp</code></td></tr>
 <tr><td>7891</td><td>The engine's HTTP API</td><td><code class="n">--claudemon-api-port</code></td></tr>
 <tr><td>7890</td><td>Claude Code hook events</td><td><code class="n">--claudemon-hook-port</code></td></tr>
@@ -170,27 +167,27 @@ make test                 # all of them</code></pre>
 <li><strong>The server download has no <code>wks-shim</code></strong>, so agents of <code>workspacer serve</code> stop with it. The helper is used when it sits next to the executable, or where <code>WORKSPACER_SHIM_BIN</code> points.</li>
 <li><code>WORKSPACER_AGENT_SHIM=0</code> turns the helper off. <code>WORKSPACER_AGENT_SHIM=detach</code> leaves agents running after an ordinary shutdown too.</li>
 </ul>
-<h3>The hub bus</h3>
-<p>Each client opens one WebSocket and exchanges JSON. It can listen for events and publish them:</p>
+<h3 id="bus">The hub bus</h3>
+<p>Each client opens one WebSocket, <code>ws://127.0.0.1:7895/bus?token=&lt;token&gt;</code>, and exchanges JSON. It can listen for events and publish them:</p>
 <pre><code>client → hub:   {"op":"subscribe","topics":["sessions.*"]}
-                {"op":"publish","event":{"type":"myplugin.tick","source":"myplugin","data":{...}}}
+                {"op":"publish","event":{"type":"mytool.tick","source":"mytool","data":{...}}}
 hub → client:   {"op":"event","event":{...}}</code></pre>
 <p>A topic is exact (<code>sessions.snapshot</code>), a family (<code>sessions.*</code>) or everything (<code>*</code>). An event has <code>id</code>, <code>type</code>, <code>source</code>, <code>time</code> and <code>data</code>, and <code>hub</code> when it came from a linked machine. A slow listener misses events and never holds up the others.</p>
 <p>The same socket carries calls. The hub finds the owner of a method, passes the call on, and brings back the answer:</p>
-<pre><code>provider → hub: {"op":"register","methods":["myplugin.lookup"]}
-caller   → hub: {"op":"call","id":"req-1","method":"myplugin.lookup","params":{...}}
-hub → provider: {"op":"call","id":"&lt;global&gt;","method":"myplugin.lookup","params":{...}}
+<pre><code>provider → hub: {"op":"register","methods":["mytool.lookup"]}
+caller   → hub: {"op":"call","id":"req-1","method":"mytool.lookup","params":{...}}
+hub → provider: {"op":"call","id":"&lt;global&gt;","method":"mytool.lookup","params":{...}}
 provider → hub: {"op":"result","id":"&lt;global&gt;","result":{...}}
-hub → caller:   {"op":"result","id":"req-1","result":{...}}</code></pre>
+hub → caller:   {"op":"result","id":"req-1","result":{...}}
+                {"op":"error","id":"req-1","error":"why it failed"}</code></pre>
 <p>Each method has one owner. The hub answers most of them itself, such as <code>launch.spawn</code>, <code>sessions.snapshots</code> and <code>sessions.approve</code>. The code is in <code>services/hub-rs/src/protocol.rs</code> and <code>runtime.rs</code>.</p>
 <h3>Tokens</h3>
 <ul>
 <li><strong>The hub's own token</strong>, in <code>remote-token</code> in the config folder, stands for the owner of the machine. If the file goes missing from a folder that is in use, <code>serve</code> refuses to start instead of making a new one. <code>--allow-new-token</code> accepts a new one.</li>
 <li><strong>Tokens you hand out</strong>: <code>workspacer token create --scope view</code>, <code>triage</code> or <code>operator</code>, for a script or a linked machine. <code>workspacer token pair --url &lt;address&gt;</code> prints a phone link that works once, within ten minutes, at Triage level unless you add <code>--scope</code>. <code>token list</code> and <code>token revoke</code> manage them.</li>
 <li><strong>One token per agent</strong>, made at launch and revoked when the session ends, so the hub knows which agent is calling.</li>
-<li><strong>One token per plugin.</strong></li>
 </ul>
-<p>Triage is a list of allowed methods: read, reply and approve. It cannot start agents, answer their question cards, or message an agent with full access unless you allow that. Operator can do nearly everything. Installing plugins, changing tickets and managing the hub itself stay with the owner.</p>
+<p>Triage is a list of allowed methods: read, reply and approve. It cannot start agents, answer their question cards, or message an agent with full access unless you allow that. Operator can do nearly everything. Changing tickets and managing the hub itself stay with the owner.</p>
 <p>The config folder is <code>~/.config/workspacer</code> on Linux and macOS and <code>%APPDATA%\workspacer</code> on Windows. The app with its own backend uses <code>config</code> inside its data folder.</p>
     </section>
 
@@ -238,22 +235,10 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 <p>The adapters are in <code>services/claudemon/src/providers/</code>. Each one translates its agent's events into the shared list in <code>updates.rs</code>, and one common layer applies them to the session. To support another agent, start there, or see first whether it speaks ACP.</p>
 <h3>What every agent is given</h3>
 <ul>
-<li><strong>The Workspacer tools</strong>, through the <a href="#mcp">MCP facade</a>, with a token of its own. The tools of enabled plugins are among them.</li>
+<li><strong>The Workspacer tools</strong>, through the <a href="#mcp">MCP facade</a>, with a token of its own.</li>
 <li><strong>Workspacer's skills</strong>, such as <code>spawn-agent</code>. They are kept in <code>~/.workspacer/agent-skills</code> and passed to the session at launch. Nothing is written into your project.</li>
 </ul>
 <p>The code is <code>launch_instructions.rs</code> and <code>session_facade.rs</code>, next to <code>spawn_plan.rs</code>.</p>
-    </section>
-
-    <section id="plugins" class="doc">
-<h2>Plugins</h2>
-<p>A plugin is a folder with a <code>plugin.json</code> and a program the hub keeps running. It can give agents tools, react to sessions, answer bus methods and prepare launches. It works in the app and under <code>workspacer serve</code>, because the hub runs it. No client draws plugin panes.</p>
-<p><a href="build-plugin.html">Build a plugin</a> has the whole story. In the code:</p>
-<ul>
-<li><code>services/hub-rs/src/plugins/manifest.rs</code>: what a manifest may say.</li>
-<li><code>supervisor.rs</code>: starting, watching and restarting the program.</li>
-<li><code>http.rs</code> and <code>install.rs</code>: installing, settings and updates.</li>
-<li><code>plugins/examples/</code>: <code>headroom</code>, a launch integration, is the one to read. <code>clock-plugin</code>, <code>editor</code> and <code>transcript-timeline</code> are panes, which nothing shows today.</li>
-</ul>
     </section>
 
     <section id="mcp" class="doc">
@@ -298,17 +283,12 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 <li><strong>A link is an ordinary client.</strong> The other hub makes a token, and this hub connects with it. The token's level is the most this hub can do there.</li>
 <li><strong>Links are kept in <code>peers.json</code></strong> in the config folder: <code>name</code>, <code>url</code> (<code>ws://</code> or <code>wss://</code>), <code>token</code> or <code>tokenFile</code>, and <code>dispatch</code>. A change made in Settings applies at once. A change made to the file by hand waits for the next start.</li>
 <li><strong>Some events travel:</strong> <code>sessions.*</code>, <code>agent.dispatch.*</code>, <code>workflow.*</code>, <code>hosts.*</code> and <code>queue.*</code>, marked with the other hub's name in <code>hub</code>. They go one step and are not passed on again.</li>
-<li><strong>Calls name the machine:</strong> <code>hub:studio/sessions.approve</code> goes to the hub called <code>studio</code>, which has 25 seconds to answer an ordinary call. Plugins cannot make these calls.</li>
+<li><strong>Calls name the machine:</strong> <code>hub:studio/sessions.approve</code> goes to the hub called <code>studio</code>, which has 25 seconds to answer an ordinary call.</li>
 <li><strong>Starting agents there is a separate switch.</strong> <code>dispatch</code> lets agents on this hub start work there, and offers the machine in New Agent. Without it you can still follow and answer its sessions.</li>
 <li><strong>Coming and going:</strong> <code>hub.peer.connected</code> and <code>hub.peer.disconnected</code> are events, and <code>federation.peers</code> returns the state of each link.</li>
 <li><strong>Keep both on the same release.</strong> If they speak different versions of the bus protocol, the link is refused with a message that says so.</li>
 </ul>
 <p>To try it on one machine, run <code>cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test federation</code>. It links real hubs to each other.</p>
-    </section>
-
-    <section id="electron" class="doc">
-<h2>The Electron app</h2>
-<p>Workspacer used to be an Electron app. Its last release was v0.170.0 and its code is no longer in the repository. If you still run it, see the <a href="docs-electron.html">Electron app docs</a>.</p>
     </section>
   </main>
 </div>
@@ -316,7 +296,6 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
   <a class="brand" href="index.html"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><span class="word">work{spacer}</span></a>
   <ul>
     <li><a href="docs.html">Docs</a></li>
-    <li><a href="build-plugin.html">Plugins</a></li>
     <li><a href="build-client.html">API</a></li>
     <li><a href="build.html">Internals</a></li>
     <li><a href="enterprise.html">Enterprise</a></li>

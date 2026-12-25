@@ -1,6 +1,6 @@
 # Workspacer
 
-> An app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. Workspacer starts Claude Code, Codex, Antigravity and any agent that speaks the Agent Client Protocol, and lists every session in one place. An agent can start another one on a different provider and is woken when it finishes or gets stuck. You can approve and reply from your phone, link machines, and run agents from the command line with no window. Alpha, MIT license, for Windows, macOS and Linux. The earlier Electron app ended with v0.170.0; its docs are on a separate page.
+> An app for running coding agents on your own machine, with the agent CLIs you already use and your own accounts. Workspacer starts Claude Code, Codex, Antigravity and any agent that speaks the Agent Client Protocol, and lists every session in one place. An agent can start another one on a different provider and is woken when it finishes or gets stuck. You can approve and reply from your phone, link machines, and run agents from the command line with no window. Alpha, MIT license, for Windows, macOS and Linux.
 
 ## Docs
 
@@ -18,22 +18,19 @@
 - [Other machines](docs.html#machines): linking hubs, and a hub that is always on with `workspacer serve`.
 - [Agents with no window](docs.html#background): `workspacer run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer`, `stop`, the background hub, exit codes, and which downloads have the command.
 - [Jobs](docs.html#jobs): work the hub runs on a schedule, every field of a job, worked examples.
-- [Tools, plugins and the terminal client](docs.html#extending): the hub's MCP tools, installing a plugin, `wks-tui`.
+- [Tools and the terminal client](docs.html#extending): the hub's MCP tools, `wks-tui`.
 - [Configuration](docs.html#configuration): where files are, the useful `config.yaml` keys, prices, ports.
 - [Enterprise pilots](enterprise.html): what a professional user gets from the native app, and a scoped, paid setup and onboarding offer. Individual installations; no shared team administration.
-- [Electron app docs](docs-electron.html): the earlier app's documentation, kept as it was.
 
 ## Build & internals
 
-- [Build & internals](build.html): building from source, the architecture, agents from the command line, how agents are driven, plugins, the MCP facade, linked hubs.
+- [Build & internals](build.html): building from source, the architecture, agents from the command line, how agents are driven, the MCP facade, linked hubs.
 - [Building from source](build.html#building): what is in the repository, the make targets, the `workspacer` command, the terminal client, tests and packages.
 - [Architecture](build.html#architecture): the hub, the session engine, the `wks-shim` helper that keeps agents running through an app crash or update, and the clients; three ways to run them; ports, the hub bus and tokens.
 - [Agents from the command line](build.html#cli): how `workspacer run` and the background hub work inside: which hub is used, child sessions, approvals.
 - [How agents are driven](build.html#providers): Claude Code, Codex, Antigravity, other ACP agents and Copilot; stream or terminal; the tools and skills every agent is given. OpenCode and Pi are refused.
-- [Plugins](build.html#plugins): where the plugin code is. The how-to is below.
 - [The MCP facade](build.html#mcp): the hub's methods as MCP tools, connecting your own client with a token, and what a request with no token gets.
 - [Linked hubs](build.html#federation): one hub showing another's sessions: `peers.json`, the events that travel, `hub:<peer>/<method>` calls.
-- [The Electron app](build.html#electron): a pointer to its docs. v0.170.0 was its last release.
 
 ## Build a client
 
@@ -41,20 +38,3 @@
 - [The seam](build-client.html#why), [run it headless](build-client.html#run), [the session model](build-client.html#model).
 - [HTTP reference](build-client.html#rest), [the live streams](build-client.html#streams), [the conversation](build-client.html#conversation).
 - [A client in 40 lines](build-client.html#client): runs in Node 22 or a browser, no dependencies. [The local security model](build-client.html#security), [what's stable](build-client.html#stability).
-
-## Build a plugin
-
-Full-text plugin reference for LLMs: [build-plugin.md](build-plugin.md) is the complete, plain-Markdown how-to. Point here for copy-paste manifests and bus code.
-
-- [Build a plugin (HTML)](build-plugin.html): the rendered how-to page.
-- [What a plugin can do](build-plugin.html#intro): give every agent new tools, watch and drive sessions, answer bus methods, prepare Claude Code and Codex launches. Plugins have no screen, and the app has no plugin manager.
-- [Panes and widgets](build-plugin.html#widgets): the manifest fields still load, but no current client draws them.
-- [Your first plugin](build-plugin.html#first): two files that give every agent a tool, a small `wks.mjs` helper, and a plugin that notifies you when an agent needs approval.
-- [The manifest](build-plugin.html#manifest): every `plugin.json` field: `id`, `apiVersion` (must be `"1"`), `version`, `server`, `provides`, `tools`, `settings`, `install`, `launchIntegration`, and how the hub runs the program.
-- [The bus protocol](build-plugin.html#bus): the hub's WebSocket bus (sidecars are handed its address as `HUB_URL`; a standalone `workspacer serve` listens on `ws://127.0.0.1:7895/bus`), and the `subscribe` / `call` / `publish` / `register` ops.
-- [Capabilities and tools](build-plugin.html#capabilities): the bus methods to call, tools for agents, and what stays with the owner. Enabled plugins are trusted code; `capabilities` informs and does not limit.
-- [Launch integrations](build-plugin.html#launch-integrations): add environment variables and arguments to a Claude Code or Codex launch.
-- [Events](build-plugin.html#events): `sessions.snapshot`, `sessions.statusline`, `sessions.conversation.<sessionId>`, `fs.changed`, `jobs.changed` and more, and what a plugin may publish.
-- [Settings](build-plugin.html#settings): typed settings, changed with one HTTP request; a change restarts the program. Secrets.
-- [Developing with hot-reload](build-plugin.html#dev): `workspacer plugin dev <dir>`, or `POST /plugins/reload` on a running hub.
-- [Publishing and installing](build-plugin.html#publishing): copy a folder, or `POST /plugins/install` with `owner/repo`; updating, switching off and removing; the [workspacer-plugins](https://github.com/DJTouchette/workspacer-plugins) catalog.

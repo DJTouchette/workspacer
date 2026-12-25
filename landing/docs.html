@@ -65,15 +65,13 @@
     <a href="#background">Agents with no window</a>
     <p class="label">The hub</p>
     <a href="#jobs">Jobs</a>
-    <a href="#extending">Tools and plugins</a>
+    <a href="#extending">Tools and terminal</a>
     <a href="#configuration">Configuration</a>
     <p class="label">Before</p>
     <a href="#legacy">The Electron app</a>
-    <a href="docs-electron.html">Electron app docs</a>
   </div>
   <div class="pages">
     <a href="docs.html" aria-current="page">Docs</a>
-    <a href="build-plugin.html">Plugins</a>
     <a href="build-client.html">API</a>
     <a href="build.html">Internals</a>
     <a href="enterprise.html">Enterprise</a>
@@ -794,7 +792,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 </section>
 
 <section id="extending" class="doc">
-<h2>Tools, plugins and the terminal client</h2>
+<h2>Tools and the terminal client</h2>
 <h3>Workspacer tools (MCP)</h3>
 <p>Every agent Workspacer starts gets its tools over MCP, with nothing to set up. They are what lets it start other agents, read and message sessions, propose jobs and work on its pull request. The ones you will see most:</p>
 <ul>
@@ -804,9 +802,6 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <li><code>pull_request</code>, <code>get_ticket</code>, <code>propose_job</code>: the features on this page.</li>
 </ul>
 <p>To connect your own MCP client, make a token with <code>workspacer token create --scope operator --label "my client"</code> and send it as <code>Authorization: Bearer &lt;token&gt;</code>. A hub on its own serves MCP on port 7897. A <code>view</code> or <code>triage</code> token gets fewer tools. Without a token, the answer is <code>401</code>. More under <a href="build.html#mcp">the MCP facade</a>.</p>
-<h3>Plugins</h3>
-<p>A plugin is a folder with a manifest. It can run a process of its own beside the hub and give every agent new tools. The app has no plugin page and shows no plugin windows: put the folder in the hub's <code>plugins/</code> folder and restart the hub. See <a href="build-plugin.html">build a plugin</a>.</p>
-<blockquote>A plugin is code that runs as you, with your access to the machine. There is no sandbox. Only use ones you trust.</blockquote>
 <h3>The terminal client</h3>
 <p><code class="n">wks-tui</code> shows a hub's sessions in a terminal: read, reply, approve, start agents. It is not in any download. Build it from the source with <code class="n">make build-tui</code>. Its keys and theme are in <code>~/.config/workspacer/tui.json</code>.</p>
 </section>
@@ -821,7 +816,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <li>macOS: <code>~/Library/Application Support/Workspacer Native</code></li>
 <li>Windows: <code>%LOCALAPPDATA%\Workspacer Native</code></li>
 </ul>
-<p>In it, <code>config/</code> has <code>config.yaml</code>, tokens, linked machines and plugins, <code>hub/</code> has the jobs, and <code>state.db</code> has the sessions.</p>
+<p>In it, <code>config/</code> has <code>config.yaml</code>, tokens and linked machines, <code>hub/</code> has the jobs, and <code>state.db</code> has the sessions.</p>
 <p><strong>A hub on its own</strong>, started with <code class="n">workspacer serve</code> or in the background by <code class="n">workspacer run</code>, uses two folders:</p>
 <ul>
 <li><code>~/.config/workspacer/</code>, or <code>%APPDATA%\workspacer</code> on Windows: the config folder, with the same files as <code>config/</code> above.</li>
@@ -871,15 +866,14 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 
 <section id="legacy" class="doc">
 <h2>The Electron app</h2>
-<p>The earlier desktop app ended with v0.170.0. Its installers are on <a href="https://github.com/DJTouchette/workspacer/releases/tag/v0.170.0">that release's page</a> and its docs are <a href="docs-electron.html">kept here</a>. If an old link brought you to one of these, this is where it went:</p>
+<p>The earlier desktop app ended with v0.170.0. Its installers are on <a href="https://github.com/DJTouchette/workspacer/releases/tag/v0.170.0">that release's page</a>. If an old link brought you to one of these, this is where it went:</p>
 <ul class="moved">
-<li id="fleet-manager"><strong>Fleet Manager</strong>: replaced by <a href="#spawning">agents that start agents</a> and by <a href="#juno">Juno</a>. <a href="docs-electron.html#fleet-manager">Old docs</a></li>
-<li id="fleet-workflows"><strong>Fleet workflows</strong>: gone with the Fleet Manager. <a href="docs-electron.html#fleet-workflows">Old docs</a></li>
-<li id="briefs"><strong>Briefs</strong>: agents still keep a project's <code>brief.md</code>, through a <a href="#spawning">skill</a>. The board is gone. <a href="docs-electron.html#briefs">Old docs</a></li>
-<li id="agent-pane"><strong>Agent pane</strong>: now <a href="#conversation">the conversation</a>. <a href="docs-electron.html#agent-pane">Old docs</a></li>
-<li id="panes"><strong>Panes</strong>: now <a href="#views">views</a>. There is no browser inside the app. <a href="docs-electron.html#panes">Old docs</a></li>
-<li id="layout-and-navigation"><strong>Layout and navigation</strong>: see <a href="#sidebar">the sidebar</a> and <a href="#keys">keys</a>. <a href="docs-electron.html#layout-and-navigation">Old docs</a></li>
-<li id="launch-integrations"><strong>Headroom and launch integrations</strong>: New session has no choice for these. <a href="docs-electron.html#launch-integrations">Old docs</a></li>
+<li id="fleet-manager"><strong>Fleet Manager</strong>: replaced by <a href="#spawning">agents that start agents</a> and by <a href="#juno">Juno</a>.</li>
+<li id="fleet-workflows"><strong>Fleet workflows</strong>: gone with the Fleet Manager.</li>
+<li id="briefs"><strong>Briefs</strong>: agents still keep a project's <code>brief.md</code>, through a <a href="#spawning">skill</a>. The board is gone.</li>
+<li id="agent-pane"><strong>Agent pane</strong>: now <a href="#conversation">the conversation</a>.</li>
+<li id="panes"><strong>Panes</strong>: now <a href="#views">views</a>. There is no browser inside the app.</li>
+<li id="layout-and-navigation"><strong>Layout and navigation</strong>: see <a href="#sidebar">the sidebar</a> and <a href="#keys">keys</a>.</li>
 </ul>
 </section>
   </main>
@@ -888,7 +882,6 @@ workspacer jobs remove &lt;id&gt;</code></pre>
   <a class="brand" href="index.html"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><span class="word">work{spacer}</span></a>
   <ul>
     <li><a href="docs.html">Docs</a></li>
-    <li><a href="build-plugin.html">Plugins</a></li>
     <li><a href="build-client.html">API</a></li>
     <li><a href="build.html">Internals</a></li>
     <li><a href="enterprise.html">Enterprise</a></li>

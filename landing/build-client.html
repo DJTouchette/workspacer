@@ -45,7 +45,6 @@
   </div>
   <div class="pages">
     <a href="docs.html">Docs</a>
-    <a href="build-plugin.html">Plugins</a>
     <a href="build-client.html" aria-current="page">API</a>
     <a href="build.html">Internals</a>
     <a href="enterprise.html">Enterprise</a>
@@ -70,9 +69,9 @@
 <ul>
 <li><strong>The command line</strong>, when you want to script agents. <code>workspacer run</code>, <code>ps</code>, <code>logs</code>, <code>send</code>, <code>wait</code> and <code>approve</code> cover the whole life of an agent, with <code>--json</code> output and exit codes to branch on. See <a href="build.html#cli">agents from the command line</a>.</li>
 <li><strong>This page</strong>, when you want a small local client: a status bar, a dashboard on a second monitor, an Emacs mode, a button that approves the pending tool call. It is plain HTTP and server-sent events (SSE) on loopback, with no login.</li>
-<li><strong>The hub bus</strong>, when you need a token, another machine, or agents that carry the Workspacer tools. It is one authenticated WebSocket with events, method calls, plugins and remote access. The native app and <code>wks-tui</code> both speak it. <a href="build-plugin.html#bus">Its protocol is here</a>.</li>
+<li><strong>The hub bus</strong>, when you need a token, another machine, or agents that carry the Workspacer tools. It is one authenticated WebSocket with events, method calls and remote access. The native app and <code>wks-tui</code> both speak it. <a href="build.html#bus">Its protocol is here</a>.</li>
 </ul>
-<p>There is a real client to copy from: <a href="https://github.com/DJTouchette/workspacer/tree/master/apps/tui"><code>wks-tui</code></a>, the terminal client in <code>apps/tui/</code>. Started with <code>--direct</code> it talks to exactly this API and nothing else, and all of that code is in one file, <code>apps/tui/src/claudemon.rs</code>.</p>
+<p>There is a real client to copy from: <a href="https://github.com/DJTouchette/workspacer/tree/main/apps/tui"><code>wks-tui</code></a>, the terminal client in <code>apps/tui/</code>. Started with <code>--direct</code> it talks to exactly this API and nothing else, and all of that code is in one file, <code>apps/tui/src/claudemon.rs</code>.</p>
     </section>
 
     <section id="run" class="doc">
@@ -97,7 +96,7 @@ claudemon init --remove   # take claudemon's entries out again</code></pre>
 <h3>3. Alongside the native app</h3>
 <p>The app runs its own engine, on another port than <code>7891</code>. It picks a free one on its first start and saves it in <code>config/engine-api-port</code> in its data folder. This API works there too. For anything lasting, you have two better choices.</p>
 <ul>
-<li><strong>Use the app's hub.</strong> The bus listens on the loopback port saved in the app's <code>config/hub-port</code> file, and asks for a token like any hub. Build against <a href="build-plugin.html#bus">the bus</a> and you are a second client on the same live sessions.</li>
+<li><strong>Use the app's hub.</strong> The bus listens on the loopback port saved in the app's <code>config/hub-port</code> file, and asks for a token like any hub. Build against <a href="build.html#bus">the bus</a> and you are a second client on the same live sessions.</li>
 <li><strong>Attach the app to a server you started.</strong> Run <code>workspacer serve</code>, then <code>wks-native --bus ws://127.0.0.1:7895/bus</code>. Your client uses <code>7891</code>, the app uses the bus, and both show the same agents. This is the easiest setup for development.</li>
 </ul>
 <h3>Check it's up</h3>
@@ -383,7 +382,6 @@ const { session_id, first_message_queued } = await res.json();</code></pre>
   <a class="brand" href="index.html"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><span class="word">work{spacer}</span></a>
   <ul>
     <li><a href="docs.html">Docs</a></li>
-    <li><a href="build-plugin.html">Plugins</a></li>
     <li><a href="build-client.html">API</a></li>
     <li><a href="build.html">Internals</a></li>
     <li><a href="enterprise.html">Enterprise</a></li>

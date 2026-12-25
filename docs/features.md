@@ -103,8 +103,6 @@ had is listed under [What is not here](#what-is-not-here).
 | Feature | What it does | State |
 |---|---|---|
 | MCP tools | Every agent Workspacer starts gets tools to list, read, message, start and approve sessions, and for files, jobs, tickets and pull requests. An outside client needs a token with a level | Solid |
-| Plugins | A folder with a `plugin.json`: a background process, bus methods and tools for agents. Trusted code, not sandboxed. The app has no plugin page and shows no plugin panes, so install through the hub's folder or its HTTP API. See [plugins](plugins/README.md) | Working |
-| Launch integrations | A plugin that prepares a Claude or Codex launch, such as Headroom. See [launch-integrations.md](launch-integrations.md) | Working |
 | Skills | Built-in ones for starting agents, project briefs, jobs and cards, plus your own, given to every session | Working |
 
 ## The app itself
@@ -124,6 +122,8 @@ had is listed under [What is not here](#what-is-not-here).
 - GitLab, Bitbucket, Azure DevOps Server, and ticket systems other than Jira.
 - User accounts, single sign-on or team administration. One hub serves one person.
 - A sandbox. Worktrees separate branches.
+- Plugins in the app. The hub can load them, but the native app does not support
+  them yet. The guides are in [docs/plugins](plugins/README.md).
 - From the Electron app: the Fleet Manager and its workflow editor, tiled panes,
-  an embedded browser, plugin panes, the brief board and the `/app` web client. The
+  an embedded browser, the brief board and the `/app` web client. The
   hub keeps the manager and workflow code, but no client starts it.

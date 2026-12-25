@@ -176,7 +176,7 @@ crates/
 services/
   hub-rs/      the hub, MCP tools, desktop services, the phone page and the workspacer command
   claudemon/   the session engine: it runs the agents and keeps their conversations
-plugins/       example plugins
+plugins/       example plugins (not supported in the app yet)
 deploy/        the Railway recipe
 docs/          design notes, guides and the feature list
 landing/       the website and user docs, static HTML
