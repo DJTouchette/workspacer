@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<!--
+  The board. A great railway station in the Swiss typographic tradition: agents are the traffic,
+  and the page is built around the one table that tells you which of them needs you.
+  Red always means "you". Everything else is black, white or one grey.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>work{spacer}: run several coding agents and see which one needs you</title>
+<meta name="description" content="Workspacer is a desktop app that runs Claude Code, Codex and your other coding agents side by side, keeps them in one list sorted by who needs you, and lets you answer from your desk, your phone or a terminal.">
+<meta name="color-scheme" content="light">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:light;
+  --red:#e30613; --black:#0b0b0b; --white:#fff; --grey:#6f6f6f;
+  --m:clamp(16px,2.8vw,40px);
+  --gap:clamp(12px,1.7vw,24px);
+  --sec:clamp(80px,9.4vw,144px);
+  --sans:"Archivo","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;border-radius:0}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;background:var(--white);color:var(--black);font:400 18px/1.45 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;overflow-x:clip}
+h1,h2,h3,p,ul,ol,dl,dd,figure,pre,table{margin:0;padding:0}
+ul,ol{list-style:none}
+img{display:block;max-width:100%}
+a{color:inherit;text-underline-offset:.18em;text-decoration-thickness:2px}
+a:hover{color:var(--red)}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:4px solid var(--black);outline-offset:3px}
+.on-red :focus-visible,.on-black :focus-visible,.row.needs :focus-visible{outline-color:var(--white)}
+.vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.skip{position:absolute;left:-999px;top:0;background:var(--black);color:var(--white);padding:14px 20px;z-index:20}
+.skip:focus{left:0}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gap);padding-inline:var(--m)}
+.sec{padding-top:var(--sec)}
+h1,h2,.xl{font-weight:800;font-stretch:120%;letter-spacing:-.035em;line-height:.94;text-wrap:balance}
+h2{font-size:clamp(40px,6.4vw,96px)}
+h3{font-weight:800;font-stretch:112%;font-size:22px;line-height:1.15;letter-spacing:-.015em;text-wrap:balance}
+.lead{font-size:clamp(18px,1.6vw,23px);line-height:1.38;text-wrap:pretty}
+.g{color:var(--grey)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:12px;min-height:60px;padding:0 28px;font-weight:700;font-stretch:112%;font-size:19px;text-decoration:none;border:3px solid var(--black);background:var(--white);color:var(--black);white-space:nowrap}
+.btn:hover{background:var(--black);color:var(--white)}
+.btn.solid{background:var(--black);color:var(--white)}
+.btn.solid:hover{background:var(--red);border-color:var(--red)}
+.btn svg{width:22px;height:22px}
+
+/* nav */
+.nav{display:flex;align-items:stretch;height:72px;border-bottom:3px solid var(--black)}
+.brand{display:flex;align-items:center;text-decoration:none;font-weight:800;font-stretch:112%;font-size:24px;letter-spacing:-.03em}
+.brand:hover{color:inherit}
+.brand .sq{align-self:stretch;width:calc(var(--m) + 72px);display:flex;align-items:center;justify-content:flex-end;background:var(--red);color:#fff}
+.brand .sq svg{width:72px;height:72px}
+.brand .wm{padding-left:18px}
+.nav ul{margin-left:auto;display:flex}
+.nav li a{display:flex;align-items:center;height:100%;padding:0 15px;font-weight:600;font-size:17px;text-decoration:none}
+.nav li a:hover{text-decoration:underline}
+.nav .dl{display:flex;align-items:center;margin-left:14px;padding:0 var(--m) 0 26px;background:var(--black);color:#fff;font-weight:700;font-stretch:112%;font-size:18px;text-decoration:none}
+.nav .dl:hover{background:var(--red)}
+
+/* hero */
+.hero{padding-top:clamp(24px,2.1vw,36px);padding-bottom:clamp(24px,2vw,34px);row-gap:clamp(20px,1.7vw,28px)}
+h1{grid-column:1/-1;font-size:clamp(34px,10.4vw,200px);line-height:.94;letter-spacing:-.045em;margin-left:-.02em;text-wrap:nowrap;font-stretch:125%}
+h1 span{display:block;white-space:nowrap}
+.hero .lead{grid-column:1/8;max-width:38em}
+.hero .acts{grid-column:8/-1;display:flex;justify-content:flex-end;align-items:flex-start;gap:12px}
+
+/* the board */
+.board{border-top:10px solid var(--black)}
+.board table{width:100%;border-collapse:collapse;display:block}
+.board thead,.board tbody{display:block}
+.board tbody{position:relative}
+.board tr{display:grid;grid-template-columns:112px minmax(0,1fr) 88px 80px auto 256px;column-gap:20px;align-items:center;padding-inline:var(--m);background:var(--white)}
+.board th,.board td{text-align:left;font-weight:inherit;padding:0;min-width:0}
+.board thead tr{height:40px;border-bottom:3px solid var(--black);font-weight:700;font-size:15px}
+.st{width:calc(16*var(--tw) + 15px)}
+.board{--tw:19px;--th:34px;--tf:20px}
+.row{min-height:76px;border-bottom:1px solid var(--black);position:relative}
+.row .ag{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px}
+.row .ag svg{width:20px;height:20px;flex:none}
+.task b{display:block;font-weight:700;font-stretch:110%;font-size:25px;line-height:1.1;letter-spacing:-.02em}
+.task i{display:block;font-style:normal;font-size:16px;line-height:1.3;color:var(--grey);margin-top:3px}
+.row.child .task{padding-left:34px;position:relative}
+.row.child .task::before{content:"";position:absolute;left:8px;top:-8px;width:16px;height:22px;border:solid var(--black);border-width:0 0 4px 4px}
+.row .pr,.row .wh{font-size:18px}
+.row .ac{display:flex;gap:8px;justify-content:flex-end}
+.row button{min-height:44px;padding:0 14px;border:2px solid #fff;background:#fff;color:var(--black);font-weight:700;font-size:16px;white-space:nowrap}
+.row button:hover{background:var(--black);border-color:var(--black);color:#fff}
+.row button.alt{background:transparent;color:#fff}
+.row button.alt:hover{background:#fff;border-color:#fff;color:var(--black)}
+.row:not(.needs) .ac button{display:none}
+html:not(.js) .row button{display:none}
+.row.needs{background:var(--red);color:#fff;border-bottom-color:#fff;z-index:1}
+.row.needs .task i{color:#fff}
+.row.idle .st .f{background:var(--white);color:var(--grey);box-shadow:inset 0 0 0 1px var(--grey)}
+.st>.plain{font-weight:700}
+.flaps{display:flex;gap:1px}
+.f{width:var(--tw);height:var(--th);line-height:var(--th);background:var(--black);color:#fff;font-size:var(--tf);font-weight:700;font-stretch:80%;text-transform:uppercase;text-align:center;position:relative;overflow:hidden;white-space:pre}
+.f::after{content:"";position:absolute;inset:calc(50% - .5px) 0 auto;height:1px;background:rgba(255,255,255,.28)}
+.f.t::before{content:"";position:absolute;inset:0 0 50%;background:#3a3a3a}
+.barr{display:flex;align-items:center;gap:20px;min-height:64px;padding-inline:var(--m);font-size:16px}
+.barr button{min-height:44px;display:flex;align-items:center;gap:10px;border:0;background:none;padding:0;font-weight:700}
+.barr button:hover{color:var(--red)}
+.barr button svg{width:16px;height:16px}
+.barr p{margin-left:auto;color:var(--grey)}
+html:not(.js) .barr button{display:none}
+
+/* legend */
+.legend .l{grid-column:1/7}.legend .l .lead{margin-top:32px;max-width:27em}
+.legend .side{grid-column:7/-1}
+.keys{border-top:10px solid var(--black)}
+.keys>div{display:grid;grid-template-columns:200px 1fr;gap:var(--gap);align-items:start;padding:18px 0;border-bottom:1px solid var(--black)}
+.keys dt{font-weight:800;font-stretch:112%;font-size:22px;line-height:1.2;letter-spacing:-.015em}
+.keys dt.n{color:var(--red)}
+kbd{font:700 17px/1 var(--sans);display:inline-block;border:2px solid var(--black);padding:6px 9px}
+
+/* annotated plate */
+.plate-h h2{grid-column:1/10}
+.plate-h .lead{grid-column:1/7;margin-top:32px}
+.plate-h .lead+.lead{grid-column:7/13}
+.plate{margin:clamp(40px,4vw,56px) var(--m) 0}
+.zone{position:relative}
+.zone.up{height:118px}
+.zone.dn{height:136px}
+.lab{position:absolute;top:0;bottom:0;border-left:2px solid var(--red);padding-left:12px;font-size:17px;line-height:1.35}
+.zone.up .lab{top:14px}
+.lab b{display:block;font-weight:700;font-stretch:108%}
+.zone.dn .lab{padding-top:26px;bottom:auto}
+.lab.r{border-left:0;border-right:2px solid var(--red);padding:0 12px 0 0;text-align:right}
+.zone.dn .lab.r{padding-top:26px}
+.shot{position:relative;overflow:hidden;outline:2px solid var(--black)}
+.plate .shot{aspect-ratio:2560/1240}
+.plate .shot img{width:100%;height:auto}
+.plate .shot svg{position:absolute;inset:0;width:100%;height:100%}
+.plate-s{display:none}
+
+/* red band */
+.band{background:var(--red);color:#fff;margin-top:var(--sec);padding-block:clamp(56px,6.6vw,96px) clamp(48px,5.4vw,80px);row-gap:clamp(36px,4.4vw,64px)}
+.band h2{grid-column:1/-1;font-size:clamp(44px,8.9vw,140px);line-height:.9}
+.band .lead{grid-column:1/7}
+.band blockquote{grid-column:7/-1;margin:0;border-left:10px solid #fff;padding-left:24px}
+.band blockquote p{font-weight:700;font-stretch:110%;font-size:clamp(24px,2.7vw,40px);line-height:1.08;letter-spacing:-.02em}
+.band blockquote footer{margin-top:14px;font-size:17px}
+
+/* line diagram */
+.lines{padding-top:clamp(40px,4vw,56px)}
+.lines svg{display:block;width:100%;height:auto;overflow:visible}
+.lines text{font-family:var(--sans);font-size:18px;fill:var(--black)}
+.lines .b{font-weight:800;font-stretch:112%;font-size:20px;letter-spacing:-.01em}
+.lines .rd{fill:var(--red)}
+.lines .v{display:none}
+.notes{padding-top:clamp(28px,3vw,40px);row-gap:28px}
+.notes p{grid-column:span 4;border-top:3px solid var(--black);padding-top:14px}
+
+/* which agents */
+.who h2{grid-column:1/-1;max-width:12.5em}
+.who .lead{grid-column:1/8;margin-top:28px}
+.tbl{width:100%;border-collapse:collapse;border-top:10px solid var(--black)}
+.tbl th,.tbl td{text-align:left;vertical-align:middle;padding:0 var(--gap) 0 0;height:66px;border-bottom:1px solid var(--black);font-weight:400}
+.tbl thead th{height:auto;padding-block:12px;vertical-align:bottom;font-weight:700;font-size:16px;line-height:1.2;border-bottom:3px solid var(--black)}
+.tbl tbody th{font-weight:700;font-stretch:110%;font-size:24px;letter-spacing:-.02em;white-space:nowrap}
+.tbl tbody th svg{width:24px;height:24px;vertical-align:-3px;margin-right:14px}
+.tbl tbody th svg.none{visibility:hidden}
+.dot{display:inline-block;width:20px;height:20px;background:var(--black)}
+.dot.no{background:none;border-bottom:3px solid var(--black);height:10px;vertical-align:6px}
+.who .t{grid-column:1/9;margin-top:clamp(36px,4vw,56px)}
+.who .x{grid-column:9/-1;margin-top:clamp(36px,4vw,56px);background:var(--black);color:#fff;padding:26px 28px 28px;display:flex;flex-direction:column}
+.x svg{width:100%;height:auto;margin-bottom:auto}
+.x h3{font-size:27px;margin:26px 0 12px;letter-spacing:-.025em;line-height:1.05}
+
+/* pull request */
+.pr h2{grid-column:1/11}
+.pr .route{grid-column:1/6;margin-top:clamp(40px,4.4vw,64px);position:relative;display:flex;flex-direction:column}.route li:not(:last-child){flex:1}
+.route li{position:relative;padding:0 0 40px 62px}
+.route li::before{content:"";position:absolute;left:12px;top:0;bottom:0;width:14px;background:var(--black)}
+.route li:last-child::before{bottom:auto;height:14px}
+.route li::after{content:"";position:absolute;left:3px;top:0;width:32px;height:32px;background:#fff;border:7px solid var(--black)}
+.route li.you::after{border-color:var(--red)}
+.route h3{font-size:27px;letter-spacing:-.025em;padding-top:1px}
+.route p{margin-top:6px}
+.pr .pics{grid-column:6/-1;margin-top:clamp(40px,4.4vw,64px);display:grid;gap:var(--gap);align-content:start}
+.crop{position:relative;overflow:hidden}
+.crop img{position:absolute;max-width:none;height:auto}
+.c-juno::after,.c-pr::after,.c-ap::after{content:"";position:absolute;inset:0;border:2px solid var(--black)}
+.c-diff{aspect-ratio:1520/900}
+.c-diff img{width:144.74%;left:-42.9%;top:-41.8%}
+.c-pr{aspect-ratio:1880/710}
+.c-pr img{width:136.17%;left:-35.4%;top:-54.1%}
+.pr .foot{grid-column:1/-1;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:var(--gap);margin-top:clamp(32px,3.6vw,52px)}
+.pr .foot p{grid-column:span 4;border-top:3px solid var(--black);padding-top:14px}
+
+/* juno */
+.juno{align-items:start}
+.juno .i{grid-column:1/5}.juno .i{align-self:stretch}.juno .pic{background:var(--black);color:#fff;height:100%}.juno h2{font-size:clamp(38px,5.2vw,100px)}.juno h2 span{display:block}
+.juno .pic svg{width:100%;height:auto;display:block}
+.juno .say{grid-column:5/-1}
+.juno .cols{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:var(--gap);margin-top:clamp(28px,3.2vw,44px)}
+.juno .cols>*{grid-column:span 4}
+.juno .c-juno{aspect-ratio:780/922;background:#fafafa}
+.c-juno img{width:100%;left:0;top:-31.5%}
+.warn{border-top:10px solid var(--red);padding-top:14px;margin-top:28px}
+.warn b{font-stretch:110%}
+
+/* platform signs */
+.signs-h h2{grid-column:1/-1;font-size:clamp(44px,8.9vw,140px);line-height:.9}
+.sign{border-top:10px solid var(--black);margin-top:0;padding-block:0;align-items:start}
+.signs{margin-top:clamp(40px,4.6vw,68px)}
+.sign .pic{grid-column:1/3;background:var(--black);color:#fff;aspect-ratio:1;margin-left:calc(-1*var(--m));width:calc(100% + var(--m));aspect-ratio:auto;height:100%;min-height:200px;display:flex;align-items:flex-start;justify-content:flex-end}
+.sign .pic svg{width:clamp(110px,14vw,200px);height:auto}
+.sign h3{grid-column:3/8;font-size:clamp(40px,5.6vw,84px);line-height:.92;letter-spacing:-.04em;font-stretch:120%;padding-block:28px}
+.sign .txt{grid-column:8/-1;padding-block:34px 44px;display:grid;gap:16px}
+.sign.phone .txt{padding-bottom:0}
+.phones{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);margin-top:20px}
+.phones figure{border:solid var(--black);border-width:10px 10px 0}
+.phones .crop{aspect-ratio:780/1240}
+.phones .crop img{width:100%;left:0;top:0}
+.phones .ap img{top:-36%}
+.lv{grid-column:3/8;align-self:end;padding-bottom:44px}
+.sign.phone{grid-template-rows:auto 1fr}
+.sign.phone .pic{grid-row:1/3}
+.sign.phone .txt{grid-row:1/3}
+.lv .tbl{border-top-width:3px;table-layout:fixed}.lv .tbl thead th:first-child{width:32%}
+.lv .tbl th{font-size:19px;vertical-align:top;padding-block:12px;height:auto}
+.lv .tbl thead th{font-size:16px;padding-block:10px}.lv .tbl td{font-size:17px;line-height:1.35;height:auto;padding-block:12px}
+
+/* terminal band */
+.term{background:var(--black);color:#fff;padding-bottom:clamp(56px,6vw,88px)}
+.term .sign{border-top:0}
+.term .sign .pic{background:var(--white);color:var(--black)}
+.term pre{font:400 clamp(14px,1.48vw,26px)/1.55 var(--mono);margin:clamp(20px,2.4vw,36px) var(--m) 0 calc((100% - 2*var(--m) + var(--gap))/6 + var(--m));border-top:3px solid #fff;padding:26px 0 8px;overflow-x:auto}
+.term pre b{font-weight:600}
+.term code{font-family:var(--mono);font-size:.9em}
+
+/* timetable */
+.jobs h2{grid-column:1/9}
+.jobs .lead{grid-column:9/-1;align-self:end}
+table.tt{margin-top:clamp(36px,4.2vw,60px)}
+.tt td,.tt tbody th{height:84px}
+.tt .time{font-weight:800;font-stretch:120%;font-size:clamp(30px,3.7vw,54px);letter-spacing:-.04em;line-height:1;white-space:nowrap}
+.tt .what b{display:block;font-weight:700;font-stretch:110%;font-size:24px;letter-spacing:-.02em;line-height:1.15}
+.tt .what span{font-size:16px;color:var(--grey)}
+.days{display:flex;gap:4px}
+.days i{font-style:normal;width:30px;height:30px;line-height:30px;text-align:center;font-weight:700;font-size:15px;color:var(--grey)}
+.days i.on{background:var(--black);color:#fff}
+.tt .wait td,.tt .wait th{background:var(--red);color:#fff}
+.tt .wait .what span{color:#fff}
+.tt .wait .days i{color:#fff}
+.tt .wait .days i.on{background:#fff;color:var(--black)}
+.tt .state{font-weight:700;font-size:18px}
+.tt tr>:first-child{padding-left:var(--m)}
+.jira{padding-top:clamp(32px,3.6vw,52px);row-gap:24px}
+.jira p{grid-column:span 4}
+.jira h3{grid-column:span 4;font-size:32px;letter-spacing:-.03em;line-height:1.02}
+
+/* data panel and notices */
+.made h2{grid-column:1/8}
+.made .r{grid-column:8/-1;align-self:end}
+.panel{grid-column:1/-1;border:3px solid var(--black);display:grid;grid-template-columns:repeat(3,1fr);margin-top:clamp(32px,4vw,56px)}
+.panel div{padding:16px 20px 22px;box-shadow:0 0 0 .5px var(--black)}
+.panel dt{font-size:16px;color:var(--grey)}
+.panel dd{font-weight:800;font-stretch:112%;font-size:clamp(20px,2.3vw,40px);letter-spacing:-.03em;line-height:1.1;margin-top:4px}
+.sheet{margin:var(--sec) var(--m) 0;border:10px solid var(--black)}
+.sheet header{background:var(--black);color:#fff;padding:20px clamp(18px,2.8vw,40px) 34px;display:flex;justify-content:space-between;align-items:flex-end;gap:32px}
+.sheet header p{max-width:19em}
+.sheet dl{padding:0 clamp(18px,2.8vw,40px)}
+.sheet dl>div{display:grid;grid-template-columns:5fr 7fr;gap:var(--gap);padding:20px 0;border-bottom:1px solid var(--black);align-items:baseline}
+.sheet dl>div:last-child{border-bottom:0;padding-bottom:28px}
+.sheet dt{font-weight:800;font-stretch:112%;font-size:clamp(22px,2.2vw,32px);letter-spacing:-.03em;line-height:1.06}
+
+/* get it */
+.get{background:var(--red);color:#fff;margin-top:var(--sec);padding-block:clamp(48px,5.4vw,80px) clamp(56px,6vw,88px)}
+.get h2{grid-column:1/-1;font-size:clamp(50px,10.4vw,200px);line-height:.92;letter-spacing:-.045em;margin-left:-.03em}
+.get .lead{grid-column:1/8;margin-top:28px}
+.fares{margin-top:clamp(36px,4vw,60px);border-top:10px solid #fff}
+.fares li{border-bottom:2px solid #fff}
+.fares a{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gap);align-items:center;min-height:86px;padding:10px var(--m);text-decoration:none;color:#fff}
+.fares .os{grid-column:1/5;font-weight:800;font-stretch:120%;font-size:clamp(28px,3.5vw,52px);letter-spacing:-.04em;line-height:1}
+.fares .chip{grid-column:5/8;font-size:22px;font-weight:600}
+.fares .file{grid-column:8/11;font-size:22px}
+.fares .go{grid-column:11/-1;display:flex;justify-content:flex-end;align-items:center;gap:14px;font-weight:700}
+.fares .go svg{width:40px;height:40px;flex:none}
+.fares .mine{display:none;white-space:nowrap;font-size:17px}
+.fares .me a{background:#fff;color:var(--black)}
+.fares .me .mine{display:inline}
+.fares a:hover{background:var(--black);color:#fff}
+.src{padding-top:clamp(36px,4vw,56px);row-gap:24px}
+.src p{grid-column:1/6}
+.src .p2{grid-column:1/6}
+.src pre{grid-column:7/-1;grid-row:1/3;font:400 17px/1.7 var(--mono);background:var(--black);color:#fff;padding:22px 26px;overflow-x:auto;align-self:start}
+
+/* footer */
+.ft{padding-top:clamp(40px,4.4vw,64px)}
+.ft ul{grid-column:1/9;display:flex;flex-wrap:wrap;column-gap:28px;margin-left:0}
+.ft li a{display:flex;align-items:center;min-height:44px;min-width:44px;font-weight:600;text-decoration:none}
+.ft li a:hover{text-decoration:underline}
+.ft p{grid-column:9/-1;text-align:right;align-self:center;font-size:16px;color:var(--grey)}
+.name{display:block;padding:clamp(28px,4vw,60px) var(--m) clamp(20px,2vw,32px)}
+.name svg{display:block;width:100%;height:auto}
+
+@media (max-width:1240px){
+  .board{--tw:13px;--th:28px;--tf:15px}
+  .board tr{grid-template-columns:86px minmax(0,1fr) 74px auto 214px;column-gap:14px}
+  .board tr>:nth-child(3){grid-column:3;grid-row:1;align-self:center;padding-bottom:24px}
+  .board tr>:nth-child(4){grid-column:3;grid-row:1;padding-top:24px}
+  .board thead tr>:nth-child(3){padding:0}.board thead tr>:nth-child(4){display:none}
+  .board tr>:nth-child(5){grid-column:4}.board tr>:nth-child(6){grid-column:5}
+  .row .pr,.row .wh,.row .ag{font-size:16px}
+  .row .ag{gap:7px}
+  .task b{font-size:20px}
+  .row button{padding:0 9px;font-size:15px}
+  .c-pr{aspect-ratio:1100/710}.c-pr img{width:232.7%;left:-60.6%;top:-54.2%}
+  .src pre{grid-column:6/-1;font-size:14.5px;padding:20px}
+  .fares .mine{font-size:16px}
+  .nav li a{padding:0 11px;font-size:16px}
+}
+@media (max-width:1099px){
+  .lines .h{display:none}
+  .lines .v{display:block}
+  .vw{padding-inline:var(--m)}
+  .plate{display:none}
+  .plate-s{display:grid;margin-top:40px;align-items:start}
+  .plate-s figure{grid-column:1/7}
+  .plate-s .c-ap{aspect-ratio:780/958}
+  .plate-s .c-ap img{width:100%;left:0;top:-51%}
+  .plate-s ol{grid-column:7/-1;border-top:10px solid var(--black)}
+  .plate-s li{padding:16px 0 18px;border-bottom:1px solid var(--black)}
+  .nav .hide{display:none}
+}
+@media (max-width:979px){
+  body{font-size:17px}
+  .nav{height:60px}
+  .brand .sq{width:calc(var(--m) + 56px)}.brand .sq svg{width:60px;height:60px}
+  .brand{font-size:21px}.brand .wm{padding-left:12px}
+  .nav ul{display:none}.nav .dl{margin-left:auto;padding-left:20px;font-size:17px}
+  .hero .lead,.hero .acts,.legend .l,.legend .side,.plate-h h2,.plate-h .lead,.plate-h .lead+.lead,.band .lead,.band blockquote,.who h2,.who .lead,.who .t,.who .x,.pr h2,.pr .route,.pr .pics,.juno .say,.jobs h2,.jobs .lead,.made h2,.made .r,.get h2,.get .lead,.src p,.src .p2,.src pre,.ft ul,.ft p{grid-column:1/-1}
+  .plate-h .lead+.lead{margin-top:16px}
+  .hero .acts{justify-content:flex-start}
+  h1,.get h2{font-size:clamp(30px,10vw,120px)}
+  /* board, small: task and status, then the facts, then the buttons */
+  .board{--tw:12px;--th:25px;--tf:14px}
+  .board thead{display:none}
+  .board tr,.board tr.row{grid-template-columns:minmax(0,1fr) auto;column-gap:10px;row-gap:0;padding-block:13px 14px}
+  .board tr>:nth-child(n){grid-column:auto;grid-row:auto;padding:0}
+  .row .task{order:1;grid-column:1/-1!important}
+  .row .ag{order:2}
+  .row .st{order:3;grid-column:2!important;width:auto}
+  .row .pr{display:none}
+  .row .wh{display:none}
+  .row .ac{order:4;grid-column:1/-1!important;justify-content:stretch;padding-top:12px!important}
+  .row .ac button{flex:1;min-height:48px;font-size:16px}
+  .row:not(.needs) .ac{display:none}
+  .row .ag{margin-top:9px;font-size:16px}.row .st{margin-top:9px}
+  .task b{font-size:21px}
+  .row.child .task{padding-left:28px!important}.row.child .task::before{left:4px;width:15px}
+  .row.child .ag{padding-left:28px!important}
+  .row{min-height:0}
+  .legend .side,.jobs .lead,.get .lead{margin-top:28px}
+  .keys>div{grid-template-columns:150px 1fr}
+  .band blockquote{border-left-width:8px;padding-left:18px}
+  .notes p{grid-column:1/-1}
+  .pr .route li{padding-bottom:30px}
+  .pr .foot p{grid-column:1/-1}
+  .c-pr img{width:232.7%;left:-60.6%;top:-54.2%}
+  .juno .i{grid-column:1/-1;margin-bottom:36px}.juno .pic{width:50%;height:auto;margin-left:calc(-1*var(--m))}
+  .sign .pic{grid-column:1/4;min-height:0;height:auto;align-self:stretch}
+  .sign .pic svg{width:100%}
+  .sign h3{grid-column:4/-1;padding:16px 0 10px;align-self:center;font-size:clamp(34px,8vw,64px)}
+  .sign .txt{grid-column:1/-1;padding-block:22px 40px}
+  .sign.phone{grid-template-rows:none}
+  .sign.phone .pic,.sign.phone .txt{grid-row:auto}
+  .term pre{margin-inline:var(--m) 0;margin-left:var(--m)}
+  .lv{grid-column:1/-1;padding-bottom:44px;padding-top:36px}
+  .sign.phone .txt{order:3}.sign.phone .lv{order:4}
+  .sign.phone .txt{padding-bottom:0}
+  .jira h3,.jira p{grid-column:1/-1}
+  .sheet dl>div{grid-template-columns:1fr;gap:6px}
+  .sheet header{display:block}.sheet header p{margin-top:18px}
+  .src pre{grid-row:auto}
+  .ft p{margin-top:12px;text-align:left}
+  .made .r{margin-top:28px}
+}
+@media (min-width:620px) and (max-width:1099px){
+  .lw{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gap)}
+  .lines{grid-column:1/8}.vw{padding-right:0}
+  .notes{grid-column:8/-1;display:block;padding-top:clamp(52px,6vw,90px);padding-left:0}
+  .notes p+p{margin-top:36px}
+}
+@media (min-width:620px) and (max-width:979px){
+  .who .x{display:grid;grid-template-columns:2fr 3fr;column-gap:32px;align-items:center}
+  .x svg{grid-row:1/3}.x h3{margin:0;align-self:end}.x p{align-self:start;margin-top:10px}
+  .juno .i{grid-column:1/4;margin:0}.juno .pic{width:calc(100% + var(--m));height:100%}
+  .juno .say{grid-column:4/-1;padding-left:var(--m)}
+  .fares .os{grid-column:1/4}.fares .chip{grid-column:4/7;font-size:18px}.fares .file{grid-column:7/10;font-size:17px}.fares .go{grid-column:10/-1}
+  .fares .go svg{width:30px;height:30px}
+}
+@media (max-width:799px){
+  .tt thead{display:none}
+  .tt,.tt tbody{display:block}
+  .tt tr{display:grid;grid-template-columns:1fr auto;padding:16px var(--m) 18px;border-bottom:1px solid var(--black);row-gap:8px}
+  .tt tr>*{display:block;height:auto!important;border:0;padding:0!important}
+  .tt .time{font-size:38px}
+  .tt .days{align-self:center}.days i{width:24px;height:28px;line-height:28px;font-size:14px}.days{gap:2px}
+  .tt .what,.tt .state{grid-column:1/-1}
+  .tt .wait{background:var(--red)}
+}
+@media (max-width:619px){
+  .btn{flex:1;padding:0 16px;font-size:18px}
+  .plate-s figure,.plate-s ol{grid-column:1/-1}
+  .plate-s ol{border-top:0;margin-top:6px}
+  .barr{flex-wrap:wrap;column-gap:20px;row-gap:0;padding-block:10px 0;font-size:15px}
+  .barr p{margin:0;width:100%}
+  .keys>div{grid-template-columns:1fr;gap:4px;padding:15px 0 16px}
+  .tbl.ag thead th:nth-child(4),.tbl.ag td:nth-child(4){display:none}
+  .tbl.ag tbody th{font-size:17px}
+  .tbl.ag tbody th svg{width:19px;height:19px;margin-right:8px}
+  .tbl.ag tbody th svg.none{display:none}
+  .tbl.ag thead th{font-size:15px}
+  .tbl.ag th:first-child{width:48%}
+  .c-diff{aspect-ratio:880/830}.c-diff img{width:250%;left:-74.6%;top:-45%}
+  .juno .cols{display:block}.juno .cols>*+*{margin-top:28px}
+  .juno .pic{width:62%}
+  .fares a{grid-template-columns:1fr auto;padding-block:14px;row-gap:2px;min-height:76px}
+  .fares .os{grid-column:1;font-size:30px}
+  .fares .chip{grid-column:1;grid-row:2;font-size:17px}
+  .fares .file{grid-column:2;grid-row:2;font-size:17px;text-align:right}
+  .fares .go{grid-column:2;grid-row:1}
+  .fares .go svg{width:28px;height:28px}.fares .mine{font-size:15px}
+  .src pre{font-size:14px;padding:18px}
+  .panel{grid-template-columns:1fr 1fr}.panel dd{font-size:19px}.panel div{padding:12px}
+  .sheet{border-width:6px}
+  .phones figure{border-width:6px 6px 0}
+  .phones{gap:10px}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="claude" viewBox="0 0 24 24"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
+  <symbol id="codex" viewBox="0 0 24 24"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
+  <symbol id="copilot" viewBox="0 0 24 24"><path d="M11.9998 3c-2.2 0-3.6.63-4.49 1.4-.7-.28-1.5-.46-2.4-.5a.75.75 0 0 0-.74.5c-.32.9-.44 1.86-.4 2.8-.6.83-.93 1.83-.93 2.9v.53c-.62.37-1.04 1.05-1.04 1.83v2.1c0 .5.17.97.46 1.34C3.9 18.4 7.3 21 11.9998 21c4.7 0 8.1-2.6 9.54-5.1.29-.37.46-.84.46-1.34v-2.1c0-.78-.42-1.46-1.04-1.83v-.53c0-1.07-.33-2.07-.93-2.9.04-.94-.08-1.9-.4-2.8a.75.75 0 0 0-.74-.5c-.9.04-1.7.22-2.4.5C15.5998 3.63 14.1998 3 11.9998 3Zm0 1.5c1.96 0 2.94.56 3.53 1.2.2.22.51.3.79.2.5-.18 1.03-.32 1.6-.38.13.6.16 1.2.09 1.79a.75.75 0 0 0 .18.58c.47.55.74 1.24.74 2.01v.35c-.3-.06-.61-.1-.93-.1h-1.72c-1.03 0-1.99.4-2.7 1.06a2.9 2.9 0 0 0-1.58-.46c-.58 0-1.13.17-1.58.46a3.93 3.93 0 0 0-2.7-1.06H5.9998c-.32 0-.63.04-.93.1v-.35c0-.77.27-1.46.74-2.01a.75.75 0 0 0 .18-.58 5.4 5.4 0 0 1 .09-1.79c.57.06 1.1.2 1.6.38.28.1.59.02.79-.2.59-.64 1.57-1.2 3.53-1.2ZM3.9998 12.72c0-.4.33-.72.73-.72h1.72c1.3 0 2.35 1.05 2.35 2.35v2.36c0 .4-.33.72-.73.72H6.3498c-1.3 0-2.35-1.05-2.35-2.35v-2.36Zm11.2 -.72h1.72c.4 0 .73.32.73.72v2.36c0 1.3-1.05 2.35-2.35 2.35h-1.72a.73.73 0 0 1-.73-.72v-2.36c0-1.3 1.05-2.35 2.35-2.35Z"/><path d="M9.2498 14.25a.75.75 0 0 1 .75.75v1.25a.75.75 0 0 1-1.5 0V15a.75.75 0 0 1 .75-.75Zm5.5 0a.75.75 0 0 1 .75.75v1.25a.75.75 0 0 1-1.5 0V15a.75.75 0 0 1 .75-.75Z"/></symbol>
+  <symbol id="antigravity" viewBox="0 0 24 24"><path d="M12 2.25c1.12 0 2.09.62 2.66 1.66l6.72 12.2c.68 1.24.33 2.75-.77 3.55-1.15.83-2.76.57-3.6-.57l-3.09-4.18c-.96-1.3-2.88-1.3-3.84 0l-3.09 4.18c-.84 1.14-2.45 1.4-3.6.57-1.1-.8-1.45-2.31-.77-3.55l6.72-12.2C9.91 2.87 10.88 2.25 12 2.25Zm0 4.5-3.45 6.32c1.73-1.44 5.17-1.44 6.9 0L12 6.75Z"/></symbol>
+  <symbol id="arrow" viewBox="0 0 40 40"><path d="M3 20H33M19 5L34 20L19 35" fill="none" stroke="currentColor" stroke-width="6"/></symbol>
+  <symbol id="mark" viewBox="0 0 72 72"><path d="M29 18H25V32L20 36L25 40V54H29M43 18H47V32L52 36L47 40V54H43" fill="none" stroke="currentColor" stroke-width="5"/><path d="M36 24V48" stroke="currentColor" stroke-width="6"/></symbol>
+</svg>
+
+<header class="nav">
+  <a class="brand" href="#main" aria-label="work{spacer}, top of the page"><span class="sq"><svg aria-hidden="true"><use href="#mark"/></svg></span><span class="wm">work{spacer}</span></a>
+  <nav aria-label="Main" style="display:flex;flex:1">
+    <ul>
+      <li><a href="https://www.workspacer.app/docs.html">Docs</a></li>
+      <li><a href="https://www.workspacer.app/build-plugin.html">Plugins</a></li>
+      <li class="hide"><a href="https://www.workspacer.app/build-client.html">API</a></li>
+      <li class="hide"><a href="https://www.workspacer.app/build.html">Internals</a></li>
+      <li><a href="https://www.workspacer.app/enterprise.html">Enterprise</a></li>
+      <li><a href="https://github.com/DJTouchette/workspacer">GitHub</a></li>
+    </ul>
+    <a class="dl" href="#get">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<div class="grid hero">
+  <h1><span>Seven agents.</span> <span id="need">Two need you.</span></h1>
+  <p class="lead">work{spacer} is a desktop app that runs Claude Code, Codex and your other coding agents at the same time. It keeps them in one list, and the ones waiting on you are at the top.</p>
+  <div class="acts">
+    <a class="btn solid" href="#get">Download</a>
+    <a class="btn" href="https://github.com/DJTouchette/workspacer">GitHub</a>
+  </div>
+</div>
+
+<section class="board" aria-label="A list of agents, sorted by who needs you" id="board">
+  <table role="table">
+    <caption class="vh">Seven agents in a made-up project. The ones that need you come first.</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Agent</th><th role="columnheader" scope="col">Task</th><th role="columnheader" scope="col">Project</th><th role="columnheader" scope="col">Where</th><th role="columnheader" scope="col" class="st">Status</th><th role="columnheader" scope="col"><span class="vh">Your answer</span></th></tr></thead>
+    <tbody role="rowgroup">
+      <tr role="row" class="row needs" data-id="billing" data-s="needs"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#codex"/></svg>Codex</td><th role="rowheader" scope="row" class="task"><b>Billing export to CSV</b><i>Asks how refunds should show</i></th><td role="cell" class="pr">web</td><td role="cell" class="wh">this Mac</td><td role="cell" class="st"><span class="plain">Needs your input</span></td><td role="cell" class="ac"><button type="button">Their own row</button><button type="button" class="alt">A column</button></td></tr>
+      <tr role="row" class="row needs" data-id="fix" data-s="needs"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#claude"/></svg>Claude</td><th role="rowheader" scope="row" class="task"><b>Fix uploads after sleep</b><i>Wants to run cargo test --workspace</i></th><td role="cell" class="pr">uploader</td><td role="cell" class="wh">this Mac</td><td role="cell" class="st"><span class="plain">Needs approval</span></td><td role="cell" class="ac"><button type="button">Allow once</button><button type="button" class="alt">Deny</button></td></tr>
+      <tr role="row" class="row child" data-id="review" data-s="finished" data-of="fix"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#codex"/></svg>Codex</td><th role="rowheader" scope="row" class="task"><b>Review the upload queue</b><i>Found a chunk that could be sent twice</i></th><td role="cell" class="pr">uploader</td><td role="cell" class="wh">this Mac</td><td role="cell" class="st"><span class="plain">Finished</span></td><td role="cell" class="ac"></td></tr>
+      <tr role="row" class="row child" data-id="win" data-s="working" data-of="fix"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#codex"/></svg>Codex</td><th role="rowheader" scope="row" class="task"><b>Check it on Windows</b><i>In its own worktree</i></th><td role="cell" class="pr">uploader</td><td role="cell" class="wh">studio</td><td role="cell" class="st"><span class="plain">Working</span></td><td role="cell" class="ac"></td></tr>
+      <tr role="row" class="row" data-id="search" data-s="finished"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#claude"/></svg>Claude</td><th role="rowheader" scope="row" class="task"><b>Faster search on long lists</b><i>The pull request is open</i></th><td role="cell" class="pr">web</td><td role="cell" class="wh">studio</td><td role="cell" class="st"><span class="plain">Finished</span></td><td role="cell" class="ac"></td></tr>
+      <tr role="row" class="row" data-id="dark" data-s="working"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#claude"/></svg>Claude</td><th role="rowheader" scope="row" class="task"><b>Dark mode for settings</b><i>Changing the colour variables</i></th><td role="cell" class="pr">web</td><td role="cell" class="wh">server</td><td role="cell" class="st"><span class="plain">Working</span></td><td role="cell" class="ac"></td></tr>
+      <tr role="row" class="row" data-id="guide" data-s="working"><td role="cell" class="ag"><svg fill="currentColor" aria-hidden="true"><use href="#codex"/></svg>Codex</td><th role="rowheader" scope="row" class="task"><b>Write the upload guide</b><i>Reading the code first</i></th><td role="cell" class="pr">docs</td><td role="cell" class="wh">server</td><td role="cell" class="st"><span class="plain">Working</span></td><td role="cell" class="ac"></td></tr>
+    </tbody>
+  </table>
+  <div class="barr">
+    <button type="button" id="pause" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="pp" d="M2 1H6V15H2ZM10 1H14V15H10Z" fill="currentColor"/></svg><span>Pause the board</span></button>
+    <p>A made-up project, here and in the screenshots.</p>
+    <span class="vh" role="status" id="live"></span>
+  </div>
+</section>
+
+<section class="grid sec legend">
+  <div class="l">
+    <h2>The list sorts itself.</h2>
+    <p class="lead">Every agent has one line. When one stops to ask you something, its line moves up. Your phone shows the same list, in the same order and the same words.</p>
+  </div>
+  <div class="side">
+    <dl class="keys">
+      <div><dt class="n">Needs you</dt><dd>It wants a yes, an answer, or a look at its plan. A finished agent waits here too, until you open it.</dd></div>
+      <div><dt>Working</dt><dd>Leave it alone. Agents started by another agent sit under the one that started them.</dd></div>
+      <div><dt>Inactive</dt><dd>Idle for now. Send a message and it carries on.</dd></div>
+      <div><dt>Later</dt><dd>Put one away until this evening, tomorrow or next week. It comes back early if it needs you. This one is in the Triage view.</dd></div>
+      <div><dt><kbd>Ctrl</kbd> <kbd>J</kbd></dt><dd>Jumps to the next agent waiting on you. On a Mac it is Cmd&nbsp;and&nbsp;J.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="grid plate-h">
+    <h2>See the command before you say yes.</h2>
+    <p class="lead">Approvals, questions and plans are cards in the chat they belong to. You read the command or the diff there, and you answer there.</p>
+    <p class="lead">You can also type while an agent works. It reads your message at its next step, or you queue it for after the turn.</p>
+  </div>
+  <figure class="plate">
+    <div class="zone up">
+      <div class="lab" style="left:17.2%;width:25%"><b>Waiting on you</b>Asking, or finished and not read yet.</div>
+      <div class="lab" style="left:62.1%;width:19%"><b>Where you are</b>The project, the task and the model.</div>
+      <div class="lab r" style="right:3.52%;width:15%"><b>A helper is done</b>It reports to the agent that asked.</div>
+    </div>
+    <div class="shot">
+      <img src="../shots/app-light.webp" width="2560" height="1600" alt="The Workspacer window in its light theme. The list on the left has five agents under Needs you. The open chat, Fix uploads after sleep, shows a card reading Permission needed, Bash, cargo test --workspace, with the buttons Allow once, Deny and Deny with note.">
+      <svg viewBox="0 0 2560 1240" preserveAspectRatio="none" aria-hidden="true" fill="none" stroke="#e30613" stroke-width="2">
+        <g vector-effect="non-scaling-stroke">
+        <path vector-effect="non-scaling-stroke" d="M215 274H442V0"/><path vector-effect="non-scaling-stroke" d="M1591 25V0"/><path vector-effect="non-scaling-stroke" d="M2468 232V0"/>
+        <path vector-effect="non-scaling-stroke" d="M596 768H656V1240"/><path vector-effect="non-scaling-stroke" d="M806 1180V1240"/><path vector-effect="non-scaling-stroke" d="M1046 1018H1356V1240"/><path vector-effect="non-scaling-stroke" d="M2478 832H2525V1240"/>
+        </g>
+        <g fill="#e30613" stroke="none"><path d="M206 267h14v14h-14zM1584 18h14v14h-14zM2461 226h14v14h-14zM589 761h14v14h-14zM799 1173h14v14h-14zM1039 1011h14v14h-14zM2471 825h14v14h-14z"/></g>
+      </svg>
+    </div>
+    <div class="zone dn">
+      <div class="lab r" style="left:0;width:25.65%"><b>Started by another agent</b>So it sits one step in, under the agent that asked for it.</div>
+      <div class="lab" style="left:31.45%;width:19.5%"><b>Three real buttons</b>Say yes, say no, or say no with a note that tells it what to do instead.</div>
+      <div class="lab" style="left:52.93%;width:20%"><b>The command itself</b>Exactly what will run. For an edit you see the diff.</div>
+      <div class="lab r" style="right:1.33%;width:20%"><b>What it changed</b>The files and lines, one click away.</div>
+    </div>
+  </figure>
+  <div class="grid plate-s">
+    <figure><div class="crop c-ap"><img loading="lazy" src="../shots/phone-approval-light.webp" width="780" height="1688" alt="An approval card in the chat: Needs approval, Bash, Run the full suite, cargo test --workspace, with the buttons Deny, Allow once and Deny with a note."></div></figure>
+    <ol>
+      <li><h3>What it changed so far</h3>The files and lines, one tap away.</li>
+      <li><h3>The command itself</h3>Exactly what will run. For an edit you see the diff.</li>
+      <li><h3>Three real buttons</h3>Say yes, say no, or say no with a note that tells it what to do instead.</li>
+    </ol>
+  </div>
+</section>
+
+<section aria-labelledby="h-spawn">
+  <div class="band grid on-red">
+    <h2 id="h-spawn">Any agent can start another one.</h2>
+    <p class="lead">Claude can hand a review to Codex, and Codex can ask Claude. The new agent gets one clear task. The first one stops there, and is woken when the work is done or stuck.</p>
+    <blockquote><p>“After spawning, end your turn. Do not poll.”</p><footer>From the skill Workspacer gives its agents, word for word.</footer></blockquote>
+  </div>
+  <div class="lw">
+  <figure class="lines" role="group" aria-label="One task, drawn as lines. You ask Claude Code to fix uploads after sleep. It starts two Codex agents and ends its turn. One reviews the upload queue and reports back, which wakes Claude Code. The other keeps checking the fix on Windows. Claude Code then asks you to approve the full test suite.">
+    <svg class="h" viewBox="0 0 1440 640" aria-hidden="true" fill="none" stroke-width="16" stroke-linejoin="miter">
+      <path d="M0 110H1440" stroke="#e30613"/>
+      <path d="M318 250L608 540H1440" stroke="#6f6f6f"/>
+      <path d="M356 250L496 390H800L940 250" stroke="#6f6f6f"/>
+      <path d="M98 110L238 250H1144L1284 110" stroke="#0b0b0b"/>
+      <path d="M396 250H900" stroke="#fff" stroke-width="8"/>
+      <g fill="#fff" stroke-width="6">
+        <path d="M84 96h28v28h-28zM1270 96h28v28h-28z" stroke="#e30613"/>
+        <path d="M304 236h66v28h-66zM926 236h28v28h-28z" stroke="#0b0b0b"/>
+        <path d="M546 376h28v28h-28zM726 376h28v28h-28zM680 526h28v28h-28z" stroke="#6f6f6f"/>
+      </g>
+      <g stroke="none">
+        <text class="b rd" x="84" y="50">You</text><text x="84" y="75">ask for uploads that survive sleep</text>
+        <text x="560" y="75">You are free to do something else</text>
+        <text class="b rd" x="1400" y="50" text-anchor="end">Needs you</text><text x="1400" y="75" text-anchor="end">May it run the full test suite?</text>
+        <text class="b" x="304" y="194">Claude Code</text><text x="304" y="218">starts two agents and ends its turn</text>
+        <text x="650" y="218">Nothing runs here while it waits</text>
+        <text class="b" x="926" y="194">Woken</text><text x="926" y="218">with the review in hand</text>
+        <text class="b" x="546" y="336">Codex</text><text x="546" y="360">reviews the queue</text>
+        <text class="b" x="726" y="438">Reports back</text><text x="726" y="462">Two wakes in a row could</text><text x="726" y="485">send the same chunk twice</text>
+        <text class="b" x="680" y="588">Codex</text><text x="680" y="612">checks it on Windows, on its own branch</text>
+        <text x="1400" y="588" text-anchor="end">Still working</text>
+      </g>
+    </svg>
+    <div class="vw"><svg class="v" viewBox="0 0 358 772" aria-hidden="true" fill="none" stroke-width="12">
+      <path d="M14 0V772" stroke="#e30613"/>
+      <path d="M56 152L140 236V772" stroke="#6f6f6f"/>
+      <path d="M56 184L98 226V434L56 476" stroke="#6f6f6f"/>
+      <path d="M14 40L56 82V590L14 632" stroke="#0b0b0b"/>
+      <path d="M56 206V462" stroke="#fff" stroke-width="5"/>
+      <g fill="#fff" stroke-width="5">
+        <path d="M3 29h22v22h-22zM3 621h22v22h-22z" stroke="#e30613"/>
+        <path d="M45 141h22v54h-22zM45 465h22v22h-22z" stroke="#0b0b0b"/>
+        <path d="M87 292h22v22h-22zM129 372h22v22h-22z" stroke="#6f6f6f"/>
+      </g>
+      <g stroke="none">
+        <text class="b rd" x="168" y="40">You</text><text x="168" y="62">ask for a fix</text>
+        <text class="b" x="168" y="160">Claude Code</text><text x="168" y="182">starts two agents</text><text x="168" y="204">and ends its turn</text>
+        <text class="b" x="168" y="304">Codex</text><text x="168" y="326">reviews the code</text>
+        <text class="b" x="168" y="384">Codex</text><text x="168" y="406">checks it on Windows</text>
+        <text class="b" x="168" y="476">Claude Code</text><text x="168" y="498">is woken with the</text><text x="168" y="520">review in hand</text>
+        <text class="b rd" x="168" y="630">Needs you</text><text x="168" y="652">May it run the full</text><text x="168" y="674">test suite?</text>
+      </g>
+    </svg></div>
+  </figure>
+  <div class="grid notes">
+    <p>The new agent is a full session. You can open it, message it and approve for it.</p>
+    <p>It can work in its own git worktree, on its own branch, so its edits stay out of yours.</p>
+    <p>It asks for permission like any other, unless you switch that off for agents started by agents.</p>
+  </div>
+  </div>
+</section>
+
+<section class="grid sec who">
+  <h2>Your own agents, on your own accounts.</h2>
+  <p class="lead">Workspacer runs the command line agents you already installed and signed in to. Nothing is proxied through us.</p>
+  <div class="t">
+    <table class="tbl ag">
+      <thead><tr><th scope="col">Agent</th><th scope="col">You can start it</th><th scope="col">An agent can start it</th><th scope="col">Access levels</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#claude"/></svg>Claude Code</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Five</td></tr>
+        <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#codex"/></svg>Codex</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Two</td></tr>
+        <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#antigravity"/></svg>Antigravity</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Five</td></tr>
+        <tr><th scope="row"><svg class="none" aria-hidden="true"></svg>Any ACP agent</th><td><span class="dot"></span><span class="vh">Yes</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>Five. You add it in the config file</td></tr>
+        <tr><th scope="row"><svg fill="currentColor" aria-hidden="true"><use href="#copilot"/></svg>GitHub Copilot</th><td><span class="dot no"></span><span class="vh">No</span></td><td><span class="dot"></span><span class="vh">Yes</span></td><td>It never asks for approval</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="x on-black">
+    <svg viewBox="0 0 360 190" aria-hidden="true" fill="none" stroke-width="16">
+      <path d="M0 48H172" stroke="#fff"/><path d="M172 26V70" stroke="#fff"/>
+      <path d="M100 48L190 138H360" stroke="#8c8c8c"/>
+      <path d="M0 48H108" stroke="#fff"/>
+      <path d="M86 34h28v28h-28z" fill="#0b0b0b" stroke="#fff" stroke-width="6"/>
+      <g stroke="none" fill="#fff" font-family="Archivo,Arial,sans-serif" font-size="24" font-weight="700"><text x="0" y="22">Claude</text><text x="200" y="178">Codex</text></g>
+    </svg>
+    <h3>Out of Claude for the day? Continue with Codex.</h3>
+    <p>Codex picks up in the same folder, from a written summary. It works the other way round too.</p>
+  </div>
+</section>
+
+<section class="grid sec pr">
+  <h2>It hears about its own pull request.</h2>
+  <ol class="route">
+    <li class="you"><h3>You read the whole branch</h3><p>Everything it changed is in one list, committed or not.</p></li>
+    <li class="you"><h3>You open the pull request</h3><p>Stage, commit, push and open it on the same page.</p></li>
+    <li><h3>A check fails on Windows</h3><p>The agent is told which check, by name. It is told while it is idle, so nothing gets interrupted.</p></li>
+    <li><h3>Sam leaves a comment</h3><p>It reads the comment, changes the code and answers in the thread.</p></li>
+    <li><h3>The pull request is merged</h3><p>It hears about that too, and about requested changes and conflicts.</p></li>
+  </ol>
+  <div class="pics">
+    <figure class="crop c-diff"><img loading="lazy" src="../shots/app-changes.webp" width="2200" height="1400" alt="The Changes page. A diff of queue.rs on the left, and a list of four changed files against origin/main on the right."></figure>
+    <figure class="crop c-pr"><img loading="lazy" src="../shots/app-pr-light.webp" width="2560" height="1600" alt="A card in the chat titled Pull request update, acme/web 48. It says CI failed, 1 of 5 checks, build (windows), and shows Sam asking: Can this skip rows that are hidden?"></figure>
+  </div>
+  <div class="foot">
+    <p>Reviewing for someone else? An agent can read their pull request in its own checkout, with none of that branch’s hooks or settings loaded. Nothing is posted for you.</p>
+    <p>Works with GitHub, GitHub Enterprise and Azure DevOps, through the <b>gh</b> or <b>az</b> sign-in you already have.</p>
+    <p>Each turn lists the files it touched. If you don’t like what Claude did, put them back.</p>
+  </div>
+</section>
+
+<section class="grid sec juno">
+  <div class="i"><div class="pic" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor"><path d="M84 34h32v32h-32zM68 82h48v66h20v20h-72v-20h20v-46h-16z"/></svg></div></div>
+  <div class="say">
+    <h2><span>Too many to follow?</span> <span>Ask Juno.</span></h2>
+    <div class="cols">
+      <div>
+        <p class="lead">Juno is an assistant that watches the other agents. Ask what finished, what is stuck and what needs you. Juno can start work for you, and tell you when something is done.</p>
+        <div class="warn"><p><b>Good to know:</b> Juno and the agents it starts have full access unless you change that. Its row is in the Triage view.</p></div>
+      </div>
+      <div class="crop c-juno"><img loading="lazy" src="../shots/phone-juno-light.webp" width="780" height="1688" alt="A chat with Juno. Asked What else needs me, it answers: One thing, Billing export to CSV asks how refunds should show. Three agents are still working. Nothing is stuck."></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="grid signs-h"><h2>Answer from wherever you are.</h2></div>
+  <div class="signs">
+    <div class="grid sign">
+      <div class="pic" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor"><path fill-rule="evenodd" d="M34 44h132v88h-132zM48 58v60h104v-60zM88 132h24v18h28v14h-80v-14h28z"/></svg></div>
+      <h3>Your desk</h3>
+      <div class="txt"><p>The desktop app, for Windows, macOS and Linux. This is where you start agents, read what they changed and commit it.</p><p>Vim keys are on from the start. There are eight themes, and you can make your own.</p></div>
+    </div>
+    <div class="grid sign phone">
+      <div class="pic" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor"><path fill-rule="evenodd" d="M60 28h80v144h-80zM72 44v96h56v-96zM92 150h16v12h-16z"/></svg></div>
+      <h3>Your phone</h3>
+      <div class="lv">
+        <table class="tbl"><thead><tr><th scope="col">You choose</th><th scope="col">What that phone may do</th></tr></thead><tbody>
+          <tr><th scope="row">Read-only</th><td>Look at everything, touch nothing.</td></tr>
+          <tr><th scope="row">Triage</th><td>Reply, approve, and deny with a note. This is the default. It cannot message an agent that never asks for permission.</td></tr>
+          <tr><th scope="row">Full control</th><td>Also answer questions, start Claude or Codex, read the diff and run jobs.</td></tr>
+        </tbody></table>
+      </div>
+      <div class="txt">
+        <p>A page your own computer serves, so there is no app store and no account. It sends a notification when an agent needs you, even with the page closed. On an iPhone, add the page to your Home Screen first.</p>
+        <p>It is off until you turn it on, and then only your own Tailscale network can reach it. Pair by scanning a code that works once, within ten minutes. You can cut off any phone in Settings.</p>
+        <div class="phones">
+          <figure><div class="crop"><img loading="lazy" src="../shots/phone-list-light.webp" width="780" height="1688" alt="The phone page with the same list of agents as the desktop: Needs you, Working, Inactive."></div></figure>
+          <figure><div class="crop ap"><img loading="lazy" src="../shots/phone-approval-light.webp" width="780" height="1688" alt="The phone page asking to approve cargo test --workspace, with Deny and Allow once buttons."></div></figure>
+        </div>
+      </div>
+    </div>
+    <div class="grid sign">
+      <div class="pic" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor"><path fill-rule="evenodd" d="M30 40h62v44h-62zM42 52v20h38v-20zM108 116h62v44h-62zM120 128v20h38v-20zM54 84h14v47h40v14h-54z"/></svg></div>
+      <h3>Another machine</h3>
+      <div class="txt"><p>Link your machines and their agents join the same list. You can reply and approve across all of them. Files, terminal and git stay on the machine they belong to.</p><p>You can also put the hub, the part that runs the agents, on a server. It can sleep when nothing runs and wake when you open it.</p></div>
+    </div>
+  </div>
+  <div class="term on-black">
+    <div class="grid sign">
+      <div class="pic" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor"><path d="M40 52h20l40 44-40 44h-20l40-44zM104 134h60v16h-60z"/></svg></div>
+      <h3>A terminal</h3>
+      <div class="txt"><p>Start an agent with one command and close the terminal. It keeps working with no window open. If it needs an approval, it waits. Being unattended never widens what it may do.</p><p>The command comes with the server download, for Linux x64, Apple Silicon Macs and Windows.</p></div>
+    </div>
+<pre tabindex="0" role="region" aria-label="Example terminal session"><b>$ workspacer run "Fix the flaky login test"</b>
+3f2a91c0
+<b>$ workspacer ps</b>
+ID        STATE           NAME     PROVIDER  PERMISSIONS   ACTIVE  DIRECTORY
+3f2a91c0  needs approval  ship     claude    ask           12s     ~/code/api
+  Bash: make release
+  workspacer approve 3f2a91c0   or   workspacer deny 3f2a91c0 REASON
+77e01b4d  working         billing  codex     full-access   3s      ~/code/api
+b81c5e2f  idle            login    claude    accept-edits  4m      ~/code/web
+<b>$ workspacer approve ship</b>
+Approved for 3f2a91c0: Bash: make release</pre>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="grid jobs">
+    <h2>Some work runs on a schedule.</h2>
+    <p class="lead">Ask any agent for a job in plain words, such as “every weekday at 7, run the tests”. A new schedule waits, switched off, until you approve it. It survives a restart.</p>
+  </div>
+      <table class="tbl tt">
+        <thead><tr><th scope="col">Time</th><th scope="col">Days</th><th scope="col">Job</th><th scope="col">State</th></tr></thead>
+        <tbody>
+          <tr class="wait"><th scope="row" class="time">07:00</th><td><span class="vh">Monday, Tuesday, Wednesday, Thursday, Friday</span><span class="days" aria-hidden="true"><i class=on>M</i><i class=on>T</i><i class=on>W</i><i class=on>T</i><i class=on>F</i><i>S</i><i>S</i></span></td><td class="what"><b>Run the tests</b><span>Wake an agent if anything fails</span></td><td class="state">Off until you approve</td></tr>
+          <tr><th scope="row" class="time">09:15</th><td><span class="vh">Monday</span><span class="days" aria-hidden="true"><i class=on>M</i><i>T</i><i>W</i><i>T</i><i>F</i><i>S</i><i>S</i></span></td><td class="what"><b>Update dependencies</b><span>In its own worktree</span></td><td class="state">On</td></tr>
+          <tr><th scope="row" class="time">17:30</th><td><span class="vh">Friday</span><span class="days" aria-hidden="true"><i>M</i><i>T</i><i>W</i><i>T</i><i class=on>F</i><i>S</i><i>S</i></span></td><td class="what"><b>Draft the release notes</b><span>From what changed this week</span></td><td class="state">On</td></tr>
+        </tbody>
+      </table>
+  <div class="grid jira">
+    <h3>And some of it starts as a ticket.</h3>
+    <p>Press “Start work” on a Jira ticket. The session, a worktree and a branch named after the ticket are filled in for you.</p>
+    <p>Agents can propose a change to a Jira ticket through Workspacer. It is not sent until you approve it.</p>
+  </div>
+</section>
+
+<section class="grid sec made">
+  <h2>Small, native and yours.</h2>
+  <div class="r">
+    <p class="lead">Updating the app does not stop your agents, and neither does a crash. Quiet Claude and Codex sessions pause after 30 minutes and pick up on your next message.</p>
+  </div>
+    <dl class="panel">
+      <div><dt>Written in</dt><dd>Rust</dd></div>
+      <div><dt>Browser inside</dt><dd>None, and no Electron</dd></div>
+      <div><dt>Download</dt><dd>32 to 37 MB</dd></div>
+      <div><dt>Licence</dt><dd>MIT</dd></div>
+      <div><dt>Account</dt><dd>None, and no server of ours</dd></div>
+      <div><dt>Telemetry</dt><dd>None in the app</dd></div>
+    </dl>
+    <p class="g" style="grid-column:1/-1;margin-top:16px;font-size:16px">The agents talk to their own providers. The app checks GitHub and npm for updates.</p>
+</section>
+
+<section class="sheet" aria-labelledby="h-notes">
+  <header><h2 id="h-notes">Before you install it</h2><p>One person makes this app. These are the rough parts today.</p></header>
+  <dl>
+    <div><dt>It is alpha</dt><dd>Things break between releases.</dd></div>
+    <div><dt>The builds are unsigned</dt><dd>Windows shows a warning, and macOS needs one command before the first start.</dd></div>
+    <div><dt>Quitting stops your agents</dt><dd>Unless you turn on “Keep running when closed” or use the background hub.</dd></div>
+    <div><dt>It is not a sandbox</dt><dd>Worktrees keep branches apart. They do not keep an agent away from the rest of your machine.</dd></div>
+    <div><dt>You bring the agents</dt><dd>Their command line tools have to be installed and signed in.</dd></div>
+    <div><dt>The agents are not equal</dt><dd>Claude has five access levels and Codex has two. Copilot never asks for approval.</dd></div>
+    <div><dt>The phone has limits</dt><dd>It has no terminal, and it cannot commit or push.</dd></div>
+    <div><dt>Three services, so far</dt><dd>Pull requests work on GitHub and Azure DevOps. Tickets work with Jira.</dd></div>
+  </dl>
+</section>
+
+<section class="get on-red" id="get">
+  <div class="grid"><h2>Get the app.</h2><p class="lead">Free and open source. Every row opens the latest release on GitHub, where the files are.</p></div>
+  <ul class="fares">
+    <li data-os="win"><a href="https://github.com/DJTouchette/workspacer/releases/latest"><span class="os">Windows</span><span class="chip">x64</span><span class="file">Installer</span><span class="go"><span class="mine">Your system</span><svg aria-hidden="true"><use href="#arrow"/></svg></span></a></li>
+    <li data-os="mac"><a href="https://github.com/DJTouchette/workspacer/releases/latest"><span class="os">macOS</span><span class="chip">Apple Silicon</span><span class="file">.dmg</span><span class="go"><span class="mine">Your system</span><svg aria-hidden="true"><use href="#arrow"/></svg></span></a></li>
+    <li data-os="mac"><a href="https://github.com/DJTouchette/workspacer/releases/latest"><span class="os">macOS</span><span class="chip">Intel</span><span class="file">.dmg</span><span class="go"><span class="mine">Your system</span><svg aria-hidden="true"><use href="#arrow"/></svg></span></a></li>
+    <li data-os="x64"><a href="https://github.com/DJTouchette/workspacer/releases/latest"><span class="os">Linux</span><span class="chip">x64</span><span class="file">Archive or AppImage</span><span class="go"><span class="mine">Your system</span><svg aria-hidden="true"><use href="#arrow"/></svg></span></a></li>
+    <li data-os="arm"><a href="https://github.com/DJTouchette/workspacer/releases/latest"><span class="os">Linux</span><span class="chip">arm64</span><span class="file">Archive or AppImage</span><span class="go"><span class="mine">Your system</span><svg aria-hidden="true"><use href="#arrow"/></svg></span></a></li>
+  </ul>
+  <div class="grid src">
+    <p><b>On a Mac,</b> pick by processor: Apple menu, then About This Mac. M1 or later is Apple Silicon.</p>
+    <p class="p2"><b>Rather build it?</b> You need a current Rust toolchain, and three lines.</p>
+<pre tabindex="0" role="region" aria-label="Build from source">git clone https://github.com/DJTouchette/workspacer
+cd workspacer
+make run-native-local</pre>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="grid ft">
+    <ul>
+      <li><a href="https://www.workspacer.app/docs.html">Docs</a></li>
+      <li><a href="https://www.workspacer.app/build-plugin.html">Plugins</a></li>
+      <li><a href="https://www.workspacer.app/build-client.html">API</a></li>
+      <li><a href="https://www.workspacer.app/build.html">Internals</a></li>
+      <li><a href="https://www.workspacer.app/enterprise.html">Enterprise</a></li>
+      <li><a href="https://github.com/DJTouchette/workspacer">GitHub</a></li>
+      <li><a href="https://github.com/DJTouchette/workspacer/releases">Releases</a></li>
+    </ul>
+    <p>MIT licensed.</p>
+  </div>
+  <div class="name" aria-hidden="true"><svg viewBox="0 0 1360 236"><text x="2" y="186" textLength="1354" lengthAdjust="spacingAndGlyphs" font-family="Archivo,Arial,sans-serif" font-weight="800" style="font-stretch:112%" font-size="226" fill="#0b0b0b">work{spacer}</text></svg></div>
+</footer>
+
+<script>
+(function(){
+  var d=document, root=d.documentElement; root.classList.add('js');
+  var still=matchMedia('(prefers-reduced-motion: reduce)');
+  var body=d.querySelector('#board tbody'), rows=[].slice.call(body.children);
+  var need=d.getElementById('need'), live=d.getElementById('live'), btn=d.getElementById('pause');
+  var N=16, WORDS=['None need','One needs','Two need','Three need','Four need'], ABC='abcdefghinoprstuw';
+  var RANK={needs:0,finished:1,working:2,idle:3}, LABEL={working:'Working',finished:'Finished',idle:'Idle'};
+  var clock=0;
+
+  rows.forEach(function(r,i){
+    r.kind=r.classList.contains('needs')?'needs':r.dataset.s; r.at=i;
+    var st=r.querySelector('.st'), text=st.textContent.trim();
+    st.innerHTML='<span class="vh"></span><span class="flaps" aria-hidden="true"></span>';
+    r.sr=st.firstChild; r.flaps=st.lastChild; r.sr.textContent=text;
+    for(var k=0;k<N;k++){var f=d.createElement('span');f.className='f';f.textContent=text[k]||' ';r.flaps.appendChild(f);}
+  });
+
+  function flip(r,text){
+    r.sr.textContent=text;
+    [].forEach.call(r.flaps.children,function(f,k){
+      var to=text[k]||' ', from=f.textContent;
+      clearInterval(f.iv);
+      if(to===from&&!f.classList.contains('t'))return;
+      if(still.matches){f.textContent=to;return;}
+      var left=3+(k>>1);
+      f.iv=setInterval(function(){
+        left--;
+        if(left<=0){f.textContent=to;f.classList.remove('t');clearInterval(f.iv);return;}
+        f.classList.toggle('t'); f.textContent=ABC[(Math.random()*ABC.length)|0];
+      },48);
+    });
+  }
+  function order(){
+    var tops=rows.filter(function(r){return !r.dataset.of;});
+    tops.sort(function(a,b){return RANK[a.kind]-RANK[b.kind]||a.at-b.at;});
+    var out=[]; tops.forEach(function(t){out.push(t);rows.forEach(function(c){if(c.dataset.of===t.dataset.id)out.push(c);});});
+    return out;
+  }
+  function sort(){
+    var before=rows.map(function(r){return r.getBoundingClientRect().top;});
+    var focus=d.activeElement;
+    order().forEach(function(r,i){ if(body.children[i]!==r) body.insertBefore(r,body.children[i]); });
+    if(focus&&focus!==d.activeElement&&body.contains(focus))focus.focus({preventScroll:true});
+    if(still.matches||!rows[0].animate)return;
+    rows.forEach(function(r,i){
+      var dy=before[i]-r.getBoundingClientRect().top;
+      if(dy)r.animate([{transform:'translateY('+dy+'px)'},{transform:'none'}],{duration:520,easing:'cubic-bezier(.3,0,.1,1)'});
+    });
+  }
+  function count(){
+    var n=rows.filter(function(r){return r.kind==='needs';}).length;
+    var t=WORDS[n]+' you.'; if(need.textContent!==t)need.textContent=t; return n;
+  }
+  function set(r,kind,status,note,buttons){
+    r.kind=kind; r.at=100+(++clock);
+    r.classList.toggle('needs',kind==='needs'); r.classList.toggle('idle',kind==='idle');
+    r.querySelector('.task i').textContent=note;
+    if(buttons)r.querySelector('.ac').innerHTML=buttons.map(function(b,i){return '<button type="button"'+(i?' class="alt"':'')+'>'+b+'</button>';}).join('');
+    flip(r,status||LABEL[kind]); sort(); count();
+  }
+
+  body.addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b)return;
+    var r=b.closest('tr'), t=b.textContent, name=r.querySelector('b').textContent;
+    var note=t==='Deny'?'You said no. It is trying another way':t==='Allow once'?'You said yes. Running it now':'You answered. Carrying on';
+    set(r,'working',null,note);
+    var next=body.querySelector('.needs button'); if(next)next.focus({preventScroll:true}); else btn.focus({preventScroll:true});
+    live.textContent=name+' is working again. '+need.textContent; quiet=2;
+  });
+
+  /* what happens while you watch: [row, only if it is, becomes, status, note, buttons] */
+  var ASK=['Allow once','Deny'];
+  var SCRIPT=[
+    ['search','finished','working',null,'Sam commented on its pull request'],
+    ['dark','working','needs','Needs approval','Wants to run npm test',ASK],
+    ['guide','working','finished',null,'The guide is written'],
+    ['billing','needs','working',null,'You answered from your phone'],
+    ['win','working','finished',null,'The Windows build passes'],
+    ['dark','needs','working',null,'You said yes from your phone'],
+    ['guide','finished','idle',null,'You read it'],
+    ['search','working','needs','Needs approval','Wants to run git push',ASK],
+    ['fix','working','finished',null,'Uploads carry on after sleep'],
+    ['search','needs','working',null,'You said yes from your phone'],
+    ['dark','working','finished',null,'Settings follow the theme'],
+    ['billing','working','needs','Needs approval','Wants to run npm run build',ASK],
+    ['search','working','finished',null,'Both comments are answered'],
+    ['fix','finished','needs','Needs approval','Wants to run git commit',ASK],
+    ['win','finished','working',null,'Testing the last change'],
+    ['dark','finished','working',null,'Moving on to the charts'],
+    ['guide','idle','working',null,'Adding a page on sleep']
+  ], at=0, quiet=0, paused=still.matches, seen=true, over=false;
+
+  function tick(){
+    if(paused||!seen||over||d.hidden)return;
+    if(quiet>0){quiet--;return;}
+    var n=body.querySelectorAll('.needs').length; /* on its own the board keeps one or two waiting */
+    for(var i=0;i<SCRIPT.length;i++){
+      var s=SCRIPT[at]; at=(at+1)%SCRIPT.length;
+      var r=rows.find(function(x){return x.dataset.id===s[0];});
+      if(r.kind===s[1]&&!(s[1]==='needs'&&n<2)&&!(s[2]==='needs'&&n>1)){set(r,s[2],s[3],s[4],s[5]);return;}
+    }
+  }
+  setInterval(tick,4200);
+  var tb=body; /* never move a row from under a pointer or the keyboard */
+  tb.addEventListener('pointerenter',function(e){if(e.pointerType==='mouse')over=true;});
+  tb.addEventListener('pointerleave',function(){over=false;});
+  tb.addEventListener('focusin',function(e){if(e.target.matches(':focus-visible'))over=true;});
+  tb.addEventListener('focusout',function(){over=false;});
+  if('IntersectionObserver' in window)new IntersectionObserver(function(e){seen=e[0].isIntersecting;},{threshold:.15}).observe(body);
+
+  function show(){btn.lastChild.textContent=paused?'Play the board':'Pause the board';btn.setAttribute('aria-pressed',paused);
+    d.getElementById('pp').setAttribute('d',paused?'M3 1L14 8L3 15Z':'M2 1H6V15H2ZM10 1H14V15H10Z');}
+  btn.addEventListener('click',function(){paused=!paused;show();}); show();
+
+  /* mark the visitor's system. Browsers cannot reliably tell the two kinds of Mac apart, so both are marked. */
+  var ua=navigator.userAgent, os=/Android|iPhone|iPad|CrOS/.test(ua)||(/Mac/.test(ua)&&navigator.maxTouchPoints>1)?'':/Windows/.test(ua)?'win':/Mac OS X/.test(ua)?'mac':/Linux/.test(ua)?(/aarch64|arm64/.test(ua)?'arm':'x64'):'';
+  if(os)[].forEach.call(d.querySelectorAll('[data-os="'+os+'"]'),function(li){li.classList.add('me');});
+})();
+</script>
+</body>
+</html>
