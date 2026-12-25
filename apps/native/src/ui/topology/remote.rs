@@ -17,6 +17,9 @@ pub(in crate::ui) struct RemoteUi {
     pub confirm_reset: bool,
     /// Full control was chosen and its warning is showing.
     pub confirm_operator: bool,
+    /// The next Triage code lets its phone message agents that run without
+    /// asking for permission. Off each time Settings opens on it.
+    pub(in crate::ui) drives_full_access: bool,
     /// Redraws the pairing link when the code on screen expires, so a dead
     /// QR code is never left showing. Keyed by that code's expiry.
     expiry_clock: std::cell::RefCell<Option<(String, gpui::Task<()>)>>,
@@ -29,6 +32,7 @@ impl Default for RemoteUi {
             confirm_revoke: None,
             confirm_reset: false,
             confirm_operator: false,
+            drives_full_access: false,
             expiry_clock: Default::default(),
         }
     }
@@ -65,6 +69,10 @@ impl Workspace {
             .remote_action
             .ready()
             .and_then(|remote| remote.code.clone())
+            .filter(|code| {
+                // One minted before the switch moved does not show under it.
+                scope != "triage" || code.drives_full_access == self.remote.drives_full_access
+            })
             .filter(|code| code.scope == scope && code.minutes_left(chrono::Utc::now()).is_some())
     }
 
@@ -327,7 +335,11 @@ impl Workspace {
             cx,
         );
         let create = move |this: &mut Self, cx: &mut Context<Self>| {
-            this.remote_action(RemoteAction::Pair(scope.to_owned()), cx)
+            let action = RemoteAction::Pair {
+                scope: scope.to_owned(),
+                drives_full_access: scope == "triage" && this.remote.drives_full_access,
+            };
+            this.remote_action(action, cx)
         };
         let pairing = match (url, code) {
             (Some(url), Some(code)) => {
@@ -445,6 +457,9 @@ impl Workspace {
             .gap_3()
             .child(picker)
             .child(self.note(description, if operator { p.warning } else { p.muted }))
+            .when(scope == "triage", |d| {
+                d.child(self.render_full_access_switch(busy, cx))
+            })
             .child(pairing)
     }
 
@@ -496,6 +511,49 @@ impl Workspace {
             })
     }
 
+    /// Whether the next Triage phone may message agents that run without
+    /// asking for permission: off unless the owner says so for this one.
+    fn render_full_access_switch(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let on = self.remote.drives_full_access;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| "pairing-full-access".into())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Switch::new("pairing-full-access")
+                            .checked(on)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.remote.drives_full_access = *on;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(scale::META))
+                            .child("Can message agents that don't ask for permission"),
+                    ),
+            )
+            .child(if on {
+                self.note(
+                    "Whoever holds this phone can have those agents, Juno included, change files and run commands on this computer without anyone being asked.",
+                    p.warning,
+                )
+            } else {
+                self.note(
+                    "Messages from this phone to agents with full access, Juno included, are refused.",
+                    p.muted,
+                )
+            })
+    }
+
     /// Paired devices and old long-lived links, each revocable.
     pub(in crate::ui) fn render_paired_devices(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
@@ -533,6 +591,11 @@ impl Workspace {
                     }
                     (created, _) if !created.is_empty() => format!("{kind} · created {created}"),
                     _ => kind.to_owned(),
+                };
+                let detail = if pairing.drives_full_access {
+                    format!("{detail} · can message agents that don't ask for permission")
+                } else {
+                    detail
                 };
                 let approvals = pairing
                     .may_approve_tickets

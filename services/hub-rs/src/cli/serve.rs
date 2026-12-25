@@ -213,6 +213,13 @@ impl Owner {
         }
     }
 }
+/// Why the backend was not ready in time: with a relay, what it is missing.
+fn not_ready(relay: Option<&crate::provider_relay::Problem>) -> anyhow::Error {
+    match relay.and_then(crate::provider_relay::Problem::get) {
+        Some(problem) => anyhow::anyhow!("the relay could not start: {problem}"),
+        None => anyhow::anyhow!("backend readiness timed out"),
+    }
+}
 fn secret_file(path: &Path) -> Result<String> {
     let metadata = std::fs::metadata(path)
         .map_err(|_| anyhow::anyhow!("upstream credential file is unreadable"))?;
@@ -253,6 +260,7 @@ fn relay_config(serve: &ServeArgs) -> Result<Option<crate::provider_relay::Confi
             serve.node_id.clone()
         },
         caller_token,
+        problem: Default::default(),
         last_exit_file: crate::provider_relay::last_exit_path(
             std::env::var_os("WKS_LAST_EXIT_FILE"),
             std::env::var_os("WKS_DATA"),
@@ -300,6 +308,7 @@ pub(super) async fn run(
     let mut shutdown_signal = Box::pin(signal());
     let mut parent_signal = Box::pin(super::parent::gone());
     let relay = relay_config(serve)?;
+    let relay_problem = relay.as_ref().map(|relay| relay.problem.clone());
     let supplied = if relay.is_some() {
         args.token.clone().unwrap_or_default()
     } else {
@@ -484,7 +493,7 @@ pub(super) async fn run(
         )?)
     };
     let initialized = tokio::select! {
-        result=tokio::time::timeout(Duration::from_secs(20),backend.initialize(options))=>result.map_err(|_|anyhow::anyhow!("backend readiness timed out")).and_then(|result|result),
+        result=tokio::time::timeout(Duration::from_secs(20),backend.initialize(options))=>result.map_err(|_|not_ready(relay_problem.as_ref())).and_then(|result|result),
         result=&mut shutdown_signal=>{let cleanup=backend.shutdown().await;return result.and(cleanup).map(|_|0)},
         result=&mut parent_signal=>{let cleanup=backend.shutdown().await;return result.and(cleanup).map(|_|0)},
     };

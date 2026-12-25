@@ -11,8 +11,12 @@ use serde_json::{Value, json};
 pub enum Action {
     /// `tailscale serve` the hub over HTTPS, or reset Serve.
     Serve(bool),
-    /// Mint a single-use pairing code for one scope.
-    Pair(String),
+    /// Mint a single-use pairing code for one scope. Triage alone can be let
+    /// message agents that run without asking for permission.
+    Pair {
+        scope: String,
+        drives_full_access: bool,
+    },
     /// Revoke a pairing or device session by its non-secret id.
     Revoke(String),
     /// Let one paired device decide proposed ticket changes, or stop it.
@@ -30,7 +34,7 @@ pub const SCOPES: [(&str, &str, &str); 3] = [
     (
         "triage",
         "Triage",
-        "Can approve tool use, reply in chat and interrupt. Cannot answer an agent's questions, start sessions, open terminals or change Git.",
+        "Can approve or deny tool use, message agents that ask for permission, and interrupt. Those agents do what the message says, files and commands included, asking first as you set them to. Cannot answer an agent's questions, start sessions, open terminals or change Git itself.",
     ),
     (
         "operator",
@@ -72,6 +76,8 @@ pub struct Pairing {
     pub approves_tickets: bool,
     /// The owner may give it that right.
     pub may_approve_tickets: bool,
+    /// A Triage pairing that may message agents that run without asking.
+    pub drives_full_access: bool,
 }
 
 /// A pairing code just minted for the link on screen.
@@ -80,6 +86,8 @@ pub struct PairingCode {
     pub code: String,
     pub scope: String,
     pub expires: String,
+    /// Whoever redeems it may message agents that run without asking.
+    pub drives_full_access: bool,
 }
 
 impl PairingCode {
@@ -89,6 +97,7 @@ impl PairingCode {
             code: text("code"),
             scope: text("scope"),
             expires: text("expires"),
+            drives_full_access: value["drivesFullAccess"] == true,
         };
         (!code.code.is_empty() && !code.scope.is_empty()).then_some(code)
     }
@@ -141,6 +150,7 @@ impl Remote {
                     name: text(&record["deviceName"]),
                     approves_tickets: record["approvesTickets"] == true,
                     may_approve_tickets: record["mayApproveTickets"] == true,
+                    drives_full_access: record["drivesFullAccess"] == true,
                 })
             })
             .filter(|pairing| !pairing.id.is_empty())
@@ -235,14 +245,20 @@ pub async fn apply(backend: &Backend, action: &Action) -> Result<Value> {
                 .call(methods::REMOTE_TAILSCALE_SERVE, json!({"enabled":enabled}))
                 .await?
         }
-        Action::Pair(scope) => {
+        Action::Pair {
+            scope,
+            drives_full_access,
+        } => {
             ensure!(
                 SCOPES.iter().any(|(id, ..)| id == scope),
                 "Unknown pairing scope"
             );
-            let code = backend
-                .call(methods::REMOTE_PAIRING_CODE, json!({"scope":scope}))
-                .await?;
+            // Named only when chosen, so an older hub is asked what it knows.
+            let mut params = json!({"scope":scope});
+            if *drives_full_access {
+                params["drivesFullAccess"] = json!(true);
+            }
+            let code = backend.call(methods::REMOTE_PAIRING_CODE, params).await?;
             let mut state = state(backend).await?;
             state["code"] = code;
             return Ok(state);
@@ -343,6 +359,7 @@ mod tests {
             code: "c".into(),
             scope: "triage".into(),
             expires: "2026-12-05T10:10:00Z".into(),
+            drives_full_access: false,
         };
         let at = |raw: &str| {
             chrono::DateTime::parse_from_rfc3339(raw)
@@ -375,6 +392,10 @@ mod tests {
         assert!(
             triage.contains("Cannot answer"),
             "sessions.answer is operator-only"
+        );
+        assert!(
+            triage.contains("files and commands"),
+            "a message has the agent change files and run commands"
         );
     }
 

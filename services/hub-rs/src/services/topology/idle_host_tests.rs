@@ -53,6 +53,23 @@ fn classification_follows_the_four_states() {
         classify(&evidence(json!([]), vec![internal])).0,
         Phase::Idle
     );
+    // Nothing would wake the host for a job, so one with a next run keeps it
+    // up, a shell job and a distant one too. One that runs only when asked
+    // does not.
+    for (next_run_ms, phase) in [
+        (Some(1_000_000 + 7 * 24 * 3_600_000), Phase::Active),
+        (None, Phase::Idle),
+    ] {
+        let mut scheduled = evidence(json!([]), vec![]);
+        scheduled.jobs = Ok(vec![crate::services::topology::quiescence::JobInfo {
+            id: "weekly".into(),
+            name: "weekly".into(),
+            action_kind: "shell".into(),
+            next_run_ms,
+            running: false,
+        }]);
+        assert_eq!(classify(&scheduled).0, phase);
+    }
     let ended = evidence(json!([{"sessionId":"a","mode":"stopped"}]), vec![]);
     assert_eq!(classify(&ended).0, Phase::Idle, "paused sessions are quiet");
     let unreadable = Evidence::unknown(0);
@@ -254,6 +271,26 @@ fn agent_processes_are_recognised_by_name_or_package_path() {
         "workspacer-rust",
         &argv(&["workspacer-rust", "serve"])
     ));
+}
+
+#[test]
+fn a_quiesce_removes_only_agents_the_hub_started_unless_the_machine_is_its_own() {
+    let row = |pid, parent, agent| Running { pid, agent, parent };
+    let running = [
+        row(10, 1, false),  // this hub
+        row(11, 10, true),  // its agent
+        row(12, 11, false), // a shell that agent runs
+        row(13, 12, true),  // and an agent under it
+        row(20, 1, false),  // the user's terminal
+        row(21, 20, true),  // and what they run in it
+        row(22, 1, true),   // one they left running
+        row(30, 31, true),  // a table caught mid-change
+        row(31, 30, false),
+    ];
+    assert_eq!(reapable(&running, 10, false), [11, 13]);
+    assert_eq!(reapable(&running, 10, true), [11, 13, 21, 22, 30]);
+    // A hub started from inside an agent's session never removes that agent.
+    assert_eq!(reapable(&running, 12, false), [13]);
 }
 
 #[test]

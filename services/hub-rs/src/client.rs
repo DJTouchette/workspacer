@@ -19,6 +19,48 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 pub const MACHINE_STOP_CLOSE_CODE: u16 = 4001;
+/// Why a dial failed, for the person who set the link up. Built from the kind
+/// of failure only: the address and the credential are never in it.
+fn dial_failure(error: &tokio_tungstenite::tungstenite::Error) -> String {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::Error;
+    match error {
+        Error::Http(response) => match response.status().as_u16() {
+            401 => "the other machine refused this token; make a new one there and enter it here".into(),
+            403 => "the other machine refused this address; reach it by a name it serves (its --trusted-host)".into(),
+            404 => "no Workspacer hub answers at that address; the path should end in /bus".into(),
+            // It says itself which of the two is the older release.
+            409 => response
+                .body()
+                .as_deref()
+                .and_then(|body| std::str::from_utf8(body).ok())
+                .map(str::trim)
+                .filter(|said| {
+                    (1..=300).contains(&said.len()) && said.bytes().all(|b| matches!(b, b' '..=b'~'))
+                })
+                .map_or_else(
+                    || "the two machines run Workspacer releases that can't link; update both to the same one".into(),
+                    str::to_owned,
+                ),
+            502..=504 => format!("a proxy answered, but not the hub behind it (HTTP {})", response.status().as_u16()),
+            status => format!("the address answered HTTP {status}, which is not a Workspacer hub"),
+        },
+        Error::Tls(_) => "the secure connection failed; check the certificate, and that the address needs wss://".into(),
+        Error::Io(error) => match error.kind() {
+            ErrorKind::ConnectionRefused => "nothing is listening at that address and port; is Workspacer running there?".into(),
+            ErrorKind::TimedOut => "no answer from that address; is that machine on and reachable?".into(),
+            ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => "that machine can't be reached from this network".into(),
+            // rustls says what it found through an IO error.
+            ErrorKind::InvalidData => "the secure connection failed; check the certificate, and that the address needs wss://".into(),
+            // The resolver's failures have no kind of their own.
+            _ if error.to_string().contains("lookup address") => "that machine name can't be found; check the address, and that Tailscale (if you use it) is on".into(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => "the connection was cut before a hub answered".into(),
+            _ => "the connection failed".into(),
+        },
+        Error::Protocol(_) | Error::HttpFormat(_) => "the address answered, but not as a Workspacer hub".into(),
+        _ => "the connection failed".into(),
+    }
+}
 /// A received machine-stop close is a pause, not an invitation to retry a dial.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DisconnectReason {
@@ -205,6 +247,8 @@ pub struct Client {
     disconnected: watch::Receiver<Option<DisconnectReason>>,
     /// When a remote peer was last heard; an embedded hub is always there.
     life: Option<Arc<Life>>,
+    /// The release a remote peer said it runs, if it did.
+    version: Option<String>,
 }
 enum Request {
     Call {
@@ -253,7 +297,12 @@ impl Client {
             stop,
             disconnected,
             life,
+            version: None,
         }
+    }
+    /// The release a remote peer said it runs when it greeted us.
+    pub(crate) fn version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
     /// When a remote peer last sent anything, in epoch milliseconds.
     pub(crate) fn last_heard(&self) -> Option<i64> {
@@ -365,8 +414,8 @@ impl Client {
         );
         let (socket, life) = tokio::time::timeout(Duration::from_secs(10), socket::dial(request))
             .await
-            .map_err(|_| anyhow!("peer handshake timed out"))?
-            .map_err(|_| anyhow!("peer handshake failed"))?;
+            .map_err(|_| anyhow!("no answer within 10 seconds; is that machine on and reachable?"))?
+            .map_err(|error| anyhow!(dial_failure(&error)))?;
         let mut transport = Transport::Socket(Box::new(Remote {
             socket,
             life: life.clone(),
@@ -380,7 +429,8 @@ impl Client {
         }
         let cancel_calls = negotiated && hello.caller_context_version == 1;
         let watch = Watch::new(life, patience, hello.sleeps_when_idle);
-        let client = Self::from_transport(transport, cancel_calls, Some(watch));
+        let mut client = Self::from_transport(transport, cancel_calls, Some(watch));
+        client.version = crate::version::shown(&hello.version);
         Ok((client, hello))
     }
     pub fn disconnect_reason(&self) -> Option<DisconnectReason> {

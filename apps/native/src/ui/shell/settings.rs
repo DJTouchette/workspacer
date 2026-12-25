@@ -2513,6 +2513,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if section == SettingsSection::Remote && self.settings_section != section {
+            self.remote.drives_full_access = false;
             self.refresh_remote(cx);
             self.refresh_peer_config(cx);
             self.refresh_push_devices(cx);

@@ -219,6 +219,19 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
                 .unwrap(),
         );
         for method in ["sessions.sendMessage", "sessions.approve"] {
+            if scope == Scope::Triage && method == "sessions.sendMessage" {
+                // This hub lists no such session, so nothing says it asks for
+                // permission: refused until the owner allows it.
+                let refused = client
+                    .call(method, json!({"sessionId":"fixture","text":"inert"}))
+                    .await;
+                assert!(refused.is_err());
+                auth::update_records(&tokens, |rows| {
+                    let row = rows.iter_mut().find(|row| row.scope == "triage");
+                    row.unwrap().allow_full_access()
+                })
+                .unwrap();
+            }
             let result = client
                 .call(method, json!({"sessionId":"fixture","text":"inert"}))
                 .await;

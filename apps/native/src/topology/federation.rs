@@ -242,7 +242,7 @@ pub struct Link {
     pub connected: bool,
     /// Paused after the machine stopped; only its owner resumes it.
     pub power_paused: bool,
-    /// Why the hub refuses the link (another hub protocol), if it does.
+    /// Why the hub has no link, if it said.
     pub error: Option<String>,
 }
 
@@ -309,8 +309,10 @@ pub struct ConfiguredPeer {
     /// The hub runs a link for it.
     pub linked: bool,
     pub connected: bool,
-    /// Why the hub refuses the link, when it does.
+    /// Why the hub has no link, when it said.
     pub error: String,
+    /// The release that hub runs; empty when it did not say.
+    pub version: String,
 }
 
 /// The owner's peer editor's view of `peers.json`.
@@ -345,6 +347,7 @@ impl PeerConfig {
                 linked: row["linked"] == true,
                 connected: row["connected"] == true,
                 error: text(row, "error"),
+                version: text(row, "version"),
             })
             .collect();
         Some(Self {
@@ -437,8 +440,9 @@ mod tests {
             "configDir": "/home/u/.config/workspacer",
             "peers": [
                 {"name":"box","url":"ws://box/bus","dispatch":true,"tokenFile":"box.token",
-                 "inlineToken":false,"linked":true,"connected":true},
-                {"name":"old","url":"wss://old/bus","inlineToken":true,"linked":true,"connected":false},
+                 "inlineToken":false,"linked":true,"connected":true,"version":"1.0.0"},
+                {"name":"old","url":"wss://old/bus","inlineToken":true,"linked":true,"connected":false,
+                 "error":"that hub refused this token"},
                 {"name":"gone","url":"ws://g/bus","tokenFile":"g.token",
                  "tokenFileError":"the token file is empty","linked":false}
             ],
@@ -449,7 +453,9 @@ mod tests {
         .unwrap();
         assert_eq!(config.peers.len(), 3);
         assert!(config.peers[0].dispatch && config.peers[0].connected);
-        assert!(config.peers[1].inline_token);
+        assert_eq!(config.peers[0].version, "1.0.0");
+        assert!(config.peers[1].inline_token && config.peers[1].version.is_empty());
+        assert_eq!(config.peers[1].error, "that hub refused this token");
         assert_eq!(config.peers[2].token_file_error, "the token file is empty");
         assert_eq!(config.others, ["paired"]);
         assert_eq!(config.applied, Some(false));

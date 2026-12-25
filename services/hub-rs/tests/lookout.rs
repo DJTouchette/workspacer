@@ -636,6 +636,7 @@ async fn a_peer_reaches_the_lookout_only_through_a_tell() {
             name: "office".into(),
             credential: "a".repeat(64),
         }),
+        false,
     )
     .unwrap();
     std::fs::create_dir_all(dir.path().join("hub")).unwrap();

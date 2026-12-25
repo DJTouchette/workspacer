@@ -71,7 +71,9 @@ impl Watcher {
             return Ok(());
         }
         tokio::select! { _ = stopped.changed() => return Ok(()), ready = hub.ready() => { ready?; } }
-        let client = Client::connect(&hub).await?;
+        // The hub's own connection, not an app: counted as a client, it would
+        // keep a server-mode host awake for good (`idle_host`).
+        let client = Client::connect_service(&hub).await?;
         let mut previous = None;
         let mut known_roots = BTreeSet::from([String::new()]);
         let mut ticker = tokio::time::interval(period);

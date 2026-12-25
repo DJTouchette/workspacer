@@ -22,6 +22,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
+### Security
+- A phone paired with Triage can no longer message agents that run without
+  asking for permission, Juno included: the hub refuses and the phone says why.
+  Such an agent would do what the message says unasked, which made Triage as
+  strong as full control. This applies to phones already paired, and to sessions
+  on linked machines and Nodes. To allow it for one phone, pair it again with
+  "Can message agents that don't ask for permission" on (Settings, Remote, or
+  `workspacer token pair --drives-full-access`), or with Full control. Nodes need
+  this release for a Triage phone to message their sessions.
+- The limit on wrong pairing codes no longer trusts the `Fly-Client-IP` header,
+  which a client could forge to lock everyone else out of pairing.
+
 ### Changed
 - The phone page shows the native app's sidebar: the same sections, order,
   nesting, names, status words, counts and menu, in both the Status and Triage
@@ -176,6 +188,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   be confirmed; add them in `~/.workspacer/model-rates.json` to have one.
 
 ### Added
+- `workspacer --version`, and the release each linked machine runs beside it in
+  Settings, Remote.
+- A [guide to running a Node](docs/node-relay.md).
 - Juno can tell you when a session is done: `notify_when` takes
   `on: ["finished", "blocked", "ended"]`, and wakes the agent that asked.
 - The `get_conversation` tool takes a `limit`.
@@ -316,6 +331,22 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Settings can tell whether any current Codex version is signed in.
 
 ### Fixed
+- An always-on host goes to sleep when idle: Workspacer's own library
+  watcher counted as a client, so it never did. A host with a scheduled job stays
+  awake for it, since nothing could wake it in time.
+- A server-mode host going to sleep stops only the agents it started. It used to
+  look for every `claude` process of that user, a session in your own terminal
+  included. The Railway image, which runs nothing else, sets
+  `WKS_DEDICATED_HOST=1` to keep the wider sweep.
+- A linked machine that cannot connect says why (a refused token, an untrusted
+  certificate, nothing listening, a name that does not resolve) instead of only
+  "Unreachable".
+- `workspacer token` changes the tokens of the hub that is running, the desktop
+  app's included, or warns when it cannot tell, instead of writing to a store no
+  hub reads.
+- A Node that cannot start says which step is missing instead of "backend
+  readiness timed out".
+- The share screen says what Triage allows.
 - An agent stopped to save memory still counts as there: it is listed for other
   agents, hears about the work it handed out, and its watches stay.
 - A message sent to a running agent shows when it was sent, and the line under
