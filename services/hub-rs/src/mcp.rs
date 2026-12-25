@@ -3,6 +3,7 @@
 pub(crate) mod access;
 pub use access::UntokenedAccess;
 mod agent_rows;
+mod browser;
 mod config_save;
 pub(crate) mod conversation;
 mod fleet;
@@ -72,6 +73,13 @@ struct Adapter {
     upstream: Option<Arc<crate::provider_relay::UpstreamCaller>>,
     hub: Handle,
     plugins: Arc<plugin_catalog::Catalog>,
+}
+/// What a tool answers with.
+enum Answer {
+    /// The bus's JSON, sent as its text.
+    Value(Value),
+    /// Content the tool wrote itself: prose, or a picture.
+    Blocks(Vec<Content>),
 }
 #[derive(Clone)]
 struct Gate {
@@ -252,6 +260,7 @@ fn method(name: &str) -> Option<&'static str> {
         "propose_job" => "jobs.propose",
         "run_job" => "jobs.run",
         "remove_job" => "jobs.remove",
+        name if browser::handles(name) => return browser::method(name),
         name if pull_request::handles(name) => return pull_request::method(name),
         name if references::handles(name) => return references::method(name),
         name if tickets::handles(name) => return tickets::method(name),
@@ -692,6 +701,11 @@ impl ServerHandler for Adapter {
                     }
                 }
             };
+            if browser::handles(&request.name) {
+                return browser::call(&client, &request.name, params, &identity.session_id)
+                    .await
+                    .map(Answer::Blocks);
+            }
             let value = if request.name == "set_approval_gate" {
                 gate::call(&client, params.clone()).await?
             } else if request.name == "project_status" {
@@ -770,18 +784,26 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            Ok::<_, anyhow::Error>(conversation::reduce(value, last_message, text_only, newest))
+            Ok::<_, anyhow::Error>(Answer::Value(conversation::reduce(
+                value,
+                last_message,
+                text_only,
+                newest,
+            )))
         }
         .await;
         let result = match result {
-            Ok(value) if dispatching && value["ok"] == false => {
+            Ok(Answer::Blocks(blocks)) => CallToolResult::success(blocks),
+            Ok(Answer::Value(value)) if dispatching && value["ok"] == false => {
                 CallToolResult::error(vec![Content::text(value.to_string())])
             }
-            Ok(value) => CallToolResult::success(vec![Content::text(if value.is_null() {
-                "ok".into()
-            } else {
-                value.to_string()
-            })]),
+            Ok(Answer::Value(value)) => {
+                CallToolResult::success(vec![Content::text(if value.is_null() {
+                    "ok".into()
+                } else {
+                    value.to_string()
+                })])
+            }
             Err(error) => CallToolResult::error(vec![Content::text(error.to_string())]),
         };
         Ok(result.into())

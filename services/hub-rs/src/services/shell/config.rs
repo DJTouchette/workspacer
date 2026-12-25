@@ -53,6 +53,10 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // Configured ACP agents: each entry's command is argv[0] of an agent
         // process, its args the argv and its env that process's environment.
         root.remove("acp");
+        // The built-in browser: browser.path is argv[0] of a process the hub
+        // starts, and record/keepRecordingsDays decide what the user can see
+        // afterwards of what an agent did there. The agent does not.
+        root.remove("browser");
         for (section, key) in [
             ("agents", "binaries"),
             ("claude", "profiles"),
