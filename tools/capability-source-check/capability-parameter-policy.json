@@ -1572,6 +1572,9 @@
     "brief."
   ],
   "opaqueDecisions": {
+    "browser.deleteRecordings": {
+      "ids": "the server owner's alone (bus owner gate), read as a strict list of strings. Each is only looked up among the ids the hub itself made; the folder removed is named by the index's own key, so an unknown or path-shaped id deletes nothing"
+    },
     "fleet.notifyWhen": {
       "on": "A list read whole by thresholds::moments, which accepts only the strings finished, blocked and ended, drops repeats and refuses the call on anything else. The words are stored in memory and compared; none becomes a path, URL, argv, file or message text"
     },

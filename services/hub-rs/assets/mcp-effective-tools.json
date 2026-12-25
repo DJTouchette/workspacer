@@ -1368,7 +1368,7 @@
       "name": "notify_when"
     },
     {
-      "description": "Offer the user a web page: the app shows the URL and opens it in their own browser when they accept. http(s) only; the app has no built-in browser pane and never opens files.",
+      "description": "Offer the user a web page: the app shows the URL, and the user opens it in the app or in their own browser. http(s) only, never a file. It is for the user to look at; to open or test a page yourself, use browser_open.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1385,7 +1385,7 @@
       "name": "open_browser"
     },
     {
-      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board, plugin or built-in browser panes; an unknown type shows the user a notice and does nothing.",
+      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board or plugin panes, and a web page goes through open_browser; an unknown type shows the user a notice and does nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2912,6 +2912,196 @@
         "type": "object"
       },
       "name": "write_file"
+    },
+    {
+      "name": "browser_open",
+      "description": "Open a page in your session's own browser. Use it to see and test the web UI you build instead of assuming it works: open it, read it with browser_snapshot, use it with browser_act, look with browser_screenshot, check browser_logs. localhost opens at once; any other site waits for the user to allow it. Pass one of url, go or tab.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "go": {
+            "description": "history, or reload after you changed the code",
+            "enum": [
+              "back",
+              "forward",
+              "reload"
+            ],
+            "type": "string"
+          },
+          "newTab": {
+            "description": "open url in a new tab",
+            "type": "boolean"
+          },
+          "tab": {
+            "description": "switch to this open tab",
+            "type": "string"
+          },
+          "url": {
+            "description": "http(s) URL",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_snapshot",
+      "description": "Read the page as text: roles, names and values, with a ref such as e12 on each element. Take one before browser_act, and again when the page has changed. Cheaper and more exact than a screenshot.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_act",
+      "description": "Use the page as a person would. ref comes from the latest browser_snapshot. The answer is where the browser is now; take a snapshot to see what changed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "click, doubleClick, hover: ref. type: ref, text. press: key. select: ref, value. scroll: ref (into view) or y. wait: text or ms. resize: width, height",
+            "enum": [
+              "click",
+              "doubleClick",
+              "hover",
+              "type",
+              "press",
+              "select",
+              "scroll",
+              "wait",
+              "resize"
+            ],
+            "type": "string"
+          },
+          "clear": {
+            "description": "type: replace what is in the field",
+            "type": "boolean"
+          },
+          "height": {
+            "description": "resize: in pixels",
+            "maximum": 4000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "key": {
+            "description": "e.g. Enter, Escape, Control+a",
+            "type": "string"
+          },
+          "ms": {
+            "description": "wait: how long",
+            "maximum": 30000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ref": {
+            "description": "the element, e.g. e12",
+            "type": "string"
+          },
+          "submit": {
+            "description": "type: press Enter afterwards",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "type: what to type. wait: text that should appear",
+            "type": "string"
+          },
+          "value": {
+            "description": "the option to select",
+            "type": "string"
+          },
+          "width": {
+            "description": "resize: in pixels, e.g. 390 for a phone",
+            "maximum": 4000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "y": {
+            "description": "scroll: pixels down, negative for up",
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "number"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_screenshot",
+      "description": "Look at the page: layout, colours, anything a snapshot cannot tell.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fullPage": {
+            "description": "the whole page, not only what is in view",
+            "type": "boolean"
+          },
+          "ref": {
+            "description": "only this element",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_logs",
+      "description": "The page's console messages or network requests so far. Read them when something does not work, and before you call UI work done.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clear": {
+            "description": "forget them after this answer",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "which",
+            "enum": [
+              "console",
+              "network"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_evaluate",
+      "description": "Run JavaScript in the page and get its value as JSON, for what the other browser tools cannot tell.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expression": {
+            "description": "an expression; a promise is awaited",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expression"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_close",
+      "description": "Close one tab, or your whole browser with its cookies and storage. It also closes with your session.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "tab": {
+            "description": "only this tab",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     }
   ],
   "triage": [
@@ -3102,7 +3292,7 @@
       "name": "list_snapshots"
     },
     {
-      "description": "Offer the user a web page: the app shows the URL and opens it in their own browser when they accept. http(s) only; the app has no built-in browser pane and never opens files.",
+      "description": "Offer the user a web page: the app shows the URL, and the user opens it in the app or in their own browser. http(s) only, never a file.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3119,7 +3309,7 @@
       "name": "open_browser"
     },
     {
-      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board, plugin or built-in browser panes; an unknown type shows the user a notice and does nothing.",
+      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board or plugin panes, and a web page goes through open_browser; an unknown type shows the user a notice and does nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

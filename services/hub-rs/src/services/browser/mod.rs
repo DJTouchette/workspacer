@@ -15,6 +15,9 @@ use crate::{
 
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.enter(Context::Browser);
-    let _ = services;
+    if let (Some(data), Some(config)) = (&services.host.data_dir, &services.config) {
+        let store = recordings::Store::open(data, config.clone(), services.handle.clone());
+        recordings::install(registrar, &store);
+    }
     registrar.leave();
 }

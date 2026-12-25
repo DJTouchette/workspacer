@@ -43,6 +43,12 @@
     "`acp` is a whole section: every acp.agents entry is a command (argv[0]), its",
     "args (argv) and its env, all handed to the agent process an ACP launch starts.",
     "",
+    "`browser` is a whole section: browser.path is argv[0] of the Chromium the hub",
+    "starts, and browser.record/keepRecordingsDays decide whether the user can play",
+    "back what an agent did there, which the agent itself must not switch off or",
+    "shorten. (homepage, bookmarks and hibernateAfter beside them belonged to the",
+    "retired Electron app; nothing reads them over the bus.)",
+    "",
     "Both bus entry points must agree: the Go brain (dropHostTrusted, the default under",
     "DELEGATE_CATALOG_TO_BRAIN) and the desktop's own bus handler (hubCapabilities.ts).",
     "The desktop's in-process Settings write does NOT go through either and is unaffected."
@@ -78,7 +84,8 @@
     "queue",
     "tickets",
     "remote",
-    "acp"
+    "acp",
+    "browser"
   ],
   "cases": [
     {
@@ -426,6 +433,24 @@
         "queue": {
           "maxShell": 64,
           "minFreeDiskMb": 0
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
+        }
+      }
+    },
+    {
+      "name": "the built-in browser is host-trusted: an agent can neither choose the program nor stop the recording of its runs",
+      "partial": {
+        "browser": {
+          "path": "/tmp/pwned-chromium",
+          "record": false,
+          "keepRecordingsDays": 1
         },
         "ui": {
           "theme": "dark"

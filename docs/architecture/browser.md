@@ -165,4 +165,5 @@ all at once; later pages carry none.
 ## Settings
 
 `browser: {path: "", record: true, keepRecordingsDays: 7}` in `config.yaml`.
-`path` names a program the hub runs, so it is host-trusted.
+The whole section is host-trusted: `path` names a program the hub runs, and an
+agent must not be able to stop or shorten the recording of its own runs.
