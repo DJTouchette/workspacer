@@ -22,12 +22,18 @@ const AGENT: &str = "demo-0000";
 const BEAT: Duration = Duration::from_millis(2200);
 /// `(kind, label, x, y, the page it leads to)`.
 const SCRIPT: [(&str, &str, f32, f32, usize); 6] = [
-    ("open", "localhost:5173", 0., 0., 0),
-    ("click", "“Add to cart”", 116., 464., 0),
-    ("click", "“Cart (1)”", 1194., 38., 1),
-    ("type", "“Email”", 320., 262., 1),
-    ("click", "“Pay $24.00”", 129., 496., 2),
-    ("open", "example.com", 0., 0., 2),
+    ("open", "Open localhost:5173", 0., 0., 0),
+    ("click", "Click \"Add to cart\"", 116., 464., 0),
+    ("click", "Click \"Cart (1)\"", 1194., 38., 1),
+    (
+        "type",
+        "Type \"robin@example.com\" into \"Email\"",
+        320.,
+        262.,
+        1,
+    ),
+    ("click", "Click \"Pay $24.00\"", 129., 496., 2),
+    ("open", "Open example.com", 0., 0., 2),
 ];
 
 pub struct Browser {

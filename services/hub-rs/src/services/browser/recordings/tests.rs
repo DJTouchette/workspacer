@@ -144,7 +144,12 @@ fn a_run_is_listed_and_played_back() {
     let id = run.id().to_owned();
     run.finish();
     let rows = fixture.rows();
-    assert!(rows[0]["endedAt"].as_i64() >= rows[0]["startedAt"].as_i64());
+    // It ends with the last thing in it, however much later it is closed.
+    let at = |list: &str| page[list][0]["at"].as_i64().unwrap();
+    assert_eq!(
+        rows[0]["endedAt"].as_i64().unwrap() - rows[0]["startedAt"].as_i64().unwrap(),
+        at("frames").max(at("steps"))
+    );
     let bytes = rows[0]["bytes"].as_u64().unwrap();
     let folder = data.path().join(FOLDER).join(&id);
     let on_disk = fs::metadata(folder.join(FRAMES)).unwrap().len()

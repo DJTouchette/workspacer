@@ -110,9 +110,11 @@ pub(in crate::ui) struct BrowserPane {
     pub(super) unreadable: Option<String>,
     pub(super) mark: Option<Mark>,
 
-    address: Entity<InputState>,
+    pub(super) address: Entity<InputState>,
     /// What the hub said the address is when it was last put in the field.
     address_shown: String,
+    /// The pane shows another browser and the field not yet its address.
+    switched: bool,
     address_events: gpui::Subscription,
     /// A new tab was asked for: its address is what comes next.
     new_tab: bool,
@@ -168,6 +170,7 @@ impl BrowserPane {
             mark: None,
             address,
             address_shown: String::new(),
+            switched: false,
             address_events,
             new_tab: false,
             focus: cx.focus_handle(),
@@ -293,6 +296,7 @@ impl BrowserPane {
         self.menu = false;
         self.composing = None;
         self.address_shown = String::from("\0");
+        self.switched = true;
         self.notice_step(false);
         self.set_showing(showing, window, cx);
     }
@@ -575,9 +579,12 @@ impl BrowserPane {
                 field.update(cx, |field, cx| field.focus(window, cx));
             });
         }
-        if url == self.address_shown || self.address.focus_handle(cx).is_focused(window) {
+        // Another browser's address goes even with the cursor in it.
+        let typing = !self.switched && self.address.focus_handle(cx).is_focused(window);
+        if url == self.address_shown || typing {
             return;
         }
+        self.switched = false;
         self.address_shown = url.clone();
         let field = self.address.clone();
         // Not while this frame is drawn: the field asks for another.
@@ -797,7 +804,10 @@ impl BrowserPane {
     fn strip(&self, ws: &Workspace) -> Option<Div> {
         let state = self.browser().filter(|b| b.open)?;
         let p = ws.palette();
-        let step = state.step.as_ref().map(|step| step.words());
+        // The agent's last step says nothing about what the user is doing.
+        let step = (state.driver != Driver::User)
+            .then(|| state.step.as_ref().map(|step| step.words()))
+            .flatten();
         let (color, who) = match state.driver {
             Driver::Agent => (p.busy, "Agent is driving"),
             Driver::User if !self.own() => (p.accent, "You are driving"),
@@ -833,21 +843,36 @@ impl BrowserPane {
                 )
                 .child(
                     div()
-                        .debug_selector(|| "browser-step".into())
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(rgb(p.muted))
-                        .children(step),
+                        .children(step.map(|step| {
+                            div()
+                                .debug_selector(|| "browser-step".into())
+                                .truncate()
+                                .child(step)
+                        })),
                 )
                 .when(state.recording.is_some(), |d| {
+                    let paused = state.recording_paused;
                     d.child(
                         div()
-                            .debug_selector(|| "browser-recording".into())
+                            .debug_selector(move || {
+                                if paused {
+                                    "browser-recording-paused".into()
+                                } else {
+                                    "browser-recording".into()
+                                }
+                            })
                             .flex_shrink_0()
                             .text_size(px(scale::CAPTION))
                             .text_color(rgb(p.muted))
-                            .child("Recording"),
+                            .child(if paused {
+                                "Recording paused"
+                            } else {
+                                "Recording"
+                            }),
                     )
                 }),
         )

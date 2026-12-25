@@ -110,7 +110,7 @@ State = {
   driver: "agent" | "user" | "",
   step?: {kind, label, x?, y?, at},
   asks: [{id, site, url, at}],
-  recording?: id,
+  recording?: id, recordingPaused?: true,
   error?
 }
 ```
@@ -155,8 +155,9 @@ A recording is one agent run: it starts at the agent's first action and ends
 - **What**: JPEG frames with their times, at most 10 a second and none while the
   page is still, plus the agent's steps (action, label, URL; what it typed into
   a password field is never kept).
-- **What not**: nothing is recorded while the user is driving (within 5 seconds
-  of their input) or in `_you`.
+- **What not**: nothing is recorded in `_you`, nor from the user's first input
+  until the agent acts again, at least 5 seconds after their last. From then on
+  the pictures show the page as it is, with what the user left on it.
 - **How long**: 7 days (`browser.keepRecordingsDays`, 1 to 90), and at most
   2 GiB in all and 256 MiB each; the oldest go first.
 - **Deleting**: one, or all, from the pane.

@@ -151,6 +151,19 @@ impl Browsers {
 
     /// The agent acts: the pane shows it, and its run is recorded.
     fn step(&self, key: &str, kind: &str, label: String, position: Option<(f64, f64)>) {
+        self.step_on(key, kind, label, position, None);
+    }
+
+    /// `step`, on the page the agent is going to (`url`) rather than the
+    /// active one.
+    fn step_on(
+        &self,
+        key: &str,
+        kind: &str,
+        label: String,
+        position: Option<(f64, f64)>,
+        url: Option<String>,
+    ) {
         let now = Instant::now();
         // Read before the lock: it is what the recording is called.
         let title = self.session_title(key);
@@ -159,17 +172,15 @@ impl Browsers {
             let Some(browser) = world.browsers.get_mut(key) else {
                 return;
             };
-            browser.agent_at = Some(now);
-            browser.used = Some(now);
+            browser.agent_acts(now);
             browser.step = Some(Shown {
                 kind: kind.to_owned(),
                 label: label.clone(),
                 position,
                 at: now_ms(),
             });
-            let url = browser
-                .active()
-                .map(|tab| tab.shown_url())
+            let url = url
+                .or_else(|| browser.active().map(|tab| tab.shown_url()))
                 .unwrap_or_default();
             if browser.recorder.as_ref().is_none_or(|run| run.ended())
                 && browser.is_open()
@@ -179,7 +190,7 @@ impl Browsers {
                     .recordings()
                     .and_then(|store| store.begin(key, &title, &url));
             }
-            if let Some(recorder) = browser.recording(now) {
+            if let Some(recorder) = browser.recording() {
                 recorder.step(super::recordings::Step {
                     kind: kind.to_owned(),
                     label,
@@ -200,7 +211,7 @@ impl Browsers {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         rows.get(key)
             .and_then(|row| {
-                ["title", "name"]
+                ["label", "customName", "name", "title"]
                     .iter()
                     .find_map(|field| row[*field].as_str().filter(|text| !text.is_empty()))
             })
@@ -292,12 +303,9 @@ impl Browsers {
                 if params.new_tab {
                     self.new_tab(key).await?;
                 }
-                self.step(
-                    key,
-                    "open",
-                    format!("Open {}", cut(&sites::shown(url.as_str()), 200)),
-                    None,
-                );
+                let shown = sites::shown(url.as_str());
+                let label = format!("Open {}", cut(&shown, 200));
+                self.step_on(key, "open", label, None, Some(shown));
                 self.go_to(key, Go::To(url.to_string())).await?;
             }
             (None, Some(go), None) => {

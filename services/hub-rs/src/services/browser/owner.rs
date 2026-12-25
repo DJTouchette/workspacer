@@ -374,7 +374,7 @@ impl Browsers {
                 && let Some(browser) = self.world().browsers.get_mut(key)
             {
                 let now = Instant::now();
-                browser.user_at = Some(now);
+                browser.user_acts(now);
                 if event.opens() {
                     browser.gesture(now);
                 }

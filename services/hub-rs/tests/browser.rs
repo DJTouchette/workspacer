@@ -1334,6 +1334,22 @@ async fn an_agents_run_is_recorded_without_what_the_user_does() {
         .await
         .unwrap();
 
+    // Nor what they left on it, until the agent acts again: the page goes on
+    // changing by itself.
+    assert_eq!(world.state("worker").await["recordingPaused"], true);
+    let kept = async || {
+        world.own("recordings", json!({})).await.unwrap()["recordings"][0]["frames"].clone()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = kept().await;
+    let blink = "setInterval(() => document.body.style.background = `hsl(${Date.now() % 360} 50% 90%)`, 100); 1";
+    agent
+        .call("evaluate", json!({"expression": blink}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    assert_eq!(kept().await, before);
+
     let mut listed = Value::Null;
     for _ in 0..50 {
         listed = world.own("recordings", json!({})).await.unwrap();
@@ -1364,6 +1380,8 @@ async fn an_agents_run_is_recorded_without_what_the_user_does() {
         run["frames"].as_array().unwrap().len()
     );
     assert!(labels[0].starts_with("Open "));
+    // Named after the page it opened, not the empty tab it began on.
+    assert_eq!(rows[0]["url"], json!(format!("{}/", agent.base)));
     assert_eq!(labels[1..], ["Type into \"Password\"", "Click \"Save\""]);
     assert!(run["steps"][2]["x"].is_number());
     for frame in run["frames"].as_array().unwrap() {

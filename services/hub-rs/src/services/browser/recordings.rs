@@ -515,6 +515,9 @@ struct Open {
     files: Option<Files>,
     /// When the last frame was written, and that frame.
     wrote: Option<(Instant, Frame)>,
+    /// When its last frame or step was, which is where it ends: a run is over
+    /// only some time after anything happened.
+    last: u64,
 }
 struct Files {
     frames: File,
@@ -607,6 +610,7 @@ impl Writer {
                         live,
                         files: None,
                         wrote: None,
+                        last: 0,
                     },
                 );
             }
@@ -782,6 +786,11 @@ impl Writer {
             files.frames.write_all(jpeg)?;
             files.offset += jpeg.len() as u64;
         }
+        open.last = match &line {
+            Line::Frame { at, .. } => *at,
+            Line::Step(step) => step.at,
+        }
+        .max(open.last);
         let mut text = serde_json::to_vec(&line)?;
         text.push(b'\n');
         files.index.write_all(&text)?;
@@ -831,7 +840,7 @@ impl Writer {
             let Some(entry) = index.entries.get_mut(id) else {
                 return true;
             };
-            entry.ended_at = Some(open.live.started_at + open.live.now() as i64);
+            entry.ended_at = Some(open.live.started_at + open.last as i64);
             entry.meta()
         };
         // Refused, the next start closes it.

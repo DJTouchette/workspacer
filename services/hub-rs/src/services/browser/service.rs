@@ -323,7 +323,7 @@ impl Browsers {
             .world()
             .browsers
             .get(key)
-            .is_some_and(|browser| browser.recording(Instant::now()).is_some());
+            .is_some_and(|browser| browser.recording().is_some());
         let jpeg = recorded
             .then(|| {
                 base64::engine::general_purpose::STANDARD
@@ -356,7 +356,7 @@ impl Browsers {
                     return None;
                 }
                 browser.misfits = 0;
-                if let (Some(recorder), Some(jpeg)) = (browser.recording(Instant::now()), jpeg) {
+                if let (Some(recorder), Some(jpeg)) = (browser.recording(), jpeg) {
                     recorder.frame(jpeg.into(), width, height);
                 }
                 browser.frame = Some(json!({

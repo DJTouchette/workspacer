@@ -13,7 +13,7 @@ use std::{
 pub(super) const YOU: &str = "_you";
 /// Who drove last still counts as driving for this long.
 const DRIVING: Duration = Duration::from_secs(3);
-/// Nothing is recorded for this long after the user's own input.
+/// An agent's action this soon after the user's own input is not recorded.
 const USER_PAUSES: Duration = Duration::from_secs(5);
 /// A load this soon after the user's click or Enter is the user's.
 const GESTURE: Duration = Duration::from_secs(1);
@@ -195,6 +195,8 @@ pub(super) struct Browser {
     pub error: String,
     pub notes: Vec<String>,
     pub recorder: Option<recordings::Recorder>,
+    /// The user acted since the agent last did, so the page is theirs.
+    pub held: bool,
     /// The tab's session whose frames Chromium sends.
     pub casting: String,
     /// Frames in a row that were not of the size asked for.
@@ -245,16 +247,29 @@ impl Browser {
     pub(super) fn watched(&self) -> bool {
         !self.leases.is_empty()
     }
-    /// Nothing an agent does while the user drives is recorded.
-    pub(super) fn recording(&self, now: Instant) -> Option<&recordings::Recorder> {
+    /// None while the user drives, and after that until the agent acts again:
+    /// a page left alone still changes (a caret blinks), and what the user
+    /// wrote is on it.
+    pub(super) fn recording(&self) -> Option<&recordings::Recorder> {
         self.recorder
             .as_ref()
-            .filter(|recorder| !recorder.ended() && !within(self.user_at, USER_PAUSES, now))
+            .filter(|recorder| !recorder.ended() && !self.held)
+    }
+    /// The user acted on the page.
+    pub(super) fn user_acts(&mut self, now: Instant) {
+        self.user_at = Some(now);
+        self.held = true;
+    }
+    /// The agent acted, which takes the page back unless the user is still at it.
+    pub(super) fn agent_acts(&mut self, now: Instant) {
+        self.agent_at = Some(now);
+        self.used = Some(now);
+        self.held &= within(self.user_at, USER_PAUSES, now);
     }
     /// The user clicked, or pressed Enter, or typed an address.
     pub(super) fn gesture(&mut self, now: Instant) {
         self.gesture_at = Some(now);
-        self.user_at = Some(now);
+        self.user_acts(now);
     }
 
     fn driver(&self, now: Instant) -> &'static str {
@@ -301,6 +316,9 @@ impl Browser {
         }
         if let Some(recorder) = &self.recorder {
             state["recording"] = json!(recorder.id());
+            if self.held {
+                state["recordingPaused"] = json!(true);
+            }
         }
         if !self.error.is_empty() {
             state["error"] = json!(self.error);
@@ -599,6 +617,20 @@ mod tests {
         b.agent_at = Some(start + Duration::from_secs(2));
         assert_eq!(b.driver(start + Duration::from_secs(2)), "agent");
         assert_eq!(b.driver(start + Duration::from_secs(5)), "");
+    }
+
+    #[test]
+    fn the_page_is_the_users_until_the_agent_acts_again() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut b = browser();
+        b.agent_acts(start);
+        assert!(!b.held);
+        b.user_acts(after(1));
+        b.agent_acts(after(2));
+        assert!(b.held, "the user is still at it");
+        b.agent_acts(after(60));
+        assert!(!b.held);
     }
 
     #[test]

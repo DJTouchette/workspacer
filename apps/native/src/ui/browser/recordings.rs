@@ -1073,6 +1073,10 @@ impl BrowserPane {
     pub(in crate::ui) fn player(&mut self) -> Option<&mut Player> {
         self.playing().map(|playing| &mut playing.player)
     }
+
+    pub(in crate::ui) fn address_text(&self, cx: &gpui::App) -> String {
+        self.address.read(cx).value().to_string()
+    }
 }
 
 #[cfg(test)]

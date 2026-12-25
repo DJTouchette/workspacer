@@ -63,12 +63,18 @@ const DESCRIBE: &str = r"function () {
   const e = this.nodeType === 3 ? this.parentElement : this;
   const type = e.localName === 'input' ? e.type : '';
   const text = (t) => (t || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  // A label may hold its own control, whose choices are not its name.
+  const label = () => {
+    const l = e.labels && e.labels[0] && e.labels[0].cloneNode(true);
+    if (l) l.querySelectorAll('input, select, textarea, button').forEach((c) => c.remove());
+    return l && l.textContent;
+  };
   const secret = type === 'password' || /password|one-time-code|cc-(number|csc)/.test(e.autocomplete || '');
   const written = ['input', 'textarea', 'select'].includes(e.localName);
   const plain = ['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file'];
   return {
     tag: type ? `<input type=${type}>` : `<${e.localName}>`,
-    name: text(e.getAttribute('aria-label')) || text(e.labels && e.labels[0] && e.labels[0].innerText) ||
+    name: text(e.getAttribute('aria-label')) || text(label()) ||
       text(e.placeholder) || (written || e.isContentEditable ? '' : text(e.innerText)) ||
       text(e.alt) || text(e.title) || text(e.name) || text(['submit', 'button', 'reset'].includes(type) ? e.value : ''),
     input_type: type,

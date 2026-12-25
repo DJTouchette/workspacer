@@ -174,8 +174,9 @@ and neither is the agent that drives them.
 - **Page text** reaches the model after a line that calls it external
   information. That marks prompt injection; it does not prevent it.
 - **Recordings** are pictures of whatever the agent had open, in folders only
-  this user can read. Nothing is kept while the user drives or in their own
-  browser. `browser.*` settings are host-trusted, so an agent cannot turn the
+  this user can read. Nothing is kept in the user's own browser, or from the user
+  taking over a page until the agent acts on it again; what the user left on
+  the page shows from then on. `browser.*` settings are host-trusted, so an agent cannot turn the
   recording of its own runs off.
 
 Limits: only top-level pages are asked about, so an allowed or local page can

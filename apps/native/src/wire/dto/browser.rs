@@ -75,6 +75,7 @@ pub fn browser(value: &Value) -> Option<Browser> {
             at: whole(&ask["at"]),
         }),
         recording: non_empty(value["recording"].as_str().map(str::to_owned)),
+        recording_paused: value["recordingPaused"] == true,
         error: non_empty(value["error"].as_str().map(str::to_owned)),
     })
 }
@@ -214,11 +215,12 @@ mod tests {
             "driver":"agent",
             "step":{"kind":"click","label":"Pay","x":10,"y":20.5,"at":5},
             "asks":[{"id":"a","site":"https://example.com","url":"https://example.com/x","at":9}],
-            "recording":"r1"
+            "recording":"r1","recordingPaused":true
         }))
         .unwrap();
         assert_eq!(state.viewport, Some((1280., 800.)));
         assert_eq!(state.driver, Driver::Agent);
+        assert!(state.recording.is_some() && state.recording_paused);
         assert_eq!(state.step.as_ref().unwrap().point, Some((10., 20.5)));
         assert_eq!(state.asks[0].name(), "example.com");
         assert_eq!(state.active_tab().unwrap().name(), "Shop");

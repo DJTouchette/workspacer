@@ -61,7 +61,7 @@ pub struct Step {
 }
 
 impl Step {
-    /// The step in words, "Click Save".
+    /// The step in words, `Click "Save"`.
     pub fn words(&self) -> String {
         let act = match self.kind.as_str() {
             "open" | "navigate" => "Open",
@@ -83,11 +83,9 @@ impl Step {
         let label = self.label.trim();
         if label.is_empty() {
             act.to_owned()
-        } else if label.to_lowercase().starts_with(&act.to_lowercase()) {
-            // A hub that already put it in words.
-            label.to_owned()
         } else {
-            format!("{act} {label}")
+            // The hub already put it in words.
+            label.to_owned()
         }
     }
 }
@@ -129,6 +127,8 @@ pub struct Browser {
     pub asks: Vec<SiteAsk>,
     /// The recording being made.
     pub recording: Option<String>,
+    /// The user took the page over, so none of it is kept for now.
+    pub recording_paused: bool,
     pub error: Option<String>,
 }
 
@@ -297,8 +297,8 @@ mod tests {
             label: label.into(),
             ..Default::default()
         };
-        assert_eq!(step("click", "“Pay now”").words(), "Click “Pay now”");
-        assert_eq!(step("click", "Click “Pay now”").words(), "Click “Pay now”");
+        let typed = "Type \"me\" into \"Email\"";
+        assert_eq!(step("type", typed).words(), typed);
         assert_eq!(step("snapshot", "").words(), "Read the page");
         assert_eq!(step("dance", "").words(), "dance");
     }
