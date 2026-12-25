@@ -1029,7 +1029,18 @@ impl ConfigLock {
     }
 }
 impl Drop for ConfigLock {
+    /// On Windows a file that a scanner has open for a moment cannot be
+    /// removed, and a lock left behind refuses every save until it is stale.
     fn drop(&mut self) {
+        let retries = if cfg!(windows) { 20 } else { 0 };
+        for _ in 0..retries {
+            match fs::remove_file(&self.path) {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => return,
+            }
+        }
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -1459,5 +1470,25 @@ mod windows_replace_tests {
         atomic_bytes(&path, b"new").unwrap();
         reading.join().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_released_lock_is_gone_though_somebody_has_it_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let guard = ConfigLock::take(&path).unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(dir.path().join("config.yaml.lock"))
+            .unwrap();
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(reader);
+        });
+        drop(guard);
+        reading.join().unwrap();
+        assert!(!dir.path().join("config.yaml.lock").exists());
     }
 }
