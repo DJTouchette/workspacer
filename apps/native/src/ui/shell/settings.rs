@@ -260,6 +260,11 @@ impl SettingsSection {
                 &["jira-tickets", "ticket-updates"],
             ),
             group("CODE REVIEW", HUB_OWNER, &["pull-requests"]),
+            group(
+                "BROWSER",
+                HUB_OWNER,
+                &["browser-recording", "browser-path", "browser-sites"],
+            ),
         ];
         const REMOTE: &[SettingsGroup] = &[
             group("SHARING", None, &["tailscale"]),
@@ -937,6 +942,33 @@ impl Workspace {
             self.render_pull_request_settings(cx),
         ));
         entries.push(Entry::new(
+            S::Integrations,
+            "browser-recording",
+            "Record agent runs",
+            "Keep what agents do in the built-in browser, to play back from the browser pane. Recordings stay on the hub's machine.",
+            "browser recording replay video agent run keep days delete chromium",
+            Layout::Block,
+            self.render_browser_recording(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "browser-path",
+            "Chromium",
+            "The browser the hub runs, without a window. Leave blank to use the one it finds.",
+            "browser chromium chrome brave edge path binary program install",
+            Layout::Block,
+            self.render_browser_path(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "browser-sites",
+            "Sites",
+            "Sites you always allow in the built-in browser. Pages on this machine need no answer.",
+            "browser sites allowed blocked permission always allow remove",
+            Layout::Block,
+            self.render_browser_sites(cx),
+        ));
+        entries.push(Entry::new(
             S::Remote,
             "tailscale",
             "Tailscale HTTPS",
@@ -1150,6 +1182,10 @@ impl Workspace {
                         "With Send messages with Enter: send / new line in the composer",
                     ),
                     ("Ctrl/Cmd L", "Focus the editor"),
+                    (
+                        "Ctrl/Cmd Shift B",
+                        "Show or hide the browser (g b in Normal mode)",
+                    ),
                     (
                         "Ctrl/Cmd + / − / 0",
                         "Larger / smaller / default interface size",

@@ -25,6 +25,10 @@ pub(in crate::ui) struct LinkMenu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Action {
     Open,
+    /// A web page in the system's browser, where "Open here" is offered too.
+    OpenOutside,
+    /// In the browser pane.
+    OpenHere,
     CopyPath,
     CopyLocation,
     OpenDefault,
@@ -37,6 +41,8 @@ impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Open => "Open",
+            Self::OpenOutside => "Open in browser",
+            Self::OpenHere => "Open here",
             Self::CopyPath => "Copy path",
             Self::CopyLocation => "Copy path:line",
             Self::OpenDefault => "Open in default app",
@@ -47,7 +53,8 @@ impl Action {
     }
     fn id(self) -> &'static str {
         match self {
-            Self::Open => "open",
+            Self::Open | Self::OpenOutside => "open",
+            Self::OpenHere => "open-here",
             Self::CopyPath => "copy-path",
             Self::CopyLocation => "copy-location",
             Self::OpenDefault => "open-default",
@@ -60,7 +67,8 @@ impl Action {
 
 /// The rows a link's menu offers. The system actions only appear for files
 /// that exist on this computer: a remote session's paths name its machine.
-pub(in crate::ui) fn actions(link: &Link, on_this_computer: bool) -> Vec<Action> {
+/// `browser`: the hub has a browser this window may show pages in.
+pub(in crate::ui) fn actions(link: &Link, on_this_computer: bool, browser: bool) -> Vec<Action> {
     match link {
         Link::File(target) => {
             let mut rows = vec![Action::Open, Action::CopyPath];
@@ -72,6 +80,7 @@ pub(in crate::ui) fn actions(link: &Link, on_this_computer: bool) -> Vec<Action>
             }
             rows
         }
+        Link::Web(_) if browser => vec![Action::OpenOutside, Action::OpenHere, Action::CopyLink],
         Link::Web(_) | Link::Reference(_) => vec![Action::Open, Action::CopyLink],
         Link::Commit(_) => vec![Action::Open, Action::CopyHash],
         Link::Ticket(_) => vec![Action::Open, Action::CopyLink],
@@ -115,7 +124,7 @@ pub(in crate::ui) fn link_events(
                     return;
                 };
                 let link = links::classify(&resolve_cwd(this, &cwd), url);
-                if actions(&link, true).is_empty() {
+                if actions(&link, true, false).is_empty() {
                     return;
                 }
                 this.links.menu = Some(LinkMenu {
@@ -200,7 +209,10 @@ impl Workspace {
             Link::File(target) => std::path::Path::new(&target.path).exists(),
             _ => false,
         };
-        let rows = actions(&menu.link, local);
+        let browser = self
+            .view
+            .may_call(wks_native::kernel::methods::BROWSER_NAVIGATE);
+        let rows = actions(&menu.link, local, browser);
         let workspace = cx.entity().downgrade();
         let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
             let _ = workspace.update(cx, |this, cx| {
@@ -246,15 +258,15 @@ impl Workspace {
                             .text_size(px(scale::META))
                             .text_color(rgb(p.text))
                             .child(action.label())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.run_link_action(action, cx)),
-                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_link_action(action, window, cx)
+                            }))
                     })),
             );
         Some(gpui::deferred(layer).with_priority(2).into_any_element())
     }
 
-    fn run_link_action(&mut self, action: Action, cx: &mut Context<Self>) {
+    fn run_link_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(LinkMenu { link, owner, .. }) = self.links.menu.take() else {
             return;
         };
@@ -262,7 +274,11 @@ impl Workspace {
             cx.write_to_clipboard(ClipboardItem::new_string(text))
         };
         match (action, &link) {
-            (Action::Open, _) => self.open_link(&owner, link.clone(), cx),
+            (Action::OpenHere, Link::Web(url)) => {
+                let url = url.clone();
+                self.open_in_browser_pane(&url, window, cx)
+            }
+            (Action::Open | Action::OpenOutside, _) => self.open_link(&owner, link.clone(), cx),
             (Action::CopyPath, Link::File(target)) => copy(target.path.clone(), cx),
             (Action::CopyLocation, Link::File(target)) => copy(target.location(), cx),
             (Action::OpenDefault, Link::File(target)) => {
@@ -294,11 +310,11 @@ mod tests {
     fn file_menus_offer_system_actions_only_for_local_files() {
         let file = links::classify("/repo", "src/a.rs:3");
         assert_eq!(
-            actions(&file, false),
+            actions(&file, false, false),
             [Action::Open, Action::CopyPath, Action::CopyLocation]
         );
         assert_eq!(
-            actions(&file, true),
+            actions(&file, true, false),
             [
                 Action::Open,
                 Action::CopyPath,
@@ -308,16 +324,23 @@ mod tests {
             ]
         );
         let plain = links::classify("/repo", "README.md");
-        assert!(!actions(&plain, false).contains(&Action::CopyLocation));
+        assert!(!actions(&plain, false, false).contains(&Action::CopyLocation));
         let web = links::classify("/repo", "https://example.com");
-        assert_eq!(actions(&web, false), [Action::Open, Action::CopyLink]);
-        assert!(actions(&links::classify("/repo", "~/x.md"), true).is_empty());
         assert_eq!(
-            actions(&Link::Commit("9a1b2c3".into()), true),
+            actions(&web, false, false),
+            [Action::Open, Action::CopyLink]
+        );
+        assert_eq!(
+            actions(&web, false, true),
+            [Action::OpenOutside, Action::OpenHere, Action::CopyLink]
+        );
+        assert!(actions(&links::classify("/repo", "~/x.md"), true, false).is_empty());
+        assert_eq!(
+            actions(&Link::Commit("9a1b2c3".into()), true, false),
             [Action::Open, Action::CopyHash]
         );
         assert_eq!(
-            actions(&Link::Reference(4), true),
+            actions(&Link::Reference(4), true, false),
             [Action::Open, Action::CopyLink]
         );
     }

@@ -905,6 +905,9 @@ impl Workspace {
                     this.toggle_terminal(window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
+            )
     }
 
     /// The editor on the selected session's folder.

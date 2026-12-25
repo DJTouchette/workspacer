@@ -131,7 +131,7 @@ impl Workspace {
 
     /// The height a docked-below panel takes from the conversation (unzoomed).
     pub(in crate::ui) fn dock_below_height(&self, window: &Window) -> f32 {
-        let showing = self.viewer_in_slot() || self.tasks_showing();
+        let showing = self.viewer_in_slot() || self.tasks_showing() || self.browser_showing();
         match self.dock(window) {
             Some(Dock::Below { height, .. }) if showing => height,
             _ => 0.,

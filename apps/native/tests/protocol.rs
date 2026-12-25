@@ -6262,3 +6262,330 @@ async fn a_hub_of_another_protocol_is_named_and_gets_no_calls() {
         server.abort();
     }
 }
+
+/// A browser pane's calls and the events it lives on.
+mod browser {
+    use super::*;
+    use wks_native::browser::{self, Command as B, Go, OWN, input};
+
+    /// The next call for `method`, whatever else is asked meanwhile.
+    async fn call(hub: &mut Hub, method: &str) -> Frame {
+        hub.frame("call", Some(method)).await
+    }
+
+    async fn refused(frame: &Frame, error: &str) {
+        frame
+            .send
+            .send(Message::Text(
+                json!({"op":"error","id":frame.value["id"],"error":error}).to_string(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    fn state(session: &str, more: Value) -> Value {
+        let mut state = json!({"sessionId": session, "open": true, "canGoBack": false,
+            "canGoForward": false, "driver": "", "asks": [],
+            "viewport": {"width": 1280, "height": 800, "scale": 1},
+            "tabs": [{"id": "t1", "url": "http://localhost:3000/", "title": "Shop",
+                "active": true, "loading": false}]});
+        for (key, value) in more.as_object().unwrap() {
+            state[key] = value.clone();
+        }
+        state
+    }
+
+    async fn start(hub: &mut Hub) -> Controller {
+        let controller = Controller::start(hub.config.clone());
+        subscribed(hub, "subscribe", "browser.changed").await;
+        let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+        fleet.result(json!([])).await;
+        view(&controller, |v| v.shell.connected).await;
+        controller
+    }
+
+    fn send(controller: &Controller, command: B) {
+        controller.command(Command::Browser(command)).unwrap();
+    }
+
+    fn watch(session: &str, size: Option<(u32, u32)>) -> B {
+        B::Watch {
+            session: session.into(),
+            size,
+            scale: 2.,
+        }
+    }
+
+    /// Wait until `topic` is subscribed to, or no longer is.
+    async fn subscribed(hub: &mut Hub, op: &str, topic: &str) {
+        loop {
+            let frame = hub.frame(op, None).await;
+            let topics = frame.value["topics"].as_array().unwrap();
+            if topics.iter().any(|t| t == topic) {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shown_browser_is_watched_and_its_frames_stay_out_of_the_view() {
+        let mut hub = Hub::new().await;
+        let controller = start(&mut hub).await;
+        send(&controller, watch("a", Some((800, 600))));
+        subscribed(&mut hub, "subscribe", "browser.frame.a").await;
+        let asked = call(&mut hub, "browser.watch").await;
+        assert_eq!(
+            asked.value["params"],
+            json!({"sessionId": "a", "width": 800, "height": 600, "scale": 2.0})
+        );
+        asked.result(state("a", json!({"driver": "agent"}))).await;
+        let shown = view(&controller, |v| v.browser.browser("a").is_some()).await;
+        assert_eq!(
+            shown.browser.browser("a").unwrap().driver,
+            browser::Driver::Agent
+        );
+
+        // A hundred frames: the newest waits for the pane, and the window
+        // hears of none of them.
+        let feed = shown.browser.feed.clone();
+        let mut views = controller.views.clone();
+        views.borrow_and_update();
+        for seq in 1..=100 {
+            asked
+                .event(
+                    "browser.frame.a",
+                    json!({"seq": seq, "tab": "t1", "width": 800, "height": 600, "data": "x"}),
+                )
+                .await;
+        }
+        let newest = timeout(DEADLINE, async {
+            loop {
+                let frame = feed.next_frame("a").await;
+                if frame.seq == 100 {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!((newest.width, newest.height), (800., 600.));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(
+            !views.has_changed().unwrap(),
+            "a frame republished the view"
+        );
+
+        // Hidden: no frames, no lease.
+        send(
+            &controller,
+            B::Hide {
+                session: "a".into(),
+            },
+        );
+        assert_eq!(
+            call(&mut hub, "browser.unwatch").await.value["params"],
+            json!({"sessionId": "a"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reconnected_hub_is_told_the_size_again() {
+        let mut hub = Hub::new().await;
+        let controller = start(&mut hub).await;
+        send(&controller, watch(OWN, Some((700, 500))));
+        let asked = call(&mut hub, "browser.watch").await;
+        asked.result(state(OWN, json!({}))).await;
+        view(&controller, |v| v.browser.browser(OWN).is_some()).await;
+        asked.send.send(Message::Close(None)).await.unwrap();
+        subscribed(&mut hub, "subscribe", "browser.frame._you").await;
+        let again = call(&mut hub, "browser.watch").await;
+        assert_eq!(again.value["params"]["width"], 700);
+        assert_eq!(again.value["params"]["sessionId"], OWN);
+    }
+
+    #[tokio::test]
+    async fn input_goes_one_batch_at_a_time_in_order() {
+        let mut hub = Hub::new().await;
+        let controller = start(&mut hub).await;
+        let feed = controller.views.borrow().browser.feed.clone();
+        let mouse = |kind, x: f32| input::Input::Mouse {
+            kind,
+            x,
+            y: 1.,
+            button: Some(input::Button::Left),
+            clicks: 1,
+            modifiers: 0,
+        };
+        assert!(browser::send_input(
+            &controller,
+            &feed,
+            "a",
+            mouse(input::MouseKind::Down, 1.)
+        ));
+        let first = call(&mut hub, "browser.input").await;
+        assert_eq!(first.value["params"]["events"].as_array().unwrap().len(), 1);
+        // While the hub is busy with it: moves join, the release does not.
+        for x in 2..60 {
+            browser::send_input(
+                &controller,
+                &feed,
+                "a",
+                mouse(input::MouseKind::Move, x as f32),
+            );
+        }
+        browser::send_input(&controller, &feed, "a", mouse(input::MouseKind::Up, 60.));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        while let Ok(frame) = hub.frames.try_recv() {
+            assert_ne!(frame.value["method"], "browser.input", "sent over a batch");
+        }
+        first.result(json!({"ok": true})).await;
+        let second = call(&mut hub, "browser.input").await;
+        let events = second.value["params"]["events"].as_array().unwrap().clone();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(
+            (&events[0]["kind"], &events[0]["x"]),
+            (&json!("move"), &json!(59.0))
+        );
+        assert_eq!(events[1]["kind"], "up");
+        // One that is lost says so, and the next that arrives clears it.
+        refused(&second, "the page is gone").await;
+        view(&controller, |v| {
+            v.browser
+                .refused
+                .get("a")
+                .is_some_and(|e| e.contains("the page is gone"))
+        })
+        .await;
+        browser::send_input(&controller, &feed, "a", mouse(input::MouseKind::Down, 5.));
+        call(&mut hub, "browser.input")
+            .await
+            .result(json!({"ok": true}))
+            .await;
+        view(&controller, |v| !v.browser.refused.contains_key("a")).await;
+    }
+
+    #[tokio::test]
+    async fn a_site_question_goes_at_once_and_comes_back_if_it_stands() {
+        let mut hub = Hub::new().await;
+        let controller = start(&mut hub).await;
+        let asking = state(
+            "a",
+            json!({"asks": [{"id": "q1", "site": "https://example.com",
+                "url": "https://example.com/x", "at": 5}]}),
+        );
+        send(&controller, watch("a", None));
+        let asked = call(&mut hub, "browser.watch").await;
+        assert!(asked.value["params"].get("width").is_none());
+        asked.result(asking.clone()).await;
+        view(&controller, |v| v.browser.asks("a") == 1).await;
+        send(
+            &controller,
+            B::DecideSite {
+                session: "a".into(),
+                id: "q1".into(),
+                allow: true,
+                remember: true,
+            },
+        );
+        view(&controller, |v| v.browser.asks("a") == 0).await;
+        let answer = call(&mut hub, "browser.decideSite").await;
+        assert_eq!(
+            answer.value["params"],
+            json!({"sessionId": "a", "id": "q1", "allow": true, "remember": true})
+        );
+        refused(&answer, "ask again").await;
+        call(&mut hub, "browser.list")
+            .await
+            .result(json!({"available": true, "browsers": [asking], "sites": []}))
+            .await;
+        let back = view(&controller, |v| v.browser.asks("a") == 1).await;
+        assert!(back.browser.refused["a"].contains("ask again"));
+    }
+
+    #[tokio::test]
+    async fn no_chromium_is_said_with_its_reason() {
+        let mut hub = Hub::new().await;
+        let controller = start(&mut hub).await;
+        send(&controller, watch(OWN, None));
+        call(&mut hub, "browser.list")
+            .await
+            .result(
+                json!({"available": false, "reason": "No Chromium was found.",
+                "browsers": [], "sites": []}),
+            )
+            .await;
+        let none = view(&controller, |v| v.browser.available == Some(false)).await;
+        assert_eq!(none.browser.reason, "No Chromium was found.");
+        send(
+            &controller,
+            B::Navigate {
+                session: OWN.into(),
+                go: Go::Url("http://localhost:3000/".into()),
+            },
+        );
+        let go = call(&mut hub, "browser.navigate").await;
+        assert_eq!(
+            go.value["params"],
+            json!({"sessionId": OWN, "url": "http://localhost:3000/"})
+        );
+        refused(&go, "No Chromium was found.").await;
+        view(&controller, |v| v.browser.refused.contains_key(OWN)).await;
+    }
+
+    #[tokio::test]
+    async fn recordings_are_read_paged_and_deleted() {
+        let mut hub = Hub::new().await;
+        let controller = start(&mut hub).await;
+        send(&controller, B::Recordings);
+        let row = json!({"id": "r1", "sessionId": "a", "title": "Checkout", "url": "", "startedAt": 10,
+            "endedAt": 2010, "frames": 20, "steps": 1, "bytes": 900, "width": 1280, "height": 800});
+        call(&mut hub, "browser.recordings")
+            .await
+            .result(json!({"recordings": [row], "bytes": 900, "keepDays": 7, "on": true}))
+            .await;
+        let listed = view(&controller, |v| v.browser.recordings.is_some()).await;
+        assert_eq!(listed.browser.recordings.as_ref().unwrap().list.len(), 1);
+        let (reply, answer) = async_channel::bounded(1);
+        send(
+            &controller,
+            B::Recording {
+                id: "r1".into(),
+                from: 4,
+                reply,
+            },
+        );
+        let read = call(&mut hub, "browser.recording").await;
+        assert_eq!(read.value["params"]["from"], 4);
+        read.result(json!({"recording": row, "steps": [], "next": 5,
+            "frames": [{"at": 400, "width": 1280, "height": 800, "data": "x"}]}))
+            .await;
+        let page = timeout(DEADLINE, answer.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!((page.from, page.frames.len(), page.next), (4, 1, Some(5)));
+        send(
+            &controller,
+            B::DeleteRecordings {
+                ids: Some(vec!["r1".into()]),
+            },
+        );
+        view(&controller, |v| v.browser.deleting).await;
+        let delete = call(&mut hub, "browser.deleteRecordings").await;
+        assert_eq!(delete.value["params"], json!({"ids": ["r1"]}));
+        delete.result(json!({"deleted": 1, "bytes": 900})).await;
+        call(&mut hub, "browser.recordings")
+            .await
+            .result(json!({"recordings": [], "bytes": 0, "keepDays": 7, "on": true}))
+            .await;
+        view(&controller, |v| {
+            !v.browser.deleting
+                && v.browser
+                    .recordings
+                    .as_ref()
+                    .is_some_and(|all| all.list.is_empty())
+        })
+        .await;
+    }
+}

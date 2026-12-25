@@ -1060,6 +1060,7 @@ editing; this is Vim-style app navigation, not a modal text editor.
 | `Ctrl/Cmd+Shift+Enter` (or `Ctrl/Cmd+Enter` when Enter sends) | While the agent works: send now |
 | `Ctrl/Cmd+Shift+E`, `g f` | Files: the editor on the selected session's folder |
 | ``Ctrl/Cmd+` ``, `g t` | Show or hide the selected agent's terminal |
+| `Ctrl/Cmd+Shift+B`, `g b` | Show or hide the browser |
 | `Ctrl/Cmd+S` | Save the file in the editor |
 
 The existing `Ctrl/Cmd+N`, `Ctrl/Cmd+L`, `Ctrl/Cmd+R`, and `Alt+Up/Down` shortcuts
@@ -1222,6 +1223,34 @@ be expanded, and attachment controls share the composer action row.
   every `terminals.create` and sends it as `shell`; the hub still refuses
   anything that is not one of the host's login shells. Shells already running
   keep theirs; Restart starts the new one.
+- **Browser.** Agents have a browser of their own (the hub's headless Chromium,
+  see [`docs/architecture/browser.md`](../../docs/architecture/browser.md)); the
+  pane shows the selected session's, and with no session selected your own.
+  Open it with the title bar's action, `Ctrl/Cmd+Shift+B`, `g b`, or
+  **Open your own browser** in the palette. It never opens by itself: a session whose
+  agent is using a browser gets a small **Browser** entry in its title bar and
+  a globe on its row. The pane docks beside the chat, below it in a tall
+  window, or in its place in a narrow one, and pops out into its own window.
+  - Click the page to give it the keys (it gets a frame in the accent color).
+    `Ctrl/Cmd+Shift+B`, ``Ctrl/Cmd+` `` and `Ctrl/Cmd+Shift+E`/`Q` stay the
+    app's; `Ctrl/Cmd+L`, `R`, `T`, `W` and `Alt+Left/Right` work the pane.
+    Pointing at an agent's page sends nothing; clicking into it takes over.
+    Paste sends the text copied on this machine. What the page copies stays on
+    the hub's side.
+  - Page size: your own browser fits the pane; an agent's keeps the size it
+    has until you pick **Fit pane**, **Desktop** or **Phone**.
+  - A new site an agent wants is asked over the page (**Allow once**, **Always
+    allow**, **Don’t allow**), and by notification while the pane is closed.
+  - **Recordings** lists the agents' runs: play at 1×, 2× or 4×, drag the
+    scrubber or pick a step to seek (`Space`, `Left`, `Right`), delete one or
+    all. **Settings → Integrations → Browser** turns recording off, sets how
+    many days they are kept, the Chromium path, and the sites allowed or
+    refused for good.
+  - Frames reach only the pane: they skip the published view, the newest
+    replaces any not yet drawn, decoding is off the UI thread, and each
+    replaced picture's texture is freed (`examples/browser_frames.rs` measures
+    it). A local web link's menu and an agent's offered page have **Open
+    here**.
 - **Provider setup** is available in Settings, the welcome state and the launch form.
   It reports installed CLIs and allows an explicit connection check (which may use
   provider allowance). Sign-in stays with each CLI. A setup detour preserves a
@@ -1453,7 +1482,7 @@ be expanded, and attachment controls share the composer action row.
   when it has none), and a package manager's copy shows its update command.
 
 Normal-mode shortcuts: `g h` session history, `g d` changes, `g a` setup,
-`g e` session actions, `g m` model, `g f` files/editor and `g t` terminal. `Esc` returns from a secondary view;
+`g e` session actions, `g m` model, `g f` files/editor, `g t` terminal and `g b` browser. `Esc` returns from a secondary view;
 text inputs retain ordinary editing and paste behavior.
 
 [Changes preview](docs/ui-changes.png) · [Setup at minimum size](docs/ui-setup.png) · [Compact approval](docs/ui-compact-approval.png)
@@ -1499,6 +1528,7 @@ python3 scripts/smoke.py --binary target/debug/wks-native --theme everforest --d
 python3 scripts/smoke.py --binary target/debug/wks-native --bus ws://127.0.0.1:7896/bus --new-session --output create.png
 python3 scripts/smoke.py --binary target/debug/wks-native --screen projects --no-input --output projects.png
 python3 scripts/smoke.py --binary target/debug/wks-native --screen settings --theme light --no-input --output settings.png
+# (`serve --browser` adds a scripted browser with recordings; no Chromium.)
 # Against an isolated embedded Rust backend (real hub services). HOME isolates
 # home-derived state; let the backend create its directory on a first run
 # before editing its config/config.yaml.
@@ -1684,6 +1714,8 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/conversation/diff.rs` | Unified diff parsing into numbered rows |
 | `src/sessions/terminal.rs` | Per-agent shell protocol: output feed, emulator and its background parser, key encoding, remembered shells |
 | `src/ui/sessions/terminal.rs` | Terminal panel and popped-out terminal window |
+| `src/browser/` | Browser pane model: wire shapes, watch lease, input batching, frame feed and decoding, address rules, player |
+| `src/ui/browser/` | Browser pane: toolbar and tabs, page with pointer and keys, site questions, recordings, popped-out window |
 | `src/sessions/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
 | `src/ui/sessions/background_tasks.rs` | Background-task chip, task list and live log panel |
 | `src/ui/shell/settings.rs` | Categorized, searchable settings |
@@ -1721,7 +1753,7 @@ The native equivalents use existing screens:
 | `agents` / `agentwatch` / `overview`, `inspector` | Open the conversation/session list or selected-session details. |
 | `terminal` | Show the selected agent's own terminal. |
 | `analytics` | Open the usage panel. |
-| `browser` with an `http(s)` URL | Offer the page: **Open in browser** opens it in the system browser. Nothing is opened on receipt, and other schemes are refused. |
+| `browser` with an `http(s)` URL | Offer the page: **Open in browser** opens it in the system browser, **Open here** in the browser pane. Nothing is opened on receipt, and other schemes are refused. |
 | `facade.openTerminal` | Offer the command: the notice shows it and where it is for, and **Run in terminal** types it into a session's terminal. Nothing runs on receipt. |
 | `notifications.posted` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
 | `command.run_action` | Apply supported session navigation, new-session form, settings, review and inspector actions. Decision and session-control verbs are refused. |

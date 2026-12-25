@@ -9,6 +9,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, MissedTickBehavior, interval};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
+mod browser;
 mod catalog;
 mod tickets;
 
@@ -39,6 +40,7 @@ pub async fn serve_demo(listener: TcpListener, sessions: usize, turns: usize) ->
             sessions,
             turns,
             sidebar_mix: true,
+            browser: true,
             ..Options::default()
         },
     )
@@ -136,6 +138,9 @@ pub struct Options {
     /// of states (approval, question, working, idle, ended), so the
     /// sidebar's groups and ordering show. Off: every session idles untimed.
     pub sidebar_mix: bool,
+    /// A scripted built-in browser: the first session's agent at work in
+    /// it, a site question, and two recordings.
+    pub browser: bool,
 }
 
 /// One connection's fixture hub: what it serves and remembers between frames.
@@ -180,6 +185,7 @@ struct Fixture {
     finish_at: Instant,
     finished_parent: Option<Value>,
     catalog: Option<catalog::Catalog>,
+    browser: Option<browser::Browser>,
     /// Live model switches: session → its row's new settings and selection,
     /// kept over every later roster.
     switched: BTreeMap<String, Value>,
@@ -249,6 +255,7 @@ impl Fixture {
             finished_parent: None,
             switched: BTreeMap::new(),
             catalog: options.catalog.then(|| catalog::Catalog::new(now)),
+            browser: options.browser.then(browser::Browser::new),
         }
     }
 
@@ -260,10 +267,16 @@ impl Fixture {
         let mut clock = interval(Duration::from_millis(100));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut replay = interval(Duration::from_millis(1500));
+        let mut browsing = interval(Duration::from_millis(200));
+        browsing.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = replay.tick(), if self.options.child_lifecycle => self.replay_finished(socket).await?,
                 _ = clock.tick(), if !self.due.is_empty() => self.deliver_due(socket).await?,
+                _ = browsing.tick(), if self.browser.is_some() => {
+                    let said = self.browser.as_mut().map(|b| b.tick()).unwrap_or_default();
+                    self.browser_said(socket, said).await?;
+                }
                 _ = stream.tick(), if self.streaming => self.stream_fragment(socket).await?,
                 message = socket.next() => {
                     let Some(Ok(message)) = message else {
@@ -403,6 +416,19 @@ impl Fixture {
         }
     }
 
+    async fn browser_said(
+        &mut self,
+        socket: &mut Socket,
+        said: browser::Said,
+    ) -> Result<(), Closed> {
+        for (topic, data) in said {
+            if self.topics.contains(&topic) {
+                send(socket, event(&topic, data)).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn call(&mut self, socket: &mut Socket, frame: &Value) -> Result<Value, Closed> {
         let params = &frame["params"];
         let named = crate::wire::dto::session::named_session(params);
@@ -419,6 +445,12 @@ impl Fixture {
             {
                 return Ok(reply);
             }
+        }
+        if let Some(browser) = self.browser.as_mut()
+            && let Some((reply, said)) = browser.call(method, params)
+        {
+            self.browser_said(socket, said).await?;
+            return Ok(reply);
         }
         Ok(match method {
             methods::CONFIG_GET => self.config.clone(),
@@ -877,6 +909,9 @@ impl Fixture {
             ("pullRequests", "autoLink"),
             ("pullRequests", "notifyAgent"),
             ("tickets", "notifyAgent"),
+            ("browser", "record"),
+            ("browser", "keepRecordingsDays"),
+            ("browser", "path"),
         ] {
             if let Some(value) = params.pointer(&format!("/{section}/{key}")) {
                 self.config[section][key] = value.clone();
