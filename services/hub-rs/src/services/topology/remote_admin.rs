@@ -101,15 +101,18 @@ impl Pairings {
                 row["deviceName"] = record.device_name().into();
                 // What holds, not what is written: an odd value is no right.
                 row["approvesTickets"] = record.decides_ticket_changes().into();
+                row["drivesFullAccess"] = record.drives_full_access().into();
                 row["mayApproveTickets"] = record.may_be_ticket_decider().into();
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()
             .map(Value::Array)
     }
-    /// `remote.pairingCode { scope }`: a single-use code, valid for ten
+    /// `remote.pairingCode { scope, drivesFullAccess? }`: a single-use code, valid for ten
     /// minutes, that a phone or browser redeems at `/auth/pair` for its own
     /// device session of `scope`. The link carries it in the fragment.
+    /// `drivesFullAccess` lets a Triage device message sessions that run with
+    /// their permission checks off, which is refused otherwise.
     pub fn code(&self, caller: &Caller, params: PairingScope) -> Result<Value> {
         let path = self.store(caller, methods::REMOTE_PAIRING_CODE)?;
         // Unnamed, the share is triage: the lowest scope that can approve
@@ -118,8 +121,18 @@ impl Pairings {
             None => Scope::Triage,
             Some(_) => pairing_scope(&params)?,
         };
-        let (code, expires) = crate::pairing::mint(path, scope)?;
-        Ok(json!({"code":code,"scope":scope.name(),"expires":expires}))
+        let drives_full_access = params.drives_full_access.unwrap_or(false);
+        let (code, expires) = crate::pairing::mint(
+            path,
+            crate::pairing::Grant {
+                scope,
+                drives_full_access,
+            },
+        )?;
+        Ok(json!({
+            "code":code,"scope":scope.name(),"expires":expires,
+            "drivesFullAccess":drives_full_access,
+        }))
     }
     /// `remote.tokenGetOrCreate { scope }`: the scope's pairing token, minted
     /// on first use.
@@ -188,12 +201,15 @@ fn pairing_scope(params: &PairingScope) -> Result<Scope> {
         _ => bail!("pairing scope must be view, triage or operator"),
     })
 }
-/// `remote.tokenGetOrCreate { scope }`.
+/// `remote.tokenGetOrCreate { scope }`, and `remote.pairingCode`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct PairingScope {
     #[serde(deserialize_with = "lenient")]
     pub scope: Option<String>,
+    /// `remote.pairingCode` only.
+    #[serde(rename = "drivesFullAccess", deserialize_with = "lenient")]
+    pub drives_full_access: Option<bool>,
 }
 /// `remote.tokenRevoke { token } | { id }`.
 #[derive(Deserialize, Default)]

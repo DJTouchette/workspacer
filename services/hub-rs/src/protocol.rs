@@ -21,6 +21,13 @@ pub struct ProviderCaller {
     /// refuses the call.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ticket_decider: String,
+    /// On a Triage caller's message, whether the owner lets it reach sessions
+    /// that run with their permission checks off; the Node holding the session
+    /// refuses it otherwise (`sessions::full_access`). Always said on such a
+    /// call, so a Node from before it refuses the call rather than letting the
+    /// message through unchecked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drives_full_access: Option<bool>,
 }
 fn zero(value: &u32) -> bool {
     *value == 0
@@ -105,6 +112,10 @@ impl Event {
 #[serde(default, rename_all = "camelCase")]
 pub struct Frame {
     pub op: String,
+    /// In a `hello`: the release the hub runs ([`crate::version`]), for
+    /// people to read. Empty from a hub that does not say.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub version: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wants_caller_context: bool,
     #[serde(skip_serializing_if = "zero")]

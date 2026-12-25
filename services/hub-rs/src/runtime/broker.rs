@@ -398,6 +398,28 @@ impl Core {
             .filter(|record| record.decides_ticket_changes())
             .map(crate::auth::Record::device_name)
     }
+    /// Whether `caller`, which holds Triage, may message sessions that run
+    /// with their permission checks off; `None` for any other scope. Read
+    /// from the stored record now, like [`Core::ticket_decider`].
+    fn drives_full_access(&self, caller: u64) -> Option<bool> {
+        let peer = &self.peers[&caller];
+        let Kind::Scoped(record) = &peer.identity.kind else {
+            return None;
+        };
+        if record.scope() != Some(crate::auth::Scope::Triage) {
+            return None;
+        }
+        if peer.delegated.is_some() {
+            return Some(record.drives_full_access());
+        }
+        Some(
+            peer.credential
+                .as_ref()
+                .zip(self.options.scoped_tokens.as_ref())
+                .and_then(|(token, path)| Some((token, crate::auth::load(path).ok()?)))
+                .is_some_and(|(token, records)| crate::auth::drives_full_access(&records, token)),
+        )
+    }
     pub(super) fn sweep(&mut self) {
         if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
             self.last_revalidation = Instant::now();
@@ -754,7 +776,9 @@ impl Core {
         let bare = qualified
             .as_ref()
             .map(|(_, bare)| bare.as_str())
-            .unwrap_or(&frame.method);
+            .unwrap_or(&frame.method)
+            .to_owned();
+        let bare = bare.as_str();
         if qualified.is_some() && !self.peers[&caller].identity.plugin_id().is_empty() {
             self.send(
                 caller,
@@ -903,6 +927,22 @@ impl Core {
             && admission_identity.federated
             && crate::services::sessions::peer_lookout::guards(bare))
         .then(|| bare.to_owned());
+        // A Triage device's message to a session that runs with its permission
+        // checks off is refused before the handler runs
+        // (`sessions::full_access`), in the call's own task; one a provider
+        // will run is refused there.
+        let drives_full_access = crate::services::sessions::full_access::guards(
+            bare,
+            frame.params.as_ref().unwrap_or(&Value::Null),
+        )
+        .then(|| self.drives_full_access(caller))
+        .flatten();
+        let triage_guarded = (drives_full_access == Some(false)).then(|| {
+            (
+                qualified.as_ref().map(|(peer, _)| peer.clone()),
+                bare.to_owned(),
+            )
+        });
         let handler: Option<Handler> = if paired_spawn {
             let paired = self.remote.paired.clone().unwrap();
             Some(Arc::new(move |caller, params| {
@@ -952,6 +992,53 @@ impl Core {
             }
             (handler, _) => handler,
         };
+        let handler = match (handler, triage_guarded) {
+            (Some(handler), Some((Some(peer), method))) => {
+                let routes = self.federation.clone();
+                Some(Arc::new(move |caller, params: Value| {
+                    let (routes, handler) = (routes.clone(), handler.clone());
+                    let (peer, method) = (peer.clone(), method.clone());
+                    Box::pin(async move {
+                        let session = json!({"sessionId": params["sessionId"]});
+                        let row = routes
+                            .forward(
+                                &peer,
+                                workspacer_kernel::methods::SESSIONS_SNAPSHOT,
+                                session,
+                            )
+                            .await?;
+                        crate::services::sessions::full_access::check_row(&method, &row)?;
+                        handler(caller, params).await
+                    }) as BoxFuture<'static, Result<Value>>
+                }) as Handler)
+            }
+            (Some(handler), Some((None, method))) => {
+                let fleet = self.services.fleet_hooks.clone();
+                let config = self.services.config.clone();
+                let reader = crate::services::sessions::peer_lookout::Reader {
+                    lookup: self.services.local_lookup(),
+                    lifecycle: self.services.lifecycle.clone(),
+                };
+                Some(Arc::new(move |caller, params: Value| {
+                    match crate::services::sessions::full_access::check_local(
+                        fleet.as_ref(),
+                        &reader,
+                        // A hub that cannot read the setting takes its default.
+                        || {
+                            config.as_ref().is_none_or(|config| {
+                                crate::services::shell::config::lookout_full_access(&config.get())
+                            })
+                        },
+                        &method,
+                        &params,
+                    ) {
+                        Ok(()) => handler(caller, params),
+                        Err(error) => Box::pin(async move { Err(error) }),
+                    }
+                }) as Handler)
+            }
+            (handler, _) => handler,
+        };
         let provider = if handler.is_some() {
             None
         } else {
@@ -971,6 +1058,14 @@ impl Core {
                 caller,
                 Frame::error(frame.id, format!("no provider for {}", frame.method)),
             );
+            return;
+        }
+        // One that is not told who is calling could not refuse for us.
+        if drives_full_access == Some(false)
+            && provider.is_some_and(|provider| !self.peers[&provider].wants_caller_context)
+        {
+            let error = crate::services::sessions::full_access::unverifiable(bare);
+            self.send(caller, Frame::error(frame.id, error.to_string()));
             return;
         }
         if self.pending.len() >= MAX_PENDING {
@@ -1037,6 +1132,7 @@ impl Core {
                     provider_caller: self.peers[&provider.unwrap()].wants_caller_context.then(
                         || crate::protocol::ProviderCaller {
                             ticket_decider: ticket_decider.unwrap_or_default(),
+                            drives_full_access,
                             ..admission_identity.provider_caller(caller)
                         },
                     ),

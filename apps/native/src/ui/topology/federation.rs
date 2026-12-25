@@ -204,6 +204,23 @@ impl Workspace {
                 input.update(cx, |input, cx| input.set_value("", window, cx));
             }
             self.linked.dispatch = false;
+            // The answer came before the hub had dialled it. Read again for
+            // how that went: most answer at once, the hub gives up after ten
+            // seconds.
+            cx.spawn(async move |this, cx| {
+                for wait in [2, 10] {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(wait))
+                        .await;
+                    if this
+                        .update(cx, |this, cx| this.refresh_peer_config(cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+            .detach();
         }
     }
 
@@ -232,6 +249,13 @@ impl Workspace {
                 .text_color(rgb(color))
                 .child(text)
         };
+        let again = div().flex().child(
+            self.quiet_button("peers-refresh", "Check again", IconName::Redo, !busy)
+                .debug_selector(|| "peers-refresh".into())
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.refresh_peer_config(cx)))
+                }),
+        );
         let Some(config) = state else {
             return div()
                 .flex()
@@ -252,16 +276,7 @@ impl Workspace {
                     div()
                 })
                 .child(self.feature_message("peer-config"))
-                .child(
-                    div().flex().child(
-                        self.quiet_button("peers-refresh", "Check again", IconName::Redo, !busy)
-                            .when(!busy, |d| {
-                                d.on_click(
-                                    cx.listener(|this, _, _, cx| this.refresh_peer_config(cx)),
-                                )
-                            }),
-                    ),
-                );
+                .child(again);
         };
         let rows = config
             .peers
@@ -277,7 +292,7 @@ impl Workspace {
             .child(if rows.is_empty() {
                 note("No linked machines yet.".into(), p.muted)
             } else {
-                div().flex().flex_col().gap_2().children(rows)
+                div().flex().flex_col().gap_2().children(rows).child(again)
             })
             .when(!config.others.is_empty(), |d| {
                 d.child(note(
@@ -309,7 +324,10 @@ impl Workspace {
         let (status, color) = if !peer.error.is_empty() {
             (peer.error.clone(), p.error)
         } else if peer.connected {
-            ("Connected".to_owned(), p.success)
+            match peer.version.as_str() {
+                "" => ("Connected".to_owned(), p.success),
+                version => (format!("Connected · Workspacer {version}"), p.success),
+            }
         } else if peer.linked {
             ("Unreachable".to_owned(), p.warning)
         } else {

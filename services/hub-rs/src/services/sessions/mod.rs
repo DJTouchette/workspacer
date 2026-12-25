@@ -19,6 +19,7 @@
 pub mod agent_ops;
 pub mod discovery;
 pub(crate) mod fleet_hooks;
+pub(crate) mod full_access;
 pub mod image_preview;
 pub mod kept_sessions;
 pub(crate) mod link_updates;

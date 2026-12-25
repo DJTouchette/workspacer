@@ -1133,6 +1133,12 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
     let tokens = directory.path().join("tokens.json");
     let view = auth::mint(&tokens, Scope::View, "view").unwrap();
     let triage = auth::mint(&tokens, Scope::Triage, "worker").unwrap();
+    // The stand-in below knows no sessions, so none is known to ask.
+    auth::update_records(&tokens, |rows| {
+        let row = rows.iter_mut().find(|row| row.token == triage.token);
+        row.unwrap().allow_full_access()
+    })
+    .unwrap();
     let operator = auth::mint(&tokens, Scope::Operator, "manager").unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let mut options = Options::default();

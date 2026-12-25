@@ -112,8 +112,8 @@ pub struct Options {
     /// `remote.legacyTokenLinks` from `config_dir`'s config.yaml at start.
     pub legacy_token_links: Option<crate::server::LegacyLinks>,
     /// `listen` sits behind a TLS-terminating proxy on another machine (the
-    /// operator passed `--allow-insecure-remote`, as the Fly deployments
-    /// do), so the client address is the one that proxy forwards.
+    /// operator passed `--allow-insecure-remote`, as the Railway
+    /// deployment does), so the client address is the one that proxy forwards.
     pub behind_proxy: bool,
     pub token: String,
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
@@ -775,6 +775,9 @@ mod provider_eviction_tests;
 
 #[cfg(test)]
 mod provider_context_tests;
+
+#[cfg(test)]
+mod full_access_tests;
 
 #[cfg(test)]
 mod shutdown_queue_tests;

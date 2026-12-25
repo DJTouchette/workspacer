@@ -48,6 +48,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
         token: provider.token,
         scope: Scope::Catalog,
         node_id: "worker-1".into(),
+        problem: Default::default(),
         last_exit_file: Some(last_exit_file.clone()),
         caller_token: None,
     });
@@ -285,6 +286,7 @@ async fn individual_deadline_keeps_sibling_and_caller_lease_and_never_replays_ac
         token: provider.token,
         scope: Scope::Catalog,
         node_id: "cancel-worker".into(),
+        problem: Default::default(),
         last_exit_file: None,
         caller_token: None,
     });
@@ -392,8 +394,24 @@ async fn full_caller_requires_separate_facade_authority_and_reads_central_layout
         _ => panic!("listener absent"),
     };
     let url = format!("ws://{address}/bus");
-    for token in ["actual-central-owner".to_owned(), ordinary.token] {
-        let caller = UpstreamCaller::new(url.clone(), token);
+    // Each says which step is missing, for the launcher to report.
+    for (token, step) in [
+        (
+            "actual-central-owner".to_owned(),
+            "the upstream hub's own; give the relay an operator token",
+        ),
+        (
+            ordinary.token,
+            "workspacer token facade-authority --label <the token's label> --enabled true",
+        ),
+    ] {
+        let problem = super::Problem::default();
+        let caller = UpstreamCaller::with_layout(
+            url.clone(),
+            token.clone(),
+            Default::default(),
+            problem.clone(),
+        );
         let task = tokio::spawn(caller.clone().run());
         let error = caller
             .client()
@@ -401,13 +419,17 @@ async fn full_caller_requires_separate_facade_authority_and_reads_central_layout
             .err()
             .expect("owner/ordinary operator rejected");
         assert!(error.to_string().contains("scoped operator facade"));
+        let said = problem.get().expect("a reason");
+        assert!(said.contains(step) && !said.contains(&token), "{said}");
         caller.close();
         task.await.unwrap().unwrap();
     }
     let layout = Arc::new(std::sync::RwLock::new(Value::Null));
-    let caller = UpstreamCaller::with_layout(url, facade.token, layout.clone());
+    let problem = super::Problem::default();
+    let caller = UpstreamCaller::with_layout(url, facade.token, layout.clone(), problem.clone());
     let task = tokio::spawn(caller.clone().run());
     let client = caller.client().await.unwrap();
+    assert_eq!(problem.get(), None);
     assert_eq!(layout.read().unwrap()["source"], "central");
     assert_eq!(
         client.call("layout.get", json!({})).await.unwrap()["source"],
@@ -471,6 +493,7 @@ async fn withheld_registration_recovers_after_other_owner_eviction_without_recon
         token: provider.token,
         scope: Scope::Catalog,
         node_id: "recovering-worker".into(),
+        problem: Default::default(),
         last_exit_file: None,
         caller_token: None,
     });
@@ -819,6 +842,7 @@ async fn partial_duplicate_ack_filters_ungranted_methods_and_shutdown_stops_retr
         token: "fixture".into(),
         scope: Scope::Catalog,
         node_id: String::new(),
+        problem: Default::default(),
         last_exit_file: None,
         caller_token: None,
     });
@@ -879,6 +903,7 @@ async fn relay_and_central_refuse_another_hub_protocol_with_a_reason() {
         token: "fixture".into(),
         scope: Scope::Catalog,
         node_id: String::new(),
+        problem: Default::default(),
         last_exit_file: None,
         caller_token: None,
     });
@@ -1048,6 +1073,7 @@ async fn a_silent_upstream_is_given_up_and_redialled_and_a_quiet_one_is_kept() {
             token: "fixture".into(),
             scope: Scope::Catalog,
             node_id: String::new(),
+            problem: Default::default(),
             last_exit_file: None,
             caller_token: None,
         },

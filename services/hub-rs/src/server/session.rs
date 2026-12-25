@@ -200,9 +200,10 @@ pub(crate) fn secure(headers: &HeaderMap, tls: bool) -> bool {
 /// - A peer on this machine is usually a proxy (Tailscale Serve puts every
 ///   phone behind 127.0.0.1): the client address it appended to
 ///   `X-Forwarded-For` counts.
-/// - Behind a remote TLS proxy (`behind_proxy`, e.g. Fly's edge, which is
-///   not loopback): the client address it forwards, `Fly-Client-IP` first,
-///   else the last `X-Forwarded-For` hop.
+/// - Behind a remote TLS proxy (`behind_proxy`, e.g. Railway's edge, which
+///   is not loopback): the last `X-Forwarded-For` hop, the one that proxy
+///   appended. No other header counts: a proxy passes on the ones it does not
+///   know, so a caller could name a new address with every guess.
 /// - Otherwise the peer's own address.
 ///
 /// An IPv6 address counts as its /64, the block one subscriber usually
@@ -234,17 +235,12 @@ pub(crate) fn peer_key(peer: Option<IpAddr>, headers: &HeaderMap, behind_proxy: 
             .last()
             .and_then(|last| last.trim().parse::<IpAddr>().ok())
     };
-    let forwarded = |fly: bool| {
-        fly.then(|| header_ip("fly-client-ip"))
-            .flatten()
-            .or_else(|| header_ip("x-forwarded-for"))
-            .map(|ip| format!("via-proxy:{}", bucket(ip)))
-    };
+    let forwarded = || header_ip("x-forwarded-for").map(|ip| format!("via-proxy:{}", bucket(ip)));
     match peer.map(canonical) {
-        Some(ip) if ip.is_loopback() => forwarded(false).unwrap_or_else(|| "local".to_owned()),
-        Some(ip) if behind_proxy => forwarded(true).unwrap_or_else(|| bucket(ip)),
+        Some(ip) if ip.is_loopback() => forwarded().unwrap_or_else(|| "local".to_owned()),
+        Some(ip) if behind_proxy => forwarded().unwrap_or_else(|| bucket(ip)),
         Some(ip) => bucket(ip),
-        None => forwarded(behind_proxy).unwrap_or_else(|| "local".to_owned()),
+        None => forwarded().unwrap_or_else(|| "local".to_owned()),
     }
 }
 

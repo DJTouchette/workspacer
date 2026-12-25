@@ -1322,7 +1322,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(create.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "triage")));
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair { scope, drives_full_access: false })) if scope == "triage")));
 
     // The hub answers with a single-use code: the QR carries it in the
     // fragment and a later refresh does not take it off the screen.
@@ -1337,7 +1337,10 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
             next.topology.remote_action = (slot(
                 2,
                 wks_native::requests::TopologyRequest::RemoteAction(
-                    wks_native::topology::remote::Action::Pair("triage".into()),
+                    wks_native::topology::remote::Action::Pair {
+                        scope: "triage".into(),
+                        drives_full_access: false,
+                    },
                 ),
                 minted,
             ))
@@ -1354,6 +1357,32 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.run_until_parked();
     assert!(visual.debug_bounds("pairing-qr").is_some());
     assert!(visual.debug_bounds("pairing-new").is_some());
+
+    // The owner can let the next phone message agents that run without
+    // asking: off until chosen, and the code on screen, minted without it,
+    // gives way to a new one.
+    let switch = visual.debug_bounds("pairing-full-access").unwrap();
+    visual.simulate_click(
+        gpui::point(switch.left() + px(12.), switch.center().y),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.remote.drives_full_access);
+        assert!(this.remote_code("triage").is_none());
+    });
+    let create = visual.debug_bounds("pairing-create").unwrap();
+    visual.simulate_click(create.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(sent(&mut commands).iter().any(|r| matches!(r,
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair { scope, drives_full_access: true })) if scope == "triage")));
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.remote.drives_full_access = false;
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
 
     // Full control is never one click: the first asks, with a warning.
     let operator = visual.debug_bounds("pairing-scope-2").unwrap();
@@ -1380,7 +1409,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(confirm.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "operator")));
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair { scope, drives_full_access: false })) if scope == "operator")));
 
     // Revoking names the pairing's id, never a credential.
     let revoke = visual.debug_bounds("pairing-revoke-0").unwrap();

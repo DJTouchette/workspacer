@@ -126,6 +126,7 @@ mod tests {
             token: "unused-fixture-token".into(),
             scope: Scope::Catalog,
             node_id: String::new(),
+            problem: Default::default(),
             last_exit_file: Some(file.clone()),
             caller_token: None,
         };
