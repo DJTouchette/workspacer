@@ -451,7 +451,7 @@ impl Workspace {
 
     /// Whether the conversation in the chat has a turn under way (or one that
     /// waits on an answer), and whether it is at work right now.
-    pub(super) fn turn_under_way(&self) -> (bool, bool) {
+    pub(in crate::ui) fn turn_under_way(&self) -> (bool, bool) {
         match &self.view.sessions.child {
             Some(target) => {
                 let agents = &self.child_ui.agents;

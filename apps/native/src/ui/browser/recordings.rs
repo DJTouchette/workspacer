@@ -168,6 +168,29 @@ impl BrowserPane {
         cx.notify();
     }
 
+    /// Play a recording from `at`, whatever the pane shows now.
+    pub(super) fn play_from(
+        &mut self,
+        id: &str,
+        at: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shelf.is_none() {
+            self.toggle_shelf(cx);
+        }
+        self.play(id, window, cx);
+        if at > 0 {
+            self.seek(at, cx);
+        }
+    }
+
+    /// The live page, in place of the recordings.
+    pub(super) fn show_page(&mut self, cx: &mut Context<Self>) {
+        self.shelf_away(cx);
+        cx.notify();
+    }
+
     fn stop_playing(&mut self, cx: &mut Context<Self>) {
         if let Some(shelf) = &mut self.shelf
             && let Some(playing) = shelf.playing.take()
