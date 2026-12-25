@@ -605,11 +605,11 @@ async fn an_agent_opens_reads_and_works_a_page() {
     assert!(error.contains("new snapshot"), "{error}");
     let back = agent.call("open", json!({"go": "back"})).await.unwrap();
     assert_eq!(back["title"], "Form");
-    let state = world.state("worker").await;
-    assert_eq!(
-        (&state["canGoBack"], &state["canGoForward"]),
-        (&json!(false), &json!(true))
-    );
+    world
+        .when("worker", |s| {
+            s["canGoBack"] == false && s["canGoForward"] == true
+        })
+        .await;
     let error = agent.call("open", json!({"go": "back"})).await.unwrap_err();
     assert!(error.contains("no page to go back"), "{error}");
     agent.call("open", json!({"go": "reload"})).await.unwrap();
@@ -837,7 +837,7 @@ async fn the_user_watches_and_drives() {
         (&frame["width"], &frame["height"]),
         (&json!(1000), &json!(600))
     );
-    eprintln!("it is {:?}", picture(&frame["data"]));
+    assert_eq!(picture(&frame["data"]), (1000, 600));
     let state = world
         .when("_you", |s| {
             s["tabs"][0]["title"] == "Form" && s["tabs"][0]["loading"] == false

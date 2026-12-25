@@ -58,6 +58,8 @@ const TICK: Duration = Duration::from_secs(1);
 const TABS: usize = 20;
 const STARTED: Duration = Duration::from_secs(20);
 const JPEG_QUALITY: u32 = 80;
+/// Frames of a wrong size that are passed over before one is shown anyway.
+const MISFITS: u32 = 10;
 
 /// What the service needs of the hub.
 pub(super) struct Host {
@@ -306,7 +308,7 @@ impl Browsers {
 
     /// Hand a frame to the watchers and the recorder, then tell Chromium it
     /// may send the next one: a busy hub slows Chromium down.
-    async fn hand_on(&self, key: &str, shot: Shot) {
+    async fn hand_on(self: &Arc<Self>, key: &str, shot: Shot) {
         let recorded = self
             .world()
             .browsers
@@ -329,6 +331,21 @@ impl Browsers {
                 // What Chromium says of a frame's size can be of its window,
                 // for a moment after a change.
                 let Viewport { width, height, .. } = browser.viewport;
+                if browser.frame.is_none()
+                    && browser.misfits < MISFITS
+                    && !fits(&shot.data, browser.viewport)
+                {
+                    // The first after a change can still be of a window on its
+                    // way to its size. Ask again: a page at rest sends no other.
+                    browser.misfits += 1;
+                    let (service, key) = (self.clone(), key.to_owned());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        service.recast(&key);
+                    });
+                    return None;
+                }
+                browser.misfits = 0;
                 if let (Some(recorder), Some(jpeg)) = (browser.recording(Instant::now()), jpeg) {
                     recorder.frame(jpeg.into(), width, height);
                 }
@@ -854,7 +871,15 @@ impl Browsers {
                     let wanted = browser.viewport;
                     match (cdp, browser.active()) {
                         (Some(cdp), Some(tab)) if tab.ready && tab.viewport != Some(wanted) => {
-                            (cdp, tab.target.clone(), tab.session.clone(), wanted)
+                            let (target, session) = (tab.target.clone(), tab.session.clone());
+                            // Frames are cut to the size asked for when they
+                            // start, and those in between are of neither.
+                            if browser.casting == session {
+                                cdp.notify(&session, "Page.stopScreencast", json!({}));
+                                browser.casting.clear();
+                                browser.frame = None;
+                            }
+                            (cdp, target, session, wanted)
                         }
                         _ => {
                             browser.fitting = false;
@@ -873,12 +898,6 @@ impl Browsers {
                 }
                 if let Some(tab) = browser.tab(&session) {
                     tab.viewport = Some(wanted);
-                }
-                // Frames are cut to a size asked for when they start.
-                if browser.casting == session {
-                    cdp.notify(&session, "Page.stopScreencast", json!({}));
-                    browser.casting.clear();
-                    browser.frame = None;
                 }
             }
             service.cast(&key);
@@ -928,6 +947,25 @@ impl Browsers {
                 }),
             );
         }
+    }
+
+    /// Start the frames over, unless a good one came meanwhile.
+    fn recast(&self, key: &str) {
+        {
+            let mut world = self.world();
+            let cdp = world.running.as_ref().map(|running| running.cdp.clone());
+            let Some(browser) = world.browsers.get_mut(key) else {
+                return;
+            };
+            if browser.frame.is_some() || browser.casting.is_empty() {
+                return;
+            }
+            if let Some(cdp) = cdp {
+                cdp.notify(&browser.casting, "Page.stopScreencast", json!({}));
+            }
+            browser.casting.clear();
+        }
+        self.cast(key);
     }
 
     // ---- What Chromium reports ----
@@ -1395,6 +1433,34 @@ impl Browsers {
     }
 }
 
+/// Whether a frame has the pixels asked for, give or take rounding.
+fn fits(data: &str, viewport: Viewport) -> bool {
+    let near = |got: u32, css: u32| (f64::from(got) - f64::from(css) * viewport.scale).abs() <= 2.0;
+    // One that cannot be read is shown as it is.
+    jpeg_size(data)
+        .is_none_or(|(width, height)| near(width, viewport.width) && near(height, viewport.height))
+}
+
+/// A JPEG's size, from the start of its base64.
+fn jpeg_size(data: &str) -> Option<(u32, u32)> {
+    let start = data.get(..data.len().min(4096) / 4 * 4)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(start)
+        .ok()?;
+    let number = |at: usize| {
+        let pair = bytes.get(at..at + 2)?;
+        Some(u32::from(u16::from_be_bytes([pair[0], pair[1]])))
+    };
+    let mut at = 2;
+    loop {
+        // The frame header says the size; the parts before it, their length.
+        if matches!(bytes.get(at + 1)?, 0xc0..=0xc2) {
+            return Some((number(at + 7)?, number(at + 5)?));
+        }
+        at += 2 + number(at + 2)? as usize;
+    }
+}
+
 /// Fail a paused request.
 fn stop(cdp: &Cdp, session: &str, request: &str) {
     cdp.notify(
@@ -1470,4 +1536,25 @@ async fn lay_out(cdp: &Cdp, target: &str, session: &str, viewport: Viewport) -> 
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_of_another_size_is_known_by_its_header() {
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2];
+        jpeg.extend([0xff, 0xc0, 0, 17, 8, 2, 88, 3, 232, 3]);
+        let data = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+        assert_eq!(jpeg_size(&data), Some((1000, 600)));
+        let view = |width, height, scale| Viewport {
+            width,
+            height,
+            scale,
+        };
+        assert!(fits(&data, view(1000, 600, 1.0)) && fits(&data, view(800, 480, 1.25)));
+        assert!(!fits(&data, view(1000, 600, 2.0)));
+        assert!(jpeg_size("").is_none() && jpeg_size("AAAA").is_none());
+    }
 }

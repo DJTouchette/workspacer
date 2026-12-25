@@ -194,6 +194,8 @@ pub(super) struct Browser {
     pub recorder: Option<recordings::Recorder>,
     /// The tab's session whose frames Chromium sends.
     pub casting: String,
+    /// Frames in a row that were not of the size asked for.
+    pub misfits: u32,
     /// The latest frame, for a watcher who joins an idle page.
     pub frame: Option<Value>,
     pub seq: u64,
