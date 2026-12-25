@@ -205,6 +205,10 @@ Contents:
   separate row facts, not status values (see the glossary's *Display state*).
 - **Consts:** method and event name consts generated from
   `hub-vocabulary.json`, so a method string is written once.
+- **Sidebar rules** (`sidebar`, `model_name`): what the session list shows.
+  Reviewed in because two programs must reach the same answer from the same
+  rows: native, which draws without its hub, and the hub, which draws for the
+  phone. Pure functions over a `Row` trait each side implements.
 
 Used by claudemon, hub-rs, native and the TUI. Anything that wants to go in
 the kernel needs a reason in review: a kernel that grows into a "common"

@@ -855,6 +855,13 @@ impl ControllerLoop {
         self.request(SessionsRequest::OpenSessions);
         // And the finished-turn marks another client may have cleared.
         self.request(SessionsRequest::Unseen);
+        // And the sidebar's own shared choices. A hub without them leaves
+        // this device its own, never another hub's.
+        if self.view.may_call(methods::SIDEBAR_SETTINGS) {
+            self.request(SessionsRequest::Sidebar);
+        } else {
+            self.view.sessions.set_sidebar(None);
+        }
         // And the pins and Later/Done marks (the Triage view's). A hub
         // without them shows none: never another hub's, held from
         // before this connection.
@@ -1460,6 +1467,10 @@ impl ControllerLoop {
                     if self.view.sessions.adopt_unseen_document(&data) {
                         self.dirty = true;
                     }
+                } else if topic == events::SIDEBAR_SETTINGS_CHANGED {
+                    if self.view.sessions.adopt_sidebar_document(&data) {
+                        self.dirty = true;
+                    }
                 } else if topic == events::SESSION_TRIAGE_CHANGED {
                     if self.view.sessions.adopt_triage_document(&data) {
                         self.dirty = true;
@@ -1677,6 +1688,7 @@ impl ControllerLoop {
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
+            events::SIDEBAR_SETTINGS_CHANGED.into(),
             events::LOOKOUT_CHANGED.into(),
             events::LAUNCH_PROGRESS.into(),
             events::CONFIG_CHANGED.into(),

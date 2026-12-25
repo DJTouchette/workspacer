@@ -196,6 +196,10 @@
     "sessions.terminalResize",
     "sessions.transcript",
     "sessions.windowsSandboxSetup",
+    "sidebar.clear",
+    "sidebar.get",
+    "sidebar.set",
+    "sidebar.settings",
     "terminals.create",
     "terminals.open",
     "terminals.shells",
@@ -1106,6 +1110,10 @@
       "sessionOpen.cleanup",
       "sessionSeen.get",
       "sessionSeen.mark",
+      "sidebar.clear",
+      "sidebar.get",
+      "sidebar.set",
+      "sidebar.settings",
       "sessionTriage.done",
       "sessionTriage.doneMany",
       "sessionTriage.get",
@@ -1162,6 +1170,8 @@
       "sessionArchive.get",
       "sessionOpen.get",
       "sessionSeen.get",
+      "sidebar.get",
+      "sidebar.settings",
       "sessionTriage.get",
       "lookout.status",
       "lookout.briefing",
@@ -1462,6 +1472,20 @@
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "the hub's whole finished-turn document: session ids and the millisecond each ended a turn no client has opened since. Its read (sessionSeen.get) is in the view tier and the ids and turn ends are what sessions.snapshot already discloses, so receiving it reveals nothing new. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge another client's marks",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "sidebar.changed",
+      "Disposition": "open-by-decision",
+      "Method": "",
+      "Reason": "what changed in the session list as every client draws it: sections, the rows that differ (title, folder, project name, provider, model, status word, menu item names and subagents) and the ids that left. Its read (sidebar.get) is in the view tier and every field is worked out from what sessions.snapshot and the view-tier set documents already disclose, so receiving it reveals nothing new. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge another client's list",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "sidebar.settingsChanged",
+      "Disposition": "open-by-decision",
+      "Method": "",
+      "Reason": "the hub's whole shared sidebar document: which view the list shows, whether the first tidy was answered, and the keys of the finished children the user cleared with when they started and finished. Its read (sidebar.settings) is in the view tier and the ids are what sessions.snapshot already discloses, so receiving it reveals nothing new. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge another client's choices",
       "Publisher": ""
     },
     {

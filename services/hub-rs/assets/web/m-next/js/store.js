@@ -8,6 +8,7 @@
 // `changed()` listeners via `onChange`.
 import { bus, call, can, isOperator, on as onBus, setFirstReads } from './bus.js';
 import { basename, hash, errText, userWords } from './util.js';
+import { rowOf, sidebarRead } from './sidebar.js';
 
 const listeners = new Set();
 export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -342,21 +343,28 @@ const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
 export const canResume = (s) => !!s && !isLive(s) && RESUMABLE.has(s.provider || 'claude') && !!s.cwd;
 export const providerOf = (s) => (s && s.provider) || 'claude';
 
-/** Native's status vocabulary (ui.rs session_status, kept.rs status_of). */
+/** What a session is doing, in the words the session list uses. The snapshot
+ *  says what it does this moment; what else a word depends on (agents it
+ *  waits on, a failed start, a finish nobody opened) only the hub's row says. */
+const REST = new Set(['Idle', 'Ended', 'Paused', 'Finished', 'Agents working', 'Background task', 'Couldn’t start']);
 export function status(s) {
-  if (hubDown(s)) return { label: 'Offline', tone: 'muted', key: 'offline' };
-  if (!isLive(s)) return isPaused(s) ? { label: 'Paused', tone: 'accent', key: 'paused' } : { label: 'Ended', tone: 'muted', key: 'ended' };
-  if (s.pendingApproval) return { label: 'Needs approval', tone: 'warning', key: 'approval' };
-  if (s.pendingQuestions && s.pendingQuestions.length) return { label: 'Needs your input', tone: 'warning', key: 'question' };
-  if (s.starting) return { label: 'Starting', tone: 'muted', key: 'starting' };
+  const now = snapshotStatus(s), row = REST.has(now.label) && rowOf(s.sessionId);
+  return row && REST.has(row.status) ? { ...now, label: row.status, tone: row.tone } : now;
+}
+function snapshotStatus(s) {
+  if (hubDown(s)) return { label: 'Unreachable', tone: 'disabled' };
+  if (!isLive(s)) return isPaused(s) ? { label: 'Paused', tone: 'accent' } : { label: 'Ended', tone: 'muted' };
+  if (s.pendingApproval) return { label: 'Needs approval', tone: 'warning' };
+  if (s.pendingQuestions && s.pendingQuestions.length) return { label: 'Needs your input', tone: 'warning' };
+  if (s.starting) return { label: 'Starting', tone: 'muted' };
   const a = s.ambientState || s.mode || '';
-  if (WORKING.has(a)) return { label: 'Working', tone: 'busy', key: 'working' };
-  if (a === 'waiting_approval' || a === 'approval') return { label: 'Needs approval', tone: 'warning', key: 'approval' };
-  if (a === 'waiting_input' || a === 'question') return { label: 'Needs your input', tone: 'warning', key: 'question' };
-  if (a === 'starting' || a === 'initializing') return { label: 'Starting', tone: 'muted', key: 'starting' };
-  if (a === 'background') return { label: 'Background', tone: 'muted', key: 'background' };
-  if (a === 'idle' || a === 'input') return { label: 'Ready', tone: 'success', key: 'ready' };
-  return { label: 'Session', tone: 'muted', key: 'other' };
+  if (WORKING.has(a)) return { label: 'Working', tone: 'busy' };
+  if (a === 'waiting_approval' || a === 'approval') return { label: 'Needs approval', tone: 'warning' };
+  if (a === 'waiting_input' || a === 'question') return { label: 'Needs your input', tone: 'warning' };
+  if (a === 'starting' || a === 'initializing') return { label: 'Starting', tone: 'muted' };
+  if (a === 'background') return { label: 'Background', tone: 'muted' };
+  if (a === 'idle' || a === 'input') return { label: 'Idle', tone: 'muted' };
+  return { label: 'Session', tone: 'muted' };
 }
 export const needsYou = (s) => isLive(s) && !hubDown(s) && isBlocked(s);
 
@@ -367,43 +375,9 @@ export const titleOf = (s) => (s && (s.label || s.customName || s.name || s.titl
  *  that was made from (`projectCwd`), never the worktree's own folder. */
 export const projectOf = (s) => basename((s && (s.projectCwd || s.cwd)) || '');
 
-// ── lineage (native shell/navigation.rs) ──────────────────────────────────
 /** The session that started this one. Like native's wire DTO, the engine's
  *  `parent_session_id` spelling counts too. */
 export const parentOf = (s) => String((s && (s.parentSessionId || s.parent_session_id)) || '');
-/** Filters apply to whole lineages, not single rows (native lineage_filter):
- *  spawned workers run in their own worktrees and states, so a filter that
- *  matches only the manager would drop its workers, and one that matches only
- *  a worker would show it with no manager, as a row of its own. A session is
- *  kept when it or an ancestor in `list` matches; the ancestors of every kept
- *  session are kept too, as context, so nesting survives filtering. */
-export function lineageFilter(list, matches) {
-  const byId = new Map(list.map((s) => [s.sessionId, s]));
-  const ancestors = (s) => {
-    const out = [], seen = new Set([s.sessionId]);
-    for (let cur = s; ;) {
-      const p = parentOf(cur);
-      const up = p && !seen.has(p) && byId.get(p);
-      if (!up) return out;
-      seen.add(p); out.push(up); cur = up;
-    }
-  };
-  const keep = new Set();
-  for (const s of list) {
-    const chain = ancestors(s);
-    if (matches(s) || chain.some(matches)) {
-      keep.add(s.sessionId);
-      for (const a of chain) keep.add(a.sessionId);
-    }
-  }
-  return list.filter((s) => keep.has(s.sessionId));
-}
-/** When the session was made (ms), for newest-first children; 0 unknown. */
-export const createdAt = (s) => {
-  const t = Date.parse((s && s.startedAt) || '');
-  return Number.isFinite(t) ? t : 0;
-};
-
 /** The model this session runs: the requested selection, else the runtime's. */
 export function modelOf(s) {
   if (!s) return '';
@@ -470,23 +444,15 @@ export function childStatus(c) {
   const st = c.status || 'running';
   if (['running', 'working', 'thinking', 'responding', 'streaming'].includes(st)) return { label: 'Working', tone: 'busy' };
   if (['complete', 'completed', 'done'].includes(st)) return { label: 'Completed', tone: 'success' };
-  if (['stopped', 'ended'].includes(st)) return { label: 'Ended', tone: 'muted' };
+  if (['stopped', 'ended'].includes(st)) return { label: 'Ended', tone: 'success' };
   if (['failed', 'error'].includes(st)) return { label: 'Failed', tone: 'error' };
-  if (st === 'lost') return { label: 'Unavailable', tone: 'muted' };
+  if (st === 'lost') return { label: 'Unavailable', tone: 'error' };
   if (['approval', 'waiting_approval'].includes(st)) return { label: 'Needs approval', tone: 'warning' };
   if (['question', 'waiting_input'].includes(st)) return { label: 'Needs input', tone: 'warning' };
-  if (['input', 'idle'].includes(st)) return { label: 'Ready', tone: 'success' };
-  return { label: 'Starting', tone: 'muted' };
-}
-
-// ── cleared children (device-local, like native's cleared_children) ───────
-const CLEARED_KEY = 'wks.mnext.clearedChildren';
-const cleared = new Set(JSON.parse(localStorage.getItem(CLEARED_KEY) || '[]'));
-export const isCleared = (parentId, childId) => cleared.has(parentId + '/' + childId);
-export function clearChild(parentId, childId) {
-  cleared.add(parentId + '/' + childId);
-  localStorage.setItem(CLEARED_KEY, JSON.stringify([...cleared].slice(-500)));
-  changed(parentId);
+  if (['input', 'idle'].includes(st)) return { label: 'Idle', tone: 'muted' };
+  if (['starting', 'initializing'].includes(st)) return { label: 'Starting', tone: 'muted' };
+  if (st === 'background') return { label: 'Background', tone: 'busy' };
+  return { label: 'Status unavailable', tone: 'muted' };
 }
 
 // ── shared archive ────────────────────────────────────────────────────────
@@ -533,20 +499,9 @@ export function setArchived(id, on) {
 // The user's own decisions about lineages: Pin, Later and Done, shared by
 // every client of this hub (docs/triage-view-and-lookout.md). Keyed by
 // lineage root. View state only: it never starts, stops or changes a
-// session. Which presentation the list uses (Status or Triage) is this
-// device's choice; the state it renders is the hub's. A peer's sessions are
-// never triaged from here.
-const SIDEBAR_VIEW_KEY = 'wks.mnext.sidebarView';
-/** 'status' or 'triage': this device's Sidebar view (any other value reads
- *  as Status, like native). */
-export const sidebarView = () => (localStorage.getItem(SIDEBAR_VIEW_KEY) === 'triage' ? 'triage' : 'status');
-export function setSidebarView(v) {
-  localStorage.setItem(SIDEBAR_VIEW_KEY, v === 'triage' ? 'triage' : 'status');
-  changed();
-}
-/** The Triage view is shown: chosen here, and this hub's document is held. */
-export const triageView = () => sidebarView() === 'triage' && !!triage;
-
+// session. Where a mark puts a lineage is the hub's to say (sidebar.js); the
+// document is held here for the version every change is made against. A
+// peer's sessions are never triaged from here.
 export let triage = null;               // {version, pinned, later, done, resurfaced}
 /** This hub keeps triage (a read succeeded since hello said it may). */
 export let triageSupported = false;
@@ -580,35 +535,6 @@ export function loadTriage() {
     });
 }
 const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-/** `root`'s Later mark unless its time has come: `{until|null, at}`. */
-export function laterOf(root, now = Date.now(), doc = triage) {
-  const l = doc && doc.later[root];
-  if (!l || typeof l !== 'object') return null;
-  const until = finite(l.until);
-  return until === null || until > now ? { until, at: finite(l.at) || 0 } : null;
-}
-/** The mark that decides `root`'s place, by precedence: Later (unexpired) >
- *  Done > Pinned. `{kind, until?, at, order?}` or null. */
-export function triageOf(root, now = Date.now(), doc = triage) {
-  if (!doc || !root || sessionHub.has(root)) return null;
-  const later = laterOf(root, now, doc);
-  if (later) return { kind: 'later', ...later };
-  const d = doc.done[root];
-  if (d) return { kind: 'done', at: finite(d.at) || 0 };
-  const p = doc.pinned[root];
-  if (p) return { kind: 'pinned', order: Number.isInteger(p.order) ? p.order : null, at: finite(p.at) || 0 };
-  return null;
-}
-/** When `root` last came back: the hub's stamp, or an expired Later's time. */
-function resurfacedStamp(root, now, doc) {
-  const r = finite(doc && doc.resurfaced[root]);
-  const l = doc && doc.later[root];
-  const until = l && finite(l.until);
-  const expired = until !== null && until !== undefined && until <= now ? until : null;
-  return Math.max(r || 0, expired || 0) || null;
-}
-/** `root` is pinned (Pinned can coexist with Later or Done). */
-export const isPinned = (root, doc = triage) => !!(doc && root && Object.prototype.hasOwnProperty.call(doc.pinned, root));
 /** The pinned roots in their order (ties by when pinned, then id). */
 export function pinOrder(doc = triage) {
   if (!doc) return [];
@@ -617,138 +543,6 @@ export function pinOrder(doc = triage) {
     const pa = doc.pinned[a], pb = doc.pinned[b];
     return key(pa) - key(pb) || ((finite(pa && pa.at) || 0) - (finite(pb && pb.at) || 0)) || (a < b ? -1 : a > b ? 1 : 0);
   });
-}
-
-/** A time field as epoch ms: a number, or an ISO string; null unknown. */
-const msOf = (v) => {
-  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null;
-  const t = Date.parse(v || '');
-  return Number.isFinite(t) ? t : null;
-};
-/** The visible sessions as lineages (native lineages_of): each root, in the
- *  list's order, with its rows parent first and children newest made first.
- *  A parent that is not listed leaves its child a root; malformed cycles
- *  become lineages of their own. */
-export function lineagesOf(list) {
-  const ids = new Map(list.map((s) => [s.sessionId, s]));
-  const kids = new Map(), roots = [];
-  for (const s of list) {
-    const p = parentOf(s);
-    if (p && p !== s.sessionId && ids.has(p)) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(s); }
-    else roots.push(s);
-  }
-  for (const k of kids.values()) k.sort((a, b) => (msOf(b.startedAt) || 0) - (msOf(a.startedAt) || 0));
-  const seen = new Set(), out = [];
-  for (const root of roots.concat(list)) {
-    const rows = [], stack = [[root, 0]];
-    while (stack.length) {
-      const [s, depth] = stack.pop();
-      if (seen.has(s.sessionId)) continue;
-      seen.add(s.sessionId);
-      rows.push({ s, depth });
-      const k = kids.get(s.sessionId) || [];
-      for (let i = k.length - 1; i >= 0; i--) stack.push([k[i], depth + 1]);
-    }
-    if (rows.length) out.push({ root: root.sessionId, rows });
-  }
-  return out;
-}
-/** A member's own status group (native SessionSection::of, without the
- *  unseen-finish mark this client does not hold). */
-function memberGroup(s) {
-  if (isLive(s) && !hubDown(s) && isBlocked(s)) return 0;            // needs you
-  if (isLive(s) && !hubDown(s) && (isWorking(s) || s.starting || runningTasks(s) > 0)) return 1; // working
-  return 2;                                                           // idle
-}
-/** Top to bottom, as native's triage_sections. */
-export const TRIAGE_SECTIONS = [
-  { id: 'pinned', label: 'Pinned' },
-  { id: 'needs', label: 'Needs you' },
-  { id: 'working', label: 'Working' },
-  { id: 'idle', label: 'Idle' },
-  { id: 'later', label: 'Later' },
-  { id: 'done', label: 'Done' },
-];
-/** The Triage view's sections, each `{id, label, lineages}`; a lineage is
- *  `{root, rows: [{s, depth}], resurfaced, mark}`. A lineage stays together:
- *  the root's mark decides first (Later, then Done, then Pinned), else its
- *  most urgent member. Pinned in the user's order; Needs you and Idle most
- *  recently resurfaced first; Working newest made first; Later soonest back
- *  first ("until brought back" last); Done most recently done first. Ties
- *  keep the list's order. Empty sections are left out. */
-export function triageSections(list, now = Date.now(), doc = triage) {
-  const pins = new Map(pinOrder(doc).map((id, i) => [id, i]));
-  const keyed = [];
-  for (const lin of lineagesOf(list)) {
-    let resurfaced = resurfacedStamp(lin.root, now, doc) || 0;
-    for (const { s } of lin.rows) {
-      for (const t of [msOf(s.startedAt), msOf(s.lastActivity), msOf(s.completedAt), msOf(s.endedAt)]) {
-        if (t && t > resurfaced) resurfaced = t;
-      }
-    }
-    const mark = triageOf(lin.root, now, doc);
-    let section, key;
-    if (mark && mark.kind === 'later') { section = 'later'; key = mark.until === null ? Infinity : mark.until; }
-    else if (mark && mark.kind === 'done') { section = 'done'; key = -mark.at; }
-    else if (mark && mark.kind === 'pinned') { section = 'pinned'; key = pins.has(lin.root) ? pins.get(lin.root) : Infinity; }
-    else {
-      const g = Math.min(...lin.rows.map((r) => memberGroup(r.s)));
-      section = g === 0 ? 'needs' : g === 1 ? 'working' : 'idle';
-      key = section === 'working' ? -(msOf(lin.rows[0].s.startedAt) || 0) : -resurfaced;
-    }
-    keyed.push({ section, key, lineage: { root: lin.root, rows: lin.rows, resurfaced: resurfaced || null, mark } });
-  }
-  const order = TRIAGE_SECTIONS.map((x) => x.id);
-  keyed.sort((a, b) => (order.indexOf(a.section) - order.indexOf(b.section)) || (a.key === b.key ? 0 : a.key < b.key ? -1 : 1));
-  const out = [];
-  for (const k of keyed) {
-    const last = out[out.length - 1];
-    if (last && last.id === k.section) last.lineages.push(k.lineage);
-    else out.push({ ...TRIAGE_SECTIONS.find((x) => x.id === k.section), lineages: [k.lineage] });
-  }
-  return out;
-}
-
-// Words for time (native sessions/triage.rs).
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-const daysApart = (a, b) => Math.round((dayStart(a) - dayStart(b)) / 86400000);
-const dateLabel = (d) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
-/** A row's short age: "now", "4m", "2h", then the weekday within a week
- *  ("Tue"), then the date ("Mar 3"). */
-export function ageLabel(at, now = Date.now()) {
-  if (!at) return '';
-  const minutes = Math.floor((now - at) / 60000);
-  if (minutes < 1) return 'now';
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  const then = new Date(at);
-  return minutes < 7 * 1440 ? DAYS[then.getDay()] : dateLabel(then);
-}
-/** A Later row's time: "until 9:00" today, "until Tue" within a week, else
- *  "until Mar 3"; "until brought back" with no time. */
-export function untilLabel(until, now = Date.now()) {
-  if (until === null || until === undefined) return 'until brought back';
-  const then = new Date(until), today = new Date(now);
-  if (daysApart(then, today) === 0) return 'until ' + then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  if (daysApart(then, today) < 7) return 'until ' + DAYS[then.getDay()];
-  return 'until ' + dateLabel(then);
-}
-/** Do later's choices, as native's LaterPreset; `until` is null for "until
- *  I bring it back". A choice whose time has passed (this evening, after
- *  18:00) is not offered. */
-export function laterPresets(now = Date.now()) {
-  const d = new Date(now);
-  const at = (days, hour) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, hour, 0, 0, 0).getTime();
-  const ahead = 7 - ((d.getDay() + 6) % 7);
-  return [
-    { id: 'hour', label: 'In 1 hour', until: now + 3600000 },
-    { id: 'evening', label: 'This evening', until: at(0, 18) },
-    { id: 'tomorrow', label: 'Tomorrow', until: at(1, 9) },
-    { id: 'nextWeek', label: 'Next week', until: at(ahead, 9) },
-    { id: 'open', label: 'Until I bring it back', until: null },
-  ].filter((p) => p.until === null || p.until > now);
 }
 
 /** `id`'s lineage root among the held local sessions (the top-most held
@@ -765,13 +559,6 @@ export function ancestry(id) {
   if (!chain.length && id) chain.push(id);
   return chain;
 }
-export const rootOf = (id) => { const c = ancestry(id); return c[c.length - 1]; };
-/** The pinned roots the Triage view lists, in their order: held, not
- *  archived, and not the Lookout's own session. */
-export const listedPins = () => {
-  const own = lookoutSession();
-  return pinOrder().filter((x) => sessions.has(x) && !isArchived(x) && x !== own && rootOf(x) === x);
-};
 /** May this connection change triage on `id`: this hub's own session, a hub
  *  that keeps triage, and the method in this token's tier. */
 export const canTriage = (id, method = 'sessionTriage.done') =>
@@ -833,62 +620,16 @@ export function movePin(root, step, listed = () => true) {
 export async function restoreOnSend(id) {
   if (!id || sessionHub.has(id) || !triage || !can('sessionTriage.restore')) return '';
   const now = Date.now();
-  const marked = ancestry(id).filter((x) => { const m = triageOf(x, now); return m && m.kind === 'done'; });
+  const set = (x) => { const l = obj(triage.later[x]), until = finite(l.until); return triage.later[x] && (until === null || until > now); };
+  const marked = ancestry(id).filter((x) => triage.done[x] && !set(x));
   let err = '';
   for (const x of marked) err = (await restoreRoot(x)) || err;
   return err;
 }
 
-/** "Moved by Juno: why" ("Pinned by …" for a pin), `name` being the
- *  assistant's display name, when the entry that decides `root`'s place now
- *  is one the Lookout made (`by: "lookout"`); '' for the user's own marks.
- *  Lenient: another author, or a reason that is not a string, reads as
- *  none; a reason is cut to 200. */
-export function lookoutNote(root, now = Date.now(), doc = triage, name = assistantName()) {
-  const mark = triageOf(root, now, doc);
-  if (!mark) return '';
-  const entry = doc[mark.kind === 'pinned' ? 'pinned' : mark.kind][root];
-  if (!entry || typeof entry !== 'object' || entry.by !== 'lookout') return '';
-  const verb = mark.kind === 'pinned' ? 'Pinned' : 'Moved';
-  const reason = typeof entry.reason === 'string' ? entry.reason.trim().slice(0, 200) : '';
-  return reason ? `${verb} by ${name}: ${reason}` : `${verb} by ${name}`;
-}
-
-// ── First tidy ──────────────────────────────────────────────────────────
-// A one-time offer in the Triage view: when five or more lineages have sat
-// in Idle for more than a week, move them to Done in one change
-// (`sessionTriage.doneMany`), with a short Undo of exactly what the hub
-// moved (`sessionTriage.restoreMany`). Moving or "Not now" is remembered on
-// this device, and the offer never returns.
-const FIRST_TIDY_KEY = 'wks.mnext.firstTidy';
-export const FIRST_TIDY_MIN = 5;
-export const FIRST_TIDY_IDLE_MS = 7 * 86400000;
-const TIDY_UNDO_MS = 10000;
-export let tidyUndo = null;             // {ids, skipped, until}
-let tidyUndoTimer = null, tidyBusy = false;
-/** This connection's hub answered that it has no bulk move. */
-let tidyUnsupported = false;
-export const firstTidyDecided = () => !!localStorage.getItem(FIRST_TIDY_KEY);
-/** Not now: never offered again on this device. */
-export function dismissFirstTidy() { localStorage.setItem(FIRST_TIDY_KEY, 'dismissed'); changed(); }
-/** The roots a tidy would move among `list` (every listed local session):
- *  lineages in Idle whose newest activity is more than a week old. */
-export function staleIdleRoots(list, now = Date.now(), doc = triage) {
-  const idle = triageSections(list, now, doc).find((sec) => sec.id === 'idle');
-  return idle ? idle.lineages.filter((l) => l.resurfaced && l.resurfaced < now - FIRST_TIDY_IDLE_MS && !sessionHub.has(l.root)).map((l) => l.root) : [];
-}
-/** The roots the card offers to move, or null: the Triage view, connected,
- *  a hub (and token) with the bulk move, not answered on this device,
- *  nothing on its way, and enough lineages. */
-export function firstTidyOffer(list, now = Date.now()) {
-  if (!triageView() || !bus.connected || firstTidyDecided() || tidyUnsupported || tidyBusy || !can('sessionTriage.doneMany')) return null;
-  const roots = staleIdleRoots(list, now);
-  return roots.length >= FIRST_TIDY_MIN ? roots : null;
-}
-const unsupportedErr = (e) => /unknown method|method not found|no provider|not offered/i.test(errText(e));
 /** One bulk change, retried once after a lost compare-and-swap. Resolves
  *  to the reply (the document plus `applied` and `skipped`). */
-async function triageMany(method, ids) {
+export async function triageMany(method, ids) {
   for (let attempt = 0; ; attempt++) {
     const params = { sessionIds: ids };
     if (triage) params.ifVersion = triage.version;
@@ -907,47 +648,9 @@ async function triageMany(method, ids) {
     }
   }
 }
-/** Move `roots` to Done. Resolves `{err, applied, skipped}`; a hub without
- *  the bulk move stops offering it on this connection (not remembered, so
- *  an updated hub may still offer it). */
-export async function runFirstTidy(roots) {
-  tidyBusy = true;
-  clearTimeout(tidyUndoTimer);
-  tidyUndo = null;
-  changed();
-  try {
-    const r = await triageMany('doneMany', roots);
-    const applied = (Array.isArray(r.applied) ? r.applied : []).filter((id) => typeof id === 'string' && id);
-    const skipped = Array.isArray(r.skipped) ? r.skipped.length : 0;
-    localStorage.setItem(FIRST_TIDY_KEY, 'moved');
-    if (applied.length && can('sessionTriage.restoreMany')) {
-      tidyUndo = { ids: applied, skipped, until: Date.now() + TIDY_UNDO_MS };
-      tidyUndoTimer = setTimeout(() => { tidyUndo = null; changed(); }, TIDY_UNDO_MS);
-    }
-    return { err: '', applied, skipped };
-  } catch (e) {
-    if (unsupportedErr(e)) { tidyUnsupported = true; return { err: 'this hub cannot move sessions to Done in bulk; update it to tidy from here', applied: [], skipped: 0 }; }
-    return { err: errText(e), applied: [], skipped: 0 };
-  } finally {
-    tidyBusy = false;
-    changed();
-  }
-}
-/** Bring back exactly what the last tidy moved. Resolves an error text or ''. */
-export async function undoFirstTidy() {
-  const undo = tidyUndo;
-  clearTimeout(tidyUndoTimer);
-  tidyUndo = null;
-  changed();
-  if (!undo) return '';
-  try { await triageMany('restoreMany', undo.ids); return ''; } catch (e) { return errText(e); }
-}
-/** "Moved 6 to Done", or "Moved 6 (2 skipped)". */
-export const movedText = (n, skipped) => (skipped ? `Moved ${n} (${skipped} skipped)` : `Moved ${n} to Done`);
-
 // The Lookout: one always-present companion session per hub. The phone shows
-// its status and opens its chat; it never starts one (lookout.open is not in
-// a phone's tier).
+// its status and opens its chat; it starts one only where its token may (a
+// phone's may not).
 export let lookout = null;              // {state, name, sessionId?, unread, counts}
 let lookoutReadSeq = 0, lookoutEventSinceRead = false;
 function applyLookout(st) {
@@ -1106,11 +809,25 @@ export async function removeSkill(name) {
     return '';
   } catch (e) { return errText(e); }
 }
+/** Whether this token may start the assistant. */
+export const canOpenLookout = () => !!lookout && bus.connected && can('lookout.open');
+let lookoutOpening = false;
+/** Start or resume it. Resolves `{id}` or `{err}`. */
+export async function openLookout() {
+  lookoutOpening = true;
+  changed();
+  try {
+    const r = await call('lookout.open', {}, 425000);
+    return { id: String((r && r.sessionId) || lookoutSession()) };
+  } catch (e) { return { err: errText(e) }; }
+  finally { lookoutOpening = false; changed(); }
+}
 /** The Lookout row: the assistant's name, its dot tone and second line. */
 export function lookoutRow() {
   if (!lookout) return null;
   const id = lookoutSession();
   const name = assistantName();
+  if (lookoutOpening) return { id: '', name, state: 'starting', text: 'Starting…' };
   const own = id && sessions.get(id);
   if (own && isLive(own) && isBlocked(own)) return { id, name, state: 'needsYou', text: 'Needs your answer' };
   const counts = obj(lookout.counts);
@@ -1119,7 +836,7 @@ export function lookoutRow() {
     case 'idle': return { id, name, state: 'idle', text: 'Nothing new' };
     case 'noticing': return { id, name, state: 'noticing', text: `${n(lookout.unread)} new` };
     case 'needsYou': return { id, name, state: 'needsYou', text: `${n(counts.needsYou)} need you` };
-    default: return { id: '', name, state: 'off', text: 'Off' };
+    default: return { id: '', name, state: 'off', text: canOpenLookout() ? 'Off — tap to start' : 'Off' };
   }
 }
 
@@ -1699,6 +1416,7 @@ setFirstReads(() => {
     ['federation.peers', {}],
     ['sessionOpen.get', {}],
     ['sessionArchive.get', {}],
+    sidebarRead(),
   ];
   const s = sessions.get(watching);
   if (watching && !hubOf(s) && !(s && s.conversation && s.conversation.length)) {
@@ -1727,7 +1445,7 @@ onBus('hello', () => {
 onBus('state', (on) => {
   // Disconnected: nothing held says what the hub's triage is now (the next
   // hello reads it again).
-  if (!on) { triage = null; lookout = null; triageReadSeq++; lookoutReadSeq++; tidyUnsupported = false; }
+  if (!on) { triage = null; lookout = null; triageReadSeq++; lookoutReadSeq++; }
   changed();
 });
 onBus('event', (ev) => {

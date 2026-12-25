@@ -83,7 +83,7 @@ impl Workspace {
 
     /// The roots the card offers to move, while it is offered: the Triage
     /// view, connected to a hub with the bulk move, every shared set this
-    /// count depends on read, not answered on this device, nothing on its
+    /// count depends on read, not answered already, nothing on its
     /// way, and at least [`FIRST_TIDY_MIN`] lineages to move.
     pub(in crate::ui) fn first_tidy_offer(&self) -> Option<Vec<String>> {
         let sessions = &self.view.sessions;
@@ -142,8 +142,7 @@ impl Workspace {
                 }
                 (None, tidied) => {
                     let tidied = tidied.map(|t| (*t).clone()).unwrap_or_default();
-                    self.settings.first_tidy_decided = true;
-                    self.save_settings(cx);
+                    self.decide_first_tidy(cx);
                     if tidied.applied.is_empty() {
                         self.extras.notice = moved_text(0, tidied.skipped);
                     } else {
@@ -195,10 +194,9 @@ impl Workspace {
         self.request(SessionsRequest::DoneMany { sessions }, cx);
     }
 
-    /// Not now: never offered again on this device.
+    /// Not now: never offered again, on any client of this hub.
     pub(in crate::ui) fn dismiss_first_tidy(&mut self, cx: &mut Context<Self>) {
-        self.settings.first_tidy_decided = true;
-        self.save_settings(cx);
+        self.decide_first_tidy(cx);
     }
 
     /// Bring back exactly the roots the last tidy moved.

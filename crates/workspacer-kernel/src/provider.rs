@@ -59,6 +59,15 @@ impl Provider {
     pub fn is_claude(&self) -> bool {
         matches!(self, Provider::Claude)
     }
+
+    /// The hub can resume a stopped session of this provider: the built-ins
+    /// it launches, and ACP agents (it relaunches the recorded agent).
+    pub fn resumable(&self) -> bool {
+        matches!(
+            self,
+            Provider::Claude | Provider::Codex | Provider::Antigravity | Provider::Acp
+        )
+    }
 }
 
 #[cfg(test)]

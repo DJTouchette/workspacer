@@ -6,7 +6,7 @@ use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point};
 use wks_native::kernel::SessionId;
 use wks_native::sessions::requests::TriageChange;
-use wks_native::sessions::triage::LaterPreset;
+use wks_native::sessions::triage::{LaterPreset, LaterUntil as _};
 
 pub(in crate::ui) struct SessionMenu {
     pub session: SessionId,
@@ -15,169 +15,30 @@ pub(in crate::ui) struct SessionMenu {
     pub position: Point<Pixels>,
 }
 
-/// One menu row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum Item {
-    Open,
-    Rename,
-    Stop,
-    Resume,
-    NewHere,
-    FilterProject,
-    CopyFolder,
-    CopyId,
-    ShowFolder,
-    Pin,
-    Unpin,
-    MoveUp,
-    MoveDown,
-    Later(LaterPreset),
-    Done,
-    BringBack,
-    Clear,
-    Archive,
-    Restore,
-}
+pub(in crate::ui) use wks_native::kernel::sidebar::menu::{Facts, Item, TriageFacts, items};
 
-impl Item {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Rename => "Rename…",
-            Self::Stop => "Stop current turn",
-            Self::Resume => "Resume…",
-            Self::NewHere => "New session in this folder",
-            Self::FilterProject => "Show only this project",
-            Self::CopyFolder => "Copy folder path",
-            Self::CopyId => "Copy session ID",
-            Self::ShowFolder => "Show folder",
-            Self::Pin => "Pin",
-            Self::Unpin => "Unpin",
-            Self::MoveUp => "Move up",
-            Self::MoveDown => "Move down",
-            Self::Later(LaterPreset::Hour) => "Do later · in 1 hour",
-            Self::Later(LaterPreset::Evening) => "Do later · this evening",
-            Self::Later(LaterPreset::Tomorrow) => "Do later · tomorrow",
-            Self::Later(LaterPreset::NextWeek) => "Do later · next week",
-            Self::Later(LaterPreset::Open) => "Do later · until I bring it back",
-            Self::Done => "Mark done",
-            Self::BringBack => "Bring back",
-            Self::Clear => "Clear from sidebar",
-            Self::Archive => "Archive",
-            Self::Restore => "Restore from archive",
-        }
+/// The icon a row draws, by the name the shared menu gives it.
+fn icon(item: Item) -> IconName {
+    match item.icon() {
+        "arrow-right" => IconName::ArrowRight,
+        "replace" => IconName::Replace,
+        "circle-x" => IconName::CircleX,
+        "redo" => IconName::Redo,
+        "plus" => IconName::Plus,
+        "search" => IconName::Search,
+        "copy" => IconName::Copy,
+        "folder-open" => IconName::FolderOpen,
+        "star" => IconName::Star,
+        "star-off" => IconName::StarOff,
+        "chevron-up" => IconName::ChevronUp,
+        "chevron-down" => IconName::ChevronDown,
+        "calendar" => IconName::Calendar,
+        "circle-check" => IconName::CircleCheck,
+        "undo" => IconName::Undo,
+        "eye-off" => IconName::EyeOff,
+        "inbox" => IconName::Inbox,
+        other => unreachable!("no icon for {other}: add it here"),
     }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Rename => "rename",
-            Self::Stop => "stop",
-            Self::Resume => "resume",
-            Self::NewHere => "new-here",
-            Self::FilterProject => "filter-project",
-            Self::CopyFolder => "copy-folder",
-            Self::CopyId => "copy-id",
-            Self::ShowFolder => "show-folder",
-            Self::Pin => "pin",
-            Self::Unpin => "unpin",
-            Self::MoveUp => "move-up",
-            Self::MoveDown => "move-down",
-            Self::Later(LaterPreset::Hour) => "later-hour",
-            Self::Later(LaterPreset::Evening) => "later-evening",
-            Self::Later(LaterPreset::Tomorrow) => "later-tomorrow",
-            Self::Later(LaterPreset::NextWeek) => "later-next-week",
-            Self::Later(LaterPreset::Open) => "later-open",
-            Self::Done => "done",
-            Self::BringBack => "bring-back",
-            Self::Clear => "clear",
-            Self::Archive => "archive",
-            Self::Restore => "restore",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Open => IconName::ArrowRight,
-            Self::Rename => IconName::Replace,
-            Self::Stop => IconName::CircleX,
-            Self::Resume => IconName::Redo,
-            Self::NewHere => IconName::Plus,
-            Self::FilterProject => IconName::Search,
-            Self::CopyFolder | Self::CopyId => IconName::Copy,
-            Self::ShowFolder => IconName::FolderOpen,
-            Self::Pin => IconName::Star,
-            Self::Unpin => IconName::StarOff,
-            Self::MoveUp => IconName::ChevronUp,
-            Self::MoveDown => IconName::ChevronDown,
-            Self::Later(_) => IconName::Calendar,
-            Self::Done => IconName::CircleCheck,
-            Self::BringBack => IconName::Undo,
-            Self::Clear => IconName::EyeOff,
-            Self::Archive | Self::Restore => IconName::Inbox,
-        }
-    }
-
-    /// Rows sit in groups, a divider between: everyday actions, triage,
-    /// then those that change or end something.
-    fn group(self) -> u8 {
-        match self {
-            Self::Clear | Self::Archive | Self::Restore => 2,
-            Self::Pin
-            | Self::Unpin
-            | Self::MoveUp
-            | Self::MoveDown
-            | Self::Later(_)
-            | Self::Done
-            | Self::BringBack => 1,
-            _ => 0,
-        }
-    }
-}
-
-/// Where the session's lineage stands in the hub's triage document.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::ui) enum TriageFacts {
-    /// The hub keeps no triage, or this session cannot use it here.
-    #[default]
-    Off,
-    /// Shown in the Status view: only bringing a lineage back is offered.
-    Status { set_aside: bool },
-    /// Shown in the Triage view.
-    Triage {
-        pinned: bool,
-        /// First and last among the pins (no Move up / Move down).
-        first: bool,
-        last: bool,
-        later: bool,
-        done: bool,
-        /// Which Do later choices are offered now, in
-        /// [`LaterPreset::ALL`]'s order (a time past or skipped is not).
-        presets: [bool; 5],
-    },
-}
-
-/// What the menu can do for a session, given where things stand.
-#[derive(Clone, Copy, Debug, Default)]
-pub(in crate::ui) struct Facts {
-    pub connected: bool,
-    pub demo: bool,
-    /// On a linked machine: its folder and archive are not this computer's.
-    pub remote: bool,
-    /// A linked machine's Lookout: read here, never controlled.
-    pub read_only: bool,
-    pub working: bool,
-    pub stopped: bool,
-    pub resumable: bool,
-    /// This window is pinned to one session by `--session`.
-    pub pinned: bool,
-    pub archived: bool,
-    /// A finished nested child, which the sidebar clears rather than archives.
-    pub finished_child: bool,
-    /// Its folder exists on this computer.
-    pub folder_here: bool,
-    pub has_folder: bool,
-    pub triage: TriageFacts,
 }
 
 /// A context menu's narrowest width.
@@ -284,86 +145,6 @@ pub(in crate::ui) fn menu_layer(
     gpui::deferred(layer).with_priority(2).into_any_element()
 }
 
-/// The rows offered, in order.
-pub(in crate::ui) fn items(f: Facts) -> Vec<Item> {
-    let live = f.connected && !f.demo;
-    let mut rows = vec![Item::Open];
-    let live = live && !f.read_only;
-    if live {
-        rows.push(Item::Rename);
-    }
-    if live && f.working {
-        rows.push(Item::Stop);
-    }
-    if live && f.stopped && f.resumable && !f.remote && !f.pinned {
-        rows.push(Item::Resume);
-    }
-    if f.has_folder {
-        if live && !f.remote && !f.pinned {
-            rows.push(Item::NewHere);
-        }
-        rows.push(Item::FilterProject);
-        rows.push(Item::CopyFolder);
-    }
-    rows.push(Item::CopyId);
-    if f.folder_here && !f.remote {
-        rows.push(Item::ShowFolder);
-    }
-    match f.triage {
-        TriageFacts::Off => {}
-        TriageFacts::Status { set_aside } => {
-            if set_aside {
-                rows.push(Item::BringBack);
-            }
-        }
-        TriageFacts::Triage {
-            pinned,
-            first,
-            last,
-            later,
-            done,
-            presets,
-        } => {
-            if pinned {
-                rows.push(Item::Unpin);
-                if !first {
-                    rows.push(Item::MoveUp);
-                }
-                if !last {
-                    rows.push(Item::MoveDown);
-                }
-            } else {
-                rows.push(Item::Pin);
-            }
-            if later || done {
-                rows.push(Item::BringBack);
-            }
-            if !later {
-                rows.extend(
-                    LaterPreset::ALL
-                        .into_iter()
-                        .zip(presets)
-                        .filter(|(_, offered)| *offered)
-                        .map(|(preset, _)| Item::Later(preset)),
-                );
-            }
-            if !done {
-                rows.push(Item::Done);
-            }
-        }
-    }
-    if f.finished_child {
-        rows.push(Item::Clear);
-    } else if live && !f.remote {
-        rows.push(if f.archived {
-            Item::Restore
-        } else {
-            Item::Archive
-        });
-    }
-    rows
-}
-
 impl Workspace {
     /// Open the menu for `session` where the pointer was pressed.
     pub(in crate::ui) fn open_session_menu(
@@ -382,6 +163,16 @@ impl Workspace {
             position,
         });
         cx.notify();
+    }
+
+    /// The menu's items for `session`, listed under `root`.
+    pub(in crate::ui) fn session_menu_items(
+        &self,
+        session: &Session,
+        root: &str,
+        cx: &App,
+    ) -> Vec<Item> {
+        items(self.session_menu_facts(session, root, cx))
     }
 
     fn session_menu_facts(&self, session: &Session, root: &str, cx: &App) -> Facts {
@@ -442,7 +233,7 @@ impl Workspace {
             .iter()
             .find(|s| s.id == menu.session)?;
         let p = self.palette();
-        let rows = items(self.session_menu_facts(session, menu.root.as_str(), cx));
+        let rows = self.session_menu_items(session, menu.root.as_str(), cx);
         let title = self.session_title(session);
         let close = menu_closer(cx, |this| this.session_menu = None);
         let mut list = menu_surface("session-menu", p)
@@ -464,12 +255,12 @@ impl Workspace {
                 group = item.group();
                 list = list.child(menu_divider(p));
             }
-            let danger = matches!(item, Item::Archive | Item::Stop);
+            let danger = item.danger();
             list = list.child(
                 menu_row(
                     item.id(),
                     format!("session-menu-{}", item.id()),
-                    item.icon(),
+                    icon(item),
                     item.label(),
                     danger,
                     p,
@@ -506,7 +297,10 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if !items(self.session_menu_facts(&session, root.as_str(), cx)).contains(&item) {
+        if !self
+            .session_menu_items(&session, root.as_str(), cx)
+            .contains(&item)
+        {
             cx.notify();
             return;
         }

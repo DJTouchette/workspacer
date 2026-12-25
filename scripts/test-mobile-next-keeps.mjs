@@ -12,6 +12,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sidebarOf } from './mobile-next-sidebar.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.resolve(process.env.WKS_WEB_DIR || path.join(ROOT, 'services/hub-rs/assets/web'));
@@ -23,7 +24,8 @@ const failures = [];
 let checks = 0;
 const check = (ok, what, detail = '') => { checks++; if (!ok) failures.push(what + (detail === '' ? '' : ': ' + detail)); };
 
-function fakeBus() {
+function fakeBus(source) {
+  const sidebarOf = new Function('return ' + source)();
   const now = Date.now();
   const rows = Array.from({ length: 40 }, (_, i) => ({ sessionId: 's' + i, cwd: '/w/a', label: 'Agent ' + i, provider: 'claude', transport: 'stream',
     status: 'active', mode: 'idle', ambientState: 'idle', sparse: true, lastActivity: now - i * 1000, subagents: [] }));
@@ -40,6 +42,7 @@ function fakeBus() {
       const to = p.beforeSeq ? p.beforeSeq - 1 : items.length, page = p.sinceSeq ? [] : items.slice(Math.max(0, to - 60), to);
       return { seq: items.length, first_seq: 1, window_first_seq: page.length ? page[0].seq : 0, items: page, ...(p.beforeSeq ? { before: p.beforeSeq } : {}) };
     }
+    if (method === 'sidebar.get') return sidebarOf(rows);
     if (method === 'sessionTriage.get') return { version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} };
     if (method === 'sessionArchive.get') return { version: 1, archived: {} };
     if (method === 'sessionOpen.get') return { version: 1, open: Object.fromEntries(rows.map((r) => [r.sessionId, now])), ended: {} };
@@ -102,7 +105,7 @@ const context = await browser.newContext({ viewport: { width: 390, height: 844 }
 const page = await context.newPage();
 page.setDefaultTimeout(8000);
 page.on('pageerror', (e) => errors.push(e.message));
-await page.addInitScript(fakeBus);
+await page.addInitScript(fakeBus, sidebarOf.toString());
 const at = () => page.evaluate(() => location.hash);
 const click = (sel) => page.evaluate((q) => document.querySelector(q).click(), sel);
 const calls = (method) => page.evaluate((m) => window.__calls.filter((c) => c.method === m), method);

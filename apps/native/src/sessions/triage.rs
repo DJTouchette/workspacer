@@ -72,44 +72,18 @@ fn local<Tz: TimeZone>(at: i64, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
     DateTime::from_timestamp_millis(at).map(|t| t.with_timezone(&now.timezone()))
 }
 
-/// Do later's choices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LaterPreset {
-    Hour,
-    /// 18:00 today; not offered once it has passed.
-    Evening,
-    /// 09:00 tomorrow.
-    Tomorrow,
-    /// 09:00 next Monday: the Monday after today, so on a Sunday it is
-    /// tomorrow and on a Monday a week ahead.
-    NextWeek,
-    /// Until brought back by hand.
-    Open,
-}
+pub use crate::kernel::sidebar::menu::LaterPreset;
 
-impl LaterPreset {
-    pub const ALL: [Self; 5] = [
-        Self::Hour,
-        Self::Evening,
-        Self::Tomorrow,
-        Self::NextWeek,
-        Self::Open,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hour => "In 1 hour",
-            Self::Evening => "This evening",
-            Self::Tomorrow => "Tomorrow",
-            Self::NextWeek => "Next week",
-            Self::Open => "Until I bring it back",
-        }
-    }
-
+/// When a preset comes due, by the local clock.
+pub trait LaterUntil {
     /// The `until` to send (ms; `Some(None)` for until brought back), or
     /// `None` when this choice is not offered now: its time has passed, or
     /// the local clock skips it (a daylight-saving gap).
-    pub fn until<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<Option<i64>> {
+    fn until<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<Option<i64>>;
+}
+
+impl LaterUntil for LaterPreset {
+    fn until<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<Option<i64>> {
         let at = |days: i64, hour: u32| {
             let day = now.date_naive() + Duration::days(days);
             let time = NaiveTime::from_hms_opt(hour, 0, 0)?;
