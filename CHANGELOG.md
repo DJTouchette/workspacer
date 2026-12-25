@@ -536,6 +536,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   the launch may have run.
 
 ### Removed
+- The "Make a workspacer plugin" starter is hidden in the Library until plugins
+  work in the native app. A copy you edited stays.
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
   verification scripts) and the hub's Fly self-stop for `machine.stop`.
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
