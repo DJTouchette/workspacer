@@ -7,6 +7,21 @@ rolling `nightly` prerelease tracks `main` between tagged releases.
 
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- Notes about you: with shared memory on, Claude and Codex agents also save what
+  they learn about you, and read it in every project. Settings, Providers, Shared
+  memory (called Project memory in 0.172.0) lists these notes apart from each
+  project's, and any of them can be deleted. After the first change, 0.172.0 can
+  no longer read the notes file, and leaves it as it is.
+
+### Fixed
+- `workspacer send --wait` prints the reply to its own message, not the reply to
+  a worker's finish notice that reached the agent first.
+- On a slow machine, several writers of one project brief wait for each other
+  instead of the last giving up after three seconds.
+
 ## [0.172.0] - 2026-12-25
 
 ### Added

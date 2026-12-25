@@ -253,11 +253,6 @@ impl App {
             _runtime: runtime,
         };
         app.until("the roster", |this| this.view.sessions.open_set().is_some());
-        // A linked machine's sessions are listed after this one's, and only a
-        // listed session can be selected.
-        app.until("the session listed", |this| {
-            this.view.sessions.roster.iter().any(|s| s.id == shown)
-        });
         app.open(shown);
         app.until("the conversation", |this| !this.view.conversation.loading);
         app
