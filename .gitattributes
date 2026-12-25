@@ -25,3 +25,5 @@
 /apps/native/src/shell/update_helper.ps1 text eol=lf
 # Bundled from their sources by scripts/check-mobile-next-assets.mjs --write.
 /services/hub-rs/assets/web/m-next/app.bundle.* text eol=lf linguist-generated -diff
+# The library test compares these texts with the hash of what releases wrote.
+/services/hub-rs/tests/fixtures/plugin-starter-*.txt text eol=lf
