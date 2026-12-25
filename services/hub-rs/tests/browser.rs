@@ -538,6 +538,10 @@ async fn an_agent_opens_reads_and_works_a_page() {
         .act("type", "textbox Password", json!({"text": "hunter2"}))
         .await
         .unwrap();
+    // Text typed in a field sends for no spelling dictionary.
+    let profile = running(&world.mark).1.unwrap();
+    assert!(profile.join("Default").exists());
+    assert!(!profile.join("Dictionaries").exists());
     assert_eq!(agent.js("pass.value").await, "hunter2");
     assert!(!agent.tree().await.contains("hunter2"));
     assert!(!world.state("worker").await.to_string().contains("hunter2"));

@@ -135,6 +135,11 @@ fn installed() -> Vec<PathBuf> {
     .collect()
 }
 
+/// Without these, typing in a field makes Chromium fetch a spelling dictionary
+/// from Google. No switch stops that, and without the empty `dictionary` it
+/// fills the list with one for its own language.
+const PREFERENCES: &str = r#"{"browser":{"enable_spellchecking":false},"spellcheck":{"dictionaries":[],"dictionary":""}}"#;
+
 /// The switches every start uses. `extra` come last, where Chromium lets them
 /// win.
 fn switches(profile: &Path, extra: &[String]) -> Vec<String> {
@@ -215,6 +220,9 @@ impl Process {
         let lock = File::create(&making)?;
         lock.lock_exclusive()?;
         std::fs::rename(&making, profile.path().join(LOCK))?;
+        let settings = profile.path().join("Default");
+        std::fs::create_dir(&settings)?;
+        std::fs::write(settings.join("Preferences"), PREFERENCES)?;
 
         let (their_reader, writer) = os_pipe::pipe()?;
         let (reader, their_writer) = os_pipe::pipe()?;

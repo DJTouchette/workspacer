@@ -157,7 +157,8 @@ and neither is the agent that drives them.
 - **Control.** Chromium is driven over a pipe only the hub holds, never a
   debugging port, which any local process could use. Its environment is
   scrubbed of the hub's credentials, its profile is a temporary folder, and the
-  user's own browser profile is never read. Chromium's sandbox is on unless the
+  user's own browser profile is never read. Chromium's background requests to
+  its maker are switched off, its spelling dictionary included. Chromium's sandbox is on unless the
   hub runs as root, where Chromium cannot use it.
 - **Which browser.** `admission::sanitize` stamps the calling session from its
   token, so an agent reaches its own session's browser and no other. Watching,
