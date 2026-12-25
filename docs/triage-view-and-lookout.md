@@ -21,7 +21,7 @@ of the list.
 
 | Term | Meaning | Notes |
 |---|---|---|
-| **Sidebar view** | Native setting `sidebar_view: Status \| Triage`. Device-local preference; the state it renders is hub-shared. | `Status` is today's sidebar, unchanged. |
+| **Sidebar view** | Status \| Triage, shared by every client of the hub (`sidebar.set`; see `docs/session-roster.md` §9), as is the state it renders. | `Status` is today's sidebar, unchanged. |
 | **Triage view** | The sidebar presentation described here. | |
 | **Pin** | Keep a lineage at the top, in an order you choose. | Already the TUI's word (harpoon pins); this makes it hub-shared. |
 | **Later** | Hide a lineage until a time ("Later: tomorrow 9:00"), or until you bring it back. | Verb: *Do later*. |
@@ -501,10 +501,8 @@ are judgments written only by the Lookout.**
 
 ## Settings
 
-- Native `Settings.sidebar_view: SidebarView { Status, Triage }`, defaulting to
-  `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
-  `segmented()` picker. `native-settings.json` is not covered by
-  `contracts/config-lock.json`.
+- The view is the hub's (`sidebar.set`), defaulting to `Status`. Native keeps a
+  copy in `native-settings.json` for a hub too old to share it.
 - Hub `config.yaml`: `agents.lookout.{name, summaries, fullAccess, cwd,
   freshAfterIdleHours, provider, model, summaryProvider, summaryModel}`.
   `fullAccess` (boolean, default true) is described under *What it is*; a
@@ -1087,10 +1085,10 @@ cover that; none needs a model unless asked.
   `duplicate` (its lineage came earlier in the call), `pinned` and
   `needsYou` and `unknownState` (`doneMany` only; checked inside the
   write, as for `lookout.triage`), or `unchanged`. A version mismatch
-  refuses the whole call. Clients offer it once per device, when the user
-  switches to Triage and at least 5 lineages have been idle more than 7
-  days, are not pinned and do not need the user: "Mark N old lineages
-  Done?", with Undo through `restoreMany` of `applied`.
+  refuses the whole call. Clients offer it in the Triage view until one
+  of them has answered (`sidebar.set {firstTidyDecided}`), when at least 5
+  lineages have been idle more than 7 days, are not pinned and do not need
+  the user, with Undo through `restoreMany` of `applied`.
 
 ## Skills and jobs
 
@@ -1313,10 +1311,9 @@ Triage:
 
 - Native and `/m-next` restore Done when the user sends a message, and
   render the Triage view. The legacy `/m` page and the TUI do not yet.
-- `/m-next` does not track `sessionSeen`, so its Needs you section counts
-  only blocked members, not unopened finished turns. Its Status view shows
-  no Later/Done tag, and a phone cannot start a Lookout (`lookout.open` is
-  operator-only), only open a running one.
+- `/m-next` draws the list the hub works out (`docs/session-roster.md` §9), so
+  it matches native. It can start a Lookout only with an operator token
+  (`lookout.open`).
 - A Peer's Sessions cannot be triaged from this hub (see Federation above).
 - Moving a pin while a filter hides other pins puts the hidden pins after
   the visible ones.

@@ -282,12 +282,13 @@ approval does. The hub keeps that as shared view state too, in
 - **Rendering.** A marked session that is not busy reads **Finished** and sits
   under the sidebar's Needs you heading. Once seen, an idle session reads
   **Idle**. A decision or a new turn outranks the mark. Native marks the open
-  conversation seen when its window is focused, once per finished turn.
-  Web and the CLI do not read the marks yet.
+  conversation seen when its window is focused, once per finished turn, and
+  `/m-next` the open chat while the page is visible. The older web pages and
+  the CLI do not read the marks yet.
 
 ### 8. Pinned, Later and Done (`sessionTriage`)
 
-The native **Triage view** (Settings → General → Sidebar view) lets the
+The **Triage view** (Settings → Sidebar view, native and `/m-next`) lets the
 user decide where a lineage sits. The hub keeps that as shared view state in
 `session-triage.json`:
 `{version, pinned: {id: {order, at}}, later: {id: {until, at}}, done: {id: {at}}, resurfaced: {id: at}}`,
@@ -306,8 +307,34 @@ keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
   message into the lineage. Peer rows never touch it.
 - **Dropped with the session.** Archive, cleanup and forget remove a session's
   triage entries; undoing an archive does not restore them.
-- **Rendering.** Only native reads it. The Status view shows a muted
+- **Rendering.** Native and `/m-next`. The Status view shows a muted
   Later/Done tag and is otherwise unchanged.
+
+### 9. One sidebar (`sidebar.get`)
+
+Native and `/m-next` show the same list. Its rules (what is listed, sections,
+order, nesting, status words and tones, model names, menu rows) live once, in
+`crates/workspacer-kernel/src/sidebar` and `model_name.rs`. Native runs them
+itself, because it must draw while the hub is unreachable; the hub runs them
+for the phone (`services/hub-rs/src/services/sessions/sidebar`) and serves the
+result. `contracts/sidebar-cases.json` holds both to one answer.
+
+- **`sidebar.get {known?}`** (view tier): the whole list, `{version, view,
+  sections, total, hosts, tidy?, assistant?, menuItems, rows}`, or
+  `{version, same: true}` for whoever holds `known`. `loading: true` until the
+  hub has read its fleet once.
+- **`sidebar.changed`**: the new head, the rows that changed and `gone`, on top
+  of version `base`. A client holding another version reads the list again.
+  Published only while somebody has read the list in the last five minutes.
+- **Shared by every client** (`sidebar.settings`, `sidebar.settingsChanged`;
+  written by `sidebar.set` and `sidebar.clear`, triage tier): the view, whether
+  the first tidy was answered, and the cleared children. Each used to be kept
+  per device; a client hands its old choices over once.
+- **Per device:** the host and project filters, the search, which of Later and
+  Done is open, the clock's 12 or 24 hours.
+
+To change the list, change the kernel module, then rewrite the cases (see
+`contracts/README.md`) and read the diff.
 
 ### Clients in scope
 

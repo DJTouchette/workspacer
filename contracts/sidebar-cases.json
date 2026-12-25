@@ -1,0 +1,1189 @@
+{
+  "_comment": "One fleet and the sidebar every client draws from it. The hub (services/sessions/sidebar, which the phone page draws) and the native app each fold `rows` and `sets` with their own adapter and must reach `expected`. `sections` lists every row as '<id> <depth>'.",
+  "expected": {
+    "status": {
+      "rows": {
+        "ask": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "Opus 5.6",
+          "project": "The Shop",
+          "status": "Needs approval",
+          "title": "Asks first",
+          "tone": "warning",
+          "working": false
+        },
+        "carry": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Idle",
+          "title": "Carries on",
+          "tone": "muted",
+          "working": false
+        },
+        "done": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "bring-back",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Idle",
+          "title": "All done",
+          "tone": "muted",
+          "working": false
+        },
+        "ended": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Ended",
+          "title": "Ended",
+          "tone": "muted",
+          "working": false
+        },
+        "fin": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Finished",
+          "title": "Finished, not opened",
+          "tone": "success",
+          "working": false
+        },
+        "helper": {
+          "menu": [
+            "open",
+            "rename",
+            "stop",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Working",
+          "title": "Helper",
+          "tone": "busy",
+          "working": true
+        },
+        "helper-done": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "clear"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Idle",
+          "title": "Helper, finished",
+          "tone": "muted",
+          "working": false
+        },
+        "later": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "bring-back",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Idle",
+          "title": "For later",
+          "tone": "muted",
+          "working": false
+        },
+        "lead": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Agents working",
+          "title": "Lead",
+          "tone": "busy",
+          "working": true
+        },
+        "paused": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Paused",
+          "title": "Paused",
+          "tone": "accent",
+          "working": false
+        },
+        "pin": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "site",
+          "status": "Idle",
+          "title": "Pinned",
+          "tone": "muted",
+          "working": false
+        },
+        "pin2": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Idle",
+          "title": "Pinned second",
+          "tone": "muted",
+          "working": false
+        },
+        "quiet": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Agents working",
+          "subagents": [
+            [
+              "explore",
+              "Working",
+              "busy",
+              "claude",
+              ""
+            ],
+            [
+              "Read the docs",
+              "Completed",
+              "success",
+              "claude",
+              "Haiku 5.5"
+            ],
+            [
+              "Lost one",
+              "Unavailable",
+              "error",
+              "claude",
+              ""
+            ]
+          ],
+          "title": "Idle",
+          "tone": "busy",
+          "working": true
+        },
+        "refused": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Couldn’t start",
+          "title": "Could not start",
+          "tone": "error",
+          "working": false
+        },
+        "resuming": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Paused",
+          "title": "Resuming",
+          "tone": "accent",
+          "working": false
+        },
+        "shell": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Finished",
+          "title": "Left a server running",
+          "tone": "success",
+          "working": false
+        },
+        "think": {
+          "menu": [
+            "open",
+            "rename",
+            "stop",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "Opus 5.6",
+          "project": "The Shop",
+          "status": "Working",
+          "title": "Mid turn",
+          "tone": "busy",
+          "working": true
+        },
+        "tool": {
+          "menu": [
+            "open",
+            "rename",
+            "stop",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "GPT-5.5",
+          "project": "The Shop",
+          "status": "Working",
+          "title": "Runs a tool",
+          "tone": "busy",
+          "working": true
+        },
+        "untitled": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "unnamed",
+          "status": "Idle",
+          "title": "unnamed",
+          "tone": "muted",
+          "working": false
+        },
+        "unused": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Ended",
+          "title": "Never used",
+          "tone": "muted",
+          "working": false
+        }
+      },
+      "sections": [
+        {
+          "id": "needsYou",
+          "label": "NEEDS YOU",
+          "rows": [
+            "fin 0",
+            "ask 0"
+          ]
+        },
+        {
+          "id": "working",
+          "label": "WORKING",
+          "rows": [
+            "quiet 0",
+            "shell 0",
+            "lead 0",
+            "helper-done 1",
+            "helper 1",
+            "tool 0",
+            "think 0"
+          ]
+        },
+        {
+          "id": "inactive",
+          "label": "INACTIVE",
+          "rows": [
+            "resuming 0",
+            "untitled 0",
+            "carry 0",
+            "done 0",
+            "later 0",
+            "pin2 0",
+            "pin 0",
+            "unused 0",
+            "ended 0",
+            "paused 0",
+            "refused 0"
+          ]
+        }
+      ]
+    },
+    "triage": {
+      "menus": {
+        "ask": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "carry": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "done": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "bring-back",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "archive"
+        ],
+        "ended": [
+          "open",
+          "rename",
+          "resume",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "fin": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "helper": [
+          "open",
+          "rename",
+          "stop",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "helper-done": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "clear"
+        ],
+        "later": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "bring-back",
+          "done",
+          "archive"
+        ],
+        "lead": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "paused": [
+          "open",
+          "rename",
+          "resume",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "pin": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "unpin",
+          "move-down",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "pin2": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "unpin",
+          "move-up",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "quiet": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "refused": [
+          "open",
+          "rename",
+          "resume",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "resuming": [
+          "open",
+          "rename",
+          "resume",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "shell": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "think": [
+          "open",
+          "rename",
+          "stop",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "tool": [
+          "open",
+          "rename",
+          "stop",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "untitled": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "unused": [
+          "open",
+          "rename",
+          "resume",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ]
+      },
+      "sections": [
+        {
+          "id": "pinned",
+          "label": "PINNED",
+          "rows": [
+            "pin 0",
+            "pin2 0"
+          ]
+        },
+        {
+          "id": "needsYou",
+          "label": "NEEDS YOU",
+          "rows": [
+            "fin 0",
+            "ask 0"
+          ]
+        },
+        {
+          "id": "working",
+          "label": "WORKING",
+          "rows": [
+            "quiet 0",
+            "shell 0",
+            "lead 0",
+            "helper-done 1",
+            "helper 1",
+            "tool 0",
+            "think 0"
+          ]
+        },
+        {
+          "id": "idle",
+          "label": "IDLE",
+          "rows": [
+            "resuming 0",
+            "untitled 0",
+            "carry 0",
+            "unused 0",
+            "ended 0",
+            "paused 0",
+            "refused 0"
+          ]
+        },
+        {
+          "id": "later",
+          "label": "LATER",
+          "rows": [
+            "later 0"
+          ]
+        },
+        {
+          "id": "done",
+          "label": "DONE",
+          "rows": [
+            "done 0"
+          ]
+        }
+      ]
+    }
+  },
+  "projects": {
+    "/work/shop": {
+      "label": "The Shop"
+    }
+  },
+  "rows": [
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Asks first",
+      "mode": "responding",
+      "pendingApproval": {
+        "toolName": "Bash"
+      },
+      "provider": "claude",
+      "sessionId": "ask",
+      "settings": {
+        "model": "opus"
+      },
+      "startedAt": 1700000000100,
+      "statusLine": {
+        "modelDisplay": "claude-opus-5-6"
+      }
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Mid turn",
+      "mode": "thinking",
+      "provider": "claude",
+      "sessionId": "think",
+      "settings": {
+        "model": "opus"
+      },
+      "startedAt": 1700000000200
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Runs a tool",
+      "mode": "tool",
+      "provider": "codex",
+      "sessionId": "tool",
+      "settings": {
+        "model": "gpt-5.5"
+      },
+      "startedAt": 1700000000210
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop/",
+      "label": "Lead",
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "lead",
+      "startedAt": 1700000000300
+    },
+    {
+      "compacting": false,
+      "cwd": "/trees/helper-1",
+      "label": "Helper",
+      "mode": "responding",
+      "parentSessionId": "lead",
+      "projectCwd": "/work/shop",
+      "provider": "claude",
+      "sessionId": "helper",
+      "startedAt": 1700000000310
+    },
+    {
+      "compacting": false,
+      "completedAt": 1700000000330,
+      "cwd": "/work/shop",
+      "label": "Helper, finished",
+      "mode": "input",
+      "parentSessionId": "lead",
+      "provider": "claude",
+      "sessionId": "helper-done",
+      "startedAt": 1700000000320
+    },
+    {
+      "compacting": false,
+      "completedAt": 1700000000331,
+      "cwd": "/work/shop",
+      "label": "Helper, cleared",
+      "mode": "input",
+      "parentSessionId": "lead",
+      "provider": "claude",
+      "sessionId": "helper-cleared",
+      "startedAt": 1700000000321
+    },
+    {
+      "background_task_list": [
+        {
+          "id": "t",
+          "status": "running",
+          "taskType": "local_bash"
+        }
+      ],
+      "background_tasks": 1,
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Left a server running",
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "shell",
+      "startedAt": 1700000000400
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Finished, not opened",
+      "lastActivity": 1700000000900,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "fin",
+      "startedAt": 1700000000500
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Could not start",
+      "lastActivity": 1700000000510,
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "refused",
+      "startFailed": "no such model",
+      "startedAt": 1700000000510,
+      "status": "ended"
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Paused",
+      "lastActivity": 1700000000520,
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "paused",
+      "startedAt": 1700000000520,
+      "status": "ended"
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Ended",
+      "lastActivity": 1700000000530,
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "ended",
+      "startedAt": 1700000000530,
+      "status": "ended"
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Never used",
+      "lastActivity": 1700000000535,
+      "mode": "stopped",
+      "neverWritten": true,
+      "provider": "claude",
+      "sessionId": "unused",
+      "startedAt": 1700000000535,
+      "status": "ended"
+    },
+    {
+      "background_tasks": 1,
+      "compacting": false,
+      "cwd": "/work/shop",
+      "jobId": "nightly",
+      "label": "Idle",
+      "lastActivity": 1700000000940,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "quiet",
+      "startedAt": 1700000000540,
+      "subagents": [
+        {
+          "id": "s1",
+          "startedAt": 1700000000541,
+          "status": "running",
+          "type": "explore"
+        },
+        {
+          "completedAt": 1700000000543,
+          "description": "Read the docs",
+          "id": "s2",
+          "model": "claude-haiku-5-5",
+          "startedAt": 1700000000542,
+          "status": "completed"
+        },
+        {
+          "completedAt": 1700000000545,
+          "description": "Cleared one",
+          "id": "s3",
+          "startedAt": 1700000000544,
+          "status": "failed"
+        },
+        {
+          "description": "Lost one",
+          "id": "s4",
+          "startedAt": 1700000000546,
+          "status": "lost"
+        }
+      ]
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/site",
+      "label": "Pinned",
+      "lastActivity": 1700000000600,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "pin",
+      "startedAt": 1700000000600
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Pinned second",
+      "lastActivity": 1700000000601,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "pin2",
+      "startedAt": 1700000000601
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "For later",
+      "lastActivity": 1700000000610,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "later",
+      "startedAt": 1700000000610
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "All done",
+      "lastActivity": 1700000000620,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "done",
+      "startedAt": 1700000000620
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Carried on",
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "old",
+      "startedAt": 1700000000630,
+      "status": "ended"
+    },
+    {
+      "compacting": false,
+      "continuesFrom": "old",
+      "cwd": "/work/shop",
+      "label": "Carries on",
+      "mode": "input",
+      "provider": "codex",
+      "sessionId": "carry",
+      "startedAt": 1700000000631
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Archived",
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "hidden",
+      "startedAt": 1700000000640
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/unnamed",
+      "label": "",
+      "lastActivity": 1700000000650,
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "untitled",
+      "startedAt": 1700000000650
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Resuming",
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "resuming",
+      "startedAt": 1700000000660,
+      "starting": true,
+      "status": "ended"
+    }
+  ],
+  "sets": {
+    "archived": {
+      "archived": {
+        "hidden": 1700000000000
+      },
+      "version": 1
+    },
+    "cleared": {
+      "agent:[\"quiet\",\"s3\"]": {
+        "clearedAtMs": 1700000005000,
+        "completedAtMs": 1700000000545,
+        "startedAtMs": 1700000000544
+      },
+      "session:helper-cleared": {
+        "clearedAtMs": 1700000005000,
+        "completedAtMs": 1700000000331,
+        "startedAtMs": 1700000000321
+      }
+    },
+    "open": {
+      "ended": {
+        "ended": 1700000000000,
+        "old": 1700000000000
+      },
+      "open": {
+        "ask": 1700000000000,
+        "carry": 1700000000000,
+        "done": 1700000000000,
+        "ended": 1700000000000,
+        "fin": 1700000000000,
+        "helper": 1700000000000,
+        "helper-cleared": 1700000000000,
+        "helper-done": 1700000000000,
+        "later": 1700000000000,
+        "lead": 1700000000000,
+        "old": 1700000000000,
+        "paused": 1700000000000,
+        "pin": 1700000000000,
+        "pin2": 1700000000000,
+        "quiet": 1700000000000,
+        "refused": 1700000000000,
+        "resuming": 1700000000000,
+        "shell": 1700000000000,
+        "think": 1700000000000,
+        "tool": 1700000000000,
+        "untitled": 1700000000000,
+        "unused": 1700000000000
+      },
+      "version": 1
+    },
+    "seen": {
+      "unseen": {
+        "fin": 1700000000900,
+        "lead": 1700000000901,
+        "shell": 1700000000902
+      },
+      "version": 1
+    },
+    "triage": {
+      "done": {
+        "done": {
+          "at": 1700000000700
+        }
+      },
+      "later": {
+        "later": {
+          "at": 1700000000700,
+          "until": 4102444800000
+        }
+      },
+      "pinned": {
+        "pin": {
+          "at": 1700000000000,
+          "order": 0
+        },
+        "pin2": {
+          "at": 1700000000000,
+          "order": 1
+        }
+      },
+      "resurfaced": {},
+      "version": 1
+    }
+  }
+}

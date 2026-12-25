@@ -1,0 +1,160 @@
+//! The word and colour a sidebar row shows.
+use super::state::{DisplayState, Life, Overlays};
+use super::{provider_active, provider_running, provider_terminal, provider_waiting, Delegated};
+
+/// The colour role a status word takes; each client maps it to its palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Nothing is asked and nothing happens.
+    Muted,
+    /// The machine it runs on cannot be reached.
+    Disabled,
+    /// At work.
+    Busy,
+    /// Waits on the user.
+    Warning,
+    /// Finished.
+    Success,
+    /// Failed.
+    Error,
+    /// Can be picked up again.
+    Accent,
+}
+
+impl Tone {
+    /// Every role.
+    pub const ALL: [Self; 7] = [
+        Self::Muted,
+        Self::Disabled,
+        Self::Busy,
+        Self::Warning,
+        Self::Success,
+        Self::Error,
+        Self::Accent,
+    ];
+
+    /// The role's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Muted => "muted",
+            Self::Disabled => "disabled",
+            Self::Busy => "busy",
+            Self::Warning => "warning",
+            Self::Success => "success",
+            Self::Error => "error",
+            Self::Accent => "accent",
+        }
+    }
+}
+
+/// A status as a row shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Word<'a> {
+    /// The text.
+    pub label: &'a str,
+    /// Its colour.
+    pub tone: Tone,
+}
+
+const fn word(label: &str, tone: Tone) -> Word<'_> {
+    Word { label, tone }
+}
+
+/// The client cannot reach its hub.
+pub const OFFLINE: Word<'static> = word("Offline", Tone::Muted);
+/// The linked machine a session runs on cannot be reached.
+pub const UNREACHABLE: Word<'static> = word("Unreachable", Tone::Disabled);
+
+/// What a row's status depends on besides the session's own life.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// It never started ([`Self::finished_unseen`] is then false).
+    pub start_failed: bool,
+    /// It ended a turn no client has opened since ([`finished_unseen`]).
+    pub finished_unseen: bool,
+    /// What it still waits on.
+    pub delegated: Option<Delegated>,
+    /// The open set lists it as stopped without ending on purpose, and it can
+    /// be resumed.
+    pub paused: bool,
+    /// Hidden from every client's list.
+    pub archived: bool,
+}
+
+/// Whether an unseen finish counts: the session is not busy again (a decision
+/// or a new turn outranks it), and it did run a turn (a refused resume or a
+/// failed start did not).
+pub fn finished_unseen(life: Life, marked: bool, refused: bool, start_failed: bool) -> bool {
+    marked && !life.busy() && !life.starting() && !(life.stopped() && refused) && !start_failed
+}
+
+/// The word a reachable session shows. Agents still at work outrank Finished:
+/// the turn that ended only handed the work off, and their results wake this
+/// session again. A background shell can outlive every turn, so it never hides
+/// one.
+pub fn status<'a>(life: Life<'a>, facts: Facts) -> Word<'a> {
+    match facts.delegated {
+        _ if facts.start_failed => word("Couldn’t start", Tone::Error),
+        Some(Delegated::Agents) => word(Delegated::Agents.label(), Tone::Busy),
+        _ if facts.finished_unseen => word("Finished", Tone::Success),
+        Some(tasks) => word(tasks.label(), Tone::Busy),
+        None => display(life.display_state(Overlays {
+            paused: facts.paused,
+            archived: facts.archived,
+        })),
+    }
+}
+
+/// The word a Display state reads as. Archived is a list filter, not a word:
+/// an archived session reads Ended.
+pub fn display(state: DisplayState<'_>) -> Word<'_> {
+    match state {
+        DisplayState::Paused => word("Paused", Tone::Accent),
+        DisplayState::Archived | DisplayState::Ended => word("Ended", Tone::Muted),
+        DisplayState::Approval => word("Needs approval", Tone::Warning),
+        DisplayState::Question => word("Needs your input", Tone::Warning),
+        DisplayState::Starting => word("Starting", Tone::Muted),
+        DisplayState::Responding => word("Working", Tone::Busy),
+        DisplayState::Background => word("Background", Tone::Muted),
+        // Seen and waiting for the next message; a turn nobody has opened
+        // reads as Finished.
+        DisplayState::Input => word("Idle", Tone::Muted),
+        DisplayState::Unreported => word("Session", Tone::Muted),
+        DisplayState::Other(mode) => word(mode, Tone::Muted),
+    }
+}
+
+/// The session shows the working loader: mid-turn itself, or waiting on agents
+/// doing its work.
+pub fn shows_working(life: Life, delegated: Option<Delegated>) -> bool {
+    life.working() || delegated == Some(Delegated::Agents)
+}
+
+/// The word a provider subagent's reported status reads as.
+pub fn subagent(status: &str) -> Word<'static> {
+    let label = match status {
+        "running" | "working" | "thinking" | "responding" | "streaming" => "Working",
+        "complete" | "completed" | "done" => "Completed",
+        "stopped" | "ended" => "Ended",
+        "failed" | "error" => "Failed",
+        "lost" => "Unavailable",
+        "approval" | "waiting_approval" => "Needs approval",
+        "question" | "waiting_input" => "Needs input",
+        "input" | "idle" => "Idle",
+        "starting" | "initializing" => "Starting",
+        "background" => "Background",
+        _ => "Status unavailable",
+    };
+    let tone = if matches!(status, "failed" | "error" | "lost") {
+        Tone::Error
+    } else if provider_terminal(status) {
+        Tone::Success
+    } else if provider_running(status) {
+        Tone::Busy
+    } else if provider_waiting(status) || provider_active(status) {
+        Tone::Warning
+    } else {
+        Tone::Muted
+    };
+    word(label, tone)
+}

@@ -19,7 +19,7 @@ use crate::sessions::{
     lookout::{LookoutOpened, LookoutStatus},
     session::Session,
     session_controls::Rewind,
-    sets::{ArchiveSet, OpenSet, TriageSet, UnseenSet},
+    sets::{ArchiveSet, OpenSet, SidebarSet, TriageSet, UnseenSet},
     terminal,
     terminal::ShellSettings,
     titles::TitleSettings,
@@ -71,6 +71,10 @@ pub struct SessionsState {
     /// newest version seen). `None` until a read succeeds, and for hubs that
     /// predate it (then nothing is pinned, Later or Done).
     triage: Option<Arc<TriageSet>>,
+    /// The sidebar's shared choices (`sidebar.settings`, newest version
+    /// seen). `None` until a read succeeds, and for hubs that predate them
+    /// (then this device keeps its own).
+    sidebar: Option<Arc<SidebarSet>>,
     /// The Lookout's status (`lookout.status`, then each `lookout.changed`).
     /// `None` until a read succeeds, for a hub without the Lookout, and
     /// while disconnected: then the Triage view shows no Lookout row.
@@ -129,6 +133,12 @@ pub struct SessionsState {
     pub unseen_read: Slot<Done, SessionsRequest>,
     /// `sessionSeen.mark`.
     pub mark_seen: Slot<Done, SessionsRequest>,
+    /// `sidebar.settings`.
+    pub sidebar_read: Slot<Done, SessionsRequest>,
+    /// `sidebar.set`.
+    pub sidebar_set: Slot<Done, SessionsRequest>,
+    /// `sidebar.clear`.
+    pub sidebar_clear: Slot<Done, SessionsRequest>,
     /// `sessionTriage.get`.
     pub triage_read: Slot<Done, SessionsRequest>,
     /// One `sessionTriage` change (pin, unpin, reorder, later, done, restore).
@@ -169,6 +179,7 @@ struct Synced {
     open: bool,
     unseen: bool,
     triage: bool,
+    sidebar: bool,
 }
 
 /// What `sessionTriage.doneMany` did: the roots it marked Done (what an
@@ -213,6 +224,9 @@ crate::typed_slots!(SessionsState {
     "archive-set" => archive_set,
     "session-open" => open_read,
     "session-unseen" => unseen_read,
+    "sidebar-settings" => sidebar_read,
+    "sidebar-set" => sidebar_set,
+    "sidebar-clear" => sidebar_clear,
     "session-seen" => mark_seen,
     "session-triage" => triage_read,
     "session-triage-set" => triage_change,
@@ -394,6 +408,16 @@ impl SessionsState {
         self.unseen = set.map(Arc::new);
     }
 
+    /// The sidebar's shared choices, when the hub keeps them.
+    pub fn sidebar_settings(&self) -> Option<&SidebarSet> {
+        self.sidebar.as_deref()
+    }
+
+    /// Replace the held sidebar choices outright (another hub, tests).
+    pub fn set_sidebar(&mut self, set: Option<SidebarSet>) {
+        self.sidebar = set.map(Arc::new);
+    }
+
     /// Replace the held triage document outright (tests, demo views).
     pub fn set_triage(&mut self, set: Option<TriageSet>) {
         self.triage = set.map(Arc::new);
@@ -468,6 +492,17 @@ impl SessionsState {
         };
         let adopted = self.adopt_triage(set, !self.synced.triage);
         self.synced.triage |= adopted;
+        adopted
+    }
+
+    /// [`Self::adopt_archive_document`] for a `sidebar.settings` document.
+    pub fn adopt_sidebar_document(&mut self, document: &Value) -> bool {
+        let Ok(set) = crate::wire::dto::session_sets::sidebar_set(document) else {
+            return false;
+        };
+        let force = !self.synced.sidebar;
+        let adopted = adopt(&mut self.sidebar, set, |s| s.version, force);
+        self.synced.sidebar |= adopted;
         adopted
     }
 

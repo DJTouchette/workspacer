@@ -1952,6 +1952,10 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         "sessionSeen.get" => json!({"version":0,"unseen":{}}),
                         // And the pins and Later/Done marks (the Triage view's).
                         "sessionTriage.get" => json!({"version":0}),
+                        // And what the clients share about the sidebar.
+                        "sidebar.settings" => {
+                            json!({"version":0,"view":null,"firstTidyDecided":false,"cleared":{}})
+                        }
                         // The Lookout's status, read on connect; answered as
                         // a hub without the Lookout.
                         "lookout.status" => {

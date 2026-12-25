@@ -35,6 +35,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   which a client could forge to lock everyone else out of pairing.
 
 ### Changed
+- The phone page shows the native app's sidebar: the same sections, order,
+  nesting, names, status words, counts and menu, in both the Status and Triage
+  views, with the host and project filters. Hold a row for its menu. The rules
+  now live in one place, so a change to the list reaches both.
+- The sidebar view, the finished agents you cleared and the answer to "Move
+  them to Done?" are shared by every client of a hub instead of kept per device.
 - The chat is tidier, and looks the same in the native app and on the new phone
   page. Your messages are as wide as their words, with the time and actions on a
   quiet line under them. Code, quotes and attached files in them are drawn as

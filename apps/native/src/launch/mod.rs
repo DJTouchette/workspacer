@@ -26,9 +26,6 @@ pub trait LaunchProvider {
     /// Configured ACP agents launch too, but only as the agent rows the hub
     /// lists ([`Provider::Acp`] with an agent id), never as a default.
     fn launchable(&self) -> bool;
-    /// A stopped session of this provider can be resumed from native: the
-    /// built-ins, and ACP agents (the hub relaunches the recorded agent).
-    fn resumable(&self) -> bool;
     /// Speaks Claude Code's permission vocabulary (Claude, and Antigravity
     /// and ACP agents through the shared ACP client, which maps it onto the
     /// agent's own modes): `default`, `acceptEdits`, `auto`, `plan`,
@@ -41,10 +38,6 @@ pub trait LaunchProvider {
 impl LaunchProvider for Provider {
     fn launchable(&self) -> bool {
         LAUNCH_PROVIDERS.contains(self)
-    }
-
-    fn resumable(&self) -> bool {
-        self.launchable() || *self == Provider::Acp
     }
 
     fn claude_permissions(&self) -> bool {

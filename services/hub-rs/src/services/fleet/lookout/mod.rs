@@ -3084,6 +3084,9 @@ impl Drop for Lookout {
 }
 
 impl LookoutObserver for Lookout {
+    fn status(&self) -> Value {
+        Lookout::status(self)
+    }
     fn observe(&self, row: &Value, root: &str) {
         let Some(id) = row_id(row) else { return };
         let now = now_ms();

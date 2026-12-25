@@ -683,7 +683,7 @@ impl Workspace {
             S::General,
             "sidebar-view",
             "Sidebar view",
-            "Status groups sessions by what they're doing. Triage puts Juno, the assistant that watches your sessions, at the top, and lets you pin, set aside and mark sessions done; pins and marks are shared by every client of this hub.",
+            "Status groups sessions by what they're doing. Triage puts Juno, the assistant that watches your sessions, at the top, and lets you pin, set aside and mark sessions done; the view, pins and marks are shared by every client of this hub.",
             "sidebar view status triage pin pinned later snooze done inbox list sort group sessions juno assistant lookout",
             Layout::Row,
             self.segmented(
@@ -694,11 +694,7 @@ impl Workspace {
                     .collect(),
                 self.settings.sidebar_view,
                 |this, view, window, cx| {
-                    if this.settings.sidebar_view != view {
-                        this.triage.reset_listing();
-                    }
-                    this.settings.sidebar_view = view;
-                    this.save_settings(cx);
+                    this.choose_sidebar_view(view, cx);
                     window.refresh();
                 },
                 cx,
