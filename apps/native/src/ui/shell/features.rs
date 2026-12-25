@@ -145,6 +145,10 @@ pub(in crate::ui) struct Extras {
     pub job_confirm_remove: Option<String>,
     /// The skill whose Delete was clicked once; the second click deletes it.
     pub skill_confirm_remove: Option<String>,
+    /// The project whose notes Settings shows.
+    pub notes_open: Option<String>,
+    /// The note whose Delete was clicked once; the second click deletes it.
+    pub note_confirm_forget: Option<String>,
     /// The Jobs page shows every job's runs instead of the jobs.
     pub job_runs_tab: bool,
     /// The run history shows failed runs only.
@@ -456,6 +460,8 @@ impl Extras {
             queue_receipt: 0,
             job_confirm_remove: None,
             skill_confirm_remove: None,
+            notes_open: None,
+            note_confirm_forget: None,
             job_runs_tab: false,
             job_failed_only: false,
             job_run_open: None,

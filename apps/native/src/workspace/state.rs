@@ -10,6 +10,7 @@ use crate::workspace::git::{
 use crate::workspace::pr_review::{Inbox, Submitted};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
+use crate::workspace::project_memory::ProjectMemory;
 use crate::workspace::projects::Registry;
 use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
 use crate::workspace::pull_requests::{
@@ -83,6 +84,10 @@ pub struct WorkspaceState {
     pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
     /// How the hub reaches the issue tracker.
     pub ticket_providers: Slot<Trackers, WorkspaceRequest>,
+    /// The notes agents share about each project.
+    pub project_memory: Slot<ProjectMemory, WorkspaceRequest>,
+    /// A note's deletion, answered with the refreshed list.
+    pub note_forget: Slot<ProjectMemory, WorkspaceRequest>,
     /// The `#` menu's pull requests; its request names the folder and query.
     pub pr_search: Slot<crate::workspace::references::PrMatches, WorkspaceRequest>,
     /// The `#` menu's tickets; its request names the query.
@@ -169,6 +174,8 @@ crate::typed_slots!(WorkspaceState {
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,
     "ticket-providers" => ticket_providers,
+    "project-memory" => project_memory,
+    "project-memory-forget" => note_forget,
     "pr-search" => pr_search,
     "ticket-search" => ticket_search,
     "tickets-mine" => tickets_mine,
@@ -201,6 +208,15 @@ impl WorkspaceState {
     /// The newest registry snapshot any read or write returned.
     pub fn registry(&self) -> Option<&Arc<Registry>> {
         self.registry.as_ref()
+    }
+
+    /// The newest notes the hub returned, from a read or a deletion.
+    pub fn memory(&self) -> Option<&ProjectMemory> {
+        [&self.project_memory, &self.note_forget]
+            .into_iter()
+            .filter_map(|slot| Some((slot.number, slot.ready()?)))
+            .max_by_key(|(number, _)| *number)
+            .map(|(_, memory)| memory)
     }
 
     /// The newest project list the hub returned, from a read or from a

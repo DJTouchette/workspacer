@@ -5,10 +5,12 @@
 //! - `paths`: path normalization, containment and comparison for the host OS.
 //! - `state_paths`: where hub state lives on disk.
 //! - `atomic_persist` and [`atomic_json`]: crash-safe writes of state files.
+//! - `secrets`: recognising credentials in text the hub is about to keep.
 //! - `owned_process`: child processes the hub owns, with bounded output.
 pub(crate) mod atomic_persist;
 pub(crate) mod owned_process;
 pub mod paths;
+pub(crate) mod secrets;
 pub(crate) mod state_paths;
 
 /// Write `value` as one JSON document to `path` atomically (temp file in the
