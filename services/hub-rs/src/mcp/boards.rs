@@ -92,11 +92,13 @@ async fn image(client: &Client, mut params: Value, caller: &str) -> Result<Strin
         Some(width) if width > 0 => format!(" ({width}x{})", added["height"]),
         _ => String::new(),
     };
-    Ok(format!(
+    let mut out = format!(
         "{}{size}{of}\n{} waiting to be published",
         text(&added, "name"),
         added["waiting"]
-    ))
+    );
+    changed_rules(&mut out, &added);
+    Ok(out)
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -119,7 +121,19 @@ fn published(value: &Value) -> String {
     for note in value["notes"].as_array().into_iter().flatten() {
         let _ = write!(out, "\nnote: {}", note.as_str().unwrap_or_default());
     }
+    changed_rules(&mut out, value);
     out
+}
+
+/// Rules of the user's that this agent did not hear yet.
+fn changed_rules(out: &mut String, value: &Value) {
+    let rules = text(value, "rules");
+    if !rules.is_empty() {
+        let _ = write!(
+            out,
+            "\n\nThe user's rules for boards, new to you. They win over the guide. Follow them, and if a board you published just now does not, publish it again with its id:\n{rules}"
+        );
+    }
 }
 
 fn all(value: &Value) -> String {

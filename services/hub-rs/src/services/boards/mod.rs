@@ -25,7 +25,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, sync::OnceLock};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, sync::OnceLock};
 
 pub struct Boards {
     store: store::Store,
@@ -33,6 +33,8 @@ pub struct Boards {
     /// The sessions, for the name and project of who makes a board.
     /// A Session's row, with the name it goes by.
     session: RowLookup,
+    /// The user's rules as each Session last heard them.
+    heard: std::sync::Mutex<HashMap<String, String>>,
     /// Where pages are served; unset when no port could be had.
     address: OnceLock<SocketAddr>,
     tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -52,6 +54,7 @@ pub(crate) fn open(host: &Options, session: RowLookup) -> Option<Arc<Boards>> {
         store,
         design: design::Designs::open(config),
         session,
+        heard: Default::default(),
         address: OnceLock::new(),
         tasks: Default::default(),
     }))
@@ -71,6 +74,18 @@ impl Boards {
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
         }
+    }
+
+    /// The user's rules, for a Session that did not hear them as they are now.
+    /// A long conversation read them once, and they may have changed since.
+    fn rules_unheard(&self, session: &str) -> Option<String> {
+        let rules = self.design.rules();
+        let mut heard = self
+            .heard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = heard.insert(session.to_owned(), rules.clone());
+        (before.unwrap_or_default() != rules && !rules.is_empty()).then_some(rules)
     }
 
     /// The name of a Session and of the project it works in, as far as known.

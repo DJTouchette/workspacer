@@ -98,6 +98,7 @@ fn add(boards: &Boards, session: &str, p: AddPicture) -> Result<Value> {
     Ok(json!({
         "name": shot.name, "width": shot.width, "height": shot.height,
         "waiting": boards.store.waiting(session).len(),
+        "rules": boards.rules_unheard(session),
     }))
 }
 
@@ -183,6 +184,7 @@ fn publish(boards: &Boards, session: &str, p: Publish) -> Result<Value> {
     Ok(json!({
         "id": board.id, "title": board.title, "kind": board.kind,
         "revision": board.revision, "url": boards.url(&board.id)?, "notes": notes,
+        "rules": boards.rules_unheard(session),
     }))
 }
 
@@ -192,8 +194,9 @@ struct Wanted {
     id: Option<String>,
 }
 
-fn read(boards: &Boards, _: &str, p: Wanted) -> Result<Value> {
+fn read(boards: &Boards, session: &str, p: Wanted) -> Result<Value> {
     let Some(id) = p.id.filter(|id| !id.trim().is_empty()) else {
+        boards.rules_unheard(session);
         let all = boards.store.list();
         let shown: Vec<_> = all
             .iter()

@@ -46,7 +46,9 @@ Later wins:
 How to write one is the bundled `boards` skill
 (`assets/skills/boards/`, one guide per kind), which ordinary agents,
 Fleet Managers and the Lookout all get. `board-rules.md` holds the user's own rules;
-`read_board` answers them first, and they win over the guides.
+`read_board` answers them first, and they win over the guides. Rules
+that changed since an agent read them come with its next `board_image` or
+`publish_board`: a long conversation does not read them again by itself.
 
 ## Methods
 
@@ -54,8 +56,8 @@ Agent methods have `callerSessionId` stamped by `admission::sanitize`.
 
 | Method | Who | Params | Result |
 |---|---|---|---|
-| `boards.addImage` | agent | `{path}` or `{data}` (base64), `caption?`, `section?` | `{name, width, height, waiting}` |
-| `boards.publish` | agent | `{title, kind, summary?, id?}` and `html` or `path`; neither for `screenshots`, which the hub lays out | `{id, title, kind, revision, url, notes}` |
+| `boards.addImage` | agent | `{path}` or `{data}` (base64), `caption?`, `section?` | `{name, width, height, waiting, rules}` |
+| `boards.publish` | agent | `{title, kind, summary?, id?}` and `html` or `path`; neither for `screenshots`, which the hub lays out | `{id, title, kind, revision, url, notes, rules}`; `rules` in both is null unless they are new to that agent |
 | `boards.read` | agent | `{id?}` | the board with `html`; without an id the newest 30, `rules`, `rulesPath`, `cssPath` |
 | `boards.open` | server owner | `{id}` or `{page: "all" \| "design"}` | `{url}` |
 | `boards.design` | server owner | `{theme?, font?, width?, spacing?, keepFor?, edit?: "css" \| "rules"}` | `{font, width, spacing, keepFor, path}`; `edit` makes the file if there is none |

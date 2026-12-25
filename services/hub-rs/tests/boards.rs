@@ -115,6 +115,27 @@ fn line<'a>(text: &'a str, key: &str) -> &'a str {
 
 const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='90'><rect width='90' height='90' fill='red'/></svg>";
 
+/// A long conversation reads the rules once.
+#[tokio::test]
+async fn an_agent_hears_of_rules_that_changed_since_it_read_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = World::start(dir.path(), options(dir.path())).await;
+    let picture = world.dir.join("cart.svg");
+    std::fs::write(&picture, SVG).unwrap();
+    let start = world.tool("read_board", json!({})).await.unwrap();
+    let add = json!({"path":picture,"caption":"Cart"});
+    let quiet = world.tool("board_image", add.clone()).await.unwrap();
+    assert!(!quiet.contains("rules"), "{quiet}");
+
+    std::fs::write(line(&start, "rulesPath"), "- Phones first.").unwrap();
+    let told = world.tool("board_image", add).await.unwrap();
+    assert!(told.contains("- Phones first."), "{told}");
+    let publish = json!({"kind":"screenshots","title":"Cart"});
+    let once = world.tool("publish_board", publish).await.unwrap();
+    assert!(!once.contains("Phones"), "{once}");
+    world.stop().await;
+}
+
 #[tokio::test]
 async fn an_agent_publishes_and_the_user_opens_restyles_and_deletes() {
     let dir = tempfile::tempdir().unwrap();

@@ -39,7 +39,7 @@ dd { margin: 0 0 8px; }
 img, svg, video, canvas { max-width: 100%; height: auto; }
 
 /* Code */
-code, kbd, pre, .mono { font-family: var(--font-mono); font-size: .875em; }
+code, kbd, pre, .mono { font-family: var(--font-mono); font-size: .875em; font-variant-ligatures: none; }
 code { padding: .1em .35em; border-radius: 5px; background: var(--code-inline); color: var(--text); }
 kbd { padding: .1em .45em; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--text); }
 pre { margin: 0 0 var(--gap); padding: 14px 16px; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-block); color: var(--text); font-size: 13px; line-height: 1.55; tab-size: 4; }
@@ -80,7 +80,7 @@ tr.pick > * { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .warn { --tone: var(--warning); }
 .bad { --tone: var(--error); }
 .info { --tone: var(--accent); }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: var(--gap); margin: 0 0 var(--gap); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: var(--gap); margin: 0 0 var(--gap); }
 .stat { padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; color: var(--muted); }
 .stat b { display: block; color: var(--text); font-size: 28px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .stat .good, .stat .warn, .stat .bad { color: var(--tone); }
