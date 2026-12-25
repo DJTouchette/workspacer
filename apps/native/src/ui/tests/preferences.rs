@@ -228,7 +228,7 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     });
 }
 
-/// Settings → Providers → "Project memory": the hub's `agents.sharedMemory`,
+/// Settings → Providers → "Shared memory": the hub's `agents.sharedMemory`,
 /// off until switched on, and the notes agents saved, each deleted on a second
 /// click that answers with the refreshed list.
 #[gpui::test]
@@ -287,7 +287,10 @@ fn project_memory_is_switched_on_read_and_deleted_from_settings(cx: &mut TestApp
             .iter()
             .map(|id| serde_json::json!({"id":id,"key":"tests","text":"Run make.","at":0,"provider":"codex"}))
             .collect();
-        serde_json::json!({"projects":[{"project":"/srv/one","notes":notes}]})
+        serde_json::json!({
+            "user":[{"id":"u1","key":"style","text":"Short answers.","at":0,"provider":"claude"}],
+            "projects":[{"project":"/srv/one","notes":notes}],
+        })
     };
     let mut view = state("a");
     answer(
@@ -315,8 +318,12 @@ fn project_memory_is_switched_on_read_and_deleted_from_settings(cx: &mut TestApp
         ContextRequest::Shell(ShellRequest::HubSettings { set: Some(change) })
             if change.pointer == "/agents/sharedMemory" && change.value == true
     )));
-    // A project's notes open on a click.
+    // The notes about the user and each project's open on a click, one at a
+    // time.
     assert!(visual.debug_bounds("note-row-0").is_none());
+    click(&mut visual, "notes-user");
+    assert!(visual.debug_bounds("note-row-0").is_some());
+    assert!(visual.debug_bounds("note-row-1").is_none());
     click(&mut visual, "notes-project-0");
     assert!(visual.debug_bounds("note-row-1").is_some());
     let forgets = |requests: Vec<ContextRequest>| {

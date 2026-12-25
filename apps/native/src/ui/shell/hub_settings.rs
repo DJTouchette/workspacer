@@ -1020,7 +1020,7 @@ impl Workspace {
             )
     }
 
-    /// Settings' "Share project notes between agents": `agents.sharedMemory`,
+    /// Settings' "Share notes between agents": `agents.sharedMemory`,
     /// a switch with the hub's answer under it.
     pub(in crate::ui) fn render_shared_memory(&self, cx: &mut Context<Self>) -> Div {
         div()
@@ -1035,7 +1035,7 @@ impl Workspace {
                         "settings-shared-memory",
                         |s| s.shared_memory,
                         "/agents/sharedMemory",
-                        "Share project notes between agents",
+                        "Share notes between agents",
                         cx,
                     )),
             )

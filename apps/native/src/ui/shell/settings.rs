@@ -1591,9 +1591,9 @@ impl Workspace {
             Entry::new(
                 SettingsSection::Providers,
                 "shared-memory",
-                "Share project notes between agents",
-                "New Claude and Codex sessions save what they learn about a project where the next one finds it, whichever provider it runs on. While this is on, those sessions do not use Claude's or Codex's own memory; what is already in it stays there. Not in terminals.",
-                "memory memories notes remember shared provider claude codex project learn",
+                "Share notes between agents",
+                "New Claude and Codex sessions save what they learn about you and about a project where the next one finds it, whichever provider it runs on. Notes about you are read in every project. While this is on, those sessions do not use Claude's or Codex's own memory; what is already in it stays there. Not in terminals.",
+                "memory memories notes remember shared provider claude codex project learn preferences",
                 Layout::Row,
                 self.render_shared_memory(cx),
             ),
@@ -1601,7 +1601,7 @@ impl Workspace {
                 SettingsSection::Providers,
                 "project-notes",
                 "Saved notes",
-                "What agents have saved about each project. New sessions there start with the newest. A note that looks like it holds a password or key is refused.",
+                "What agents have saved about you and about each project. New sessions start with the newest. A note that looks like it holds a password or key is refused.",
                 "memory memories notes remember shared delete forget project",
                 Layout::Block,
                 self.render_project_notes(cx),
@@ -2036,7 +2036,7 @@ impl Workspace {
                         ],
                     ))
                     .child(self.settings_group(
-                        "PROJECT MEMORY",
+                        "SHARED MEMORY",
                         Some("Hub settings"),
                         self.project_memory_entries(cx),
                     ))

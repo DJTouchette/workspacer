@@ -175,7 +175,7 @@ pub struct HubSettings {
     pub keep_warm: KeepWarm,
     pub artifact_cleanup: ArtifactCleanup,
     pub fleet_full_access: bool,
-    /// `agents.sharedMemory`: new Claude and Codex sessions share a project's
+    /// `agents.sharedMemory`: new Claude and Codex sessions share their
     /// notes instead of each keeping its own memory.
     pub shared_memory: bool,
     pub manager_provider: Provider,

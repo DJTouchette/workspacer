@@ -84,7 +84,7 @@ pub struct WorkspaceState {
     pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
     /// How the hub reaches the issue tracker.
     pub ticket_providers: Slot<Trackers, WorkspaceRequest>,
-    /// The notes agents share about each project.
+    /// The notes agents share, about the user and each project.
     pub project_memory: Slot<ProjectMemory, WorkspaceRequest>,
     /// A note's deletion, answered with the refreshed list.
     pub note_forget: Slot<ProjectMemory, WorkspaceRequest>,
