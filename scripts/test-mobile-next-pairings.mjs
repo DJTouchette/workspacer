@@ -38,6 +38,13 @@ function fakeBus({ source, scope, methods }) {
     row('live', 'Fix the uploader'),
     row('paused', 'Write the release notes', stopped),
     row('ended', 'Old review', stopped),
+    row('juno', 'Juno', { lookout: true }),
+    row('worker', 'Dark mode', { ambientState: 'thinking', mode: 'thinking' }),
+    row('hands', 'Draw the page', { pullRequest: { url: 'https://github.com/o/app/pull/7', provider: 'github', repo: 'o/app', number: 7, title: 'Draw the page', state: 'open', checks: { commit: 'c', state: 'failing', total: 3, pending: 0, failed: 1 } },
+      references: [{ kind: 'pullRequest', key: 'o/app#7', url: 'https://github.com/o/app/pull/7' }, { kind: 'pullRequest', key: 'o/lib#12', url: 'https://github.com/o/lib/pull/12', title: 'The part it needs' }, { kind: 'pullRequest', key: 'x', url: 'javascript:alert(1)' }] }),
+    row('moved', 'Port the parser', { provider: 'codex', continuesFrom: 'before', settings: { model: 'gpt-5.5', permissionMode: 'default' } }),
+    row('held', 'Tidy the docs', { queuedMessages: [{ id: 'q1', text: 'Then update the changelog', createdAt: now }], queuePaused: true }),
+    row('busy', 'Long build', { ambientState: 'thinking', mode: 'thinking', queuedMessages: [], queuePaused: false }),
   ];
   const edit = (seq, id, file, over = {}) => [{ seq, kind: 'tool_use', id, name: 'Edit', input: { file_path: '/w/app/' + file, old_string: 'a', new_string: 'b' }, timestamp: iso(300 - seq) },
     ...(over.open ? [] : [{ seq: seq + 1, kind: 'tool_result', tool_use_id: id, content: 'ok', is_error: !!over.failed, timestamp: iso(299 - seq) }])];
@@ -48,6 +55,18 @@ function fakeBus({ source, scope, methods }) {
       { seq: 7, kind: 'tool_result', tool_use_id: 't3', content: 'ok', timestamp: iso(289) },
       { seq: 8, kind: 'assistant_text', message_id: 'm1', text: 'Fixed and committed.', timestamp: iso(288) }],
   };
+  const use = (seq, id, name, input, content) => [{ seq, kind: 'tool_use', id, name, input, timestamp: iso(200) }, { seq: seq + 1, kind: 'tool_result', tool_use_id: id, content, timestamp: iso(199) }];
+  talk.juno = [{ seq: 1, kind: 'user_message', text: 'Start one on dark mode', timestamp: iso(210) },
+    ...use(2, 'sp', 'mcp__workspacer__spawn_agent', { cwd: '/w/app', label: 'Something else', prompt: 'Add dark mode' }, JSON.stringify({ sessionId: 'worker', cwd: '/w/app' })),
+    { seq: 4, kind: 'assistant_text', message_id: 'j', text: 'It is on it.', timestamp: iso(198) }];
+  talk.hands = [{ seq: 1, kind: 'user_message', text: 'Show me', timestamp: iso(210) },
+    ...use(2, 'bd', 'mcp__workspacer__publish_board', { summary: 'Two layouts to choose from.', body: '<p>' }, 'published\nid: 0123456789abcdef0123456789abcdef\ntitle: Where the button goes\n'),
+    { seq: 4, kind: 'assistant_text', message_id: 'h', text: 'Here is ![the page](shots/home.png), and [the parser](src/parse.rs:2). See [the notes](NOTES.md) too.', timestamp: iso(198) }];
+  talk.before = [{ seq: 1, kind: 'user_message', text: 'Port the parser to Rust', timestamp: iso(900) }, { seq: 2, kind: 'assistant_text', message_id: 'b', text: 'The lexer is done.', timestamp: iso(890) }];
+  talk.moved = [{ seq: 1, kind: 'user_message', text: 'You are taking over an in-progress session from another AI coding agent.\n\nRead the brief.', timestamp: iso(800) },
+    { seq: 2, kind: 'assistant_text', message_id: 'mv', text: 'I have read the brief.', timestamp: iso(790) }];
+  const drawn = document.createElement ? (() => { const c = document.createElement('canvas'); c.width = 640; c.height = 360; const g = c.getContext('2d'); g.fillStyle = '#4a78c2'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#fff'; g.fillRect(40, 40, 300, 60); return c.toDataURL('image/png'); })() : '';
+  const queue = (p, change) => { const s = rows.find((x) => x.sessionId === p.sessionId); change(s); setTimeout(() => w.__event('sessions.snapshot', { ...s }), 0); return { ok: true }; };
   const patch = (p, l) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1 +1 @@\n-old\n+${l}\n`;
   const jobs = [
     { id: 'j1', name: 'Nightly tests', enabled: true, trigger: { kind: 'daily', at: '02:00' }, action: { kind: 'shell', shell: { command: 'make test' } }, createdAt: 1, updatedAt: 1, nextRunAt: now + 86400000, lastRun: { status: 'ok', startedAt: now - 7200000 } },
@@ -65,7 +84,7 @@ function fakeBus({ source, scope, methods }) {
       case 'sidebar.get': return sidebarOf(rows);
       case 'sessionTriage.get': return { version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} };
       case 'sessionArchive.get': return { version: 1, archived: {} };
-      case 'sessionOpen.get': return { version: 1, open: { live: now, paused: now, ended: now }, ended: { ended: now } };
+      case 'sessionOpen.get': return { version: 1, open: Object.fromEntries(rows.map((r) => [r.sessionId, now])), ended: { ended: now } };
       case 'sessions.sendMessage': {
         const s = rows.find((r) => r.sessionId === p.sessionId);
         if (s.status === 'ended') {
@@ -84,6 +103,14 @@ function fakeBus({ source, scope, methods }) {
         bases: [{ name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 1 }], truncated: false, problem: null,
         files: [{ path: 'limits.toml', status: 'M', added: 1, deleted: 1 }, { path: 'src/retry.js', status: 'M', added: 1, deleted: 1 }] };
       case 'git.branchDiff': return { diff: patch(p.path, 'on the branch') };
+      case 'fs.readImage': return { path: p.path, dataUrl: drawn, width: 640, height: 360, size: 900 };
+      case 'fs.read': if (p.path.endsWith('gone.md')) throw new Error('no such file'); return { path: p.path, contents: p.path.endsWith('.md') ? '# Notes\n\nRead **me**.' : 'fn main() {\n    parse();\n}\n', size: 30 };
+      case 'sessions.queueAdd': return queue(p, (s) => { s.queuedMessages = [...s.queuedMessages, { id: 'q' + (s.queuedMessages.length + 5), text: p.text, createdAt: now }]; });
+      case 'sessions.queueRemove': return queue(p, (s) => { s.queuedMessages = s.queuedMessages.filter((e) => e.id !== p.id); });
+      case 'sessions.queueSendNow': return queue(p, (s) => { s.queuedMessages = s.queuedMessages.filter((e) => e.id !== p.id); s.queuePaused = false; });
+      case 'sessions.queueClear': return queue(p, (s) => { s.queuedMessages = []; s.queuePaused = false; });
+      case 'sessions.queueResume': return queue(p, (s) => { s.queuedMessages = []; s.queuePaused = false; });
+      case 'pr.get': return { url: p.url };
       case 'jobs.list': return { jobs };
       case 'jobs.history': return { runs: [{ jobId: p.id, status: 'error', startedAt: now - 7200000, finishedAt: now - 7140000, detail: 'exit status 2' }] };
       case 'jobs.upsert': { const j = jobs.find((x) => x.id === p.id); j.enabled = p.enabled; return j; }
@@ -102,7 +129,7 @@ function fakeBus({ source, scope, methods }) {
   };
   class FakeSocket {
     static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
-    constructor() { this.readyState = 0; setTimeout(() => { w.__socket = this; this.readyState = 1; this.onopen && this.onopen(); this.frame({ op: 'hello', scope, methods }); }, 0); }
+    constructor() { this.readyState = 0; if (w.__down) return; setTimeout(() => { w.__socket = this; this.readyState = 1; this.onopen && this.onopen(); this.frame({ op: 'hello', scope, methods }); }, 0); }
     frame(f) { if (this.readyState === 1 && this.onmessage) this.onmessage({ data: JSON.stringify(f) }); }
     send(text) {
       const f = JSON.parse(text);
@@ -159,7 +186,8 @@ async function phone(scope) {
   return it;
 }
 
-for (const scope of ['view', 'triage', 'operator']) {
+// Each phone has its own page and hub, so they are tried at once.
+await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
   const it = await phone(scope), { page, say } = it, full = scope === 'operator';
 
   // ── a paused agent goes on with a message ───────────────────────────────
@@ -263,8 +291,104 @@ for (const scope of ['view', 'triage', 'operator']) {
     say((await it.calls('jobs.run')).at(-1)?.id === 'j1', 'and run');
   }
   await it.quiet('the list');
+
+  // ── what an agent hands over ────────────────────────────────────────────
+  await it.open('#/s/hands', '.board');
+  const board = await it.text('.board');
+  say(/Where the button goes/.test(board) && /Two layouts/.test(board) && /on your computer/.test(board), 'a board is a card', board);
+  if (full) {
+    await page.waitForSelector('.pic img');
+    say((await it.calls('fs.readImage'))[0]?.path === '/w/app/shots/home.png', 'a picture is read from the session’s folder', JSON.stringify(await it.calls('fs.readImage')));
+    await it.shot('hands');
+    await it.tap('.flink'); await page.waitForSelector('.sheet .viewfile');
+    say((await it.calls('fs.read')).at(-1)?.path === '/w/app/src/parse.rs' && /parse\(\);/.test(await it.text('.sheet .viewfile')) && !await it.has('.sheet textarea'), 'a file opens read-only');
+    await it.shot('file');
+    await it.tap('.sheet [data-close]');
+    await it.tap('.flink >> nth=1'); await page.waitForSelector('.sheet .viewdoc');
+    say(/^Notes/.test(await it.text('.sheet .viewdoc')), 'a Markdown file as its page');
+    await it.tap('.sheet [data-close]');
+    await it.tap('.pic'); await page.waitForSelector('.sheet .viewpic img');
+    await it.tap('.sheet [data-close]');
+  } else {
+    const said = (await it.text('.prose')).replace(/\s+/g, ' ').trim();
+    say(said === 'Here is the page, and the parser. See the notes too.' && !(await page.$$('.pic img')).length, 'a picture and a file are words', said);
+    await it.shot('hands');
+    say(await page.evaluate(() => getComputedStyle(document.querySelector('.flink')).pointerEvents) === 'none', 'that nothing opens');
+  }
+
+  // The photo button is still the composer's own.
+  if (scope !== 'view') {
+    await it.tap('[data-plus]');
+    const chooser = page.waitForEvent('filechooser', { timeout: 3000 }).catch(() => null);
+    await it.tap('.sheet [data-photo]');
+    say(!!await chooser && !await it.has('.sheet'), 'a photo can be attached beside linked files');
+    if (await it.has('.sheet')) await it.tap('.sheet [data-close]');
+  }
+
+  // ── its pull request ────────────────────────────────────────────────────
+  await it.tap('[data-island]'); await page.waitForSelector('[data-pr]');
+  const prs = await page.$$eval('[data-pr]', (els) => els.map((a) => [a.innerText.replace(/\s+/g, ' ').trim(), a.href, a.target, a.rel]));
+  say(prs.length === 2 && prs[0][0] === 'Pull request #7, open, checks failing Draw the page' && prs[0][1] === 'https://github.com/o/app/pull/7' && prs[0][2] === '_blank' && /noopener/.test(prs[0][3]) && /^Pull request #12/.test(prs[1][0]), 'the menu opens its pull request', JSON.stringify(prs));
+  await it.shot('pull-request');
+  say((await it.calls('pr.get')).length === (full ? 1 : 0), 'which only Full control has read again');
+  await it.quiet('what an agent hands over');
+
+  // ── a session that switched provider ────────────────────────────────────
+  await it.open('#/s/moved', '.divider');
+  const whole = await it.text('.thread');
+  say(whole.indexOf('Port the parser to Rust') >= 0 && whole.indexOf('The lexer is done') < whole.indexOf('Switched to Codex') && whole.indexOf('Switched to Codex') < whole.indexOf('I have read the brief') && !/taking over/.test(whole), 'what was said before the switch is above it', whole);
+  await it.shot('switched');
+  await it.quiet('a switched session');
+
+  // ── what the assistant started ──────────────────────────────────────────
+  await it.open('#/s/juno', '.childrow');
+  say(/Dark mode/.test(await it.text('.childrow')), 'the assistant shows what it started', await it.text('.thread'));
+  await it.shot('juno');
+  await it.tap('.childrow');
+  say(await page.evaluate(() => location.hash) === '#/s/worker', 'and opens it');
+
+  // ── the queue ───────────────────────────────────────────────────────────
+  await it.open('#/s/held', '.queue');
+  const held = await it.text('.queue');
+  say(/1 message held/.test(held) && /Then update the changelog/.test(held), 'a held message shows', held);
+  await it.shot('held');
+  if (scope === 'view') say(!await it.has('.queue button'), 'with nothing to press');
+  else {
+    say(/Send/.test(held) && /Clear/.test(held), 'with Send and Clear', held);
+    await it.tap('[data-queue="resume"]'); await sleep(200);
+    say((await it.calls('sessions.queueResume')).length === 1 && !await it.has('.queue'), 'Send lets it go');
+    await it.open('#/s/busy', '[data-stop]');
+    for (const text of ['First this', 'Then that', 'And this']) { await page.fill('[data-input]', text); if (text === 'First this') await it.shot('queue-button'); await it.tap('[data-later]'); await sleep(200); }
+    say((await it.calls('sessions.queueAdd')).map((c) => c.text).join() === 'First this,Then that,And this' && !(await it.calls('sessions.sendMessage')).length && await page.inputValue('[data-input]') === '', 'Queue leaves a message for the end of the turn');
+    say(/3 messages queued/.test(await it.text('.queue')), 'and it is listed', await it.text('.queue'));
+    await it.shot('queue');
+    await it.tap('[data-queue="remove"]'); await sleep(200);
+    await it.tap('[data-queue="sendNow"]'); await sleep(200);
+    const now = (await it.calls('sessions.queueSendNow')).at(-1);
+    say((await it.calls('sessions.queueRemove')).length === 1 && now && now.delivery === 'now' && /1 message queued/.test(await it.text('.queue')), 'one is removed, one sent now', JSON.stringify(now));
+    await it.tap('[data-queue="clear"]'); await sleep(200);
+    say(!await it.has('.queue'), 'and the rest cleared');
+  }
+  await it.quiet('the queue');
+
+  // ── a computer that does not answer ─────────────────────────────────────
+  await page.clock.install();
+  await it.open('#/s/live', '.files');
+  await page.evaluate(() => { window.__down = true; window.__socket.readyState = 3; window.__socket.onclose({ code: 1006 }); });
+  await page.clock.runFor(5000);
+  say(/Reconnecting…/.test(await it.text('[data-line]')) && !await it.has('[data-away]'), 'a short break reconnects', await it.text('[data-line]'));
+  await page.clock.runFor(17000);
+  const gone = await it.text('[data-cards]');
+  say(/Your computer hasn’t answered since .+ It may be asleep, or Workspacer may be closed\./.test(gone) && /Not answering/.test(await it.text('[data-line]')), 'a long one says why', gone);
+  await it.shot('away');
+  await page.evaluate(() => { location.hash = ''; }); await page.clock.runFor(500);
+  say(/hasn’t answered since/.test(await it.text('[data-away]')), 'on the list too');
+  await it.shot('away-list');
+  await page.evaluate(() => { window.__down = false; });
+  await it.tap('[data-away] [data-retry]'); await page.clock.runFor(3000);
+  say(!await it.has('[data-away]'), 'and goes once it answers');
   await page.context().close();
-}
+}));
 
 await browser.close();
 server.close();

@@ -51,23 +51,32 @@ impl Workspace {
         self.save_settings(cx);
     }
 
-    /// The switch that decides whether jobs outlive this window, where the
-    /// app is the hub that runs them.
+    /// The switch that decides whether jobs outlive this window.
     fn keep_jobs_running(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.keep_running_switch("jobs-keep-running", cx)
+    }
+
+    /// "Keep running when closed", where this app is the hub that others
+    /// depend on. `id` names the one place it is shown.
+    pub(in crate::ui) fn keep_running_switch(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if !self.extras.local_paths {
             return None;
         }
         let p = self.palette();
         Some(
             div()
-                .debug_selector(|| "jobs-keep-running".into())
+                .debug_selector(move || id.into())
                 .flex()
                 .items_center()
                 .gap_2()
                 .text_size(px(chrome::scale::META))
                 .text_color(rgb(p.muted))
                 .child(
-                    Switch::new("jobs-keep-running-switch")
+                    Switch::new((id, 0usize))
                         .checked(self.settings.keep_running)
                         .tooltip("Keep running when closed")
                         .on_click(

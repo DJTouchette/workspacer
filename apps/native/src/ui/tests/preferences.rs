@@ -1322,6 +1322,21 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
         )),
         "opening Remote reads live Tailscale state"
     );
+    // The switch a phone depends on, where closing the window ends the hub.
+    assert!(visual.debug_bounds("remote-keep-running").is_none());
+    let kept = std::rc::Rc::new(std::cell::Cell::new(false));
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.configure_local(true, kept.clone());
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    let keep = visual.debug_bounds("remote-keep-running").unwrap();
+    let switch = gpui::point(keep.left() + px(8.), keep.center().y);
+    visual.simulate_click(switch, gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(kept.get(), "what the close button reads");
     // Triage is the default share; a link exists only once a code is minted.
     workspace.read_with(&visual, |this, _| assert_eq!(this.remote.scope, "triage"));
     assert!(visual.debug_bounds("pairing-qr").is_none());

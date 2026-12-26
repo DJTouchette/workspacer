@@ -186,6 +186,31 @@ export function onOpenTicket(fn) {
 
 onBus('open', () => { if (pushOk && Notification.permission === 'granted') ensurePush(true); });
 
+// ── settled notices ───────────────────────────────────────────────────────
+// A "needs you" stays on the screen until it is dealt with, so one answered on
+// the computer has to be taken down by whoever knows that: this page, on each
+// list it reads. Never a proposed ticket change's, which is not a session's.
+/** A notice may come ahead of the row that says why. */
+const FRESH_NOTICE_MS = 5000;
+let settling = null, settleAgain = null;
+/** Close the "needs you" notices `settled(sessionId)` says are dealt with. */
+export function closeSettled(settled) {
+  if (settling || !swReg || !swReg.getNotifications) return;
+  settling = setTimeout(async () => {
+    settling = null;
+    let young = false;
+    try {
+      for (const n of await swReg.getNotifications()) {
+        const d = n.data || {};
+        if (d.kind !== 'needs' || d.proposalId || !d.sessionId || !settled(d.sessionId)) continue;
+        if (Date.now() - (d.at || 0) < FRESH_NOTICE_MS) young = true; else n.close();
+      }
+    } catch { /* this browser cannot list them */ }
+    clearTimeout(settleAgain);
+    if (young) settleAgain = setTimeout(() => closeSettled(settled), FRESH_NOTICE_MS);
+  }, 300);
+}
+
 // ── shell updates ─────────────────────────────────────────────────────────
 // The shell is cache-first, and a browser only looks for a new worker on a
 // navigation — which an installed app that is resumed, not relaunched, may not

@@ -20,6 +20,40 @@ import { menuGroups, runItem } from './sessionmenu.js';
  *  its own words. */
 const FROM_LIST = (item, words) => words.group === 1 || ['rename', 'new-here', 'copy-id'].includes(item);
 
+const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
+/** What a pull request is in now: its state, and its checks while it is open. */
+function prText(pr) {
+  const c = pr.checks || {};
+  const checks = { failing: 'checks failing', pending: c.truncated ? '' : 'checks running', passing: 'checks passed', stopped: 'checks unfinished' }[c.state] || '';
+  const over = pr.state === 'merged' || pr.state === 'closed';
+  const review = { approved: 'approved', 'changes-requested': 'changes requested' }[pr.reviewDecision];
+  return [PR_STATE[pr.state], ...(over ? [] : [checks, review, pr.mergeable === 'conflicts' && 'conflicts'])].filter(Boolean).join(', ');
+}
+/** The session's pull requests: the one the hub watches, then others that were
+ *  attached to it. Each opens on the web. */
+export function prRows(s) {
+  const web = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
+  const same = (u) => web(u).toLowerCase().replace(/\/+$/, '');
+  const pr = s.pullRequest && web(s.pullRequest.url) ? s.pullRequest : null;
+  const rows = pr ? [{ url: pr.url, name: `Pull request${pr.number ? ` ${pr.provider === 'azure-devops' ? '!' : '#'}${pr.number}` : ''}`, text: prText(pr), title: pr.title, bad: pr.state !== 'merged' && pr.state !== 'closed' && !!pr.checks && pr.checks.state === 'failing' }] : [];
+  for (const r of Array.isArray(s.references) ? s.references : []) {
+    if (!r || r.kind !== 'pullRequest' || !web(r.url) || rows.some((x) => same(x.url) === same(r.url))) continue;
+    const n = (/(\d+)$/.exec(String(r.key || '')) || /\/(\d+)\/?$/.exec(r.url) || [])[1];
+    rows.push({ url: r.url, name: `Pull request${n ? ` #${n}` : ''}`, text: '', title: r.title });
+  }
+  return rows.slice(0, 5).map((r) => `<a class="mi" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" data-pr>${ic('git-pull-request', r.bad ? 't-error' : '')}` +
+    `<span class="tx">${esc([r.name, r.text].filter(Boolean).join(', '))}${r.title ? `<span class="s">${esc(r.title)}</span>` : ''}</span><span class="v">${ic('external-link', 's14')}</span></a>`).join('');
+}
+const prRead = new Map();   // session id -> when its pull request was last asked for
+/** Have the hub look at the pull request now, not at its next round; the
+ *  session's row then says what it found. Only Full control may ask. */
+function readPr(s) {
+  const pr = s.pullRequest;
+  if (!pr || !pr.url || !bus.connected || hubDown(s) || !can('pr.get') || Date.now() - (prRead.get(s.sessionId) || 0) < 60000) return;
+  prRead.set(s.sessionId, Date.now());
+  call(qualify(s.sessionId, 'pr.get'), { url: pr.url }, 30000).catch(() => { /* the row keeps what was known */ });
+}
+
 const overlay = () => document.getElementById('overlay');
 
 export function openMenu(s, { go }) {
@@ -61,6 +95,7 @@ export function openMenu(s, { go }) {
         <button data-changes>${ic('file-diff', 's18')}Changes</button>
         ${working && !ro && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
+      ${prRows(cur) && `<div class="group menu">${prRows(cur)}</div>`}
       <div class="group menu">
         ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
@@ -80,6 +115,7 @@ export function openMenu(s, { go }) {
   const close = () => { overlayClosed(close); root.classList.remove('show', 'menu'); root.hidden = true; root.innerHTML = ''; root.onclick = null; clearInterval(timer); };
   const timer = setInterval(() => { if (!root.hidden && root.querySelector('.islandx')) root.innerHTML = render(); }, 2000);
   overlayOpened(close);
+  readPr(s);
   root.onclick = async (e) => {
     const b = e.target.closest('[data-x], button');
     if (!b) return;
