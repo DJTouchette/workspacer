@@ -2,10 +2,10 @@
 use super::{
     cdp::{self, Refused},
     keys,
-    page::{Element, Page, REQUEST},
+    page::{Element, Page, REQUEST, failures},
     service::{Browsers, cut},
     sites::{self, Verdict},
-    world::{Shown, Viewport, YOU, now_ms, refusal},
+    world::{Accept, Shown, Viewport, YOU, now_ms, refusal},
 };
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
@@ -49,6 +49,7 @@ pub(super) struct Act {
     pub clear: bool,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub dialog: Option<String>,
 }
 
 /// `e12`, as a snapshot writes it.
@@ -536,6 +537,32 @@ impl Browsers {
         Ok(answer)
     }
 
+    /// `node`, or the element that took its place: many pages draw their
+    /// parts anew all the time, faster than an agent can look and act. Only
+    /// where there is no doubt, which is one element of its role and name
+    /// then and one now.
+    async fn current(&self, key: &str, page: &Page, node: u64) -> Result<u64> {
+        if page.has(node).await {
+            return Ok(node);
+        }
+        let (url, pages) = self.shown(key, &page.session)?;
+        let refs = page.snapshot(&url).await?.refs;
+        let mut world = self.world();
+        let tab = world
+            .browsers
+            .get_mut(key)
+            .and_then(|browser| browser.tab(&page.session))
+            .filter(|tab| tab.pages == pages);
+        let Some(tab) = tab else { return Ok(node) };
+        let Some(called @ Some(_)) = tab.refs.get(&node) else {
+            return Ok(node);
+        };
+        let now = refs.iter().find(|(_, other)| *other == called);
+        let now = now.map_or(node, |(now, _)| *now);
+        tab.refs.extend(refs);
+        Ok(now)
+    }
+
     fn shown(&self, key: &str, session: &str) -> Result<(String, u64)> {
         let mut world = self.world();
         let tab = world
@@ -556,7 +583,7 @@ impl Browsers {
             .browsers
             .get_mut(key)
             .and_then(|browser| browser.tab(session))
-            .is_some_and(|tab| tab.refs.contains(&node));
+            .is_some_and(|tab| tab.refs.contains_key(&node));
         if known {
             Ok(node)
         } else {
@@ -569,9 +596,17 @@ impl Browsers {
     pub(super) async fn act(self: &Arc<Self>, key: &str, params: Act) -> Result<Value> {
         let turn = self.turn(key);
         let _turn = turn.lock().await;
+        let accepts = match params.dialog.as_deref().unwrap_or_default() {
+            "" | "dismiss" => None,
+            "accept" => Some(Accept {
+                text: params.value.clone().unwrap_or_default(),
+            }),
+            _ => bail!("`dialog` is accept or dismiss."),
+        };
+        let _accepting = self.accepting(key, accepts);
         self.ready(key).await;
         let page = self.page(key)?;
-        let from = Instant::now();
+        let (from, began) = (Instant::now(), now_ms());
         let action = params.action.as_str();
         let named = params
             .element
@@ -579,6 +614,10 @@ impl Browsers {
             .filter(|text| !text.trim().is_empty())
             .map(|text| self.named(key, &page.session, text))
             .transpose()?;
+        let named = match named {
+            Some(node) => Some(self.current(key, &page, node).await?),
+            None => None,
+        };
         let wanted = || {
             named.ok_or_else(|| {
                 anyhow!("`{action}` needs `ref`, the element's ref in the latest snapshot.")
@@ -754,7 +793,29 @@ impl Browsers {
             ),
         }
         self.settle(key, from).await?;
+        if let Some(browser) = self.world().browsers.get_mut(key)
+            && let Some(failed) = browser.active().and_then(|tab| failures(tab, began))
+        {
+            browser.note(failed);
+        }
         Ok(self.answer(key).await)
+    }
+
+    /// Answer the page's dialogs with `accepts` until the guard is dropped,
+    /// even when the action is given up half-way.
+    fn accepting<'a>(&'a self, key: &'a str, accepts: Option<Accept>) -> impl Drop + 'a {
+        struct Until<'a>(&'a Browsers, &'a str);
+        impl Drop for Until<'_> {
+            fn drop(&mut self) {
+                if let Some(browser) = self.0.world().browsers.get_mut(self.1) {
+                    browser.accepts = None;
+                }
+            }
+        }
+        if let Some(browser) = self.world().browsers.get_mut(key) {
+            browser.accepts = accepts;
+        }
+        Until(self, key)
     }
 
     fn resize(&self, key: &str, width: u32, height: u32) -> Viewport {
