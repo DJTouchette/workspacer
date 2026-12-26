@@ -134,8 +134,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.140
+      # Most tests wait on a process or a socket, so run more than one a core.
       - name: Test
-        run: cargo nextest run --locked
+        run: cargo nextest run --locked --test-threads 8
         env:
           WKS_SHIM_TEST_BIN: ${{ github.workspace }}/crates/workspacer-shim/target/debug/wks-shim
 
