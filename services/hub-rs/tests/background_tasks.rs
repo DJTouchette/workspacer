@@ -75,6 +75,7 @@ fn task(row: &Value) -> Option<&Value> {
 
 #[tokio::test]
 async fn task_log_and_stop_ride_the_bus_with_tiered_access() {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let stub = write_stub(dir.path());
     let mut engine = EmbeddedDaemon::start_with_options(

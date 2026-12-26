@@ -529,9 +529,10 @@ async fn shell_jobs_run_quoted_executables_and_paths_with_spaces() {
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
     let script = format!(
-        "set \"WKS_QUOTED_JOB_MARKER={}\" && \"{}\" --exact windows_quoted_shell_fixture --nocapture",
+        "set \"WKS_QUOTED_JOB_MARKER={}\" && \"{}\" --exact {} --nocapture",
         marker.display(),
-        executable.display()
+        executable.display(),
+        exact_name!("windows_quoted_shell_fixture")
     );
     let job=client.call("jobs.upsert",json!({"name":"quoted fixture","enabled":true,"trigger":{"kind":"manual"},"action":{"kind":"shell","shell":{"cwd":directory,"command":script}}})).await.unwrap();
     assert_eq!(

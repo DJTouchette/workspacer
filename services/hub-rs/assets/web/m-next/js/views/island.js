@@ -13,11 +13,46 @@ import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, provi
 import * as act from '../actions.js';
 import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } from '../ui.js';
 import { openTasks } from './tasks.js';
+import { filePatch } from '../changes.js';
 import { menuGroups, runItem } from './sessionmenu.js';
 
 /** What the session's menu in the list offers and this one does not have in
  *  its own words. */
 const FROM_LIST = (item, words) => words.group === 1 || ['rename', 'new-here', 'copy-id'].includes(item);
+
+const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
+/** What a pull request is in now: its state, and its checks while it is open. */
+function prText(pr) {
+  const c = pr.checks || {};
+  const checks = { failing: 'checks failing', pending: c.truncated ? '' : 'checks running', passing: 'checks passed', stopped: 'checks unfinished' }[c.state] || '';
+  const over = pr.state === 'merged' || pr.state === 'closed';
+  const review = { approved: 'approved', 'changes-requested': 'changes requested' }[pr.reviewDecision];
+  return [PR_STATE[pr.state], ...(over ? [] : [checks, review, pr.mergeable === 'conflicts' && 'conflicts'])].filter(Boolean).join(', ');
+}
+/** The session's pull requests: the one the hub watches, then others that were
+ *  attached to it. Each opens on the web. */
+export function prRows(s) {
+  const web = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
+  const same = (u) => web(u).toLowerCase().replace(/\/+$/, '');
+  const pr = s.pullRequest && web(s.pullRequest.url) ? s.pullRequest : null;
+  const rows = pr ? [{ url: pr.url, name: `Pull request${pr.number ? ` ${pr.provider === 'azure-devops' ? '!' : '#'}${pr.number}` : ''}`, text: prText(pr), title: pr.title, bad: pr.state !== 'merged' && pr.state !== 'closed' && !!pr.checks && pr.checks.state === 'failing' }] : [];
+  for (const r of Array.isArray(s.references) ? s.references : []) {
+    if (!r || r.kind !== 'pullRequest' || !web(r.url) || rows.some((x) => same(x.url) === same(r.url))) continue;
+    const n = (/(\d+)$/.exec(String(r.key || '')) || /\/(\d+)\/?$/.exec(r.url) || [])[1];
+    rows.push({ url: r.url, name: `Pull request${n ? ` #${n}` : ''}`, text: '', title: r.title });
+  }
+  return rows.slice(0, 5).map((r) => `<a class="mi" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" data-pr>${ic('git-pull-request', r.bad ? 't-error' : '')}` +
+    `<span class="tx">${esc([r.name, r.text].filter(Boolean).join(', '))}${r.title ? `<span class="s">${esc(r.title)}</span>` : ''}</span><span class="v">${ic('external-link', 's14')}</span></a>`).join('');
+}
+const prRead = new Map();   // session id -> when its pull request was last asked for
+/** Have the hub look at the pull request now, not at its next round; the
+ *  session's row then says what it found. Only Full control may ask. */
+function readPr(s) {
+  const pr = s.pullRequest;
+  if (!pr || !pr.url || !bus.connected || hubDown(s) || !can('pr.get') || Date.now() - (prRead.get(s.sessionId) || 0) < 60000) return;
+  prRead.set(s.sessionId, Date.now());
+  call(qualify(s.sessionId, 'pr.get'), { url: pr.url }, 30000).catch(() => { /* the row keeps what was known */ });
+}
 
 const overlay = () => document.getElementById('overlay');
 
@@ -60,6 +95,7 @@ export function openMenu(s, { go }) {
         <button data-changes>${ic('file-diff', 's18')}Changes</button>
         ${working && !ro && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
+      ${prRows(cur) && `<div class="group menu">${prRows(cur)}</div>`}
       <div class="group menu">
         ${(live || canResume(cur)) && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${(live || canResume(cur)) && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
@@ -79,6 +115,7 @@ export function openMenu(s, { go }) {
   const close = () => { overlayClosed(close); root.classList.remove('show', 'menu'); root.hidden = true; root.innerHTML = ''; root.onclick = null; clearInterval(timer); };
   const timer = setInterval(() => { if (!root.hidden && root.querySelector('.islandx')) root.innerHTML = render(); }, 2000);
   overlayOpened(close);
+  readPr(s);
   root.onclick = async (e) => {
     const b = e.target.closest('[data-x], button');
     if (!b) return;
@@ -178,35 +215,141 @@ function statusRow(s, st, path) {
   return ((st && st.files) || []).find((f) => `${root}/${f.path}` === full);
 }
 
-/** Changes: git.status when this token may read it, else the transcript's estimate. */
-export async function openChanges(s, estimate) {
-  const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
-  let rows = estimate ? [...estimate.entries()].map(([p, e]) => ({ path: strip(p), added: e.added, removed: e.removed })) : [];
-  let source = estimate ? 'Estimated from the tools this turn used' : '';
-  if (!estimate && can('git.status') && s.cwd) {
-    try {
-      const st = await readStatus(s);
-      const files = (st && (st.files || st.entries)) || [];
-      rows = files.map((f) => ({ path: f.path || String(f), status: statusText(f), file: f }));
-      source = st && st.branch ? `On ${st.branch}` : 'Uncommitted changes in this folder';
-    } catch (e) { source = 'Could not read the folder: ' + errText(e); }
-  } else if (!estimate) source = 'Reading changes needs an operator token';
-  sheet(`<div class="sh"><h3>Changes</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
-    <div class="muted small">${esc(source)}</div>
+const head = (title, back) => `<div class="sh">${back ? `<button class="ibtn" data-return aria-label="Back to the files">${ic('chevron-left', 's18')}</button>` : ''}${title}<button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>`;
+/** A sheet that waits for the hub. Returns whether it is still up: closed
+ *  meanwhile, the answer must not open another. */
+function waiting(title, text, cls = '') {
+  let up = true;
+  sheet(`${head(title)}<div class="empty"><p>${esc(text)}</p></div>`, { label: 'Changes', cls, onClose() { up = false; } });
+  return () => up;
+}
+/** A sheet of changed files. rows: [{path, status?, added?, removed?}]. `top`
+ *  goes above them; `open(row, i)` shows one, or null when this phone may
+ *  not; `bind` wires `top`. */
+function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empty = 'No changes.', open, bind }) {
+  const lines = (r) => (r.added == null ? '' : `<span class="t-success">+${Number(r.added)}</span> <span class="t-error">−${Number(r.removed)}</span>`);
+  sheet(`${head(`<h3>${esc(title)}</h3>`)}${top}
+    ${source ? `<div class="muted small">${esc(source)}</div>` : ''}
     <div class="group tasklist scrolly">${rows.map((r, i) => `<button class="tk" data-i="${i}">${ic('file-diff', 's16 t-accent')}<span class="tx"><span class="n mono">${esc(r.path)}</span>
-      <span class="m">${r.status ? esc(r.status) : `<span class="t-success">+${r.added}</span> <span class="t-error">−${r.removed}</span>`}</span></span>${can('git.diff') ? ic('chevron-right', 's16 muted') : ''}</button>`).join('') || '<div class="empty"><p>No changes.</p></div>'}</div>`, {
-    label: 'Changes',
+      <span class="m">${[esc(r.status || ''), lines(r)].filter(Boolean).join(' · ')}</span></span>${open ? ic('chevron-right', 's16 muted') : ''}</button>`).join('') || `<div class="empty"><p>${esc(empty)}</p></div>`}</div>
+    ${note ? `<div class="muted small">${esc(note)}</div>` : ''}`, {
+    label: title,
     bind(el, close) {
-      if (!can('git.diff')) return;
-      for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { close(); const row = rows[Number(b.dataset.i)]; openDiff(s, row.path, row.file); };
+      if (bind) bind(el, close);
+      if (open) for (const b of el.querySelectorAll('[data-i]')) b.onclick = () => { const i = Number(b.dataset.i); close(); open(rows[i], i); };
     },
   });
 }
+/** A diff in a sheet. `texts`: its parts; `back`: the way to the files. */
+function diffSheet(path, texts, { cut = false, empty = 'No uncommitted changes in this file.', back } = {}) {
+  const all = texts.join('\n').split('\n');
+  cut = cut || all.length > 4000;
+  const lines = !texts.length ? '' : all.slice(0, 4000).map((l) => {
+    const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : '';
+    return `<div class="${cls}">${esc(l.length > 2000 ? l.slice(0, 2000) + '… line shortened' : l) || ' '}</div>`;
+  }).join('') + (cut ? '<div class="muted">Only the start of this diff is shown.</div>' : '');
+  sheet(`${head(`<h3 class="mono small">${esc(path)}</h3>`, back)}
+    <div class="diff scrolly">${lines || `<div class="muted">${esc(empty)}</div>`}</div>`, { label: 'Diff', cls: 'tall',
+    bind(el, close) { if (back) el.querySelector('[data-return]').onclick = () => { close(); back(); }; } });
+}
+
+/** A turn's files and their diffs, as the engine recorded them
+ *  (`sessions.turnDiff`): committed or not, by a tool or a command. */
+export async function openTurn(s, turn) {
+  const up = waiting('<h3>Changes</h3>', 'Reading what this turn changed…');
+  let r;
+  try { r = await call(qualify(s.sessionId, 'sessions.turnDiff'), { sessionId: s.sessionId, turn }); }
+  catch (e) { if (up()) closeSheet(); notice('Could not read this turn’s changes: ' + errText(e), 'error'); return; }
+  if (!up()) return;
+  const files = (r && Array.isArray(r.files) && r.files.filter((f) => f && f.path)) || [];
+  const show = () => filesSheet({
+    source: 'What this turn changed' + (r && r.headMoved ? ', a commit or another checkout included' : ''),
+    rows: files.map((f) => ({ path: f.path, status: f.status === 'modified' ? '' : f.status === 'typechange' ? 'type changed' : f.oldPath ? `${f.status} from ${f.oldPath}` : f.status || '',
+      ...(f.binary ? { status: 'binary' } : { added: f.insertions || 0, removed: f.deletions || 0 }) })),
+    open(row, i) {
+      const text = filePatch(files, r.patch, i);
+      diffSheet(row.path, text ? [text.replace(/\n$/, '')] : [], { cut: !!text && !!r.truncated && i === files.length - 1, back: show,
+        empty: r.truncated ? 'This turn’s diff is too large to send whole, and this file is past the part that came.' : 'Nothing to show for this file.' });
+    },
+  });
+  show();
+}
+
+/** The view picked for a folder: 'branch' or 'now'. */
+const picked = new Map();
+/** Changes: what is not committed (git.status) and what the branch changes
+ *  against its base, committed or not (git.branchChanges), where this phone
+ *  may read them; else the transcript's estimate for one turn. */
+export async function openChanges(s, estimate, base) {
+  const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
+  if (estimate) {
+    filesSheet({ source: 'Estimated from the tools this turn used', rows: [...estimate.entries()].map(([p, e]) => ({ path: strip(p), added: e.added, removed: e.removed })),
+      open: can('git.diff') ? (row) => openDiff(s, row.path) : null });
+    return;
+  }
+  if (!can('git.status') || !s.cwd) {
+    filesSheet({ source: 'Reading changes from this phone needs Full control', rows: [], empty: 'Pair it again with Full control, or look on your computer.' });
+    return;
+  }
+  const up = waiting('<h3>Changes</h3>', 'Reading the folder…');
+  const [now, branch] = await Promise.all([
+    readStatus(s).then((st) => ({ st }), (e) => ({ error: errText(e) })),
+    // An older hub cannot compare branches: then there is only the one view.
+    can('git.branchChanges') && can('git.branchDiff')
+      ? call(qualify(s.sessionId, 'git.branchChanges'), { cwd: s.cwd, ...(base ? { base } : {}) }, 30000).catch(() => null) : null,
+  ]);
+  if (!up()) return;
+  showChanges(s, now, branch && (branch.base || branch.problem) ? branch : null, base);
+}
+const baseName = (b) => b.name || 'where the agent started';
+function showChanges(s, now, branch, base) {
+  // As native opens it: on the branch when it has commits its base lacks.
+  const ahead = !!(branch && branch.base && branch.base.ahead > 0);
+  const view = !branch ? 'now' : base ? 'branch' : picked.get(s.cwd) || (ahead ? 'branch' : 'now');
+  const again = () => showChanges(s, now, branch, base);
+  const top = !branch ? '' : `<div class="seg wide" role="tablist"><button role="tab" aria-selected="${view === 'now'}" class="${view === 'now' ? 'on' : ''}" data-view="now">Not committed</button>` +
+    `<button role="tab" aria-selected="${view === 'branch'}" class="${view === 'branch' ? 'on' : ''}" data-view="branch">Branch</button></div>` +
+    (view === 'branch' && (branch.bases || []).length ? `<button class="link small" data-base>Compared with ${esc(branch.base ? baseName(branch.base) : 'nothing yet')}${ic('chevron-down', 's12')}</button>` : '');
+  const bind = (el, close) => {
+    for (const b of el.querySelectorAll('[data-view]')) b.onclick = () => { picked.set(s.cwd, b.dataset.view); close(); showChanges(s, now, branch); };
+    for (const b of el.querySelectorAll('[data-base]')) b.onclick = async () => {
+      close();
+      const v = await pick('Compare with', branch.bases.map((x) => ({ value: x.ref || x.commit, label: x.name || 'Where the agent started', detail: `${x.ahead} commit${x.ahead === 1 ? '' : 's'} on this branch it lacks`,
+        on: !!branch.base && (x.ref || x.commit) === (branch.base.ref || branch.base.commit) })));
+      if (v) openChanges(s, null, v); else again();
+    };
+  };
+  if (view === 'branch') {
+    const commits = branch.base ? branch.base.ahead : 0;
+    filesSheet({
+      top, bind, source: branch.problem || `${branch.branch ? `On ${branch.branch}` : 'No branch checked out'} · ${commits} commit${commits === 1 ? '' : 's'}`,
+      rows: (branch.files || []).map((f) => ({ path: f.path, file: f, status: [f.untracked ? 'new' : f.oldPath ? `renamed from ${f.oldPath}` : f.status === 'M' ? '' : WORDS[f.status] || 'changed', f.uncommitted && 'not committed'].filter(Boolean).join(' · '),
+        ...(f.added == null ? {} : { added: f.added, removed: f.deleted || 0 }) })),
+      note: branch.truncated ? 'Only the first files are listed.' : '',
+      open: branch.base ? (row) => openBranchDiff(s, branch.base.commit, row.file, again) : null,
+    });
+    return;
+  }
+  const st = now.st, files = (st && (st.files || st.entries)) || [];
+  filesSheet({
+    top, bind, source: now.error ? 'Could not read the folder: ' + now.error : st && st.branch ? `On ${st.branch}` : 'Uncommitted changes in this folder',
+    rows: files.map((f) => ({ path: f.path || String(f), status: statusText(f), file: f })),
+    empty: now.error ? 'Nothing to show.' : ahead ? 'Everything is committed. See Branch.' : 'No changes.',
+    open: can('git.diff') ? (row) => openDiff(s, row.path, row.file, again) : null,
+  });
+}
+async function openBranchDiff(s, commit, file, back) {
+  const up = waiting(`<h3 class="mono small">${esc(file.path)}</h3>`, 'Loading the diff…', 'tall');
+  try {
+    const r = await call(qualify(s.sessionId, 'git.branchDiff'), { cwd: s.cwd, commit, path: file.path, ...(file.oldPath ? { oldPath: file.oldPath } : {}), ...(file.untracked ? { untracked: true } : {}) });
+    if (up()) diffSheet(file.path, r && r.diff ? [r.diff] : [], { cut: !!(r && r.truncated), back, empty: 'Nothing to show for this file.' });
+  } catch (e) { if (up()) closeSheet(); notice('Could not read the diff: ' + errText(e), 'error'); }
+}
 
 /** A file's uncommitted changes. `file` is its git.status row when known. */
-export async function openDiff(s, path, file) {
-  if (!can('git.diff')) { notice('Viewing a diff needs an operator token', 'warning'); return; }
-  sheet(`<div class="sh"><h3 class="mono small">${esc(path)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div><div class="empty"><p>Loading the diff…</p></div>`, { label: 'Diff', cls: 'tall' });
+export async function openDiff(s, path, file, back) {
+  if (!can('git.diff')) { notice('Viewing a diff needs Full control', 'warning'); return; }
+  const up = waiting(`<h3 class="mono small">${esc(path)}</h3>`, 'Loading the diff…', 'tall');
   try {
     // Without git.status, only what is not staged can be asked for.
     const row = file || (can('git.status') ? statusRow(s, await readStatus(s), path) : { unstaged: 'M' });
@@ -220,15 +363,8 @@ export async function openDiff(s, path, file) {
       const text = typeof r === 'string' ? r : (r && (r.diff || r.patch || r.text)) || '';
       if (text) texts.push((parts.length > 1 ? (part.staged ? 'Staged\n' : 'Not staged\n') : '') + text);
     }
-    const all = texts.join('\n').split('\n');
-    cut = cut || all.length > 4000;
-    const lines = !texts.length ? '' : all.slice(0, 4000).map((l) => {
-      const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : '';
-      return `<div class="${cls}">${esc(l.length > 2000 ? l.slice(0, 2000) + '… line shortened' : l) || ' '}</div>`;
-    }).join('') + (cut ? '<div class="muted">Only the start of this diff is shown.</div>' : '');
-    sheet(`<div class="sh"><h3 class="mono small">${esc(path)}</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
-      <div class="diff scrolly">${lines || '<div class="muted">No uncommitted changes in this file.</div>'}</div>`, { label: 'Diff', cls: 'tall' });
-  } catch (e) { closeSheet(); notice('Could not read the diff: ' + errText(e), 'error'); }
+    if (up()) diffSheet(path, texts, { cut, back });
+  } catch (e) { if (up()) closeSheet(); notice('Could not read the diff: ' + errText(e), 'error'); }
 }
 
 // ── Continue with… / Start fresh from a summary ─────────────────────────

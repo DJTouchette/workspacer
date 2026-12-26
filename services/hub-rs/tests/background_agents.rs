@@ -355,7 +355,7 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["ps", "--hub", "ws://127.0.0.1:1"]).is(NO_HUB);
 
     // An agent uses the same commands, as itself.
-    let agent = cli(&[
+    cli(&[
         "run",
         "--name",
         "boss",
@@ -363,6 +363,9 @@ fn agents_run_from_the_command_line_without_an_app() {
         "cli workspacer run --name kid --wait hello && workspacer send boss hi",
     ])
     .is(0);
+    // From the log, not from what --wait printed: that is the newest reply, and
+    // the hub's word that kid finished can start another turn first.
+    let agent = cli(&["logs", "boss"]).is(0);
     assert!(agent.out.contains("echo: hello"), "{}", agent.out);
     assert!(agent.out.contains("cannot message itself"), "{}", agent.out);
     let rows = cli(&["ps", "--json"]).is(0).json();

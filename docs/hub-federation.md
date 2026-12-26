@@ -31,7 +31,7 @@ Current source and validation:
 - `services/hub-rs/src/cli/serve.rs` — standalone peer configuration.
 
 ```sh
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test federation
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test all federation::
 cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib runtime::federation_routing_tests
 ```
 

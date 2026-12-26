@@ -1293,7 +1293,7 @@ fn standalone_parent_death_stops_hub_even_while_its_stdin_writer_remains_open() 
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "disposable_declared_parent_fixture",
+                &exact_name!("disposable_declared_parent_fixture"),
                 "--nocapture",
             ])
             .env("WKS_DISPOSABLE_PARENT_MARKER", &marker)
@@ -1450,7 +1450,7 @@ fn launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll_choice",
+            &exact_name!("launcher_environment_precedence_uses_explicit_token_clear_and_raw_config_poll_choice"),
             "--nocapture",
         ])
         .env(KEY, root.path())
@@ -1559,7 +1559,7 @@ fn launcher_home_fallback_is_read_only_and_explicit_home_still_wins() {
         child
             .args([
                 "--exact",
-                "launcher_home_fallback_is_read_only_and_explicit_home_still_wins",
+                &exact_name!("launcher_home_fallback_is_read_only_and_explicit_home_still_wins"),
                 "--nocapture",
             ])
             .env(KEY, root.path())
@@ -1619,7 +1619,7 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
     let install = json!([
         std::env::current_exe().unwrap(),
         "--exact",
-        "isolated_plugin_build_fixture",
+        &exact_name!("isolated_plugin_build_fixture"),
         "--nocapture"
     ]);
     // Renamed into place: the watcher must never build a half-written manifest

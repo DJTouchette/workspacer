@@ -510,9 +510,9 @@
 <table>
 <thead><tr><th>Level</th><th>What the phone can do</th></tr></thead>
 <tbody>
-<tr><td>Read-only</td><td>See the sessions and read the chats. No notifications.</td></tr>
-<tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, stop a turn, end or archive a session, attach photos, tidy the list, get notifications.</td></tr>
-<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, and see the real diffs.</td></tr>
+<tr><td>Read-only</td><td>See the sessions and read the chats, and open a session's pull request on the web. No notifications.</td></tr>
+<tr><td>Triage</td><td>The one it starts on. Approve or deny, message agents that ask for permission, queue messages for later, stop a turn, end or archive a session, attach photos, tidy the list, get notifications.</td></tr>
+<tr><td>Full control</td><td>All of that, and answer questions, start and resume sessions with Claude or Codex, change model and access, see the real diffs, and open the pictures and files an agent shows you.</td></tr>
 </tbody>
 </table>
 </div>
@@ -526,7 +526,7 @@
 </div>
 <p>The phone page has no terminal or file editor, and it cannot commit, push or restore files. Do those at the computer. Full control itself is wider than the page: treat it like a login to your computer.</p>
 <h3 id="phone-notifications">Phone notifications</h3>
-<p>Turn them on in the phone page's own settings. They need the HTTPS address from the steps above. Choose from: an agent needs you, a turn finished (any, or only after 1, 5 or 15 minutes), a session ended, one still working after 10 and 30 minutes, and ticket changes. You can hide the message text. Tap a notification to open the session. You approve there, not in the notification itself.</p>
+<p>Turn them on in the phone page's own settings. They need the HTTPS address from the steps above. Choose from: an agent needs you, a turn finished (any, or only after 1, 5 or 15 minutes), a session ended, one still working after 10 and 30 minutes, and ticket changes. You can hide the message text. Tap a notification to open the session. You approve there, not in the notification itself. Once a request is settled, its notification goes the next time you open the page.</p>
 <p>Your hub sends them, encrypted, through the push service of your browser's maker, such as Apple or Google. <strong>Settings → Remote → Phone notifications</strong> on the computer can send a test.</p>
 </section>
 
@@ -788,7 +788,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 
 <h3 id="jobs-agents">Who can do what</h3>
 <p>An ordinary agent can read jobs, run or remove one, and propose. It cannot approve or switch one on. A job is a command that runs on a timer, and a hostile README or issue comment could talk an agent into one. Your approval is the check, so read what it runs and when.</p>
-<p><a href="#juno">Juno</a> is the exception. It can write a job that only runs on demand without asking you. Its schedules wait for approval, it can have 20 jobs, and they never start an agent with full access. <strong>Jobs start sessions with full access</strong>, under <strong>Settings → Providers</strong>, is off unless you turn it on. A paired phone cannot see or run jobs, so use the computer for those.</p>
+<p><a href="#juno">Juno</a> is the exception. It can write a job that only runs on demand without asking you. Its schedules wait for approval, it can have 20 jobs, and they never start an agent with full access. <strong>Jobs start sessions with full access</strong>, under <strong>Settings → Providers</strong>, is off unless you turn it on. A phone paired with <strong>Full control</strong> can see your jobs and what they did, pause them and run them. Approving or changing one is done on the computer, and any other phone sees none of it.</p>
 </section>
 
 <section id="extending" class="doc">

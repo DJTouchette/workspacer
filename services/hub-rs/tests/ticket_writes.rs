@@ -65,6 +65,7 @@ fn calls() -> [(&'static str, Value); 4] {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_changes_jira() {
+    let _engine = crate::ENGINE.lock().await;
     let (site, posts) = jira().await;
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");

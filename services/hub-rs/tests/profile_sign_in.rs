@@ -33,6 +33,7 @@ async fn bytes_until(
 /// a shell, with that profile's config root, and refuses a shell beside it.
 #[tokio::test]
 async fn profile_sign_in_terminal_runs_the_provider_under_the_profile_root() {
+    let _engine = crate::ENGINE.lock().await;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

@@ -20,6 +20,8 @@
    edge, so its clearance would be paid twice (see main.js applyViewport). */
 body.dead-strip { --safe-b: 0px; }
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+/* Whatever `display` a class gives it, a hidden element is not drawn. */
+[hidden] { display: none !important; }
 html, body { height: 100%; background: var(--wks-chat); }
 /* position:fixed keeps the DOCUMENT from panning in iOS standalone. */
 body { position: fixed; inset: 0; overflow: hidden; color: var(--wks-text); font: 15px/1.45 var(--wks-font-ui);
@@ -218,6 +220,10 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .thread { display: flex; flex-direction: column; gap: 12px; max-width: 900px; margin: 0 auto; }
 .thread > .blockrun, .list > .blockrun { display: contents; }
 .thread > .earlier { align-self: center; display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: var(--wks-caption); color: var(--wks-muted); }
+.thread > .partcut { font-size: var(--wks-caption); }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--wks-muted); font-size: var(--wks-caption); }
+.divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--wks-border); }
+.divider span { display: inline-flex; align-items: center; gap: 6px; }
 .prose { font-size: var(--chat-size); line-height: 1.55; color: var(--wks-prose); overflow-wrap: anywhere; }
 .prose > * + * { margin-top: .6em; }
 .prose strong { color: var(--wks-text); font-weight: 600; }
@@ -239,6 +245,15 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .prose a { color: var(--wks-accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .prose code { font-family: var(--wks-font-mono); font-size: .86em; background: var(--wks-code-inline); color: var(--wks-accent); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
 .prose pre code, .codeblock code { background: none; color: inherit; padding: 0; border-radius: 0; font-size: inherit; overflow-wrap: normal; }
+.flink { display: inline; padding: 0; text-align: left; color: var(--wks-accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; overflow-wrap: anywhere; }
+.nofiles .flink { color: inherit; text-decoration: none; pointer-events: none; }
+.pic { display: block; max-width: 100%; margin: 8px 0; text-align: left; border-radius: var(--wks-panel-radius); overflow: hidden; }
+.pic .ph { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--wks-border); border-radius: var(--wks-panel-radius); color: var(--wks-muted); font-size: var(--wks-meta); }
+.pic .ph b { font-weight: 500; overflow-wrap: anywhere; }
+.pic img { display: block; max-width: 100%; max-height: 60vh; border-radius: var(--wks-panel-radius); }
+.nopics .pic { display: inline; margin: 0; pointer-events: none; } .nopics .pic .ph { display: inline; padding: 0; border: 0; color: inherit; font-size: inherit; } .nopics .pic .ph b { font-weight: inherit; }
+.viewpic img { display: block; max-width: 100%; margin: 0 auto; }
+.viewfile { overflow: auto; font-family: var(--wks-font-mono); font-size: var(--wks-meta); line-height: 1.5; white-space: pre; color: var(--wks-prose); }
 .prose del { color: var(--wks-muted); }
 .tablewrap { overflow-x: auto; border: 1px solid var(--wks-border); border-radius: var(--wks-control-radius); }
 .tablewrap table, .cbody table { border-collapse: collapse; width: 100%; font-size: var(--wks-label); }
@@ -304,6 +319,7 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .toolcard .h { display: flex; align-items: center; gap: 8px; font-size: var(--wks-body); min-width: 0; }
 button.h { width: 100%; min-height: 32px; text-align: left; }
 .toolcard .h b { font-weight: 600; white-space: nowrap; }
+.toolcard .h .bt { white-space: normal; flex: 1; min-width: 0; overflow-wrap: anywhere; } .board .bs { font-size: var(--wks-body); color: var(--wks-prose); overflow-wrap: anywhere; }
 .toolcard .h .tg { color: var(--wks-muted); font-family: var(--wks-font-mono); font-size: var(--wks-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .quote { border-left: 2px solid var(--wks-border); padding-left: 10px; font-size: var(--wks-body); color: var(--wks-prose); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .quote.big { font-size: var(--wks-label); }
@@ -453,6 +469,11 @@ body.kb .transcript.has-nav { padding-bottom: calc(var(--dock-h, 160px) + 12px);
 .note .ns.cold > .ic { color: var(--wks-accent); }
 .note .nt { font-weight: 600; color: var(--wks-text); }
 .note .nb { color: var(--wks-muted); margin-top: 1px; }
+.note.away { width: calc(100% - 32px); margin: 0 auto 8px; }
+.queue { max-width: 900px; margin-left: auto; margin-right: auto; width: 100%; max-height: 32vh; overflow-y: auto; }
+.queue .qh, .queue .qm { display: flex; align-items: center; gap: 8px; }
+.queue .qt { flex: 1; min-width: 0; color: var(--wks-prose); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.composer .cr > [data-send] { display: inline-flex; align-items: center; gap: 6px; }
 .note .na { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .ask { background: var(--wks-base); border: 1px solid var(--wks-border); border-radius: var(--wks-panel-radius); padding: 12px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 8px; box-shadow: 0 -6px 24px color-mix(in srgb, var(--wks-shadow) calc(var(--wks-shadow-opacity) * 80%), transparent); }
 .ask .ah { display: flex; align-items: center; gap: 8px; font-size: var(--wks-body); font-weight: 600; color: var(--wks-warning); }
@@ -509,8 +530,10 @@ body.kb .transcript.has-nav { padding-bottom: calc(var(--dock-h, 160px) + 12px);
 .group .gi .s { font-size: 12px; color: var(--wks-muted); margin-top: 2px; }
 .group .gi .v { font-size: 13px; color: var(--wks-muted); display: flex; align-items: center; gap: 5px; flex-shrink: 0; max-width: 60%; }
 .menu .mi { display: flex; align-items: center; gap: 12px; padding: 0 14px; min-height: 50px; font-size: 15px; width: 100%; }
+.menu a.mi { color: inherit; text-decoration: none; }
 .menu .mi + .mi { border-top: 1px solid var(--wks-border); }
 .menu .mi .ic { color: var(--wks-muted); }
+.menu .mi .ic.t-error { color: var(--wks-error); }
 .menu .mi .tx { flex: 1; display: flex; flex-direction: column; padding: 8px 0; }
 .menu .mi .s { font-size: 12px; color: var(--wks-muted); }
 .menu .mi.on { color: var(--wks-accent); }
@@ -587,6 +610,8 @@ body.kb .transcript.has-nav { padding-bottom: calc(var(--dock-h, 160px) + 12px);
 .ptag.sm { width: 34px; height: 34px; border-radius: 10px; font-size: 13px; }
 .taskbox { min-height: 104px; border-radius: var(--wks-control-radius); border: 1px solid var(--wks-border); background: var(--wks-base); padding: 12px; line-height: 1.45; resize: vertical; width: 100%; }
 .taskbox::placeholder { color: var(--wks-muted); }
+/* The worktree switch: a card of its own in the New agent form. */
+.wtree { text-align: left; } .group .wtree .tx { display: block; } .wtree .tx .badge { margin-left: 8px; } .wtree .s { display: block; }
 .footerbar { position: relative; padding: 10px 16px calc(var(--safe-b) + 10px); background: var(--wks-chat); border-top: 1px solid var(--wks-border); display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .footerbar .sum { flex: 1; font-size: 12px; color: var(--wks-muted); line-height: 1.35; min-width: 0; overflow-wrap: anywhere; }
 body.kb .footerbar { padding-bottom: 10px; }
@@ -608,6 +633,7 @@ body.kb .footerbar { padding-bottom: 10px; }
 .job .n, .brief .n { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .job .m, .brief .m { font-size: 12px; color: var(--wks-muted); overflow-wrap: anywhere; }
 .job .jd { padding: 0 14px 10px; display: flex; flex-direction: column; gap: 6px; }
+.job .kv .rd { display: block; white-space: pre-wrap; }
 .job .ja { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--wks-border); }
 .brief .bbody { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 8px; }
 .brief .bbody .prose { font-size: 14px; }
