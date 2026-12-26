@@ -48,6 +48,39 @@ pub(super) fn render_cleanup(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// The note going with a refusal.
+pub(super) fn render_deny_note(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let Some(form) = app.deny_note.as_ref() else {
+        return;
+    };
+    let w = area.width.saturating_sub(8).clamp(20, 72).min(area.width);
+    let inner = w.saturating_sub(4).max(1) as usize;
+    let (title, send) = if form.plan {
+        (" what should change in the plan? ", "enter keep planning")
+    } else {
+        (" what should it do instead? ", "enter deny")
+    };
+    let mut lines = vec![Line::raw("")];
+    // The end of a long note stays in view, where the typing is.
+    let typed = wrap(&format!("{}▏", form.input), inner);
+    for piece in typed.iter().skip(typed.len().saturating_sub(5)) {
+        lines.push(Line::raw(format!(" {piece}")));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        format!(" {send} · esc cancel"),
+        Style::default().fg(t.dim),
+    )));
+    let rect = modal_rect(area, w, lines.len() as u16 + 2, ModalY::Centered);
+    f.render_widget(ratatui::widgets::Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(Style::default().fg(t.warn));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 pub(super) fn render_rename(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let Some(form) = app.rename.as_ref() else {

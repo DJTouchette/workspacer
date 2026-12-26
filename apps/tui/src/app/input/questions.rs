@@ -2,6 +2,7 @@
 //! multi-question stepper, and multi-select confirmation.
 
 use super::*;
+use crate::app::DenyForm;
 
 impl App {
     /// The agent a key action targets: the chat's agent when in chat, else the
@@ -27,6 +28,68 @@ impl App {
     }
 
     pub(in crate::app) fn approve(&mut self, decision: &str, ok: &str) {
+        self.decide(decision, None, ok);
+    }
+
+    /// Open the note box on the target's pending approval.
+    pub(in crate::app) fn open_deny_note(&mut self) {
+        let Some(agent) = self.target_agent() else {
+            return;
+        };
+        let Some((_, request)) = agent.approval() else {
+            return;
+        };
+        let form = DenyForm {
+            session_id: agent.session_id.to_string(),
+            request: request.clone(),
+            plan: agent.waiting_plan().is_some(),
+            input: String::new(),
+        };
+        if !self.blocked(&form.session_id) {
+            self.deny_note = Some(form);
+        }
+    }
+
+    pub(in crate::app) fn handle_deny_note_key(&mut self, key: KeyEvent) {
+        if super::dispatch::is_ctrl_c(&key) {
+            self.request_quit();
+            return;
+        }
+        let Some(form) = self.deny_note.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.deny_note = None,
+            KeyCode::Enter => self.submit_deny_note(),
+            KeyCode::Backspace => {
+                form.input.pop();
+            }
+            KeyCode::Char(c) => form.input.push(c),
+            _ => {}
+        }
+    }
+
+    /// Refuse the request the box was opened on, with what was typed. An
+    /// empty box refuses without a note.
+    fn submit_deny_note(&mut self) {
+        let Some(form) = self.deny_note.take() else {
+            return;
+        };
+        let waits = self
+            .target_agent()
+            .filter(|agent| agent.session_id.as_str() == form.session_id)
+            .and_then(|agent| agent.approval())
+            .is_some_and(|(_, request)| *request == form.request);
+        if !waits {
+            self.set_toast("That request is already settled; the note was not sent");
+            return;
+        }
+        let note = Some(form.input.trim().to_owned()).filter(|note| !note.is_empty());
+        let ok = if form.plan { "Kept planning" } else { "Denied" };
+        self.decide("no", note, ok);
+    }
+
+    fn decide(&mut self, decision: &str, note: Option<String>, ok: &str) {
         let Some(agent) = self.target_agent() else {
             return;
         };
@@ -42,7 +105,7 @@ impl App {
         let drv = self.driver_for(sid.as_str());
         let decision = decision.to_string();
         self.dispatch(ok, async move {
-            drv.approve(sid.as_str(), &decision, None).await
+            drv.approve(sid.as_str(), &decision, note).await
         });
     }
 
@@ -552,4 +615,88 @@ mod tests {
     }
 
     // ── open modals swallow keys (no leak to global actions) ────────────────
+
+    fn asking(tool: &str, input: serde_json::Value) -> crate::types::Agent {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "s1", "cwd": "/work/s1", "mode": "approval",
+            "pending": {"kind": "approval", "tool": tool,
+                        "raw": {"tool_name": tool, "tool_input": input}}
+        }))
+        .unwrap()
+    }
+
+    /// The body of the first request the app sends to `base`'s listener.
+    async fn first_body(listener: tokio::net::TcpListener) -> (String, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                seen.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&seen).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    if !head.starts_with("POST") {
+                        break;
+                    }
+                    if let Ok(body) = serde_json::from_str(body) {
+                        let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+                        sock.write_all(ok).await.unwrap();
+                        let path = head.split(' ').nth(1).unwrap().to_owned();
+                        return (path, body);
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn refusing_a_plan_asks_what_to_change_and_sends_it() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let sent = tokio::spawn(first_body(listener));
+        let mut app = test_app();
+        app.claudemon = crate::claudemon::Claudemon::new(base);
+        app.set_agents(vec![asking(
+            "ExitPlanMode",
+            serde_json::json!({"plan": "# Plan"}),
+        )]);
+        app.selected = 1;
+        app.handle_key(ch('n'));
+        assert!(app.deny_note.as_ref().is_some_and(|form| form.plan));
+        // Letters that are keys elsewhere are the note's here: `y` too.
+        feed(&mut app, "yes, but split step 1");
+        app.handle_key(code(KeyCode::Enter));
+        assert!(app.deny_note.is_none());
+        let (path, body) = tokio::time::timeout(std::time::Duration::from_secs(5), sent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, "/sessions/s1/approve");
+        assert_eq!(body["decision"], "no");
+        assert_eq!(body["reason"], "yes, but split step 1");
+    }
+
+    #[tokio::test]
+    async fn a_refusals_note_is_dropped_when_its_request_is_settled() {
+        let mut app = test_app();
+        let bash = |command: &str| asking("Bash", serde_json::json!({"command": command}));
+        app.set_agents(vec![bash("rm -rf build")]);
+        app.selected = 1;
+        // `n` on a tool still refuses at once; `d` takes a note.
+        app.handle_key(ch('n'));
+        assert!(app.deny_note.is_none());
+        app.handle_key(ch('d'));
+        feed(&mut app, "use cargo clean");
+        app.set_agents(vec![bash("cargo test")]);
+        app.handle_key(code(KeyCode::Enter));
+        assert!(app.toast().unwrap().contains("already settled"));
+        app.handle_key(ch('d'));
+        app.handle_key(code(KeyCode::Esc));
+        assert!(app.deny_note.is_none());
+    }
 }

@@ -116,6 +116,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if app.search.is_some() {
         render_search(f, f.area(), app);
     }
+    if app.deny_note.is_some() {
+        render_deny_note(f, f.area(), app);
+    }
     if app.rename.is_some() {
         render_rename(f, f.area(), app);
     }
