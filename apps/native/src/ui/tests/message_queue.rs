@@ -205,6 +205,9 @@ fn queued() -> View {
                 created_at: Some(2),
             },
         ],
+        held: None,
+        continues_at: None,
+        continued_at: None,
         paused: true,
         error: Some("delivery refused".into()),
         uncertain: Some(Uncertain {
@@ -290,6 +293,37 @@ fn queue_panel_edits_reorders_removes_and_sends_through_the_hub(cx: &mut TestApp
             Op::Remove("q0".into()),
             Op::Clear,
         ]
+    );
+}
+
+/// What the user's own stop holds back: said so, and sent or cleared from
+/// the same place.
+#[gpui::test]
+fn a_queue_held_by_a_stop_offers_send_and_clear(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = state("a");
+            let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
+            session.merge(&serde_json::json!({
+                "queuedMessages": [{"id": "q1", "text": "next"}], "queuePaused": true,
+                "lastTurn": {"outcome": "stopped", "at": 5},
+                "queueHeld": {"outcome": "stopped", "at": 5}}));
+            this.update_view(Arc::new(next), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    actions(&mut commands);
+    bounds_of(&mut visual, "queue-paused");
+    click(&mut visual, "queue-resume");
+    click(&mut visual, "queue-clear");
+    let ops: Vec<_> = actions(&mut commands);
+    assert!(
+        matches!(
+            ops.as_slice(),
+            [Action::Queue(Op::Resume), Action::Queue(Op::Clear)]
+        ),
+        "{ops:?}"
     );
 }
 

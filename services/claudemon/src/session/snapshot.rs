@@ -36,7 +36,7 @@ use super::codex_controls::{CodexGoal, WindowsSandboxStatus};
 use super::prompt_cache::PromptCache;
 use super::provider_status::ProviderStatus;
 use super::slash_commands::SlashCommand;
-use super::state::{Pending, Plan, SessionState, StatusLine, SubagentInfo};
+use super::state::{Pending, Plan, SessionState, StatusLine, SubagentInfo, TurnEnd};
 use super::usage::Usage;
 use super::windows::ModelSelection;
 use crate::execution::EngineLease;
@@ -99,6 +99,9 @@ pub struct SessionSnapshot<'a> {
     /// See [`SessionState::previous_turn_ended_at`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_turn_ended_at: Option<i64>,
+    /// See [`SessionState::last_turn`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<&'a TurnEnd>,
     pub background_tasks: u32,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub background_task_list: &'a [BackgroundTask],
@@ -175,6 +178,7 @@ impl<'a> SessionSnapshot<'a> {
             compaction_count: state.compaction_count,
             resting_until: state.resting_until,
             previous_turn_ended_at: state.previous_turn_ended_at,
+            last_turn: state.last_turn.as_ref(),
             background_tasks: state.background_tasks,
             background_task_list: &state.background_task_list,
             goal: state.goal.as_ref(),
@@ -245,6 +249,7 @@ mod tests {
             "pending_owner",
             "displaced_pending",
             "rested_at",
+            "turn",
             "first_prompt",
             "conversation_on_record",
             "looked_at",

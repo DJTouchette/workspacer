@@ -9,7 +9,6 @@ use gpui::{AnyElement, MouseButton, Pixels, Point, Task};
 use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::SessionId;
 use wks_native::requests::SessionsRequest;
-use wks_native::sessions::child_agents::Delegated;
 use wks_native::sessions::lookout::{DEFAULT_ASSISTANT_NAME, LookoutState, LookoutStatus};
 use wks_native::shell::navigation::SidebarView;
 
@@ -436,9 +435,7 @@ impl Workspace {
         let working = own.is_some_and(|s| self.shows_working(s));
         let unseen = !working
             && self.view.shell.connected
-            && own.is_some_and(|s| {
-                self.finished_unseen(s) && self.delegated(s) != Some(Delegated::Agents)
-            });
+            && own.is_some_and(|s| self.unseen_since(s).is_some());
         Some(
             div()
                 .h(px(ROW_HEIGHT))

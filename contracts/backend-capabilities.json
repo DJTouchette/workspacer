@@ -258,6 +258,7 @@
     "sessions.queueMove",
     "sessions.queueRemove",
     "sessions.queueResume",
+    "sessions.continueAtReset",
     "sessions.queueSendNow",
     "sessions.queueUpdate",
     "sessions.forget",

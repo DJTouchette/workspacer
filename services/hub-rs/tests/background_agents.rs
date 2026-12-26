@@ -284,9 +284,9 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["wait", "first", "bad", "slow", "--timeout", "1s"]).is(FAILED);
     cli(&["shutdown"]).is(FAILED).says("slow");
     cli(&["stop", "slow", "--interrupt"]).is(0);
-    cli(&["wait", "slow"]).is(FAILED).says("interrupted");
+    cli(&["wait", "slow"]).is(FAILED).says("stopped");
     cli(&["stop", "nobody", "slow"]).is(FAILED);
-    assert_eq!(machine.state("slow"), "idle", "one bad name stops none");
+    assert_eq!(machine.state("slow"), "stopped", "one bad name stops none");
     cli(&["stop", "slow", "bad"]).is(0);
     assert_eq!(machine.state("slow"), "ended");
     cli(&["send", "slow", "hi"]).is(FAILED).says("has ended");

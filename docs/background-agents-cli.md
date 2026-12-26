@@ -163,6 +163,18 @@ Session rows and transcript items are the hub's own shapes, plus `state` and
 four characters, or the name from `--name`, letter case ignored. An ambiguous
 reference is refused and lists the candidates; nothing is guessed.
 
+## How a turn ended
+
+`ps`, its `state` in `--json`, `wait` and `--wait` go by the engine's record of
+the last turn (`lastTurn` on a session row). An agent whose turn finished is
+`idle`. Otherwise it is `failed` (an error, a missing sign-in, or its process
+died), `limit` (a usage limit), `stopped` (you interrupted it) or `interrupted`
+(it was stopped mid-turn with the app or the hub), and `ps` prints the reason
+under it. Waiting on any of these returns 1 with that reason.
+
+A turn that did not finish also holds the messages queued behind it: `ps` and
+`stop --interrupt` say how many.
+
 ## Approvals and permissions
 
 An unattended agent that needs an approval **waits**. It is never approved or

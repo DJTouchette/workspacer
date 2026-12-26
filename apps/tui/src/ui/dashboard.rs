@@ -153,7 +153,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
         } else {
             (
                 a.display_state(),
-                Style::default().fg(state_color(t, a.state())),
+                Style::default().fg(state_color(t, a.unfinished().unwrap_or(a.state()))),
             )
         };
         let mut row = vec![
