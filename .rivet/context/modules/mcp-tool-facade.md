@@ -52,6 +52,14 @@ unless `cwd` is given, and links the result as the agent's (`source:
 (detached HEAD, default branch, nothing ahead) come back before anything is
 pushed.
 
+An agent's CLI must outwait the hub, or it reports a failure for a launch that
+then happens. Claude Code gives an HTTP server 60 s per request unless its entry
+says otherwise, so each provider's `workspacer` entry carries
+`workspacer_kernel::AGENT_TOOL_SECONDS` (Claude, Copilot and OpenCode as
+`timeout` in ms, Codex as `tool_timeout_sec`). The test
+`an_agents_cli_waits_longer_than_any_tool_takes` in `mcp.rs` fails when a tool's
+budget grows past it; add a tool with a wait of its own to its list.
+
 `list_hosts` (`mcp/hosts.rs`, operator) reshapes `queue.targets` for an
 agent choosing where to spawn: its rows' `hub` and `cwd` are `spawn_agent`'s
 arguments, and an unknown reading is left out rather than sent as null.

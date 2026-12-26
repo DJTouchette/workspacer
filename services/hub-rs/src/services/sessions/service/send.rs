@@ -3,7 +3,7 @@
 //! that must not replay an uncertain send (the queue) decide from structure,
 //! never from error wording.
 use super::Sessions;
-use crate::services::sessions::fleet_hooks::TrackedSend;
+use crate::services::sessions::fleet_hooks::{HubSent, TrackedSend};
 use anyhow::anyhow;
 use claudemon::{
     daemon::embedded::{COMMAND_TIMEOUT, CommandRejected},
@@ -156,11 +156,63 @@ impl Sessions {
         };
         let from = from.filter(|s| !s.is_empty());
         let text = self.attributed(text, from);
+        let sender = if from.is_some() {
+            MessageSender::Agent
+        } else {
+            MessageSender::Human
+        };
+        self.send_or_resume(id, &text, delivery, sender, uuid, images, wake_paused)
+            .await
+    }
+
+    /// The hub's own message to `id` (a child's wake, a watch, a progress
+    /// note): sent as it is, never as the user's words, and it resumes a
+    /// session paused for idleness as anyone's message does.
+    pub(super) async fn send_from_hub(&self, id: &str, text: &str) -> HubSent {
+        match self
+            .send_or_resume(
+                id,
+                text,
+                Delivery::Steer,
+                MessageSender::Agent,
+                None,
+                &[],
+                false,
+            )
+            .await
+        {
+            MessageOutcome::Delivered(_) => HubSent::Delivered,
+            MessageOutcome::Rejected(error) => HubSent::Refused(error),
+            // A resume that failed and left the session paused sent nothing. One
+            // that timed out may still be under way.
+            MessageOutcome::Uncertain(error)
+                if !format!("{error:#}").contains(crate::protocol::CALL_TIMED_OUT)
+                    && self.waiting_stopped(id, false).await.is_some() =>
+            {
+                HubSent::Refused(error)
+            }
+            MessageOutcome::Uncertain(error) => HubSent::Uncertain(error),
+        }
+    }
+
+    /// Send, and resume the session first when it turns out to be paused.
+    /// `text` is already attributed.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_or_resume(
+        &self,
+        id: &str,
+        text: &str,
+        delivery: Delivery,
+        sender: MessageSender,
+        uuid: Option<&str>,
+        images: &[String],
+        wake_paused: bool,
+    ) -> MessageOutcome {
         // The session the message was last handed to. Routing again once it
         // went through could name a replacement that finished meanwhile.
         let mut reached = id.to_owned();
         let outcome = self
-            .send_once(id, &text, delivery, from, uuid, images, &mut reached)
+            .send_once(id, text, delivery, sender, uuid, images, &mut reached)
             .await;
         // Only a definite refusal can mean "this session was stopped": an
         // uncertain send may have been delivered and is never replayed.
@@ -169,9 +221,9 @@ impl Sessions {
         {
             self.resume_stopped(
                 id,
-                &text,
+                text,
                 delivery,
-                from,
+                sender,
                 uuid,
                 images,
                 wake_paused,
@@ -245,9 +297,9 @@ impl Sessions {
     /// A message to a session the engine stopped for idleness resumes it —
     /// same id, same conversation, the launch's own settings — with the
     /// message as its first prompt, so idle shutdown is invisible to whoever
-    /// sends: the native composer, the hub queue, a child's completion wake,
-    /// a job. `None` when the session is not idle-stopped (the original
-    /// refusal stands).
+    /// sends: the native composer, the hub queue, a job, and Fleet's own
+    /// messages ([`Self::send_from_hub`]). `None` when the session is not
+    /// idle-stopped (the original refusal stands).
     ///
     /// With `wake_paused` (the user's own message) this holds for a session
     /// the closing app paused too, and for the current manager when `id` is
@@ -269,7 +321,7 @@ impl Sessions {
         id: &str,
         text: &str,
         delivery: Delivery,
-        from: Option<&str>,
+        sender: MessageSender,
         uuid: Option<&str>,
         images: &[String],
         wake_paused: bool,
@@ -300,7 +352,7 @@ impl Sessions {
                 return None;
             }
             return Some(
-                self.send_into_resumed(id, text, delivery, from, uuid, images, reached)
+                self.send_into_resumed(id, text, delivery, sender, uuid, images, reached)
                     .await,
             );
         };
@@ -337,7 +389,7 @@ impl Sessions {
             Ok(_) if !images.is_empty() => {
                 *flight = Some(Instant::now());
                 let sent = self
-                    .send_into_resumed(id, text, delivery, from, uuid, images, reached)
+                    .send_into_resumed(id, text, delivery, sender, uuid, images, reached)
                     .await;
                 // Whoever waited behind this send is not late for it.
                 *flight = Some(Instant::now());
@@ -371,7 +423,7 @@ impl Sessions {
         id: &str,
         text: &str,
         delivery: Delivery,
-        from: Option<&str>,
+        sender: MessageSender,
         uuid: Option<&str>,
         images: &[String],
         reached: &mut String,
@@ -379,7 +431,7 @@ impl Sessions {
         let deadline = tokio::time::Instant::now() + RESUME_SEND_WINDOW;
         loop {
             let outcome = self
-                .send_once(id, text, delivery, from, uuid, images, reached)
+                .send_once(id, text, delivery, sender, uuid, images, reached)
                 .await;
             let open = self.roster.open.as_ref();
             if !matches!(outcome, MessageOutcome::Rejected(_))
@@ -400,16 +452,11 @@ impl Sessions {
         id: &str,
         text: &str,
         delivery: Delivery,
-        from: Option<&str>,
+        sender: MessageSender,
         uuid: Option<&str>,
         images: &[String],
         reached: &mut String,
     ) -> MessageOutcome {
-        let sender = if from.is_some() {
-            MessageSender::Agent
-        } else {
-            MessageSender::Human
-        };
         if let Some(lineage) = &self.lineage {
             // Pure routing lookup: a failure here sent nothing.
             let target = match lineage.wake_target(id) {

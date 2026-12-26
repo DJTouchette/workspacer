@@ -274,7 +274,7 @@ impl LaunchPreparation for SessionFacade {
             let config = if plan.provider == "claude" {
                 let mut servers = json!({});
                 if let Some(token) = &token {
-                    servers["workspacer"] = json!({"type":"http","url":self.endpoint.as_ref().unwrap().as_str(),"headers":{"Authorization":format!("Bearer {token}")}});
+                    servers["workspacer"] = json!({"type":"http","url":self.endpoint.as_ref().unwrap().as_str(),"headers":{"Authorization":format!("Bearer {token}")},"timeout":workspacer_kernel::AGENT_TOOL_SECONDS*1000});
                     allowed.push("mcp__workspacer".to_string());
                 }
                 for (id, config) in &selected {
