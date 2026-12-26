@@ -389,7 +389,7 @@ jobs:
           tool: nextest@0.9.140
       - name: Shared Rust services and standalone lifecycle
         working-directory: services/hub-rs
-        run: cargo nextest run --locked --test-threads 6
+        run: cargo nextest run --locked --test-threads 4
       - name: Repeat owned-process cleanup regressions
         if: ${{ !cancelled() }}
         working-directory: services/hub-rs
