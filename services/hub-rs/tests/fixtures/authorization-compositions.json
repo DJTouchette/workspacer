@@ -190,7 +190,9 @@
     "browser.deleteRecordings",
     "boards.addImage",
     "boards.publish",
-    "boards.design"
+    "boards.design",
+    "git.fetch",
+    "worktrees.bases"
   ],
   "inert": [
     "sessions.close",

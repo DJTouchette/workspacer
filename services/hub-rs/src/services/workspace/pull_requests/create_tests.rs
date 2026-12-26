@@ -1300,6 +1300,15 @@ async fn drafts_are_mechanical_unless_generated_and_fall_back_when_the_model_can
     assert_eq!(plain["generated"], false);
     assert!(plain["body"].as_str().unwrap().contains("1 file changed"));
     assert!(plain.get("modelError").is_none());
+    // What no commit has is left out, and counted: a file staged in part
+    // once.
+    assert_eq!(plain["uncommitted"], 0);
+    std::fs::write(cwd.join("login.rs"), "staged").unwrap();
+    git(cwd, &["add", "login.rs"]);
+    std::fs::write(cwd.join("login.rs"), "and edited").unwrap();
+    std::fs::write(cwd.join("new.rs"), "new").unwrap();
+    let left = draft(&service, cwd, false).await.unwrap();
+    assert_eq!(left["uncommitted"], 2);
 
     // Generating spends model time: only a caller that may create.
     let viewer = caller(false, "view");

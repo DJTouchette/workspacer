@@ -41,6 +41,9 @@ pub struct SpawnedWorktree {
     /// Why no worktree was made.
     #[serde(default, deserialize_with = "lenient")]
     pub error: Option<String>,
+    /// The commit its branch started from; older hubs do not say.
+    #[serde(default)]
+    base: Value,
 }
 
 impl SpawnedWorktree {
@@ -54,6 +57,21 @@ impl SpawnedWorktree {
 
     /// What the New session notice says about it.
     pub fn notice(&self) -> String {
+        let made = self.made();
+        match super::workspace::starts_from(&self.base).filter(|_| self.allocated) {
+            Some(start) => {
+                let note = start.note.as_deref().map(|note| format!(". {note}"));
+                format!(
+                    "{made}, starting from {}{}",
+                    start.label(),
+                    note.unwrap_or_default()
+                )
+            }
+            None => made,
+        }
+    }
+
+    fn made(&self) -> String {
         match (
             self.allocated,
             self.branch.as_deref().filter(|b| !b.is_empty()),

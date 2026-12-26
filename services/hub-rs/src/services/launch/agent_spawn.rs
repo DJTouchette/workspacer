@@ -1043,6 +1043,14 @@ impl SpawnCoordinator {
         {
             bail!("template must be a string");
         }
+        if let Some(base) = params.get("worktreeBase").filter(|v| !v.is_null()) {
+            if !base.is_string() {
+                bail!("worktreeBase must be a string");
+            }
+            if params["worktree"] != true {
+                bail!("worktreeBase goes with worktree: true");
+            }
+        }
         if params
             .get("templateParams")
             .is_some_and(|v| !v.is_null() && !v.is_object())
@@ -1269,15 +1277,19 @@ impl SpawnCoordinator {
                 review=Some((found,text(&result,"commit").to_owned()));
             }else if params["worktree"]==true{
                 let started=std::time::Instant::now();
+                let base=text(&params,"worktreeBase").trim();
                 let report=|command:&str,index:usize,total:usize|self.report_setup(&id,command,index,total);
-                let created=self.preparation(self.worktrees.create_reported(json!({"repoCwd":project,"name":worktree_name(&params)}),&report)).await;
+                let created=self.preparation(self.worktrees.create_reported(json!({"repoCwd":project,"name":worktree_name(&params),"base":base}),&report)).await;
                 launch_timing("worktree",started,created.is_ok());
                 if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
                 let result=match created{Ok(created)=>{reservation=created.reservation;created.result},Err(error)=>json!({"ok":false,"error":error.to_string()})};
                 if result["ok"]==true{execution=text(&result,"path").into();}
                 let mut metadata=json!({"projectCwd":project,"executionCwd":execution,"requested":true,"allocated":result["ok"]==true,"fallback":result["ok"]!=true});
-                for key in ["branch","error","setup"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
+                for key in ["branch","base","error","setup"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
                 if admission.is_some()&&result["ok"]!=true{bail!("Workflow ship step requires successful worktree allocation");}
+                // Neither the project's folder nor another commit is what a
+                // caller that named one asked for.
+                if !base.is_empty()&&result["ok"]!=true{bail!("no worktree could be made from {base}: {}",text(&result,"error"));}
                 // The caller has nobody to read a fallback notice.
                 if params["requireWorktree"]==true&&result["ok"]!=true{bail!("no worktree could be made, and this launch requires one: {}",text(&result,"error"));}
                 worktree=Some(metadata);

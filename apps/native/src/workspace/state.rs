@@ -5,7 +5,8 @@ use std::{collections::VecDeque, sync::Arc};
 use crate::requests::{Done, Slot, WorkspaceRequest};
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
 use crate::workspace::git::{
-    BranchChanges, CardDiff, DiffText, GitDone, GitLog, GitStatus, TurnChanges,
+    BranchChanges, CardDiff, DiffText, Fetched, GitDone, GitLog, GitStatus, TurnChanges,
+    WorktreeBases,
 };
 use crate::workspace::pr_review::{Inbox, Submitted};
 use crate::workspace::project_groups::Groups;
@@ -44,6 +45,11 @@ pub struct WorkspaceState {
     pub pr_action: Slot<Threads, WorkspaceRequest>,
     /// `git.status` for Review; its request names the folder.
     pub changes: Slot<GitStatus, WorkspaceRequest>,
+    /// `git.fetch` for Review; its request names the folder.
+    pub git_fetch: Slot<Fetched, WorkspaceRequest>,
+    /// Where a new worktree would start; its request names the folder and
+    /// the base asked for.
+    pub worktree_bases: Slot<WorktreeBases, WorkspaceRequest>,
     /// `git.branchChanges` for Review; its request names the folder and the
     /// base asked for.
     pub branch_changes: Slot<BranchChanges, WorkspaceRequest>,
@@ -156,6 +162,8 @@ crate::typed_slots!(WorkspaceState {
     "pr-submit-review" => pr_submit_review,
     "pr-action" => pr_action,
     "changes" => changes,
+    "git-fetch" => git_fetch,
+    "worktree-bases" => worktree_bases,
     "branch-changes" => branch_changes,
     "diff" => diff,
     "git-log" => git_log,

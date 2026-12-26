@@ -3033,6 +3033,67 @@ fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut T
         assert!(!remembered(&this.project_scope, "/work/plain"));
         assert!(!remembered("another-hub", "/work/project"), "per hub");
     });
+    // The hub is asked where it would start, and again with a base chosen.
+    let asked = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands).into_iter().find_map(|c| match c {
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                WorkspaceRequest::WorktreeBases { cwd, base },
+            )) => Some((cwd, base)),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        asked(&mut commands),
+        Some(("/work/project".to_owned(), None))
+    );
+    let redrawn = |visual: &mut VisualTestContext| {
+        visual.update(|window, _| {
+            window.clear_debug_bounds();
+            window.refresh();
+        });
+        visual.run_until_parked();
+    };
+    let answered = |visual: &mut VisualTestContext, number, base: Option<&str>, start| {
+        request_state(
+            &workspace,
+            visual,
+            WorkspaceRequest::WorktreeBases {
+                cwd: "/work/project".into(),
+                base: base.map(str::to_owned),
+            }
+            .into(),
+            number,
+            serde_json::json!({"start": start, "problem": null, "branch": "main",
+                "branches": ["main", "release/2"]}),
+        );
+        redrawn(visual);
+    };
+    answered(
+        &mut visual,
+        12,
+        None,
+        serde_json::json!({"name": "main", "commit": "abc1234def",
+            "note": "origin could not be asked (offline)"}),
+    );
+    assert!(visual.debug_bounds("launch-worktree-note").is_some());
+    click(&mut visual, "launch-worktree-base");
+    assert!(visual.debug_bounds("launch-base-input").is_some());
+    effects(&mut commands);
+    // Automatic, as it is here, main, release/2.
+    click(&mut visual, "launch-base-3");
+    redrawn(&mut visual);
+    assert!(visual.debug_bounds("launch-base-input").is_none());
+    assert_eq!(
+        asked(&mut commands),
+        Some(("/work/project".to_owned(), Some("release/2".to_owned())))
+    );
+    answered(
+        &mut visual,
+        13,
+        Some("release/2"),
+        serde_json::json!({"name": "origin/release/2", "commit": "5d6e7f8a", "note": null}),
+    );
+    assert!(visual.debug_bounds("launch-worktree-note").is_none());
     effects(&mut commands);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -3046,7 +3107,9 @@ fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut T
     };
     assert_eq!(request.cwd, "/work/project");
     assert!(request.worktree);
-    assert_eq!(request.params().unwrap()["worktree"], true);
+    let params = request.params().unwrap();
+    assert_eq!(params["worktree"], true);
+    assert_eq!(params["worktreeBase"], "release/2");
     // A resume continues where the session already runs: no switch.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

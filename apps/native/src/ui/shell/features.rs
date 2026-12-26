@@ -56,6 +56,8 @@ pub(in crate::ui) struct Extras {
     pub commit_message: Entity<InputState>,
     /// The Branch view's field for another base.
     pub review_base: super::super::workspace::review::BaseInput,
+    /// Where the New session form's worktree starts.
+    pub worktree: super::super::launch::worktree::WorktreeUi,
     /// Review's Create pull request form: title, description and base.
     pub pr_title: Entity<InputState>,
     pub pr_body: Entity<InputState>,
@@ -461,7 +463,12 @@ impl Extras {
                     .auto_grow(1, 4)
                     .placeholder("Commit message (Ctrl+Enter to commit)")
             }),
-            review_base: super::super::workspace::review::BaseInput::new(window, cx),
+            review_base: super::super::workspace::review::BaseInput::new(
+                window,
+                cx,
+                Workspace::typed_base,
+            ),
+            worktree: super::super::launch::worktree::WorktreeUi::new(window, cx),
             pr_title: cx.new(|cx| InputState::new(window, cx).placeholder("Title")),
             pr_body: cx.new(|cx| {
                 InputState::new(window, cx)

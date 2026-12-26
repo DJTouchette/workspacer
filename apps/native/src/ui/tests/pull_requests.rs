@@ -548,3 +548,53 @@ fn what_was_typed_stays_until_it_is_posted(cx: &mut TestAppContext) {
     turn_to(&mut visual, &twelve, 64);
     assert_eq!(typed(&comment, &visual), "");
 }
+
+/// What a pull request needs is offered to the session's agent, naming what
+/// is known about it.
+#[gpui::test]
+fn the_agent_is_asked_to_fix_what_the_pull_request_needs(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1000.)));
+    visual.update(|_, cx| workspace.update(cx, |this, _| this.demo = false));
+    show(
+        &workspace,
+        &mut visual,
+        standing_view(json!({"checks": checks("passing", 0)})),
+    );
+    open_page(&workspace, &mut visual);
+    assert!(visual.debug_bounds("pr-ask-checks").is_none());
+    assert!(visual.debug_bounds("pr-ask-conflicts").is_none());
+    show(
+        &workspace,
+        &mut visual,
+        standing_view(json!({"checks": checks("failing", 1), "mergeable": "conflicts"})),
+    );
+    effects(&mut commands);
+    let sent = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands).into_iter().find_map(|c| match c {
+            Command::Act {
+                action: Action::Send(text),
+                ..
+            } => Some(text),
+            _ => None,
+        })
+    };
+    tap(&mut visual, "pr-ask-checks");
+    let text = sent(&mut commands).expect("a message was sent");
+    assert!(
+        text.contains("Checks are failing on pull request #12"),
+        "{text}"
+    );
+    assert!(text.contains(URL), "{text}");
+    // The hub took it: the composer is empty again.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("", window, cx))
+        })
+    });
+    open_page(&workspace, &mut visual);
+    tap(&mut visual, "pr-ask-conflicts");
+    let text = sent(&mut commands).expect("a message was sent");
+    assert!(text.contains("conflicts with main"), "{text}");
+}

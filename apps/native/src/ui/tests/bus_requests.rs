@@ -272,6 +272,12 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
     assert!(
         matches!(commands.try_effect().unwrap(),Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::BranchChanges{cwd,base:None})) if cwd=="/different/project")
     );
+    assert!(matches!(
+        commands.try_effect().unwrap(),
+        Command::Request(wks_native::requests::ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::Fetch { refresh: false, .. }
+        ))
+    ));
     assert!(commands.try_effect().is_err());
 }
 

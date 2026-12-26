@@ -202,6 +202,7 @@ took effect is printed by `run` and shown in `ps`, because hub settings such as
 | `--model`, `--effort` | The hub's configured model, the provider's effort |
 | `--profile` | Name or id of an account profile. Default: the hub's choice |
 | `--worktree` | Off: works in the directory itself |
+| `--base BRANCH` | With `--worktree`. The newest commit of the default branch, see below |
 | `--name` | Named automatically after its first exchange |
 
 A launch that asks for a worktree and cannot have one **fails**. The hub's other
@@ -209,6 +210,13 @@ clients fall back to the main checkout and show a notice; a detached agent has
 nobody reading notices, and parallel agents would edit the same files. The CLI
 sends `requireWorktree`, a new optional `launch.spawn` key. For a hub too old to
 know it, the CLI reads the receipt and stops the session.
+
+A new worktree starts from the remote's newest commit of the default branch when
+the directory has that branch checked out and nothing of its own on it, and
+otherwise from what is checked out. The CLI prints which: `Starting from
+origin/main (abc1234)`. `--base` names another branch, a tag, a commit, or `HEAD`
+for the directory as it is. A base that does not exist fails the launch, and a hub
+too old for `--base` stops the session. The directory itself is never moved.
 
 If the answer to a launch is lost, the CLI says that an agent may be running and
 does not try again.

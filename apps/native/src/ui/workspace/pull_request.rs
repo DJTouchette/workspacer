@@ -8,6 +8,7 @@ use gpui::Subscription;
 use gpui_component::input::{Input, InputEvent};
 use wks_native::{
     requests::WorkspaceRequest,
+    workspace::asks,
     workspace::pull_requests::{
         self, CheckState, Decision, Details, Link, Need, Review, Target, Thread, Threads, Verdict,
     },
@@ -711,6 +712,9 @@ impl Workspace {
             link.title.clone()
         };
         let failing = details.and_then(|d| self.render_failing_checks(link, d));
+        let asks = linked
+            .then(|| self.render_pr_asks(link, details, cx))
+            .flatten();
         let standing = standing(link, p);
         let facts = (!standing.is_empty()).then(|| {
             let mut facts = div()
@@ -800,6 +804,7 @@ impl Workspace {
                     ),
             )
             .children(facts)
+            .children(asks)
             .child(
                 div()
                     .flex()
@@ -866,6 +871,41 @@ impl Workspace {
                         )
                     }),
             )
+    }
+
+    /// What the session's agent can be asked to do about it.
+    fn render_pr_asks(
+        &self,
+        link: &Link,
+        details: Option<&Details>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let session = self.selected_session()?;
+        if !self.can_ask_agent(session.cwd.as_str()) {
+            return None;
+        }
+        let needs = link.needs();
+        let ask = |id: &'static str, label: &'static str, text: String| {
+            self.button_style(id, label, true, false)
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |this, _, window, cx| this.ask_agent(&text, window, cx)))
+        };
+        let mut row = vec![];
+        if needs.contains(&Need::FailingChecks) {
+            // Details of an older commit name checks that no longer count.
+            let checks = details.and_then(|d| d.link.checks.as_ref()).filter(|c| {
+                link.checks
+                    .as_ref()
+                    .is_some_and(|row| row.commit == c.commit)
+            });
+            let text = asks::fix_checks(link, checks);
+            row.push(ask("pr-ask-checks", "Ask to fix checks", text));
+        }
+        if needs.contains(&Need::Conflicts) {
+            let text = asks::resolve_pull_request(link);
+            row.push(ask("pr-ask-conflicts", "Ask to resolve conflicts", text));
+        }
+        (!row.is_empty()).then(|| div().flex().flex_wrap().gap_2().children(row))
     }
 
     /// Link a pull request: the one open for the session's branch, or any

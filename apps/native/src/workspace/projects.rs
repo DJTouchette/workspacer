@@ -889,6 +889,8 @@ pub enum Inspection {
     Repository {
         branch: Option<String>,
         changes: usize,
+        /// Commits its upstream has that it lacks, as last fetched.
+        behind: u64,
         /// No commit yet: there is nothing for a worktree to start from.
         unborn: bool,
     },
@@ -913,6 +915,7 @@ pub fn parse_inspection(value: &Value) -> Option<Inspection> {
         return Some(Inspection::Repository {
             branch: git["branch"].as_str().map(Into::into),
             changes: git["changes"].as_u64().unwrap_or(0) as usize,
+            behind: git["behind"].as_u64().unwrap_or(0),
             unborn: git["unborn"] == true,
         });
     }
@@ -1528,10 +1531,13 @@ mod tests {
             Some(Inspection::Missing("No such file".into()))
         );
         assert_eq!(
-            parse_inspection(&json!({"exists": true, "git": {"branch": "main", "changes": 2}})),
+            parse_inspection(
+                &json!({"exists": true, "git": {"branch": "main", "changes": 2, "behind": 3}})
+            ),
             Some(Inspection::Repository {
                 branch: Some("main".into()),
                 changes: 2,
+                behind: 3,
                 unborn: false,
             })
         );

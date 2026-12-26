@@ -722,6 +722,7 @@ impl Workspace {
             .children(self.render_status_menu(window, cx))
             .children(self.render_nav_menu(cx))
             .children(self.render_base_menu(cx))
+            .children(self.render_start_menu(cx))
             .children(self.render_session_menu(cx))
             .children(self.render_lookout_menu(cx))
             .children(self.render_model_menu(window, cx))

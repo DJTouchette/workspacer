@@ -57,6 +57,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::GIT_NUMSTAT,
     methods::GIT_PUSH,
     methods::GIT_PULL,
+    methods::GIT_FETCH,
+    methods::WORKTREES_BASES,
     methods::GIT_STAGE,
     methods::GIT_STATUS,
     methods::GIT_UNSTAGE,
@@ -447,6 +449,10 @@ pub mod methods {
     pub const GIT_PUSH: &str = "git.push";
     /// `git.pull`
     pub const GIT_PULL: &str = "git.pull";
+    /// `git.fetch`
+    pub const GIT_FETCH: &str = "git.fetch";
+    /// `worktrees.bases`
+    pub const WORKTREES_BASES: &str = "worktrees.bases";
     /// `git.stage`
     pub const GIT_STAGE: &str = "git.stage";
     /// `git.status`

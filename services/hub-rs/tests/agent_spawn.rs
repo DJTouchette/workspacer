@@ -517,6 +517,41 @@ async fn a_new_session_runs_on_the_named_inherited_or_default_account() {
     assert!(error.to_string().contains("no longer exists"), "{error}");
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), plans);
 }
+/// A base the user names is where the worktree starts, or nothing starts;
+/// it means nothing without a worktree.
+#[tokio::test]
+async fn a_launch_starts_its_worktree_from_the_base_it_names() {
+    let fixture = Fixture::new();
+    let project = std::path::Path::new(&fixture.project);
+    let first = git_in(project, &["rev-parse", "HEAD"]);
+    git(project, &["branch", "release"]);
+    git(project, &["commit", "-qm", "later", "--allow-empty"]);
+    let launch = async |more: Value| {
+        let mut params = json!({"cwd":fixture.project,"worktree":true,"provider":"claude",
+            "message":"go","trackTask":false});
+        for (key, value) in more.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        fixture.coordinator.spawn_sanitized(params).await
+    };
+    let receipt = launch(json!({"worktreeBase":"release"})).await.unwrap();
+    assert_eq!(
+        receipt["worktree"]["base"],
+        json!({"name":"release","commit":first,"note":null})
+    );
+    let tree = std::path::Path::new(receipt["worktree"]["executionCwd"].as_str().unwrap());
+    assert_eq!(git_in(tree, &["rev-parse", "HEAD"]), first);
+    let started = fixture.fake.plans.lock().unwrap().len();
+    for refused in [
+        json!({"worktreeBase":"no-such-branch"}),
+        json!({"worktreeBase":7}),
+        json!({"worktreeBase":"release","worktree":false}),
+    ] {
+        assert!(launch(refused.clone()).await.is_err(), "{refused}");
+    }
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), started);
+}
+
 /// An unnamed session's worktree and branch say what it is for, its row says
 /// which project it is about, and a slow setup says what it is running.
 #[tokio::test]

@@ -17,9 +17,6 @@ use wks_native::{
     workspace::git::{BranchBase, BranchChanges, BranchFile},
 };
 
-/// How wide the base menu is.
-const MENU_WIDTH: f32 = 280.;
-
 #[derive(Default)]
 pub(in crate::ui) struct BranchUi {
     /// What the user picked for each folder reviewed.
@@ -51,31 +48,86 @@ struct Picks {
     base: Option<String>,
 }
 
-/// The base menu's field for a branch that is not listed.
+/// A base menu's field for a branch that is not listed; Enter chooses it.
 pub(in crate::ui) struct BaseInput {
     pub input: Entity<InputState>,
     _watch: gpui::Subscription,
 }
 
 impl BaseInput {
-    pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+        choose: fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>),
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Another branch"));
         let _watch = cx.subscribe_in(
             &input,
             window,
-            |this: &mut Workspace, input, event: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { secondary: false } = event
-                    && this.review.branch.menu.is_some()
-                {
+            move |this: &mut Workspace, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = event {
                     let typed = input.read(cx).value().trim().to_owned();
                     if !typed.is_empty() {
-                        this.choose_base(Some(typed), cx);
+                        choose(this, typed, window, cx);
                     }
                 }
             },
         );
         Self { input, _watch }
     }
+
+    /// Empty and focused, as a menu opens with it.
+    pub fn open(&self, window: &mut Window, cx: &mut Context<Workspace>) {
+        self.input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+    }
+}
+
+/// How wide a base menu is.
+pub(in crate::ui) const BASE_MENU_WIDTH: f32 = 280.;
+
+/// One base in a menu of them, ticked when it is the one in use.
+pub(in crate::ui) fn base_menu_row(
+    id: impl Into<gpui::ElementId>,
+    selector: String,
+    name: String,
+    note: String,
+    current: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    chrome::interactive_control(div().id(id), p, true)
+        .debug_selector(move || selector)
+        .px_2()
+        .py(px(5.))
+        .rounded(px(p.control_radius))
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(scale::META))
+        .text_color(rgb(p.text))
+        .hover(|d| d.bg(rgb(p.selected)))
+        .child(
+            div()
+                .size(px(icon_size::MD))
+                .flex_shrink_0()
+                .when(current, |d| {
+                    d.child(
+                        Icon::new(IconName::Check)
+                            .size(px(icon_size::MD))
+                            .text_color(rgb(p.accent)),
+                    )
+                }),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(note),
+        )
 }
 
 /// `1 commit`, `3 commits`.
@@ -137,6 +189,61 @@ impl Workspace {
             }
         }
         self.reread_review(cwd, cx);
+        self.fetch_review(cwd, false, cx);
+    }
+
+    /// Learn what the remote has, in the background: what is read again once
+    /// it answers counts against that. The hub asks the remote only when it
+    /// has not for a while, sooner when the user said `refresh`.
+    pub(super) fn fetch_review(&mut self, cwd: &str, refresh: bool, cx: &mut Context<Self>) {
+        if !self.view.shell.connected || !self.view.may_call(methods::GIT_FETCH) {
+            return;
+        }
+        self.command(
+            Command::Request(
+                WorkspaceRequest::Fetch {
+                    cwd: cwd.to_owned(),
+                    refresh,
+                }
+                .into(),
+            ),
+            cx,
+        );
+    }
+
+    /// The remote answered: count against what it has.
+    pub(super) fn finish_fetch(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.view.workspace.git_fetch.status() else {
+            return;
+        };
+        if state.loading || state.number <= self.review.fetch_seen {
+            return;
+        }
+        self.review.fetch_seen = state.number;
+        let WorkspaceRequest::Fetch { cwd, .. } = state.request.clone() else {
+            return;
+        };
+        let reached = self
+            .view
+            .workspace
+            .git_fetch
+            .ready()
+            .is_some_and(|f| f.remote.is_some() && f.error.is_none());
+        if reached && self.review_paths().is_some_and(|(shown, _)| shown == cwd) {
+            self.reread_review(&cwd, cx);
+        }
+    }
+
+    /// Why the counts are only as good as the last fetch.
+    pub(super) fn fetch_problem(&self) -> Option<String> {
+        let (cwd, _) = self.review_paths()?;
+        let slot = &self.view.workspace.git_fetch;
+        matches!(&slot.request, Some(WorkspaceRequest::Fetch { cwd: asked, .. }) if *asked == cwd)
+            .then_some(())?;
+        let fetched = slot.ready()?;
+        let error = fetched.error.as_deref()?;
+        let remote = fetched.remote.as_deref().unwrap_or("The remote");
+        Some(format!("{remote} could not be asked: {error}"))
     }
 
     /// Read what changed in `cwd` again, for every view that lists it.
@@ -192,6 +299,18 @@ impl Workspace {
             ),
             cx,
         );
+    }
+
+    /// A base typed in the menu's field.
+    pub(in crate::ui) fn typed_base(
+        this: &mut Self,
+        base: String,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if this.review.branch.menu.is_some() {
+            this.choose_base(Some(base), cx);
+        }
     }
 
     fn choose_base(&mut self, base: Option<String>, cx: &mut Context<Self>) {
@@ -425,10 +544,7 @@ impl Workspace {
             )
             .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                 this.review.branch.menu = Some(event.position());
-                this.extras.review_base.input.update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                    input.focus(window, cx);
-                });
+                this.extras.review_base.open(window, cx);
                 cx.notify();
             }));
         let (added, deleted) = answer.files.iter().fold((0, 0), |(a, d), f| {
@@ -595,41 +711,12 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (name, note, base))| {
                 let current = base == picked;
-                chrome::interactive_control(div().id(("review-base-row", ix)), p, true)
-                    .debug_selector(move || format!("review-base-{ix}"))
-                    .px_2()
-                    .py(px(5.))
-                    .rounded(px(p.control_radius))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(scale::META))
-                    .text_color(rgb(p.text))
-                    .hover(|d| d.bg(rgb(p.selected)))
-                    .child(
-                        div()
-                            .size(px(icon_size::MD))
-                            .flex_shrink_0()
-                            .when(current, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(icon_size::MD))
-                                        .text_color(rgb(p.accent)),
-                                )
-                            }),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(scale::CAPTION))
-                            .text_color(rgb(p.muted))
-                            .child(note),
-                    )
+                let selector = format!("review-base-{ix}");
+                base_menu_row(("review-base-row", ix), selector, name, note, current, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_base(base.clone(), cx)))
             });
         let menu = menu_surface("review-base-menu", p)
-            .w(px(MENU_WIDTH))
+            .w(px(BASE_MENU_WIDTH))
             .children(rows)
             .child(menu_divider(p))
             .child(

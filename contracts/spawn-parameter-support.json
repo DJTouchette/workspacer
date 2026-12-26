@@ -668,7 +668,19 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reported(json!({\"repoCwd\":project,\"name\":worktree_name(&params)}),&report)"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reported(json!({\"repoCwd\":project,\"name\":worktree_name(&params),\"base\":base}),&report)"
+        ]
+      }
+    },
+    {
+      "name": "worktreeBase",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Where a new worktree's branch starts: a branch, <remote>/<branch>, tag or commit of the project's own repository, or HEAD for what its folder has checked out. It must pass check_name (no option, revision or wildcard characters) and is resolved to a commit before git worktree add sees it; a base that cannot be used refuses the launch. Read only with worktree: true; it selects among commits already in, or fetchable from the remotes of, the project and grants no authority.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|let base=text(&params,\"worktreeBase\").trim()"
         ]
       }
     }

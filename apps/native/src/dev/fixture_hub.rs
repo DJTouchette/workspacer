@@ -674,6 +674,7 @@ impl Fixture {
                 "upstream": "origin/feature/native-basics",
                 "ahead": 1,
                 "behind": 0,
+                "base": {"name": "main", "remote": "origin", "ahead": 1, "behind": 3},
                 "root": params["cwd"],
                 "files": [
                     {"path": "src/main.rs", "staged": " ", "unstaged": "M"},
@@ -681,6 +682,8 @@ impl Fixture {
                     {"path": "tests/session.rs", "staged": "?", "unstaged": "?"},
                 ],
             }),
+            methods::GIT_FETCH => json!({"remote": "origin", "error": null}),
+            methods::WORKTREES_BASES => fixture_bases(params),
             methods::GIT_BRANCH_CHANGES => fixture_branch(params),
             methods::GIT_BRANCH_DIFF => fixture_branch_diff(params),
             methods::GIT_STAGE | methods::GIT_UNSTAGE => json!({"ok": true, "output": ""}),
@@ -1830,6 +1833,16 @@ fn decided_items() -> Vec<Value> {
         );
     }
     items
+}
+
+/// `worktrees.bases`: a project on `main`, which the remote is ahead of.
+fn fixture_bases(params: &Value) -> Value {
+    let start = match params["base"].as_str() {
+        None | Some("main") => json!({"name": "origin/main", "commit": "abc1234def", "note": null}),
+        Some(base) => json!({"name": base, "commit": "5d6e7f8a90", "note": null}),
+    };
+    json!({"start": start, "problem": null, "branch": "main",
+        "branches": ["main", "feature/native-basics", "origin/release/2"]})
 }
 
 /// `sessions.checkpoints` for the rich conversation: its first turn changed

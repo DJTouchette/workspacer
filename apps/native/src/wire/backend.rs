@@ -35,6 +35,8 @@ const TICKET_ANSWER_WITHIN: Duration = Duration::from_secs(155);
 const COMMIT_ANSWER_WITHIN: Duration = Duration::from_secs(605);
 /// A push or a pull, with its hooks (300 s).
 const TRANSFER_ANSWER_WITHIN: Duration = Duration::from_secs(305);
+/// `git.fetch`: the remote may be slow to answer (60 s).
+const FETCH_ANSWER_WITHIN: Duration = Duration::from_secs(65);
 /// `pr.create`: it may publish the branch and then asks the provider (420 s).
 const CREATE_ANSWER_WITHIN: Duration = Duration::from_secs(425);
 /// `pr.draft`: the model may be asked to write it (90 s).
@@ -47,6 +49,7 @@ fn answer_within(method: &str) -> Duration {
     match method {
         methods::GIT_COMMIT => COMMIT_ANSWER_WITHIN,
         methods::GIT_PUSH | methods::GIT_PULL => TRANSFER_ANSWER_WITHIN,
+        methods::GIT_FETCH => FETCH_ANSWER_WITHIN,
         methods::PR_CREATE => CREATE_ANSWER_WITHIN,
         methods::PR_DRAFT => DRAFT_ANSWER_WITHIN,
         methods::TICKETS_COMMENT

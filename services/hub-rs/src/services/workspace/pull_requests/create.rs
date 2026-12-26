@@ -7,7 +7,8 @@
 //! mechanical draft (saying why in `modelError`) when titles are off, the
 //! model fails, or it takes longer than a minute. Generation spends model
 //! time, so it needs a caller that may create pull requests. Either way the
-//! ticket attached to the folder's session is named in both.
+//! ticket attached to the folder's session is named in both. `uncommitted`
+//! counts the changed files no commit has, which a pull request leaves out.
 //!
 //! `pr.create {cwd, title, body, base?, draft?, sessionId?, source?}` opens a
 //! pull request for the checked-out branch:
@@ -614,6 +615,9 @@ pub(crate) async fn draft_within(
         check_name(base, "base")?;
     }
     let plan = plan(service, cwd, base).await?;
+    // Only commits are proposed: the form says what would be left out. Not
+    // knowing is no reason to have no draft.
+    let uncommitted = git::uncommitted(cwd).await.ok();
     let mut reply = json!({
         "branch": plan.branch,
         "base": plan.base,
@@ -623,6 +627,7 @@ pub(crate) async fn draft_within(
         "repo": plan.repo.as_ref().map(Repo::display),
         "ahead": plan.ahead,
         "problem": plan.problem,
+        "uncommitted": uncommitted,
         "generated": false,
     });
     let (Some(branch), Some(base), Some(base_ref), None) =
