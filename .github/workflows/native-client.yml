@@ -8,8 +8,11 @@ on:
     paths: ['apps/native/**', 'services/hub-rs/**', 'services/claudemon/**', 'crates/workspacer-kernel/**', 'crates/workspacer-shim/**', 'vendor/portable-pty/**', 'vendor/gpui-component/**', 'vendor/gpui/**', 'contracts/**', 'VERSION', '.github/workflows/native-client.yml']
   workflow_dispatch:
 
+# A newer push cancels a pull request's older run. Each commit on main has a
+# group of its own: in a shared one, GitHub keeps a single waiting run and drops
+# the rest, and some checks run on main only.
 concurrency:
-  group: native-client-${{ github.ref }}
+  group: native-client-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
