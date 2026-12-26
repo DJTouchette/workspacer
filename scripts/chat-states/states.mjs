@@ -6,7 +6,8 @@
 // native?, phone? }. `items` are `sessions.conversation` items; `row` is laid
 // over the session's row; `reply` is what a send gets ("hold" never answers,
 // "fail" refuses); `native`/`phone` are capture steps and options (native.py,
-// phone.mjs), or `false` to leave that client out.
+// phone.mjs), or `false` to leave that client out. `seen` is how long ago (in
+// seconds) the chat was last looked at, for the unseen line; unset, never.
 
 const CWD = '/home/dev/acme/uploader';
 let clock = 0;
@@ -93,6 +94,35 @@ const junoTalk = () => talk(30, you('How did the upload fix go?', { message_id: 
   you('What else needs me today?', { message_id: 'j4', after: 300 }), says('Two things:\n\n- The **billing export** is ready to review.\n- The release notes need a title.', { message_id: 'j5' }));
 const working = { mode: 'responding', ambientState: 'streaming' };
 
+/** Minutes from `clock` on the local day `days` ago until now. */
+const since = (days, clock) => {
+  const [h, m] = clock.split(':').map(Number), at = new Date();
+  at.setDate(at.getDate() - days);
+  at.setHours(h, m, 0, 0);
+  return (Date.now() - at) / 60000;
+};
+const SUITE = '[fleet] Worker finished:\n- Full suite overnight (session:worker-1, cwd /home/dev/acme/uploader) — last reply: 1204 passed, 2 failed, 1 skipped.\n\nReview each result.';
+/** Asked in the evening, and answered while you slept. */
+const overnight = () => [
+  ...talk(since(1, '17:42'), you('The upload fix is merged. Can you run the full suite overnight and write up what fails?'),
+    says('A worker is on it. I will read what it finds and write it up for you.', { after: 8 }),
+    you('Leave the flaky network test out, we know about that one', { after: 95 }), says('Told it. It will be listed as skipped.', { after: 6 })),
+  ...talk(Math.min(since(0, '00:05'), 190), you(SUITE),
+    says('The suite is done: 1204 passed, 2 failed, 1 skipped.\n\nBoth failures share one cause. The tests waited **one tick** after a wake, and it now takes two. That is a change in the tests, not in the queue.\n\nThe write-up is in `docs/suite.md`. Shall I change the two tests?', { after: 70 })),
+];
+const daysOf = () => [
+  ...talk(since(3, '15:10'), you('Uploads stop after my laptop sleeps. Can you fix that?'), work(), says(REPLY)),
+  ...talk(since(1, '09:24'), you('Did it hold overnight?'), says('Yes. 214 uploads, and none of them stopped.', { after: 9 })),
+  ...talk(12, you('Ship it'), says('Shipped in 2.4.1. The release notes are up.', { after: 40 })),
+];
+/** Watched up to the second reply, then left it to get on with the rest. */
+const whileAway = () => talk(64, you('Move the settings page to the new form fields. Keep every label as it is.'), says('Starting with the fields that are used the most.'),
+  call('Grep', { pattern: 'LegacyField', path: 'src' }, '31 matches'), says('There are 31 places. I will do them page by page and check each one.', { after: 30 }),
+  call('Edit', { file_path: `${CWD}/src/settings.tsx`, old_string: 'LegacyField', new_string: 'Field' }, 'Updated.', { after: 900 }),
+  you(FLEET_ONE, { after: 300 }), says('The review came back with two notes, both about spacing. I am fixing them now.', { after: 40 }),
+  call('Bash', { command: 'bun test' }, '88 pass', { took: 30 }),
+  says('All 31 places are moved:\n\n- **Profile** and **Billing** look the same as before\n- **Notifications** had two different switches, and now uses one\n- No label changed\n\nOne question for you: the old field also trimmed spaces. Should the new one do that too?', { after: 420 }));
+
 export const STATES = [
   // ── my messages ──
   { id: 'you-short', group: 'My messages', title: 'One word', items: talk(12, you('Continue'), says('Carrying on with the queue.'), you('Thanks', { after: 60 }), says('You are welcome.')) },
@@ -151,6 +181,14 @@ export const STATES = [
   { id: 'other-links', group: 'Cards and markers', title: 'From a pull request and a ticket', items: talk(12, you(PR), says('Looking at the build first.'), you(TICKET, { after: 100 }), says('The ticket is done.')), native: { height: 1160 } },
   { id: 'other-switch', group: 'Cards and markers', title: 'Model switch, compaction and a notice', items: talk(40, you('Fix the upload queue'), says(REPLY), { kind: 'model_switch', model: 'claude-opus-5-6', effort: 'high', after: 30 }, you('Now the docs', { after: 40 }), says('Done.'), { kind: 'compaction', trigger: 'auto', pre_tokens: 182000, post_tokens: 24000, after: 60 }, { kind: 'assistant_text', notice: true, text: 'The connection to the model was lost and came back. Nothing was missed.', after: 10 }, you('And the changelog', { after: 60 }), says('Added.')), native: { height: 1000 } },
   { id: 'other-days', group: 'Cards and markers', title: 'Over several days', items: [...talk(2 * 1440 + 60, you('Fix the upload queue'), says(REPLY)), ...talk(1440 + 30, you('Did it hold overnight?'), says('Yes. No upload stopped.')), ...talk(12, you('Ship it'), says('Shipped.'))] },
+  // Where a day and the unseen messages start.
+  ...[['dark', 'dark'], ['light', 'light'], ['gruvbox', 'Gruvbox'], ['custom', 'a custom theme']].flatMap(([theme, title]) => [
+    { id: `line-days-${theme}`, title: `Days, ${title}`, items: daysOf(), seen: 60, row: { label: 'Uploads after sleep' } },
+    { id: `line-new-${theme}`, title: `Unseen, ${title}`, items: whileAway(), seen: 3500, row: { label: 'Settings form fields' } },
+    { id: `line-both-${theme}`, title: `A day and unseen in one, ${title}`, items: overnight(), seen: since(1, '18:30') * 60, row: { label: 'Overnight suite' } },
+  ].map((s) => ({ group: 'Days and unseen messages', theme, native: { width: 1180, height: 820 }, ...(theme === 'custom' ? { phone: false } : {}), ...s }))),
+  { id: 'line-land', group: 'Days and unseen messages', title: 'Opened at the unseen line', seen: 60 * 60, row: { label: 'Upload queue review' }, native: { height: 700 },
+    items: [...talk(200, ...Array.from({ length: 8 }, (_, i) => [you(`Check step ${i + 1}`, { after: 200 }), says(`Step ${i + 1} holds.`)])), ...talk(50, says('The first half is done.'), says(LONG_REPLY, { after: 300 }), says('The second half is done too.', { after: 300 }))] },
   { id: 'other-empty', group: 'Cards and markers', title: 'Empty chat', items: [] },
   { id: 'other-older', group: 'Cards and markers', title: 'Loading older messages', older: 'hold', items: talk(300, ...Array.from({ length: 160 }, (_, i) => [you(`Step ${i + 1}: check the queue`, { after: 20 }), says(`Step ${i + 1} holds.`)]).flat()), native: { top: true }, phone: { top: true } },
 

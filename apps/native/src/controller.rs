@@ -1023,7 +1023,11 @@ impl ControllerLoop {
         for shown in starting {
             let seen = matches!(
                 request,
-                ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
+                ContextRequest::Sessions(
+                    SessionsRequest::MarkSeen { .. }
+                        | SessionsRequest::Read { .. }
+                        | SessionsRequest::MarkRead { .. }
+                )
             );
             let asked = request.never_superseded() || request.queued();
             match request.clone().without_session(shown.as_str()) {
@@ -1485,6 +1489,10 @@ impl ControllerLoop {
                     if self.view.sessions.adopt_unseen_document(&data) {
                         self.dirty = true;
                     }
+                } else if topic == events::SESSION_READ_CHANGED {
+                    if self.view.sessions.adopt_read(&data) {
+                        self.dirty = true;
+                    }
                 } else if topic == events::SIDEBAR_SETTINGS_CHANGED {
                     if self.view.sessions.adopt_sidebar_document(&data) {
                         self.dirty = true;
@@ -1716,6 +1724,7 @@ impl ControllerLoop {
             events::SESSION_ARCHIVE_CHANGED.into(),
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
+            events::SESSION_READ_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
             events::SIDEBAR_SETTINGS_CHANGED.into(),
             events::LOOKOUT_CHANGED.into(),

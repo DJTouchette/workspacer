@@ -1,6 +1,7 @@
 //! Conversation: the selected Session's bounded timeline and how it is
 //! presented (tool previews, diffs, the Plan, links, documents, timing).
 pub mod boards;
+pub mod chat_lines;
 pub mod conversation_controller;
 pub mod decision;
 pub mod diff;

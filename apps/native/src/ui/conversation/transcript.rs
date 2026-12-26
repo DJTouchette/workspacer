@@ -312,6 +312,8 @@ impl Workspace {
             .line_at(ix)
             .map(|(folds, turn, open)| self.render_worked_line(&folds.turns[turn], open, cx));
         let folded = fold.is_some_and(|(_, _, open)| !open) || self.hides(ix);
+        // A new day, or the first unseen message, starts over this row.
+        let starts = self.render_line_at(ix);
         let kept = folded
             .then(|| self.render_folded_row(row, window, cx))
             .flatten();
@@ -322,6 +324,7 @@ impl Workspace {
             children = children.filter(|c| c.iter().any(|child| child.needs_you()));
         }
         if folded
+            && starts.is_none()
             && line.is_none()
             && kept.is_none()
             && browser.is_none()
@@ -339,7 +342,10 @@ impl Workspace {
         if group.as_ref().is_some_and(|span| ix + 1 < span.end) {
             return div()
                 .w_full()
-                .children(line.map(|line| chrome::chat_column().child(line)))
+                .children(
+                    (starts.is_some() || line.is_some())
+                        .then(|| chrome::chat_column().children(starts).children(line)),
+                )
                 .into_any_element();
         }
         let session = self.view.sessions.selected.clone().unwrap_or_default();
@@ -352,7 +358,9 @@ impl Workspace {
             });
         // Over what it leads to in this row, the line keeps the gap it has
         // over the next one.
-        body = body.children(line.map(|line| line.when(!folded || kept.is_some(), |d| d.mb_2())));
+        body = body
+            .children(starts)
+            .children(line.map(|line| line.when(!folded || kept.is_some(), |d| d.mb_2())));
         if folded {
             body = body.children(kept);
         } else if let Some(span) = group {
@@ -2068,6 +2076,7 @@ impl Workspace {
                 let lazy = heights.begin_estimated(rows.len(), window, cx, |ix| {
                     row_estimate(rows[ix], width, text_size)
                 });
+                let lines = self.earlier_lines(parts);
                 let mut before = 0;
                 for (ix, part) in parts.parts.iter().enumerate() {
                     let first = before;
@@ -2090,6 +2099,13 @@ impl Workspace {
                         if hidden_takeover(ix, row) {
                             continue;
                         }
+                        // Its own child, so the row keeps the height it was
+                        // measured at.
+                        column = column.children(
+                            lines
+                                .get(&(first + row_ix))
+                                .map(|line| self.render_line(line)),
+                        );
                         let (this, parts) = (cx.entity(), parts.clone());
                         column = column.child(gpui_component::LazyBlock::new(
                             first + row_ix,
@@ -2147,7 +2163,7 @@ const EARLIER: &str = "earlier";
 
 /// The brief a later part of a switched conversation opened with: the
 /// divider above it says what happened.
-fn hidden_takeover(part: usize, row: &Row) -> bool {
+pub(super) fn hidden_takeover(part: usize, row: &Row) -> bool {
     part > 0 && row.role == "You" && row.text.starts_with(TAKEOVER_LEAD)
 }
 

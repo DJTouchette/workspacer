@@ -355,6 +355,7 @@
   --wks-chat-meta-height: 22px;
   --wks-chat-meta-gap-above: 2px;
   --wks-chat-meta-gap-below: 4px;
+  --wks-chat-marker-height: 32px;
   --wks-island-radius: 20px; --wks-island-height: 40px; --wks-status-dot: 6px;
   --wks-claude-clay: #d97757;
 }
