@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_hub::{Options, backend::Backend, client::Client};
 /// One engine at a time in a process.
-static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn legacy(port: u16) -> Value {
     let hook = json!({"hooks":[{"type":"command","command":format!("curl -s -X POST http://127.0.0.1:{port}/hook -H \"content-type: application/json\" -d @- # claudemon-hook")}]});
     json!({
@@ -57,7 +56,7 @@ async fn legacy_strip_keeps_user_hooks_and_status_line_and_touches_nothing_else(
 /// a file that does not parse is left alone and stops nothing.
 #[tokio::test]
 async fn startup_strips_every_claude_profiles_settings() {
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let config = dir.path().join("config");
@@ -126,7 +125,7 @@ async fn startup_strips_every_claude_profiles_settings() {
 }
 #[tokio::test]
 async fn backend_strips_legacy_hooks_without_writing_its_own_and_still_ingests_hooks() {
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let settings = home.join(".claude/settings.json");
@@ -210,7 +209,7 @@ async fn backend_strips_legacy_hooks_without_writing_its_own_and_still_ingests_h
 /// the start, the other profiles nor the shutdown.
 #[tokio::test]
 async fn a_settings_file_that_does_not_answer_holds_nothing_up() {
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let (home, config) = (root.join("home"), root.join("config"));
@@ -271,7 +270,7 @@ async fn a_settings_file_that_does_not_answer_holds_nothing_up() {
 #[tokio::test]
 async fn a_launch_cleans_its_own_settings_unless_the_cleanup_is_off() {
     use std::os::unix::fs::PermissionsExt;
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let primary = home.join(".claude/settings.json");

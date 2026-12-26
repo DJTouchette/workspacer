@@ -75,7 +75,9 @@ async fn full_analytics_registration_reports_engine_failure_instead_of_empty_his
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "full_analytics_registration_reports_engine_failure_instead_of_empty_history",
+                &exact_name!(
+                    "full_analytics_registration_reports_engine_failure_instead_of_empty_history"
+                ),
             ])
             .env("WKS_ANALYTICS_FULL_CHILD", "1")
             .status()
@@ -440,6 +442,7 @@ fn pricing_roundtrip_and_shared_cost_contract() {
 
 #[tokio::test]
 async fn owned_watcher_records_terminal_hooks_without_an_analytics_query_and_joins() {
+    let _engine = crate::ENGINE.lock().await;
     use claudemon::daemon::{
         ServeConfig,
         embedded::{EmbeddedDaemon, Options as EngineOptions},

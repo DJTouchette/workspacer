@@ -58,7 +58,7 @@ fn isolated(test: &str) -> bool {
     std::fs::write(&empty, "").unwrap();
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", test, "--nocapture"])
+        .args(["--exact", &exact_name!(test), "--nocapture"])
         .env("WKS_GIT_FIXTURE_CHILD", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", &empty)
@@ -610,7 +610,9 @@ fn file_listing_uses_the_fixed_execution_prefix_on_its_actual_git_child() {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "file_listing_uses_the_fixed_execution_prefix_on_its_actual_git_child",
+                &exact_name!(
+                    "file_listing_uses_the_fixed_execution_prefix_on_its_actual_git_child"
+                ),
                 "--nocapture"
             ])
             .env("PATH", path)

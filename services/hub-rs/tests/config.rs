@@ -328,7 +328,9 @@ fn unreadable_existing_file_is_preserved_even_when_its_directory_is_writable() {
     child
         .args([
             "--exact",
-            "unreadable_existing_file_is_preserved_even_when_its_directory_is_writable",
+            &exact_name!(
+                "unreadable_existing_file_is_preserved_even_when_its_directory_is_writable"
+            ),
             "--nocapture",
         ])
         .env(CHILD, &path);
@@ -551,7 +553,9 @@ fn first_load_warns_about_missing_established_config_but_seeds_both_cases() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "first_load_warns_about_missing_established_config_but_seeds_both_cases",
+                &exact_name!(
+                    "first_load_warns_about_missing_established_config_but_seeds_both_cases"
+                ),
                 "--nocapture",
             ])
             .env(CHILD, dir.path().join("config.yaml"))
@@ -628,7 +632,9 @@ fn a_fresh_start_writes_identity_before_config_without_crying_state_loss() {
         command
             .args([
                 "--exact",
-                "a_fresh_start_writes_identity_before_config_without_crying_state_loss",
+                &exact_name!(
+                    "a_fresh_start_writes_identity_before_config_without_crying_state_loss"
+                ),
                 "--nocapture",
             ])
             .env(CHILD, root.path())

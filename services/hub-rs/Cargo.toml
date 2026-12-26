@@ -2,6 +2,8 @@
 name = "workspacer-hub"
 version = "0.1.0"
 edition = "2024"
+# tests/all.rs lists the integration tests, and fails when a file is left out.
+autotests = false
 description = "Workspacer's shared embedded and standalone Rust control plane"
 license = "MIT"
 
@@ -68,6 +70,14 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [[bin]]
 name = "wks-hub"
 path = "src/main.rs"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "bus_latency"
+path = "tests/bus_latency.rs"
 
 [profile.dev]
 debug = 0

@@ -20,7 +20,7 @@ Plugin sidecars use `services/hub-rs/src/plugins/supervisor.rs` and
 `cli/parent.rs` owns declared-parent/stdin monitoring, and `backend.rs` owns
 embedded shutdown. Standalone services no longer run a sibling Go brain child.
 Electron's `daemonUtils.ts` remains a separate real process owner. Current
-checks include Rust `--test plugin_manager`, `--test backend_owner` and CLI
+checks include Rust `--test all plugin_manager::`, `--test all backend_owner::` and CLI
 ownership tests. Use `make build-cli` from the repo root to rebuild the current
 executable. The Go packages, restart-loop details and commands below are the
 historical implementation; consult the Rust owners for exact current limits.

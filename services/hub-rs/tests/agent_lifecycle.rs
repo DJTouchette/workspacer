@@ -159,6 +159,7 @@ async fn invalid_cwd_has_no_side_effects() {
 #[cfg(unix)]
 #[tokio::test]
 async fn embedded_engine_launch_and_authoritative_stop_reconciliation() {
+    let _engine = crate::ENGINE.lock().await;
     use claudemon::daemon::{
         ServeConfig,
         embedded::{EmbeddedDaemon, Options as EngineOptions},

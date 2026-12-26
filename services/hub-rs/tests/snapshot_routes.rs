@@ -25,6 +25,7 @@ fn selection(row: &Value) -> Value {
 #[tokio::test]
 async fn persisted_owner_selection_survives_seed_event_and_uncached_read_and_engine_failure_is_visible()
  {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("state.db");
     {

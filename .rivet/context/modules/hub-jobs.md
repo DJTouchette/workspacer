@@ -19,7 +19,7 @@ last_reviewed: 2026-09-30
 
 The current scheduler/spec/history/execution owner is
 `services/hub-rs/src/services/scheduling/jobs.rs` and its submodules. CLI jobs use
-`src/cli/admin.rs`; MCP is in `src/mcp.rs`. Run the Rust `--test jobs` target
+`src/cli/admin.rs`; MCP is in `src/mcp.rs`. Run the Rust `--test all jobs::` tests
 and the owning library tests. `services/hub-rs/JOBS_MIGRATION.md` records intentional differences
 and real restart/failure evidence. The policy descriptions below are retained;
 Go files, helper names and Go test/harness commands are historical reference
