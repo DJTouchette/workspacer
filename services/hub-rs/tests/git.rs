@@ -1488,3 +1488,49 @@ async fn branch_reads_refuse_options_escapes_and_short_hashes() {
         }
     }
 }
+
+/// "Start tracking with Git": only `.git` is added, and never over a folder
+/// that is tracked already.
+#[tokio::test]
+async fn init_starts_tracking_a_plain_folder_and_adds_nothing_to_it() {
+    if isolated("init_starts_tracking_a_plain_folder_and_adds_nothing_to_it") {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_str().unwrap();
+    std::fs::write(folder.path().join("notes.txt"), "one\n").unwrap();
+    let error = call("git.status", json!({"cwd":cwd})).await.unwrap_err();
+    assert!(error.to_string().contains("not inside a git work tree"));
+
+    assert_eq!(
+        call("git.init", json!({"cwd":cwd})).await.unwrap()["ok"],
+        true
+    );
+    let status = call("git.status", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(status["files"][0]["path"], "notes.txt");
+    assert_eq!(status["files"].as_array().unwrap().len(), 1);
+    assert!(
+        status.get("head").is_some_and(|head| head.is_null()),
+        "no commit yet: {status}"
+    );
+
+    let inner = folder.path().join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    for tracked in [folder.path(), &inner] {
+        let error = call("git.init", json!({"cwd":tracked.to_str().unwrap()}))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("already tracked by Git"),
+            "{error}"
+        );
+    }
+    assert!(!inner.join(".git").exists());
+    // The filesystem's own root: `/`, or the drive on Windows.
+    let top = folder.path().ancestors().last().unwrap().to_str().unwrap();
+    let error = call("git.init", json!({"cwd":top})).await.unwrap_err();
+    assert!(
+        error.to_string().contains("Choose a project folder"),
+        "{error}"
+    );
+}

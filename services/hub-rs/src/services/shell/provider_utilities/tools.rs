@@ -20,7 +20,7 @@ pub fn on_path(binary: &str) -> Option<PathBuf> {
     } else {
         vec![binary.into()]
     };
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    std::env::split_paths(&claudemon::search_path::current())
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|path| path.is_file())
