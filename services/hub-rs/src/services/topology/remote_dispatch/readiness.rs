@@ -32,11 +32,14 @@ impl Native {
         })
     }
     async fn sessions(&self) -> Result<Value> {
+        self.inventory("/sessions?state_only=true").await
+    }
+    async fn inventory(&self, path: &str) -> Result<Value> {
         tokio::time::timeout(
             Duration::from_secs(5),
             self.engine.request(EngineCommand::Request {
                 method: "GET".into(),
-                path: "/sessions?state_only=true".into(),
+                path: path.into(),
                 payload: None,
             }),
         )
@@ -172,17 +175,27 @@ pub async fn with_remotes(mut directories: Vec<Directory>) -> Vec<Directory> {
     }
     directories
 }
-/// This host's directory choices with their identities: configured
-/// projects and live local session cwds, each with `name` and `remote`.
+/// How many folders of stopped sessions a host offers, the latest first.
+const RECENT_FOLDERS: usize = 20;
+/// This host's directory choices with their identities: configured projects,
+/// live local session cwds and those of the latest stopped sessions (paused
+/// or ended), each with `name` and `remote`.
 pub async fn describe_directories(config: &Value, sessions: &Value) -> Result<Vec<Directory>> {
     Ok(with_remotes(directory_choices(config, sessions)?).await)
+}
+fn updated(row: &Value) -> i64 {
+    row["updated_at"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map_or(0, |at| at.timestamp_millis())
 }
 fn directory_choices(config: &Value, sessions: &Value) -> Result<Vec<Directory>> {
     let rows = sessions
         .as_array()
         .ok_or_else(|| anyhow!("invalid execution-host session inventory"))?;
-    let mut directories = BTreeMap::new();
-    let mut insert = |raw: &str, source: &str| {
+    type Found = BTreeMap<std::path::PathBuf, String>;
+    let mut directories = Found::new();
+    let insert = |directories: &mut Found, raw: &str, source: &str| {
         let Ok(path) = paths::canonicalize(Path::new(raw)) else {
             return;
         };
@@ -195,7 +208,7 @@ fn directory_choices(config: &Value, sessions: &Value) -> Result<Vec<Directory>>
     // wins even when an active row uses another symlink/case spelling.
     if let Some(projects) = config["projects"].as_object() {
         for raw in projects.keys() {
-            insert(raw, "project");
+            insert(&mut directories, raw, "project");
         }
     }
     for row in rows {
@@ -203,8 +216,35 @@ fn directory_choices(config: &Value, sessions: &Value) -> Result<Vec<Directory>>
             && row.get("hub").is_none_or(Value::is_null)
             && let Some(cwd) = row["cwd"].as_str()
         {
-            insert(cwd, "active");
+            insert(&mut directories, cwd, "active");
         }
+    }
+    // A machine nobody works on right now still has the folders it worked in.
+    let mut stopped: Vec<(i64, &str)> = rows
+        .iter()
+        .filter(|row| {
+            crate::services::sessions::roster::ended(row)
+                && row.get("hub").is_none_or(Value::is_null)
+        })
+        .filter_map(|row| Some((updated(row), row["cwd"].as_str()?)))
+        .collect();
+    stopped.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut recent = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for (_, cwd) in stopped {
+        if recent == RECENT_FOLDERS || !seen.insert(cwd) {
+            continue;
+        }
+        // An agent's own worktree is not where the next one starts: its
+        // repository is, and once.
+        let main = crate::services::workspace::worktrees::main_checkout(Path::new(cwd));
+        let before = directories.len();
+        insert(
+            &mut directories,
+            &main.map_or(cwd.into(), |main| main.to_string_lossy().into_owned()),
+            Directory::RECENT,
+        );
+        recent += directories.len() - before;
     }
     Ok(directories
         .into_iter()
@@ -272,7 +312,10 @@ impl Execution for Native {
     fn directories(&self) -> Operation<'_, Vec<Directory>> {
         Box::pin(async move {
             let config = self.config.get();
-            let sessions = self.sessions().await?;
+            // Archived ones too: a week of rest hides a session, not its folder.
+            let sessions = self
+                .inventory("/sessions?state_only=true&include_archived=true")
+                .await?;
             describe_directories(&config, &sessions).await
         })
     }
@@ -626,8 +669,66 @@ mod readiness_tests {
                 .contains("secret")
         );
     }
+    /// A linked machine at rest: nothing configured, nothing running.
+    #[tokio::test]
+    async fn a_quiet_machine_offers_the_folders_it_worked_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let repo = root.join("app");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/dj/app"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+            &["worktree", "add", "-q", "../tree", "-b", "wks/tree"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            assert!(
+                git.current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let stopped = |cwd: &str, at: &str| json!({"cwd":root.join(cwd),"mode":"stopped","updated_at":at,"archived":true});
+        let mut rows = vec![
+            stopped("tree", "2026-12-02T10:00:00Z"),
+            stopped("gone", "2026-12-03T10:00:00Z"),
+        ];
+        let described = describe_directories(&json!({}), &json!(rows))
+            .await
+            .unwrap();
+        // The worktree's repository, and nothing that is no longer there.
+        assert_eq!(described.len(), 1, "{described:?}");
+        assert_eq!(described[0].path, repo.to_str().unwrap());
+        assert_eq!(described[0].source, "recent");
+        assert!(described[0].git);
+        assert_eq!(described[0].remote.as_deref(), Some("github.com/dj/app"));
+        // Only the latest of many.
+        for n in 0..RECENT_FOLDERS + 5 {
+            std::fs::create_dir(root.join(format!("n{n:02}"))).unwrap();
+            rows.push(stopped(
+                &format!("n{n:02}"),
+                &format!("2026-12-10T10:{n:02}:00Z"),
+            ));
+        }
+        let many = directory_choices(&json!({}), &json!(rows)).unwrap();
+        assert_eq!(many.len(), RECENT_FOLDERS);
+        assert_eq!(many[0].name, "n05");
+    }
     #[test]
-    fn cwd_menu_excludes_shells_stopped_and_remote_rows_and_keeps_project_precedence() {
+    fn cwd_menu_excludes_shells_and_remote_rows_and_keeps_project_precedence() {
         let temp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         for name in [
@@ -644,18 +745,26 @@ mod readiness_tests {
             {"cwd":root.join("stopped"),"mode":"stopped"},
             {"cwd":root.join("archived"),"mode":"input","archived":true},
             {"cwd":root.join("remote"),"mode":"input","hub":"peer"},
+            {"cwd":root.join("remote"),"mode":"stopped","hub":"peer"},
+            {"cwd":root.join("project"),"mode":"stopped"},
             {"cwd":root.join("bad"),"mode":true},
             {"cwd":root.join("ended"),"status":"ended"}
         ]);
         let selected = directory_choices(&config, &rows).unwrap();
-        assert_eq!(selected.len(), 2);
+        let sources: Vec<_> = selected.iter().map(|d| (&*d.name, &*d.source)).collect();
+        assert_eq!(
+            sources,
+            [
+                ("active", "active"),
+                ("ended", "recent"),
+                ("project", "project"),
+                ("stopped", "recent"),
+            ]
+        );
         assert_eq!(selected[0].path, root.join("active").to_str().unwrap());
-        assert_eq!(selected[0].source, "active");
-        assert_eq!(selected[0].name, "active");
         assert_eq!(selected[0].remote, None);
         assert!(!selected[0].git);
-        assert_eq!(selected[1].source, "project");
-        assert!(selected[1].git);
+        assert!(selected[2].git);
         assert!(directory_choices(&config, &json!({})).is_err());
         #[cfg(unix)]
         {

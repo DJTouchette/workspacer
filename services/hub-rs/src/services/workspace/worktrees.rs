@@ -18,6 +18,28 @@ pub mod artifact_cleanup;
 #[path = "worktrees/artifact_cleanup_scheduler.rs"]
 pub mod artifact_cleanup_scheduler;
 
+/// The folder of the main checkout that `folder`, inside a linked worktree,
+/// is a copy of; `None` outside a linked worktree.
+pub fn main_checkout(folder: &Path) -> Option<PathBuf> {
+    let (worktree, git_dir) = artifact_cleanup::linked_worktree(folder).ok()??;
+    // Git's own two links must agree, so a `.git` file cannot name a
+    // repository this folder is not a worktree of. A submodule has none.
+    let link = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let common = std::fs::canonicalize(git_dir.join(link("commondir")?.trim())).ok()?;
+    let marker = std::fs::canonicalize(git_dir.join(link("gitdir")?.trim())).ok()?;
+    if marker != std::fs::canonicalize(worktree.join(".git")).ok()? || common.file_name()? != ".git"
+    {
+        return None;
+    }
+    let inside = paths::canonicalize(folder).ok()?;
+    let main = common.parent()?.join(
+        inside
+            .strip_prefix(paths::canonicalize(&worktree).ok()?)
+            .ok()?,
+    );
+    main.is_dir().then_some(main)
+}
+
 /// A session has no other place to run, so a big checkout gets its time.
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(180);
 

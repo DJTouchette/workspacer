@@ -407,6 +407,10 @@ fn main() -> Result<()> {
         .clone()
         .or_else(|| running.as_ref().map(|app| app.bus_url.clone()))
         .unwrap_or_else(|| "ws://127.0.0.1:7895/bus".into());
+    // Nobody said where: when nothing answers there, the window offers to
+    // start the app's own backend instead of waiting.
+    let offer_local =
+        cfg!(feature = "rust-hub") && args.bus.is_none() && !args.demo && running.is_none();
     let local_requested = args.local;
     #[cfg(feature = "rust-hub")]
     let local_requested = local_requested || args.rust_local_dir.is_some();
@@ -640,6 +644,13 @@ fn main() -> Result<()> {
                         view.set_appearance(appearance, window, cx);
                         view.load_custom_themes(window, cx);
                         view.follow_system(window, cx);
+                        if offer_local && !local_requested {
+                            view.configure_start_local(
+                                std::net::SocketAddr::from(([127, 0, 0, 1], 7895)),
+                                Rc::new(start_local),
+                                cx,
+                            );
+                        }
                         view.open_session(args.session);
                         view.start_update_checks(cx);
                         view
@@ -686,6 +697,25 @@ fn main() -> Result<()> {
     backend.stop();
     wks_native::shell::updates::after_quit();
     backend.stopped.take().unwrap_or(Ok(()))
+}
+
+/// Open the app again with a backend of its own, as its launcher does, then
+/// quit this window: it owns nothing.
+fn start_local(cx: &mut gpui::App) -> Result<()> {
+    // A running AppImage's own files go when it exits.
+    let program = match std::env::var_os("APPIMAGE").filter(|image| !image.is_empty()) {
+        Some(image) if cfg!(target_os = "linux") => image.into(),
+        _ => std::env::current_exe().context("Could not find the app")?,
+    };
+    std::process::Command::new(&program)
+        .arg("--local")
+        // It keeps to its own address and token.
+        .env_remove("WKS_HUB_BUS")
+        .env_remove("HUB_TOKEN")
+        .spawn()
+        .with_context(|| format!("Could not start {}", program.display()))?;
+    cx.quit();
+    Ok(())
 }
 
 /// Replace this process with `exe` (the kept version after a rollback),

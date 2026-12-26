@@ -101,6 +101,10 @@ Things that are easy to break:
 
 ## Status and credentials
 
+Every command finds its hub through `cli/target.rs`; none builds an address of its
+own. `brain.info` carries `engineApi`, the loopback port of the hub's engine, which
+`status` and `cleanup-agents` need because the app's engine port is random.
+
 `status` probes claudemon and hub health, then uses **brain.info** to distinguish a
 registered brain from a bus with no provider. The retired fs.cwd probe could
 be answered by desktop and is not the current implementation. The brain line is
@@ -108,7 +112,9 @@ informative; the command’s success criteria for daemon/hub health must not be
 mistaken for proof that every provider capability is present.
 
 The host token is stored under the shared Workspacer config directory as
-`remote-token`. A missing token amid other state is suspected identity loss:
+`remote-token`. A missing token amid other state is suspected identity loss
+(`state_loss::CLIENT_FILES` lists what the app and the TUI keep there; add any new
+client-side file to it, or it blocks the first `serve`):
 serve refuses unless the credential is supplied or `--allow-new-token` explicitly
 accepts a new identity. For serve a seeded `config.yaml` counts as that state
 (a deployment bootstrap re-seeds it every boot, so a first identity there is

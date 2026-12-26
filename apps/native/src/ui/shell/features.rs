@@ -169,6 +169,8 @@ pub(in crate::ui) struct Extras {
     pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
     pub local_paths: bool,
+    /// No address was given: what to offer while no hub answers here.
+    pub start_local: Option<super::start_local::StartLocal>,
     /// The data folder and whether an import is already recorded there, when
     /// this install owns its data and the Electron app's data is on this
     /// machine. `None` hides Settings → About's import row.
@@ -502,6 +504,7 @@ impl Extras {
             confirm_end: None,
             resume: None,
             local_paths: false,
+            start_local: None,
             electron_import: None,
             electron_import_requested: false,
             electron_import_error: String::new(),

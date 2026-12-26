@@ -1,4 +1,7 @@
-use super::{CommandLine, FleetCommand, JobsCommand, print_json};
+use super::{
+    CommandLine, FleetCommand, JobsCommand, print_json,
+    target::{self, Kind, Target},
+};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -6,27 +9,27 @@ use std::{
     path::Path,
     time::Duration,
 };
-async fn connect(args: &CommandLine) -> Result<crate::client::Client> {
-    crate::client::Client::connect_remote(
-        &format!("ws://{}/bus", args.authority(args.hub_port)),
-        &args.credential()?,
-    )
-    .await
-}
+/// Where an engine's API is unless `serve` was told otherwise.
+pub(super) const DEFAULT_API_PORT: u16 = 7891;
+
 async fn call(args: &CommandLine, method: &str, params: Value) -> Result<Value> {
-    let client = connect(args).await?;
+    ask(&target::require(args).await?, method, params).await
+}
+pub(super) async fn ask(target: &Target, method: &str, params: Value) -> Result<Value> {
+    let client = target.connect().await?;
     let result = client
         .call_with_timeout(method, params, Duration::from_secs(20))
         .await;
     client.close();
     result
 }
-pub(super) async fn status(args: &CommandLine, api_port: u16, out: &mut dyn Write) -> Result<i32> {
-    async fn probe(address: String, token: String, daemon: bool) -> Value {
-        let loopback = address
-            .parse::<std::net::SocketAddr>()
-            .is_ok_and(|a| a.ip().is_loopback())
-            || address.starts_with("localhost:");
+pub(super) async fn status(
+    args: &CommandLine,
+    api_port: Option<u16>,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    async fn probe(base: String, token: String, daemon: bool) -> Value {
+        let loopback = target::loopback(&base);
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(3));
@@ -38,7 +41,7 @@ pub(super) async fn status(args: &CommandLine, api_port: u16, out: &mut dyn Writ
             Err(_) => return json!({"ok":false,"detail":"not running (probe unavailable)"}),
         };
         let response = match client
-            .get(format!("http://{address}/health"))
+            .get(format!("{base}/health"))
             .bearer_auth(token)
             .send()
             .await
@@ -50,10 +53,7 @@ pub(super) async fn status(args: &CommandLine, api_port: u16, out: &mut dyn Writ
             Err(_) => return json!({"ok":false,"detail":"not running (unreachable)"}),
         };
         if daemon {
-            let sessions = client
-                .get(format!("http://{address}/sessions"))
-                .send()
-                .await;
+            let sessions = client.get(format!("{base}/sessions")).send().await;
             return match sessions {
                 Ok(response) if response.status() == reqwest::StatusCode::OK => {
                     match response.json::<Value>().await {
@@ -80,46 +80,60 @@ pub(super) async fn status(args: &CommandLine, api_port: u16, out: &mut dyn Writ
     }
     // Status must still describe an unauthenticated hub; unlike mutating admin
     // commands it does not require a stored pairing credential to probe health.
-    let (daemon, hub) = tokio::join!(
-        probe(args.authority(api_port), String::new(), true),
-        probe(
-            args.authority(args.hub_port),
-            args.credential().unwrap_or_default(),
-            false
+    let target = target::whereabouts(args).await?;
+    let base = target::web(&target.url).unwrap_or_else(|| target.url.clone());
+    let hub = probe(base.clone(), target.token.clone(), false).await;
+    let info = if hub["ok"] == true {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ask(&target, "brain.info", json!({})),
         )
-    );
-    let brain = if hub["ok"] == true {
-        match tokio::time::timeout(Duration::from_secs(5), call(args, "brain.info", json!({})))
-            .await
-        {
-            Ok(Ok(_)) => json!({"ok":true,"detail":"registered (brain.info answered)"}),
-            Ok(Err(error)) => json!({"ok":false,"detail":format!("probe failed ({error})")}),
-            Err(_) => json!({"ok":false,"detail":"probe failed (timed out)"}),
-        }
+        .await
+        .map_err(|_| "probe failed (timed out)".to_owned())
+        .and_then(|info| info.map_err(|error| format!("probe failed ({error})")))
     } else {
-        json!({"ok":false,"detail":"not checked (hub is down)"})
+        Err("not checked (hub is down)".into())
     };
-    let success = daemon["ok"] == true && hub["ok"] == true;
+    // The engine of this hub, which only its own machine can reach.
+    let engine = match (api_port, &info) {
+        (Some(port), _) => Some(args.authority(port)),
+        (None, Ok(info)) if target.local() && info["engineApi"].is_u64() => {
+            Some(format!("127.0.0.1:{}", info["engineApi"]))
+        }
+        (None, _) if args.hub.is_some() || target.kind == Kind::Desktop => None,
+        (None, _) => Some(args.authority(DEFAULT_API_PORT)),
+    }
+    .map(|address| format!("http://{address}"));
+    let daemon = match &engine {
+        Some(engine) => probe(engine.clone(), String::new(), true).await,
+        None if target.local() => {
+            json!({"ok":null,"detail":"not checked (the hub does not say where its engine is; pass --claudemon-api-port)"})
+        }
+        None => {
+            json!({"ok":null,"detail":"not checked (only the hub's own machine can reach it)"})
+        }
+    };
+    let brain = match info {
+        Ok(_) => json!({"ok":true,"detail":"registered (brain.info answered)"}),
+        Err(detail) => json!({"ok":false,"detail":detail}),
+    };
+    let success = daemon["ok"] != false && hub["ok"] == true;
     let report = json!({"claudemon":daemon,"hub":hub,"brain":brain});
     if args.json {
         print_json(out, &report)?
     } else {
-        for (name, endpoint) in [
-            ("claudemon", Some(args.authority(api_port))),
-            ("hub", Some(args.authority(args.hub_port))),
-            ("brain", None),
-        ] {
+        for (name, endpoint) in [("claudemon", engine), ("hub", Some(base)), ("brain", None)] {
             writeln!(
                 out,
                 "  {name:<10} {:<5} {}{}",
-                if report[name]["ok"] == true {
-                    "up"
-                } else {
-                    "down"
+                match report[name]["ok"].as_bool() {
+                    Some(true) => "up",
+                    Some(false) => "down",
+                    None => "-",
                 },
                 report[name]["detail"].as_str().unwrap_or(""),
                 endpoint
-                    .map(|address| format!(" — http://{address}"))
+                    .map(|address| format!(" — {address}"))
                     .unwrap_or_default()
             )?;
         }
