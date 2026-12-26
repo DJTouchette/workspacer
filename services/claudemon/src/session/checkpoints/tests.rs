@@ -2840,3 +2840,130 @@ async fn a_turn_sweeps_the_whole_repository_from_any_work_tree() {
     assert_eq!(done.unwrap().deleted, 2);
     assert_eq!(left("sess-undoing"), 0);
 }
+
+/// The sessions sharing `value`'s work tree.
+fn shared(value: &Value) -> Vec<String> {
+    let ids = value["sharedWith"].as_array().unwrap();
+    ids.iter().map(|id| id.as_str().unwrap().into()).collect()
+}
+
+/// A preview of going back to before `turn`.
+async fn preview(store: &SessionStore, id: &str, turn: u64) -> Value {
+    let request = ask(Some(turn), None, false);
+    store
+        .checkpoints()
+        .restore(store, None, id, request)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_turn_names_the_sessions_that_worked_in_its_tree_during_it() {
+    let fx = Fixture::new();
+    // Inside the checkout, and yet a tree of its own.
+    let wt = fx.top.join("ignored/wt");
+    fx.git(&["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
+    std::fs::create_dir_all(fx.top.join("sub")).unwrap();
+    let (store, _conv) = session(&fx.top, "reader");
+    let add = |id: &str, dir: &Path| {
+        store.register_managed(id, dir.to_str().unwrap(), Provider::Codex);
+    };
+    add("writer", &fx.top.join("sub"));
+    add("elsewhere", &wt);
+    add("early", &fx.top);
+    add("idle", &fx.top);
+
+    // One that finished before the turn began is not in it.
+    turn(&store, "early", || fx.write("early.txt", "early\n")).await;
+
+    // `writer` comes and goes inside `reader`'s turn.
+    mode(&store, "reader", SessionMode::Responding);
+    until_working(&store, "reader").await;
+    mode(&store, "elsewhere", SessionMode::Responding);
+    turn(&store, "writer", || fx.write("writer.txt", "w\n")).await;
+    fx.write("reader.txt", "r\n");
+    mode(&store, "reader", SessionMode::Input);
+    let list = until_list(&store, "reader", |l| !complete_turns(l).is_empty()).await;
+    let first = &complete_turns(&list)[0];
+    assert_eq!(first["files"], 2, "the snapshot holds both sessions' files");
+    assert_eq!(shared(first), ["writer"]);
+    let writers = store.checkpoints().list(&store, None, "writer").await;
+    assert_eq!(shared(&complete_turns(&writers.unwrap())[0]), ["reader"]);
+
+    // The restore says it too, and names who has worked here since.
+    let first = first["turn"].as_u64().unwrap();
+    assert_eq!(shared(&preview(&store, "reader", first).await), ["writer"]);
+    turn(&store, "early", || fx.write("early.txt", "again\n")).await;
+    assert_eq!(
+        shared(&preview(&store, "reader", first).await),
+        ["writer", "early"]
+    );
+
+    // An engine that saw none of it reads it from what was recorded.
+    let (later, _conv) = session(&fx.top, "reader");
+    let known = shared(&preview(&later, "reader", first).await);
+    assert_eq!(known.len(), 2, "{known:?}");
+    assert!(known.contains(&"early".into()) && known.contains(&"writer".into()));
+}
+
+#[tokio::test]
+async fn a_session_alone_in_its_tree_shares_it_with_no_one() {
+    let fx = Fixture::new();
+    let (store, _conv) = session(&fx.top, "solo");
+    let first = turn(&store, "solo", || fx.write("a.txt", "1\n")).await;
+    turn(&store, "solo", || fx.write("a.txt", "2\n")).await;
+    let list = store
+        .checkpoints()
+        .list(&store, None, "solo")
+        .await
+        .unwrap();
+    assert!(complete_turns(&list).iter().all(|t| shared(t).is_empty()));
+    assert!(shared(&preview(&store, "solo", first).await).is_empty());
+}
+
+/// What Claude's own rewind gets wrong: it knows only the edits its tools
+/// made, so it drops a later hand edit unsaid and leaves what the shell wrote.
+#[tokio::test]
+async fn a_claude_turn_restores_shell_files_and_says_which_hand_edits_go() {
+    let fx = Fixture::new();
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.checkpoints().set_timing(fast());
+    spawn(store.clone(), conv);
+    let id = "claude-1";
+    store.register_managed(id, fx.top.to_str().unwrap(), Provider::Claude);
+    let n = turn(&store, id, || {
+        fx.write("a.txt", "claude's edit\n");
+        let made = Command::new("sh")
+            .args(["-c", "echo built > from-shell.txt && rm b.txt"])
+            .current_dir(&fx.top)
+            .status();
+        assert!(made.unwrap().success());
+    })
+    .await;
+    // By hand, once the turn is over: to a file it changed, and to another.
+    fx.write("a.txt", "claude's edit\nand mine\n");
+    fx.write("d.txt", "mine alone\n");
+
+    let checkpoints = store.checkpoints();
+    let plan = preview(&store, id, n).await;
+    assert_eq!(names(&plan["outsideChanges"]), ["a.txt", "d.txt"]);
+    assert_eq!(names(&plan["delete"]), ["from-shell.txt"]);
+    assert_eq!(names(&plan["recreate"]), ["b.txt"]);
+    let done = checkpoints
+        .restore_previewed(&store, None, id, ask(Some(n), None, true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("a.txt").unwrap(), "one\ntwo\nthree\n");
+    assert_eq!(fx.read("from-shell.txt"), None);
+    assert_eq!(fx.read("b.txt").unwrap(), "bee\n");
+
+    checkpoints
+        .restore_previewed(&store, None, id, ask(None, Some(&done["undo"]), true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("a.txt").unwrap(), "claude's edit\nand mine\n");
+    assert_eq!(fx.read("d.txt").unwrap(), "mine alone\n");
+    assert_eq!(fx.read("from-shell.txt").unwrap(), "built\n");
+    assert_eq!(fx.read("b.txt"), None);
+}
