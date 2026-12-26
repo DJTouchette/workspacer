@@ -293,7 +293,7 @@ pub enum Request {
     },
     /// How the hub reaches the issue tracker (`tickets.providers`).
     TicketProviders,
-    /// The notes agents share about each project (`memory.list`).
+    /// The notes agents share, about the user and each project (`memory.list`).
     ProjectMemory,
     /// Delete one of them (`memory.forget`), answered with the refreshed
     /// list. Never superseded.

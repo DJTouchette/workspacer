@@ -1,4 +1,5 @@
-//! The notes agents share about a project, as Settings lists them
+//! The notes agents share, about the user and about a project, as Settings
+//! lists them
 //! (`memory.list`). The hub keeps them and agents write them; this client
 //! only reads and deletes them (`memory.forget`).
 use serde::Deserialize;
@@ -42,5 +43,9 @@ pub struct ProjectNotes {
 /// A `memory.list` answer, the project written to last first.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct ProjectMemory {
+    /// Those about the user, which every project's sessions read. None from a
+    /// hub of before there were any.
+    #[serde(default)]
+    pub user: Vec<Note>,
     pub projects: Vec<ProjectNotes>,
 }

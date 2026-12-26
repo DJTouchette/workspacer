@@ -178,6 +178,8 @@ struct Fixture {
     shells: BTreeMap<String, (String, String, Vec<u8>)>,
     /// What agents saved about each project (`memory.list`).
     memory: Vec<Value>,
+    /// What they saved about the user.
+    user_notes: Vec<Value>,
     config: Value,
     /// Sessions started through `launch.spawn`, and fixture events due
     /// later (a reply finishing, the hub's title landing).
@@ -238,6 +240,10 @@ impl Fixture {
         Self {
             options,
             memory,
+            user_notes: vec![
+                json!({"id": "c9d0e1f2", "key": "package-manager", "provider": "claude",
+                "at": now - 180_000_000, "text": "The user runs bun in every repository, never npm or yarn."}),
+            ],
             topics: BTreeSet::new(),
             seq: items.len() as u64,
             seed: items.clone(),
@@ -488,7 +494,7 @@ impl Fixture {
                 }
                 saved
             }
-            methods::MEMORY_LIST => json!({"projects": self.memory}),
+            methods::MEMORY_LIST => json!({"user": self.user_notes, "projects": self.memory}),
             // The scripted browser's shop stands in for every page.
             methods::BOARDS_OPEN => json!({"url": "http://localhost:5173/"}),
             methods::BOARDS_DESIGN => {
@@ -517,6 +523,7 @@ impl Fixture {
                 reply
             }
             methods::MEMORY_FORGET => {
+                self.user_notes.retain(|note| note["id"] != params["id"]);
                 for project in &mut self.memory {
                     if let Some(notes) = project["notes"].as_array_mut() {
                         notes.retain(|note| note["id"] != params["id"]);
