@@ -6,7 +6,7 @@ use super::{
     CommandLine, background, print_json,
     target::{self, Kind, Target, exit, stop},
     transcript::{self, Printer},
-    watch::{Outcome, State, Turn, Watch, worst},
+    watch::{Outcome, State, Turn, Watch, last_reply, worst},
 };
 use crate::client::Client;
 use anyhow::Result;
@@ -417,15 +417,6 @@ fn say(err: &mut dyn Write, outcome: &Outcome, short: &str) -> Result<()> {
     }
     Ok(())
 }
-/// The agent's last reply after `since`, if it has said anything.
-async fn reply(watch: &mut Watch<'_>, id: &str, since: Option<u64>) -> Result<Option<String>> {
-    let read = watch.conversation(id, since).await?;
-    let mut last = crate::mcp::conversation::reduce(read, true, true, None);
-    Ok(match last["lastMessage"].take() {
-        Value::String(text) => Some(text),
-        _ => None,
-    })
-}
 /// Wait for the turn and print its reply: the end of `run --wait` and
 /// `send --wait`. `about` is what `--json` says of the session.
 #[allow(clippy::too_many_arguments)]
@@ -442,7 +433,7 @@ async fn finish(
     let mut watch = Watch::open(target, None).await?;
     let outcome = turn.finish(&mut watch, deadline).await?;
     let text = match outcome {
-        Outcome::Finished => reply(&mut watch, &turn.id, turn.since).await?,
+        Outcome::Finished => turn.reply.take(),
         _ => None,
     };
     watch.close();
@@ -839,7 +830,7 @@ pub(super) async fn logs(
     }
     let mut watch = Watch::open(&target, None).await?;
     if logs.last {
-        let text = reply(&mut watch, &id, None).await?;
+        let text = last_reply(watch.conversation(&id, None).await?);
         if args.json {
             print_json(out, &json!({"sessionId":id,"reply":text}))?;
             return Ok(0);

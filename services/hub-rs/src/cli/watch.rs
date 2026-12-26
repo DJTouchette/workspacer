@@ -209,6 +209,14 @@ impl<'a> Watch<'a> {
     }
 }
 
+/// The agent's last words in `read`, a conversation, if it has said anything.
+pub(super) fn last_reply(read: Value) -> Option<String> {
+    match crate::mcp::conversation::reduce(read, true, true, None)["lastMessage"].take() {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
 /// Whether the last message in `items` has been dealt with: `Some(Err)` when
 /// the turn ended in an error.
 fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
@@ -257,6 +265,50 @@ fn outstanding(row: &Value, uuid: &str) -> bool {
     }
 }
 
+/// What `items` holds of the turn that answers a message, by its words and its
+/// uuid: a later message with a turn of its own is not part of it. All of them
+/// when that cannot be told apart, or when nothing was said before that one.
+fn turn_of<'a>(items: &'a [Value], row: &Value, (text, uuid): &(String, String)) -> &'a [Value] {
+    let message = |item: &Value| {
+        matches!(
+            item["kind"].as_str(),
+            Some("user_message" | "slash_command")
+        )
+    };
+    let is = |item: &Value, uuid: &Value| {
+        uuid.is_string() && (item["uuid"] == *uuid || item["receipt_uuid"] == *uuid)
+    };
+    let ours = json!(uuid);
+    let Some(at) = items
+        .iter()
+        .position(|item| message(item) && is(item, &ours))
+        .or_else(|| {
+            items
+                .iter()
+                .position(|item| message(item) && reached(std::slice::from_ref(item), text))
+        })
+    else {
+        return items;
+    };
+    // One sent during a turn is shown before the rest of that turn's reply.
+    let own_turn = |item: &Value| {
+        row["messageReceipts"].as_array().is_some_and(|receipts| {
+            receipts
+                .iter()
+                .any(|receipt| receipt["mid_turn"] != true && is(item, &receipt["uuid"]))
+        })
+    };
+    let turn = items[at + 1..]
+        .iter()
+        .position(|item| message(item) && own_turn(item))
+        .map_or(&items[at..], |next| &items[at..=at + next]);
+    if turn.iter().any(|item| item["kind"] == "assistant_text") {
+        turn
+    } else {
+        items
+    }
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
@@ -264,6 +316,8 @@ pub(super) struct Turn {
     pub since: Option<u64>,
     /// The message whose answer is waited for: its words and its uuid.
     message: Option<(String, String)>,
+    /// The agent's last words in the turn, once it has finished.
+    pub reply: Option<String>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -276,6 +330,7 @@ impl Turn {
             id: id.to_owned(),
             since,
             message: None,
+            reply: None,
             worked: false,
             idle_since: None,
             asked: false,
@@ -319,6 +374,11 @@ impl Turn {
         }
         let read = watch.conversation(&self.id, self.since).await?;
         let items = read["items"].as_array().map_or(&[][..], Vec::as_slice);
+        let items = match &self.message {
+            Some(message) => turn_of(items, &row, message),
+            None => items,
+        };
+        self.reply = last_reply(json!({"seq":read["seq"],"items":items}));
         let interrupted = row["messageReceipts"]
             .as_array()
             .and_then(|receipts| receipts.iter().max_by_key(|r| r["at"].as_i64()))
@@ -415,6 +475,43 @@ mod tests {
         let user = json!({"kind":"user_message","text":"go"});
         assert!(reached(&[news, reply.clone(), user], " go\n"));
         assert!(!reached(&[reply], "noted"));
+    }
+    #[test]
+    fn the_answer_to_a_message_is_not_the_one_to_the_next() {
+        let user = |uuid: &str, text: &str| json!({"kind":"user_message","uuid":uuid,"text":text});
+        let said = |text: &str| json!({"kind":"assistant_text","message_id":text,"text":text});
+        let ours = ("go".to_owned(), "a".to_owned());
+        let row = |news: Value| json!({"messageReceipts":[{"uuid":"a","state":"completed"},news]});
+        let reply = |row: &Value, items: &[Value]| {
+            last_reply(json!({"seq":9,"items":turn_of(items, row, &ours)}))
+        };
+        let next = row(json!({"uuid":"b","state":"completed"}));
+        let during = row(json!({"uuid":"b","state":"completed","mid_turn":true}));
+        // The next message has already been answered by the time of the look.
+        let after = [
+            user("a", "go"),
+            said("done"),
+            user("b", "[fleet] go on"),
+            said("noted"),
+        ];
+        assert_eq!(reply(&next, &after).as_deref(), Some("done"));
+        assert_eq!(reply(&next, &after[1..]).as_deref(), Some("noted"));
+        // One sent into the turn is shown in the middle of its reply.
+        assert_eq!(reply(&during, &after).as_deref(), Some("noted"));
+        let before = [
+            user("b", "news"),
+            said("noted"),
+            user("a", "go"),
+            said("done"),
+        ];
+        assert_eq!(reply(&next, &before).as_deref(), Some("done"));
+        let together = [user("a", "go"), user("b", "news"), said("done")];
+        assert_eq!(reply(&next, &together).as_deref(), Some("done"));
+        // An error in the next turn is not this one's.
+        let mut failed = after.to_vec();
+        failed[3] = json!({"kind":"assistant_text","text":"overloaded"});
+        assert!(answered(&failed).unwrap().is_err());
+        assert_eq!(answered(turn_of(&failed, &next, &ours)), Some(Ok(())));
     }
     #[test]
     fn a_message_is_outstanding_until_its_receipt_settles() {

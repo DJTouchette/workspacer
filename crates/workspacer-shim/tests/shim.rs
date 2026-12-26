@@ -547,14 +547,24 @@ fn a_signal_reaches_a_terminal_agent() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
+    // What the shim reads at once is one record, so the agent writes a line
+    // only when the one before it is dealt with: two in one read would be
+    // lost together. A pause is not enough on a busy machine.
+    let steps = tempfile::tempdir().unwrap();
+    let step = |name: &str| steps.path().join(name);
     let shim = start_env(
         60,
         &[],
-        &[("WKS_SHIM_TEST_FAIL_APPEND", "LOSEME")],
+        &[
+            ("WKS_SHIM_TEST_FAIL_APPEND", "LOSEME"),
+            ("STEPS", steps.path().to_str().unwrap()),
+        ],
         &[
             "sh",
             "-c",
-            "echo before; sleep 0.3; echo LOSEME; sleep 0.3; echo after; while :; do sleep 1; done",
+            "until_told() { while [ ! -e \"$STEPS/$1\" ]; do sleep 0.05; done; }; \
+             echo before; until_told lose; echo LOSEME; until_told go-on; echo after; \
+             while :; do sleep 1; done",
         ],
     );
     // Only a broken shim waits this out: a busy machine can take more than
@@ -571,6 +581,19 @@ fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
                 other => panic!("unexpected {other:?} during replay"),
             }
         };
+        if records.iter().any(|(_, d)| d == b"before\n") {
+            std::fs::write(step("lose"), "").unwrap();
+        }
+        let lost = matches!(
+            welcome,
+            FromShim::Welcome {
+                stdout_unjournaled: true,
+                ..
+            }
+        );
+        if lost {
+            std::fs::write(step("go-on"), "").unwrap();
+        }
         if records.iter().any(|(_, d)| d == b"after\n") || Instant::now() > deadline {
             client.send(&ToShim::Stop { grace_ms: 2000 });
             break (welcome, records, live);
