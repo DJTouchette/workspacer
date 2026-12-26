@@ -6,7 +6,8 @@ name: release
 # version tag (v*) everything is attached to a draft GitHub Release, along with
 # a standalone headless-server bundle (workspacer-server-<os>-<arch>) and a
 # claudemon-only bundle (workspacer-claudemon-<os>-<arch>) per platform; on
-# PRs / manual runs it's a build smoke-test that just uploads the artifacts.
+# PRs that change the packaging, and on manual runs, it's a build smoke-test
+# that just uploads the artifacts.
 # v0.170.0 was the last release with an Electron app; the app and its /app web
 # client have since been deleted from the repository.
 #
@@ -20,7 +21,22 @@ on:
     tags: ['v*']
   release:
     types: [published]
+  # Only what decides how the packages are built and put together. Everything
+  # else a pull request changes is compiled and tested by ci.yml and
+  # native-client.yml, and packaged by that night's nightly.
   pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'VERSION'
+      - 'apps/native/Cargo.toml'
+      - 'apps/native/scripts/**'
+      - 'crates/workspacer-shim/Cargo.toml'
+      - 'crates/workspacer-shim/.cargo/**'
+      - 'packaging/**'
+      - 'scripts/smoke-server-bundle.py'
+      - 'scripts/write-build-stamp.sh'
+      - 'services/claudemon/Cargo.toml'
+      - 'services/hub-rs/Cargo.toml'
   workflow_dispatch:
     inputs:
       nightly:
@@ -174,6 +190,7 @@ jobs:
       - name: Cache release Rust backends
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             services/claudemon
             services/hub-rs
@@ -404,6 +421,7 @@ jobs:
       - name: Cache native release dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/native
           cache-on-failure: true
           cache-bin: false
@@ -647,6 +665,7 @@ jobs:
       - name: Cache native release dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/native
           cache-on-failure: true
           cache-bin: false
@@ -792,6 +811,7 @@ jobs:
       - name: Cache native release dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/native
           cache-on-failure: true
           cache-bin: false
