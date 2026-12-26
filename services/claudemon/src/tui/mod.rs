@@ -13,7 +13,6 @@
 
 pub mod app;
 pub mod editor;
-pub mod preview;
 mod sse;
 mod syntax;
 pub mod view;

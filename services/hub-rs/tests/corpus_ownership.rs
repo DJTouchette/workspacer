@@ -368,7 +368,7 @@ fn windows_runs_rust_path_tests(workflow: &Value) -> bool {
                 .as_str()
                 .or(job["defaults"]["run"]["working-directory"].as_str())
                 .unwrap_or("");
-            rust |= run.contains("cargo test")
+            rust |= (run.contains("cargo test") || run.contains("cargo nextest run"))
                 && (cwd == "services/hub-rs" || run.contains("services/hub-rs/Cargo.toml"));
         }
     }

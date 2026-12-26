@@ -1,0 +1,17 @@
+# CI runs this suite with cargo-nextest: a process for each test, so tests run
+# at the same time without sharing the process state that made `cargo test`
+# need --test-threads=1.
+[profile.default]
+fail-fast = false
+# No retries: a test that only passes the second time is a bug to fix.
+retries = 0
+slow-timeout = "60s"
+status-level = "fail"
+final-status-level = "slow"
+# This one has its own main; ci runs it with `cargo test --test`.
+default-filter = 'not binary(windows_update_handoff)'
+
+# It loads every processor on purpose, so nothing else runs beside it.
+[[profile.default.overrides]]
+filter = 'binary(event_flood_hub)'
+threads-required = "num-cpus"
