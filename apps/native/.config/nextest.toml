@@ -14,4 +14,4 @@ default-filter = 'not binary(windows_update_handoff)'
 # It loads every processor on purpose, so nothing else runs beside it.
 [[profile.default.overrides]]
 filter = 'binary(event_flood_hub)'
-threads-required = "num-test-threads"
+threads-required = "num-cpus"

@@ -78,8 +78,7 @@ jobs:
           tool: nextest@0.9.140
       - name: Reducer, WebSocket and GPUI interaction tests
         if: runner.os != 'macOS' || needs.macos-tested.outputs.tested != 'true'
-        # Two a core on a Mac: 125 s, where one a core takes 175 s.
-        run: cargo nextest run --locked --features ui-tests --test-threads ${{ runner.os == 'macOS' && '6' || 'num-cpus' }}
+        run: cargo nextest run --locked --features ui-tests
       - name: Windows GPUI crash diagnostics
         # Evidence only: the suite above already failed the job.
         if: failure() && runner.os == 'Windows'
