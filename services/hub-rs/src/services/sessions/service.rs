@@ -1,4 +1,5 @@
 //! Session service over claudemon's in-process API and typed update stream.
+mod carry_over;
 mod codex;
 pub(crate) mod fleet_list;
 mod handlers;
@@ -190,6 +191,19 @@ pub(crate) async fn install(
         }));
     }
     handlers::install(registrar, &service);
+    // A provider switch moves what belongs to the conversation.
+    if let Some(coordinator) = &services.spawn_coordinator {
+        let weak = Arc::downgrade(&service);
+        coordinator.set_carry_over(Arc::new(move |from, to| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let service = weak
+                    .upgrade()
+                    .ok_or_else(|| anyhow!("the session service has stopped"))?;
+                service.carry_over(&from, &to).await
+            })
+        }));
+    }
     // `pr.create {sessionId}` links what it opened through Sessions' checks.
     if let Some(pull_requests) = &service.pull_requests {
         let weak = Arc::downgrade(&service);

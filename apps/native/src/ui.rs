@@ -937,6 +937,8 @@ pub struct Workspace {
     prompt: Entity<InputState>,
     spawn_pending: bool,
     last_spawn_receipt: u64,
+    /// The last handoff whose draft was moved (`carry_draft`).
+    last_handoff_receipt: u64,
     spawn_error: String,
     focus: FocusHandle,
     /// Where keyboard focus goes back to when the file viewer closes.
@@ -1415,6 +1417,7 @@ impl Workspace {
             prompt,
             spawn_pending: false,
             last_spawn_receipt: 0,
+            last_handoff_receipt: 0,
             spawn_error: String::new(),
             focus,
             viewer_return: None,
@@ -1863,6 +1866,7 @@ impl Workspace {
             }
         }
         self.settle_late_launches(&view, window, cx);
+        self.carry_draft(&view, window, cx);
         if let Some(id) = &self.requested_session {
             if view.is_selected(id) {
                 self.selection_requested = false;
