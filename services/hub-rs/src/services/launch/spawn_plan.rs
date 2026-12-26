@@ -582,7 +582,9 @@ pub fn resolve(
     // where it came from. Attribution only; it grants nothing.
     // `continuesFrom`: the session this one carries on in another provider
     // (a provider switch), so clients show the two as one conversation.
-    // Presentation only: unlike `parentSessionId` it grants and routes nothing.
+    // The plan only records it: unlike `parentSessionId` it grants nothing.
+    // What belongs to that session moves once this one has started
+    // (`SpawnCoordinator::set_carry_over`).
     for key in ["label", "parentSessionId", "jobId", "continuesFrom"] {
         if !text(params, key).is_empty() {
             metadata[key] = params[key].clone();

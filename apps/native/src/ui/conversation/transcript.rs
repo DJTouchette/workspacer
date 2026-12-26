@@ -590,7 +590,9 @@ impl Workspace {
             && let Some(limit) = content::usage_limit(&row.text)
         {
             let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
-            let card = self.render_usage_limit_card(&key, limit, row.copy_text());
+            // One from before a provider switch was not this provider's.
+            let own = namespace != EARLIER;
+            let card = self.render_usage_limit_card(&key, limit, own, row.copy_text());
             return div()
                 .w_full()
                 .flex()
@@ -2118,9 +2120,7 @@ impl Workspace {
                                         })
                                         .w_full()
                                         .py_1()
-                                        .child(
-                                            this.render_message(row, "earlier", false, window, cx),
-                                        )
+                                        .child(this.render_message(row, EARLIER, false, window, cx))
                                         .into_any_element()
                                 })
                             },
@@ -2157,6 +2157,9 @@ impl Workspace {
 }
 
 use wks_native::launch::handoff::TAKEOVER_LEAD;
+
+/// Where the rows of a switched conversation's earlier parts are drawn.
+const EARLIER: &str = "earlier";
 
 /// The brief a later part of a switched conversation opened with: the
 /// divider above it says what happened.

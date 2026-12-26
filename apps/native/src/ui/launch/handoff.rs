@@ -126,7 +126,10 @@ impl Workspace {
         self.permission = handoff::carry_permission(&target, handoff::source_mode(source));
         // Starting fresh exists to leave the source's context alone, and an
         // ended agent cannot write its own brief: both default to the summary.
-        self.extras.handoff_brief = if source.stopped() || fresh {
+        // At a usage limit neither the agent nor a model on its account answers.
+        self.extras.handoff_brief = if self.limited(source) {
+            Brief::Mechanical
+        } else if source.stopped() || fresh {
             Brief::Summary
         } else {
             Brief::Agent
@@ -140,6 +143,109 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// The source's account is out of usage.
+    fn limited(&self, source: &Session) -> bool {
+        handoff::limited(source, timing::now_ms() / 1000)
+    }
+
+    /// "Continue with…" on the usage-limit card: `session` goes on with the
+    /// other provider in place, at once and from the hub's own brief.
+    pub(in crate::ui) fn continue_past_limit(
+        &mut self,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(target) = handoff::target(session) else {
+            return self.open_feature(Screen::Handoff, window, cx);
+        };
+        // Not installed: the page says so, with the way to its setup.
+        let installed = &self.view.launch.installed;
+        if installed.get(target.as_str()) == Some(&false) {
+            return self.open_feature(Screen::Handoff, window, cx);
+        }
+        let successor = wks_native::controller::NewSession {
+            provider: target,
+            ..Default::default()
+        };
+        self.send_switch(handoff::switch(session, successor), session, cx);
+    }
+
+    /// Send a provider switch; whether it went out.
+    pub(in crate::ui) fn send_switch(
+        &mut self,
+        request: handoff::Request,
+        source: &Session,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        cx.notify();
+        if self.view.launch.handoff.is_some() || self.view.launch.creating {
+            self.extras.notice = "A switch or launch is already in progress".into();
+            return false;
+        }
+        let sent = request
+            .validate(source)
+            .and_then(|()| self.controller.command(Command::Handoff(request)));
+        if let Err(error) = &sent {
+            self.extras.notice = error.to_string();
+        }
+        // The controller's notice says when the new agent is up.
+        sent.is_ok()
+    }
+
+    /// A provider switch took: what was typed and attached for the earlier
+    /// session, and not sent, is the new one's.
+    pub(in crate::ui) fn carry_draft(
+        &mut self,
+        view: &View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(receipt) = view
+            .launch
+            .handoff_receipt
+            .as_ref()
+            .filter(|receipt| receipt.number > self.last_handoff_receipt)
+        else {
+            return;
+        };
+        self.last_handoff_receipt = receipt.number;
+        let (from, Some(to)) = (receipt.source.as_str(), &receipt.successor) else {
+            return;
+        };
+        if !receipt.switched {
+            return;
+        }
+        let held = self.drafts.remove(from).unwrap_or_default();
+        let mut typed = held;
+        if self.view.is_selected(from) {
+            typed = self.composer.read(cx).value().to_string();
+            // Nothing is saved under the id it had.
+            Arc::make_mut(&mut self.view).sessions.selected = None;
+        }
+        if !typed.trim().is_empty() {
+            let open = self.view.is_selected(to.as_str());
+            let since = if open {
+                self.composer.read(cx).value().to_string()
+            } else {
+                self.drafts.get(to.as_str()).cloned().unwrap_or_default()
+            };
+            if !since.trim().is_empty() {
+                typed = format!("{typed}\n{since}");
+            }
+            if open {
+                self.composer
+                    .update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+            }
+            self.drafts.insert(to.to_string(), typed);
+        }
+        if let Some(files) = self.extras.attachments.remove(from) {
+            let kept = self.extras.attachments.entry(to.to_string()).or_default();
+            kept.extend(files);
+        }
+        self.keep_drafts_soon(cx);
     }
 
     /// A handoff is in flight on this connection, or this window just asked
@@ -185,7 +291,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let request = handoff::Request {
+        let mut request = handoff::Request {
             source: source.id.clone(),
             brief: self.extras.handoff_brief,
             successor: wks_native::controller::NewSession {
@@ -200,6 +306,16 @@ impl Workspace {
             },
             switch: false,
         };
+        // At a usage limit the conversation goes on in place.
+        if !self.extras.handoff_fresh && self.limited(&source) {
+            let permission = request.successor.permission;
+            request.successor.account_from = None;
+            request = handoff::Request {
+                brief: request.brief,
+                ..handoff::switch(&source, request.successor)
+            };
+            request.successor.permission = permission;
+        }
         // The controller checks again against its own session state; this
         // only keeps an invalid form from leaving the window.
         if let Err(error) = request.validate(&source) {
@@ -755,6 +871,7 @@ mod tests {
                 source_ended: false,
             }),
             error: None,
+            switched: false,
         };
         let tone = |r: &HandoffReceipt| chrome::notice_tone(&r.summary());
         assert!(matches!(tone(&receipt), chrome::Tone::Success));
@@ -849,6 +966,7 @@ mod tests {
                         source_ended: false,
                     }),
                     error: None,
+                    switched: false,
                 });
                 this.update_view(Arc::new(next), window, cx);
             })
@@ -919,6 +1037,7 @@ mod tests {
                         source_ended: false,
                     }),
                     error: Some("profile unavailable".into()),
+                    switched: false,
                 });
                 this.update_view(Arc::new(next), window, cx);
             })
@@ -1130,5 +1249,102 @@ mod tests {
         workspace.read_with(&visual, |this, _| {
             assert_eq!(this.extras.handoff_brief, Brief::Summary)
         });
+    }
+
+    /// A switch moves what was typed and attached to the new session; the
+    /// earlier one keeps nothing, and text typed there later stays there.
+    #[gpui::test]
+    fn a_switch_takes_the_unsent_text_along(cx: &mut TestAppContext) {
+        let (workspace, mut visual, _commands) = fixture(cx);
+        let switched = |typed_since: &'static str| {
+            let mut next = view(vec![
+                source("claude"),
+                Session {
+                    id: "c".into(),
+                    provider: "codex".into(),
+                    cwd: "/work/repo-wt".into(),
+                    mode: Some("idle".into()),
+                    ..Default::default()
+                },
+            ]);
+            next.sessions.selected = Some(if typed_since.is_empty() { "c" } else { "a" }.into());
+            next.launch.handoff_receipt = Some(HandoffReceipt {
+                number: 7,
+                source: "a".into(),
+                provider: "codex".into(),
+                successor: Some("c".into()),
+                brief: None,
+                error: None,
+                switched: true,
+            });
+            next
+        };
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.update_view(Arc::new(view(vec![source("claude")])), window, cx);
+                this.composer
+                    .update(cx, |c, cx| c.set_value("half a thought", window, cx));
+                let file = ("plan.png".to_owned(), "/work/plan.png".to_owned());
+                this.extras
+                    .attachments
+                    .entry("a".into())
+                    .or_default()
+                    .push(file);
+                this.update_view(Arc::new(switched("")), window, cx);
+            })
+        });
+        visual.run_until_parked();
+        workspace.read_with(&visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value().as_ref(), "half a thought");
+            assert!(this.drafts.get("a").is_none_or(String::is_empty));
+            assert!(!this.extras.attachments.contains_key("a"));
+            assert!(this.extras.attachments.contains_key("c"));
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(switched("later")), window, cx);
+                this.composer
+                    .update(cx, |c, cx| c.set_value("later", window, cx));
+                this.update_view(Arc::new(switched("later")), window, cx);
+            })
+        });
+        workspace.read_with(&visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value().as_ref(), "later");
+            assert_eq!(
+                this.drafts.get("c").map(String::as_str),
+                Some("half a thought")
+            );
+        });
+    }
+
+    /// At a usage limit the page starts on the hub's own brief, and Continue
+    /// goes on in place.
+    #[gpui::test]
+    fn a_limited_source_switches_in_place_from_the_quick_summary(cx: &mut TestAppContext) {
+        let (workspace, mut visual, mut commands) = fixture(cx);
+        let now = timing::now_ms();
+        let mut limited = source("claude");
+        limited.merge(&serde_json::json!({"lastTurn":{"outcome":"limit","at":now}}));
+        assert!(handoff::limited(&limited, now / 1000));
+        let mut reset = limited.clone();
+        reset.merge(&serde_json::json!({
+            "statusLine":{"fiveHourPct":100.0,"fiveHourResetsAt":now / 1000 + 60}}));
+        assert!(!handoff::limited(&reset, now / 1000 + 61), "it has reset");
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.update_view(Arc::new(view(vec![limited])), window, cx);
+                this.open_feature(Screen::Handoff, window, cx);
+            })
+        });
+        visual.run_until_parked();
+        click(&mut visual, "handoff-continue");
+        let Some(Command::Handoff(request)) = next_effect(&mut commands) else {
+            panic!("Continue must request a handoff");
+        };
+        assert_eq!((request.brief, request.switch), (Brief::Mechanical, true));
+        assert_eq!(request.successor.continues_from.as_deref(), Some("a"));
+        assert_eq!(request.successor.label, "Alpha");
     }
 }

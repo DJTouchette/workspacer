@@ -709,7 +709,22 @@ impl Controls {
         self.live(id)?;
         self.summary_brief(id).await
     }
+    /// Why `id`'s agent does nothing more for what it was asked at `asked`:
+    /// a turn since then ended in an error, or its session did. A turn that
+    /// finished says nothing: the request may be the next one.
+    async fn failed_since(&self, id: &str, asked: i64) -> Option<String> {
+        use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
+        let row = self.request("GET", format!("/sessions/{id}"), None).await;
+        let row = crate::services::sessions::snapshots::compat(row.ok()?);
+        let turn = TurnEnd::read(&row["lastTurn"])
+            .filter(|turn| turn.at >= asked && turn.outcome != TurnOutcome::Finished);
+        if let Some(turn) = turn {
+            return Some(turn.why().to_owned());
+        }
+        crate::services::sessions::agent_ops::ended(&row).then(|| "its session ended".into())
+    }
     async fn agent_brief(&self, id: &str) -> Result<Value> {
+        let asked = chrono::Utc::now().timestamp_millis();
         handoff::authored(
             &self.home,
             Duration::from_secs(150),
@@ -726,6 +741,7 @@ impl Controls {
                     .await
                     .map(|value| value["ok"] != false)
             },
+            || async move { self.failed_since(id, asked).await },
             || async move {
                 self.request(
                     "POST",

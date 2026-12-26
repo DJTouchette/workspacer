@@ -718,6 +718,42 @@ impl Lifecycle {
         })?;
         Ok(changed)
     }
+    /// `to` continues `from` in another provider: it takes the place of
+    /// `from` in the lineage, its parent's child and its children's parent.
+    /// One write. Answers with the parent and the children.
+    pub async fn continue_session(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<(Option<String>, Vec<String>)> {
+        let _operation = self.operations.lock().await;
+        let mut parent = None;
+        let mut children = Vec::new();
+        self.update(|rows| {
+            if rows.get(to).is_none() {
+                bail!("the new session has no launch record");
+            }
+            parent = rows
+                .get_mut(from)
+                .and_then(|row| row.metadata.as_object_mut())
+                .and_then(|metadata| metadata.remove("parentSessionId"))
+                .and_then(|parent| parent.as_str().map(str::to_owned))
+                .filter(|parent| !parent.is_empty() && parent != to);
+            children = rows
+                .iter()
+                .filter(|(id, row)| *id != to && row.metadata["parentSessionId"] == from)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &children {
+                rows.get_mut(id).unwrap().metadata["parentSessionId"] = json!(to);
+            }
+            if let Some(parent) = &parent {
+                rows.get_mut(to).unwrap().metadata["parentSessionId"] = json!(parent);
+            }
+            Ok(())
+        })?;
+        Ok((parent, children))
+    }
     /// Stop admission and join operations already accepted before engine teardown.
     pub fn request_close(&self) {
         self.closing

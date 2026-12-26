@@ -1,0 +1,1 @@
+- At a usage limit, **Continue with Codex** or **Continue with Claude** switches at once from a quick summary, instead of waiting two and a half minutes for the agent that is out of usage. A handoff also stops waiting as soon as the agent's turn fails.
