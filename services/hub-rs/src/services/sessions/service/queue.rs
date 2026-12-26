@@ -5,13 +5,15 @@
 use super::handlers::{Target, session};
 use super::{Sessions, send::MessageOutcome, snapshots};
 use crate::runtime::params::lenient;
-use crate::services::sessions::message_queue::{Delivery, Entry, QueueConflict, valid_id};
+use crate::services::sessions::message_queue::{AtReset, Delivery, Entry, QueueConflict, valid_id};
 use anyhow::{Result, anyhow, bail};
 use claudemon::session::Delivery as SendDelivery;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use workspacer_kernel::SessionId;
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome, usage_limit};
+use workspacer_kernel::usage::{Window, exhausted};
 
 /// How often queued sessions are re-evaluated without a new row (startup,
 /// and the stale-turn fallback).
@@ -89,6 +91,50 @@ pub(super) struct QueueSendNow {
     session_id: Option<SessionId>,
     id: Value,
     delivery: Value,
+}
+
+/// `sessions.continueAtReset { sessionId, cancel? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct ContinueAtReset {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    cancel: Option<bool>,
+}
+
+/// What carries on a turn the limit cut short, with nothing queued.
+const CONTINUE: &str = "continue";
+/// Past the reset the provider names, before it is taken at its word.
+const AFTER_RESET_MS: i64 = 15_000;
+
+/// When to carry on a session whose last turn hit a usage limit: once its
+/// account's spent windows reset, or when the refusal itself said. A limit
+/// that lifted already carries on right away.
+fn lifts(row: &Value, now: i64) -> Result<AtReset> {
+    let turn = TurnEnd::read(&row["lastTurn"])
+        .filter(|turn| turn.outcome == TurnOutcome::Limit)
+        .ok_or_else(|| anyhow!("its last turn did not end in a usage limit"))?;
+    let line = &row["statusLine"];
+    let window = |pct: &str, resets_at: &str| Window {
+        pct: line[pct].as_f64(),
+        resets_at: line[resets_at].as_i64().filter(|at| *at > 0),
+    };
+    let five_hour = window("fiveHourPct", "fiveHourResetsAt");
+    let weekly = window("sevenDayPct", "sevenDayResetsAt");
+    // Read as of the turn, so that a window over since then still says so.
+    let ended = turn.at / 1000;
+    let resets_at = exhausted(five_hour, weekly, ended)
+        .and_then(|(_, resets_at)| resets_at)
+        .or_else(|| usage_limit(turn.reason.as_deref()?)?.resets_at(ended))
+        .ok_or_else(|| anyhow!("its provider did not say when the limit resets"))?;
+    Ok(AtReset {
+        at: (resets_at
+            .saturating_mul(1000)
+            .saturating_add(AFTER_RESET_MS))
+        .max(now),
+        turn: turn.at,
+    })
 }
 
 /// Sort a send's typed outcome into the queue's vocabulary: a definite
@@ -200,10 +246,67 @@ impl Sessions {
     pub(super) async fn queue_resume(self: Arc<Self>, params: Target) -> Result<Value> {
         let id = self.queue_session(&params.session_id)?;
         self.queue_change(&id, async {
-            self.queue.resume_sending(&id).await?;
+            let row = self.row_now(&id).await.unwrap_or_default();
+            self.queue.resume_sending(&id, &row).await?;
             Ok(json!({}))
         })
         .await
+    }
+
+    /// `sessions.continueAtReset`: what is queued, or "continue", goes out
+    /// once the usage limit that ended the last turn resets.
+    pub(super) async fn continue_at_reset(
+        self: Arc<Self>,
+        params: ContinueAtReset,
+    ) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            if params.cancel == Some(true) {
+                self.queue.set_at_reset(&id, None).await?;
+                return Ok(json!({}));
+            }
+            let row = self.row_now(&id).await.unwrap_or_default();
+            let now = chrono::Utc::now().timestamp_millis();
+            let reset = lifts(&row, now)?;
+            self.queue.set_at_reset(&id, Some(reset)).await?;
+            Ok(json!({"at": reset.at}))
+        })
+        .await
+    }
+
+    /// The limit has reset: carry on, once.
+    async fn carry_on(&self, id: &str) {
+        let lock = self.queue.session_lock(id);
+        let _serial = lock.lock().await;
+        let Some(reset) = self.queue.at_reset(id) else {
+            return;
+        };
+        // Not listed yet, or the engine is away: the next tick looks again.
+        let Some(row) = self.row_now(id).await else {
+            return;
+        };
+        let turn = TurnEnd::read(&row["lastTurn"]);
+        let carried = if !turn.is_some_and(|turn| turn.at == reset.turn) {
+            // The user went on, or ended it, in the meantime.
+            self.queue.set_at_reset(id, None).await
+        } else {
+            match self.queue.take_reset(id, CONTINUE).await {
+                Ok(head) => {
+                    self.queue
+                        .send_now(id, &head, Some(&row), |entry| {
+                            // Asked for by the user, for this session: it
+                            // may wake one the closed app paused.
+                            self.deliver(id, entry, SendDelivery::Steer, true)
+                        })
+                        .await
+                }
+                Err(error) => Err(error),
+            }
+        };
+        if let Err(error) = carried {
+            tracing::warn!(session = %id, %error, "could not carry on at the usage limit's reset");
+        }
+        self.queue_changed(id).await;
     }
 
     /// `sessions.queueRemove`.
@@ -257,7 +360,7 @@ impl Sessions {
             let row = self.row_now(&id).await;
             self.queue
                 .send_now(&id, &entry, row.as_ref(), |entry| {
-                    self.deliver(&id, entry, delivery)
+                    self.deliver(&id, entry, delivery, false)
                 })
                 .await?;
             Ok(json!({}))
@@ -267,7 +370,14 @@ impl Sessions {
 
     /// Deliver one entry through the `sessions.sendMessage` send path, as the
     /// human who queued it (no sending session), with `delivery` honoured.
-    async fn deliver(&self, id: &str, entry: Entry, delivery: SendDelivery) -> Delivery {
+    /// `wake`: also to a session the closed app paused.
+    async fn deliver(
+        &self,
+        id: &str,
+        entry: Entry,
+        delivery: SendDelivery,
+        wake: bool,
+    ) -> Delivery {
         classify(
             // A queued entry never carries images (sessions.queueAdd refuses
             // them), only its own attempt uuid.
@@ -278,8 +388,7 @@ impl Sessions {
                 None,
                 entry.message_uuid.as_deref(),
                 &[],
-                // It waited for a turn to end: that wakes nothing.
-                false,
+                wake,
             )
             .await,
         )
@@ -322,7 +431,8 @@ impl Sessions {
         if self
             .queue
             .flush(id, &row, |entry| {
-                self.deliver(id, entry, SendDelivery::Steer)
+                // It waited for a turn to end: that wakes nothing.
+                self.deliver(id, entry, SendDelivery::Steer, false)
             })
             .await
             .is_some()
@@ -391,6 +501,10 @@ impl Sessions {
                         if let Some(row) = row {
                             self.queue.observe(&row);
                         }
+                    }
+                    for id in self.queue.due(chrono::Utc::now().timestamp_millis()) {
+                        let service = self.clone();
+                        flushes.spawn(async move { service.carry_on(&id).await });
                     }
                     Vec::new()
                 }
@@ -526,6 +640,27 @@ mod tests {
             sessions.clone().queue_clear(clear).await?;
         }
         rig.close().await
+    }
+
+    #[test]
+    fn a_limit_lifts_when_its_windows_reset() {
+        let row = |outcome: &str, reason: &str, line: Value| {
+            json!({"lastTurn":{"outcome":outcome,"reason":reason,"at":1_000_000},
+                "statusLine":line})
+        };
+        let at = |row: Value| lifts(&row, 0).ok().map(|reset| reset.at);
+        let spent = json!({"fiveHourPct":100.0,"fiveHourResetsAt":2_000,
+            "sevenDayPct":50.0,"sevenDayResetsAt":9_000});
+        assert_eq!(at(row("limit", "", spent.clone())), Some(2_015_000));
+        // Not a limit, or nobody knows until when.
+        assert_eq!(at(row("failed", "", spent.clone())), None);
+        assert_eq!(at(row("limit", "resets 3pm", Value::Null)), None);
+        // Codex says it in the refusal itself.
+        let said = "You've hit your usage limit. Try again in 10 minutes.";
+        assert_eq!(at(row("limit", said, Value::Null)), Some(1_615_000));
+        // Long over: right away.
+        let late = lifts(&row("limit", "", spent), 5_000_000).unwrap();
+        assert_eq!((late.at, late.turn), (5_000_000, 1_000_000));
     }
 
     #[test]

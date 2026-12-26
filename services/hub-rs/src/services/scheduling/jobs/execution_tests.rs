@@ -239,6 +239,7 @@ async fn skipped_runs_are_quiet_failed_runs_notify_and_history_survives_its_cap(
                     finished_at: stamp,
                     status: "ok".into(),
                     detail: "fixture".into(),
+                    session_id: String::new(),
                 },
             );
         }

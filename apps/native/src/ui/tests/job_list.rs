@@ -277,8 +277,19 @@ fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
         ]}),
     );
     click(&mut visual, "jobs-tab-runs");
-    // A session no longer listed has nothing to open.
-    assert!(visual.debug_bounds("job-run-row-session-1").is_none());
+    // An archived session is no longer listed, and opens all the same.
+    click(&mut visual, "job-run-row-session-1");
+    assert!(
+        effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::OpenRecent(s) if s.id == "gone")),
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Jobs, window, cx);
+        })
+    });
+    visual.run_until_parked();
     effects(&mut commands);
     click(&mut visual, "job-run-row-session-0");
     assert!(
@@ -291,6 +302,56 @@ fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
         assert_eq!(this.screen, Screen::Conversation);
         // The row's own toggle did not also fire.
         assert_eq!(this.extras.job_run_open, None);
+    });
+}
+
+/// A run lasts as long as its session works: it leads the list as Running or
+/// Needs approval, and ends with what the agent said.
+#[gpui::test]
+fn a_run_is_open_until_its_agent_is_done(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.open_feature(Screen::Jobs, window, cx);
+        })
+    });
+    let now = wks_native::conversation::timing::now_ms();
+    let mut jobs = listed();
+    jobs["jobs"][0]["running"] = true.into();
+    jobs["jobs"][0]["run"] = serde_json::json!({"jobId": jobs["jobs"][0]["id"],
+        "startedAt": now - 1_000, "status": "waiting", "waits": "approval", "sessionId": "a"});
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        jobs,
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::JobRuns),
+        2,
+        serde_json::json!({"runs":[
+            {"jobId":"job","startedAt":now - 60_000,"finishedAt":now - 55_000,
+             "status":"ok","detail":"All tidy.","sessionId":"a"},
+        ]}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        let runs = this.job_runs().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs[0].waiting() && runs[0].open());
+        assert_eq!(runs[0].spawned(), Some("a"));
+        assert_eq!(
+            (runs[1].spawned(), runs[1].summary()),
+            (Some("a"), "All tidy.")
+        );
+        // Never sent back with the job.
+        let job = &this.job_rows().unwrap()[0];
+        assert!(job.with_enabled(false).get("run").is_none());
     });
 }
 

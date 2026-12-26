@@ -643,7 +643,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 </figure>
 <h3>When Workspacer is closed</h3>
 <p>Jobs run while their hub runs. For the app's own hub that means while the app is open, or minimized with <strong>Keep running when closed</strong>. A <a href="#serve">hub on its own</a> runs them with nobody there.</p>
-<p>Jobs survive a restart. One that came due while the hub was closed runs once at the next start. An interval carries on with the time it had left. A run that was cut short is marked as interrupted and is not run again.</p>
+<p>Jobs survive a restart. One that came due while the hub was closed runs once at the next start. An interval carries on with the time it had left. A run whose agent is at work is followed on after the restart. Any other run that was cut short is marked as interrupted and is not run again.</p>
 
 <h3>Triggers</h3>
 <p>Every job has exactly one:</p>
@@ -653,7 +653,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <li><code>{"kind":"once","once":"2026-09-01T09:00:00Z"}</code>: one time, then the job switches itself off. A time that has already passed still runs once.</li>
 <li><code>{"kind":"manual"}</code>: only when you press <strong>Run now</strong>.</li>
 </ul>
-<p>The hub looks every 30 seconds. If a job is still running when its next time comes, that time is <strong>skipped</strong> and not saved up.</p>
+<p>The hub looks every 30 seconds. If a job's last run is still working or waiting for you when its next time comes, that time is <strong>skipped</strong> and not saved up.</p>
 
 <h3>Actions</h3>
 <p>And exactly one action:</p>
@@ -662,7 +662,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <li><strong>shell</strong>: a <code>command</code>, run with <code class="n">/bin/sh -c</code>, or <code class="n">cmd /C</code> on Windows, and an optional <code>cwd</code>.</li>
 <li><strong>call</strong>: one hub <code>method</code>, with optional <code>params</code>.</li>
 </ul>
-<p>A run may take up to 15 minutes, and a failed one notifies you. For a spawn, success means the agent was started with its prompt. It does not mean the work went well.</p>
+<p>A run that starts an agent lasts as long as the agent works. It shows <strong>Running</strong>, <strong>Needs approval</strong> while the agent waits for you, then <strong>Finished</strong> with its last reply or <strong>Failed</strong> with the reason. Open the run to get to its session, even after you archived it. Commands, calls and context steps may take up to 15 minutes. A failed run notifies you.</p>
 
 <h3>Check first, then start the agent</h3>
 <p>A spawn can run up to four context steps before the agent exists. Each is a shell command or a call, and its output goes into the prompt at <code>{{output}}</code>, or at <code>{{output.1}}</code>, <code>{{output.2}}</code> and so on when there are several. If the prompt names neither, the output is added at the end. Each step keeps up to 12,000 characters.</p>

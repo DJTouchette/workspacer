@@ -646,6 +646,14 @@ impl WorkQueue {
         Ok(placement::wire(&targets, best))
     }
 
+    /// Read something from a linked machine, for a job whose agent runs there.
+    pub async fn ask_peer(&self, peer: &str, method: &str, params: Value) -> Result<Value> {
+        let routes = self
+            .routes()
+            .ok_or_else(|| anyhow!("peer {peer} is no longer configured"))?;
+        routes.forward(peer, method, params).await
+    }
+
     /// The job scheduler's overlap check: an item this job submitted that is
     /// still queued or running, as `(id, state, host)`. `last` is the item the
     /// scheduler last saw this job submit, as `(host, id)`. Local items are

@@ -5,6 +5,7 @@ mod device_tests;
 mod docs_tests;
 #[cfg(test)]
 mod execution_tests;
+mod follow;
 mod go_regex;
 #[cfg(test)]
 mod reference_tests;
@@ -182,6 +183,11 @@ pub struct Run {
     #[serde(skip_serializing_if = "String::is_empty")]
     #[serde(deserialize_with = "null_default")]
     pub detail: String,
+    /// The session it started (`hub:<peer>/<id>` on a linked machine), for a
+    /// client to open.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub session_id: String,
 }
 pub fn validate(job: &Job) -> Result<()> {
     check_keys(&job.action, ACTION_FIELDS)?;
@@ -640,6 +646,9 @@ struct Timing {
     due: BTreeMap<String, Due>,
     /// When each run still in progress started.
     running: BTreeMap<String, i64>,
+    /// Those whose agent was launched: their sessions outlive the hub.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    following: BTreeMap<String, follow::Followed>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -668,6 +677,8 @@ struct State {
     next: BTreeMap<String, DateTime<Utc>>,
     /// Runs in progress and when each started.
     running: BTreeMap<String, i64>,
+    /// The runs in progress whose agent is at work ([`follow`]).
+    following: BTreeMap<String, follow::Followed>,
     /// `jobs-state.json` as the previous hub left it, until the first good
     /// read of the spec uses it.
     left: Option<Timing>,
@@ -762,6 +773,7 @@ impl Service {
                 jobs: vec![],
                 next: BTreeMap::new(),
                 running: BTreeMap::new(),
+                following: BTreeMap::new(),
                 left: Some(timing.clone()),
                 timing,
                 history,
@@ -879,16 +891,36 @@ impl Service {
         }
     }
     /// Take up where the previous hub stopped: an overdue fire runs on the
-    /// next tick, once, as after the machine slept; a run it left behind is
-    /// recorded as failed.
+    /// next tick, once, as after the machine slept; a run whose agent it
+    /// launched is followed on, and any other it left behind is recorded as
+    /// failed.
     fn resume(&self, state: &mut State, left: Timing, now: DateTime<Utc>) {
         for job in &state.jobs {
             if let Some(at) = left.due.get(&job.id).and_then(|due| due.resume(job, now)) {
                 state.next.insert(job.id.clone(), at);
             }
         }
-        for (job_id, started_at) in left.running {
+        for (job_id, run) in left.following {
             if state.jobs.iter().any(|job| job.id == job_id) {
+                state.running.insert(job_id.clone(), run.started_at);
+                state.following.insert(job_id, run);
+            }
+        }
+        for (job_id, started_at) in left.running {
+            if state.following.contains_key(&job_id) {
+                continue;
+            }
+            if let Some(job) = state.jobs.iter().find(|job| job.id == job_id) {
+                // Its agent may have been launched all the same.
+                if string(&job.action, "kind") == "spawn" && !job.is_queued() {
+                    let run = follow::Followed {
+                        started_at,
+                        ..Default::default()
+                    };
+                    state.running.insert(job_id.clone(), started_at);
+                    state.following.insert(job_id, run);
+                    continue;
+                }
                 self.record(
                     state,
                     Run {
@@ -896,7 +928,8 @@ impl Service {
                         started_at,
                         finished_at: 0,
                         status: "error".into(),
-                        detail: "interrupted: the hub stopped before this run finished".into(),
+                        detail: follow::INTERRUPTED.into(),
+                        session_id: String::new(),
                     },
                 );
             }
@@ -921,6 +954,7 @@ impl Service {
         let timing = Timing {
             due,
             running: state.running.clone(),
+            following: state.following.clone(),
         };
         if timing == state.timing {
             return;
@@ -981,7 +1015,9 @@ impl Service {
                 name: job.name.clone(),
                 action_kind: string(&job.action, "kind").into(),
                 next_run_ms: state.next.get(&job.id).map(|at| at.timestamp_millis()),
-                running: state.running.contains_key(&job.id),
+                // An agent at work is its session's to report.
+                running: state.running.contains_key(&job.id)
+                    && !state.following.contains_key(&job.id),
             })
             .collect();
         for id in state.running.keys() {
@@ -1081,6 +1117,9 @@ impl Service {
                 }
                 if state.running.contains_key(&j.id) {
                     v["running"] = json!(true);
+                }
+                if let Some(run) = state.following.get(&j.id) {
+                    v["run"] = run.run(&j.id);
                 }
                 if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
                     v["lastRun"] = json!(run);
@@ -1296,6 +1335,9 @@ impl Service {
             .retain(|j| j.id != id && !(j.is_proposal() && j.replaces == id));
         state.next.remove(id);
         state.history.remove(id);
+        if state.following.remove(id).is_some() {
+            state.running.remove(id);
+        }
         self.persist(&mut state);
         let _ = crate::services::platform::atomic_json(
             &self.history_path,
@@ -1320,6 +1362,9 @@ impl Service {
                 "job {:?} is an unapproved proposal — the user approves it in Jobs first",
                 job.name
             );
+        }
+        if let Some(run) = state.following.get(id) {
+            return Ok(json!({"started":false,"reason":run.busy()}));
         }
         if state.running.contains_key(id) {
             return Ok(json!({"started":false,"reason":"already running"}));
@@ -1470,6 +1515,9 @@ impl Service {
             .retain(|j| j.id != id && !(j.is_proposal() && j.replaces == id));
         state.next.remove(id);
         state.history.remove(id);
+        if state.following.remove(id).is_some() {
+            state.running.remove(id);
+        }
         self.persist(&mut state);
         let _ = crate::services::platform::atomic_json(
             &self.history_path,
@@ -1511,6 +1559,9 @@ impl Service {
                 reschedule(&mut state, &job, now);
             }
             if state.running.contains_key(&job.id) {
+                let last = state.following.get(&job.id);
+                let detail = last.map_or("previous run still in progress", |run| run.busy());
+                let session_id = last.map(|run| run.session_key()).unwrap_or_default();
                 self.record(
                     &mut state,
                     Run {
@@ -1518,7 +1569,8 @@ impl Service {
                         started_at: now.timestamp_millis(),
                         finished_at: now.timestamp_millis(),
                         status: "skipped".into(),
-                        detail: "previous run still in progress".into(),
+                        detail: detail.into(),
+                        session_id,
                     },
                 );
                 continue;
@@ -1540,10 +1592,23 @@ impl Service {
         self.execute_with_runner(job, &runner).await
     }
     async fn execute_with_runner(self: Arc<Self>, job: Job, client: &impl Runner) {
-        let started = Utc::now();
+        let started = Utc::now().timestamp_millis();
+        // The agent the run goes on with once it is launched.
+        let mut follow = None;
         let work = async {
             if !job.is_queued() {
-                return perform(&job, client).await;
+                let detail = perform(&job, client).await?;
+                // A session without a task has nothing to finish.
+                if let Some(id) = detail.strip_prefix("spawned ")
+                    && string(&job.action, "kind") == "spawn"
+                    && !string(&job.action["spawn"], "prompt").trim().is_empty()
+                {
+                    follow = Some(follow::Followed {
+                        session: id.into(),
+                        ..Default::default()
+                    });
+                }
+                return anyhow::Ok(detail);
             }
             let last = self.state.lock().unwrap().queued.get(&job.id).cloned();
             let (host, id) = perform_queued(&job, client, last).await?;
@@ -1552,10 +1617,27 @@ impl Service {
                 .lock()
                 .unwrap()
                 .queued
-                .insert(job.id.clone(), (host, id));
+                .insert(job.id.clone(), (host.clone(), id.clone()));
+            follow = Some(follow::Followed {
+                peer: if host == "local" { String::new() } else { host },
+                item: id,
+                ..Default::default()
+            });
             Ok(detail)
         };
         let result = tokio::time::timeout(Duration::from_secs(15 * 60), work).await;
+        if let (Ok(Ok(_)), Some(mut run)) = (&result, follow) {
+            run.started_at = started;
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut state = self.state.lock().unwrap();
+                state.running.insert(job.id.clone(), started);
+                state.following.insert(job.id, run);
+                self.save_timing(&mut state);
+                self.changed();
+            })
+            .await;
+            return;
+        }
         let (status, detail) = match result {
             Ok(Ok(detail)) => ("ok", head(&detail, 2000)),
             Ok(Err(error)) if error.downcast_ref::<Skip>().is_some() => {
@@ -1565,14 +1647,15 @@ impl Service {
             Err(_) => ("error", "job timed out after 15 minutes".into()),
         };
         if status == "error" {
-            let _=self.hub.publish_wait(Event::new("notifications.posted","jobs",json!({"title":format!("Job failed: {}",job.name),"body":detail,"level":"error","key":format!("job-{}",job.id),"paneType":"settings","paneSection":"jobs"}))).await;
+            self.notify_failed(&job, &detail).await;
         }
         let run = Run {
             job_id: job.id,
-            started_at: started.timestamp_millis(),
+            started_at: started,
             finished_at: Utc::now().timestamp_millis(),
             status: status.into(),
             detail,
+            session_id: String::new(),
         };
         // Recording rewrites the history file; keep it off the async workers.
         let _ = tokio::task::spawn_blocking(move || {
@@ -1582,6 +1665,15 @@ impl Service {
             self.save_timing(&mut state);
         })
         .await;
+    }
+    async fn notify_failed(&self, job: &Job, detail: &str) {
+        let notice = json!({"title":format!("Job failed: {}",job.name),"body":detail,
+            "level":"error","key":format!("job-{}",job.id),
+            "paneType":"settings","paneSection":"jobs"});
+        let _ = self
+            .hub
+            .publish_wait(Event::new("notifications.posted", "jobs", notice))
+            .await;
     }
     async fn run(self: Arc<Self>, receiver: mpsc::UnboundedReceiver<Job>) -> Result<()> {
         self.run_with_clock(receiver, Duration::from_secs(30), Utc::now)
@@ -1596,6 +1688,20 @@ impl Service {
         self.hub.ready().await?;
         let client = Client::connect_service(&self.hub).await?;
         let mut runs = tokio::task::JoinSet::new();
+        {
+            let runner = Live {
+                client: client.clone(),
+                queue: self.work_queue.clone(),
+            };
+            let service = self.clone();
+            let every = follow::FOLLOW_EVERY.min(tick_every);
+            runs.spawn(async move {
+                loop {
+                    tokio::time::sleep(every).await;
+                    service.follow(&runner, Utc::now().timestamp_millis()).await;
+                }
+            });
+        }
         let mut tick = tokio::time::interval(tick_every);
         tick.tick().await;
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1639,6 +1745,18 @@ impl std::error::Error for Skip {}
 trait Runner: Send + Sync {
     fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>>;
     fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>>;
+    /// Call `method` on a linked machine, or here when `peer` is empty.
+    fn invoke_on<'a>(
+        &'a self,
+        peer: &'a str,
+        method: &'a str,
+        params: Value,
+    ) -> BoxFuture<'a, Result<Value>> {
+        if peer.is_empty() {
+            return self.invoke(method, params);
+        }
+        Box::pin(async move { bail!("{peer} cannot be reached from here") })
+    }
     /// Submit a work-queue item with the owner's authority, routed by its
     /// `host`. Returns where it landed (`local` or the peer) and its id.
     fn submit(&self, _params: Value) -> BoxFuture<'_, Result<(String, String)>> {
@@ -1661,6 +1779,17 @@ struct Live {
 impl Runner for Live {
     fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>> {
         self.client.invoke(method, params)
+    }
+    fn invoke_on<'a>(
+        &'a self,
+        peer: &'a str,
+        method: &'a str,
+        params: Value,
+    ) -> BoxFuture<'a, Result<Value>> {
+        match &self.queue {
+            Some(queue) if !peer.is_empty() => Box::pin(queue.ask_peer(peer, method, params)),
+            _ => self.client.invoke(method, params),
+        }
     }
     fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>> {
         Box::pin(shell(action))

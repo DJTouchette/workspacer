@@ -2,6 +2,8 @@ use super::messages::{FLUSH_DELAY_MS, MAX_PENDING_MESSAGES, SUBMIT_VERIFY_DELAY_
 use super::pending::{post_switch_context_confirmation_policy, PostSwitchContextConfirmation};
 use super::pty::{PasteModeTracker, MAX_TERM_SIZE};
 use super::*;
+
+mod turn_ends;
 use crate::session::state::ContextHealth;
 
 /// A burst of provider-status changes is read at once but published as
@@ -929,6 +931,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         },
         crate::store::RestoredSession {
             id: "old2".into(),
@@ -945,6 +948,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         },
         crate::store::RestoredSession {
             id: "old3".into(),
@@ -961,6 +965,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         },
         crate::store::RestoredSession {
             id: "fresh".into(),
@@ -977,6 +982,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         },
     ]);
     // A live session must always survive, however old the clock says it is.
@@ -1079,6 +1085,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        last_turn: None,
     }]);
 
     let state = store.get("restored").expect("hydrated");
@@ -1118,6 +1125,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         },
         // Same id as the live one — must NOT overwrite it back to stopped.
         crate::store::RestoredSession {
@@ -1135,6 +1143,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         },
     ]);
 
@@ -1185,6 +1194,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        last_turn: None,
     }]);
 
     let restored = store.get("opaque").unwrap();

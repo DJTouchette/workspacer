@@ -999,6 +999,11 @@ impl Session {
             None if full => self.previous_turn_ended_at = None,
             None => {}
         }
+        match field(&["last_turn", "lastTurn"]) {
+            Some(turn) => self.last_turn = crate::kernel::turn::TurnEnd::read(turn),
+            None if full => self.last_turn = None,
+            None => {}
+        }
         match field(&["observedPermissionMode", "permission_mode"]) {
             Some(mode) => self.observed_permission_mode = text(mode, 32),
             None if full => self.observed_permission_mode.clear(),
