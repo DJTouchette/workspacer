@@ -2,7 +2,10 @@
 // The phone's Changes list and a file's diff (/m-next's js/views/island.js)
 // against a scripted hub: a file's state is said in words, an unchanged
 // column says nothing, and the diff asks for what git says is there (new,
-// staged, not staged, or both) under the session's folder.
+// staged, not staged, or both) under the session's folder. The Branch view
+// shows what is committed too, and a turn's card and diffs come from what the
+// engine recorded (js/changes.js), or from an estimate without the calls that
+// changed nothing.
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -88,6 +91,36 @@ replies.set('git.diff', () => ({ diff: '+' + 'x'.repeat(100000), truncated: true
 await openDiff(s, 'edited.js');
 check('a cut diff and a cut line say so', /line shortened/.test(overlay.innerHTML) && /Only the start/.test(overlay.innerHTML) && overlay.innerHTML.length < 5000);
 
+// ── once it is committed, the branch still shows it ─────────────────────────
+replies.set('git.status', () => ({ branch: 'fix', root: '/repo', files: [] }));
+replies.set('git.branchChanges', () => ({ root: '/repo', branch: 'fix', head: 'h', base: { name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 2 }, bases: [{ name: 'origin/main', ref: 'refs/remotes/origin/main', commit: 'c0', ahead: 2 }], truncated: false, problem: null,
+  files: [{ path: 'web/done.js', status: 'M', added: 3, deleted: 1 }] }));
+replies.set('git.branchDiff', () => ({ diff: '@@ -1 +1 @@\n+committed' }));
+calls.length = 0;
+await openChanges(s, null);
+await settle();
+check('a clean folder opens on the branch', /web\/done\.js/.test(overlay.innerHTML) && /origin\/main/.test(overlay.innerHTML), overlay.innerHTML.slice(0, 300));
+buttons[0].onclick(); await settle();
+check("with that file's diff against the base", calls.some((c) => c.method === 'git.branchDiff' && c.params.path === 'web/done.js') && /committed/.test(overlay.innerHTML), JSON.stringify(calls));
+
+// ── what a turn changed ─────────────────────────────────────────────────────
+const { parseTurns, placeTurns, filePatch } = await import(pathToFileURL(path.join(JS, 'changes.js')).href);
+const { editedFiles } = await import(pathToFileURL(path.join(JS, 'views/transcript.js')).href);
+const turn = (n, over) => ({ turn: n, complete: true, files: 1, startedAt: n * 10000, anchorAt: n * 10000 + 50, ...over });
+const read = parseTurns({ available: true, enabled: true, turns: [turn(3), turn(1), turn(2, { complete: false }), turn(4, { files: 0 })] });
+check('finished turns that changed something, in order', same(read.turns.map((t) => t.turn), [1, 3]) && read.whole);
+check('recording that is off leaves the estimate', parseTurns({ available: true, enabled: false, turns: [] }).whole === false && parseTurns(null) === null);
+const talk = [{ role: 'user', timestamp: 10000 }, { role: 'assistant', timestamp: 10040 }, { role: 'user', timestamp: 30000 }, { role: 'assistant', timestamp: 30040 }];
+const placed = placeTurns([turn(1), turn(3)], talk);
+check('each goes under its own turn', placed.get(2)?.[0].turn === 1 && placed.get(4)?.[0].turn === 3 && placed.size === 2, JSON.stringify([...placed]));
+check('one from before what is loaded goes nowhere', placeTurns([turn(0, { startedAt: 1, anchorAt: 1 })], talk).size === 0);
+const files = [{ path: 'a.js' }, { path: 'b.js' }], both = 'diff --git a/a.js b/a.js\n+one\ndiff --git a/b.js b/b.js\n+two\n';
+check("a file's own part of the patch", /two/.test(filePatch(files, both, 1)) && !/one/.test(filePatch(files, both, 1)));
+check('none when the patch was cut before it', filePatch(files, 'diff --git a/a.js b/a.js\n+one\n', 1) === '');
+const edit = (file, status, over) => ({ name: 'Edit', status, input: { file_path: file, old_string: 'a', new_string: 'b' }, ...over });
+const guessed = [...editedFiles([edit('/r/kept.js', 'complete'), edit('/r/denied.js', 'complete', { decision: { outcome: 'denied' } }), edit('/r/failed.js', 'failed'), edit('/r/waiting.js', 'running')]).keys()];
+check('the estimate leaves out calls that were denied, failed or wait', same(guessed, ['/r/kept.js']), JSON.stringify(guessed));
+
 if (failures.length) { console.error(`test-mobile-next-changes: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-changes: ${checks} checks: states in words, the diff each state needs, renames, paths from cards, clean files, cut diffs`);
+console.log(`test-mobile-next-changes: ${checks} checks: states in words, the diff each state needs, renames, paths from cards, clean files, cut diffs, the branch, recorded turns and the estimate`);
 process.exit(0);

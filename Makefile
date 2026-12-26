@@ -224,6 +224,8 @@ check-hub-rust-assets:
 	node --no-warnings scripts/test-mobile-next-bus.mjs
 	node --no-warnings scripts/test-mobile-next-store.mjs
 	node --no-warnings scripts/test-mobile-next-starting.mjs
+	node --no-warnings scripts/test-mobile-next-sending.mjs
+	node --no-warnings scripts/test-mobile-next-changes.mjs
 	node --no-warnings scripts/test-mobile-next-push.mjs
 	node --no-warnings scripts/test-mobile-next-triage.mjs
 	node --no-warnings scripts/test-mobile-next-tickets.mjs

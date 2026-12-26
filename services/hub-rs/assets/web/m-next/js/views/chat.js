@@ -15,7 +15,8 @@ import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks, setHtml } from '../ui.js';
-import { openMenu, openModelPicker, openHandoff, openChanges, openDiff } from './island.js';
+import { openMenu, openModelPicker, openHandoff, openChanges, openTurn, openDiff } from './island.js';
+import { followTurns } from '../changes.js';
 import { openTasks } from './tasks.js';
 import * as tickets from '../tickets.js';
 import { approvalBody, planOf } from './approval.js';
@@ -126,6 +127,7 @@ export function mount(root, ctx, sessionId) {
       else if (t.dataset.kind === 'view_diff' && s) openDiff(s, v);
       return;
     }
+    if (t.dataset.turn && s) { openTurn(s, Number(t.dataset.turn)); return; }
     if (t.dataset.changes && s) { openChanges(s, editedByKey.get(t.dataset.changes)); return; }
     if (t.dataset.model !== undefined && s) { openModelPicker(s); return; }
     if (t.hasAttribute('data-tasks') && s) { openTasks(s, { go: ctx.go }); return; }
@@ -270,7 +272,7 @@ export function mount(root, ctx, sessionId) {
     const had = saidTimes(turnsOf(s), text) + (pendingSends.get(sessionId) || []).filter((p) => p.text === text).length;
     const steers = isWorking(s);
     let ok;
-    if (!isLive(s) && canResume(s)) {
+    if (!isLive(s) && !isPaused(s) && canResume(s)) {
       ok = await act.resumeWith(sessionId, text);
       if (ok && ok !== sessionId) { clearSent(raw, went, ok); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
     } else {
@@ -326,6 +328,7 @@ export function mount(root, ctx, sessionId) {
   // When this page saw the session start working, for a turn's running time;
   // 0 when it was already at it.
   let since = 0, rested = false;
+  const recorded = followTurns(sessionId, () => renderTranscript());
   // The message whose reactions are being picked from.
   let picking = '';
   let drawnShown = shown, drawnFirst = 0;
@@ -338,7 +341,7 @@ export function mount(root, ctx, sessionId) {
     const st = convOf(sessionId);
     editedByKey.clear();
     const asks = [];
-    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), partial: st.hasOlder, since,
+    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), partial: st.hasOlder, since,
       reactions: byMessage(st.reactions), picking,
       canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react') });
     // Sent messages wait here until the transcript acknowledges them.
@@ -431,12 +434,14 @@ export function mount(root, ctx, sessionId) {
     }
     if (isBlocked(s)) return '';
     const notes = [];
-    if (!isLive(s) && canResume(s)) {
+    if (!isLive(s) && (isPaused(s) || canResume(s))) {
+      const refused = act.cannotSend(s);
       const access = act.accessLabel(act.accessWire(providerOf(s) === 'codex' ? 'codex' : 'claude', permissionOf(s)));
       const model = modelName(modelOf(s));
+      const same = `same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.`;
       notes.push(isPaused(s)
-        ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">${(s.stop_reason || s.stopReason) === 'idle' ? 'Paused after a while idle' : 'Paused when the app closed'}</div><div class="nb">Send a message to pick up where it left off: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`
-        : `<div class="ns">${ic('circle-stop', 's16')}<div><div class="nt">This session ended</div><div class="nb">Send a message to resume it: same conversation${model ? ', ' + esc(model) : ''}, ${esc(access)}.</div></div></div>`);
+        ? `<div class="ns">${ic('pause', 's16')}<div><div class="nt">${(s.stop_reason || s.stopReason) === 'idle' ? 'Paused after a while idle' : 'Paused when the app closed'}</div><div class="nb">${refused ? esc(refused) : `Send a message to pick up where it left off: ${same}`}</div></div></div>`
+        : `<div class="ns">${ic('circle-stop', 's16')}<div><div class="nt">This session ended</div><div class="nb">${refused ? esc(refused.replace(/^This session has ended, and this/, 'This')) : `Send a message to resume it: ${same}`}</div></div></div>`);
     }
     const cold = coldCache(s);
     if (cold && (cold.contextTokens || 0) >= LARGE_CONTEXT && !dismissedCold.has(sessionId + '@' + cold.expiresAt)) {
@@ -641,12 +646,13 @@ export function mount(root, ctx, sessionId) {
       const body = box.querySelector('.tk-body');
       if (body && body.closest('[data-tk-key]').dataset.tkKey === of) body.scrollTop = at;
     }
-    const live = isLive(s), working = isWorking(s), resumable = !live && canResume(s);
+    const live = isLive(s), working = isWorking(s), paused = isPaused(s), resumable = !live && (paused || canResume(s));
     const lookoutHere = readOnlyLookout(s);
     $('[data-composer]').hidden = lookoutHere;
-    const readOnly = lookoutHere || hubDown(s) || (!live && !resumable) || !can(resumable ? 'launch.spawn' : 'sessions.sendMessage');
+    const refused = act.cannotSend(s);
+    const readOnly = lookoutHere || hubDown(s) || !!refused;
     input.disabled = readOnly;
-    input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : resumable ? 'Send a message to resume…' : working ? 'Add to this turn…' : 'Ask anything, or describe a task…';
+    input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : refused ? (live ? 'This phone can only read' : 'Can’t be resumed from this phone') : resumable ? 'Send a message to resume…' : working ? 'Add to this turn…' : 'Ask anything, or describe a task…';
     const hasText = !!input.value.trim() || attach.some((a) => a.path);
     setHtml($('[data-send]'), lookoutHere ? ''
       : working && !hasText
@@ -667,7 +673,9 @@ export function mount(root, ctx, sessionId) {
         : `${spinner()}<span>Working · ${esc(fmtElapsed(Date.now() - since))}</span>${hasText ? '<span class="r">The agent reads it at its next step</span>' : ''}`;
     } else if (s.pendingApproval) line = '<span>Waiting for approval…</span>';
     else if (s.pendingQuestions && s.pendingQuestions.length) line = '<span>Waiting for your answer…</span>';
-    else if (resumable) line = isPaused(s) ? '<span class="t-accent">Paused</span><span>· sending resumes this session</span>' : '<span>Ended · sending resumes this session</span>';
+    else if (resumable && refused) line = paused ? '<span class="t-accent">Paused</span>' : '<span>Ended</span>';
+    else if (resumable && sending) line = `${spinner()}<span>Picking up where it left off…</span>`;
+    else if (resumable) line = paused ? '<span class="t-accent">Paused</span><span>· sending resumes this session</span>' : '<span>Ended · sending resumes this session</span>';
     else if (!live) line = '<span>Ended</span>';
     if (!working) workingSince.delete(sessionId);
     setHtml($('[data-line]'), line);
@@ -683,6 +691,7 @@ export function mount(root, ctx, sessionId) {
       return;
     }
     if (isArchived(sessionId)) island.classList.add('archived'); else island.classList.remove('archived');
+    recorded.sync(s);
     renderIsland(s);
     renderTranscript();
     renderDock();
@@ -698,7 +707,7 @@ export function mount(root, ctx, sessionId) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { clearInterval(tick); settle_.stop(); clearTimeout(settle); nav.destroy(); ro.disconnect(); watchConversation(''); },
+    destroy() { clearInterval(tick); recorded.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

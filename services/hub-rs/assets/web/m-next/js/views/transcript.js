@@ -7,6 +7,7 @@
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName } from '../util.js';
 import { renderMarkdown, assistantBlocks } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
+import { placeTurns } from '../changes.js';
 import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
 import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou } from '../store.js';
@@ -78,13 +79,15 @@ function patchLines(diff) {
   }
   return { added, removed };
 }
+/** The files these calls edited. A call that was refused or failed changed
+ *  nothing, and one still running or waiting has not yet. */
 export function editedFiles(calls) {
   const out = new Map();
   // A newline ends the last line; it does not start another.
   const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
   const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
-    if (!EDIT.has(lower(tc.name))) continue;
+    if (!EDIT.has(lower(tc.name)) || denied(tc.decision) || tc.status === 'failed' || tc.status === 'running') continue;
     const i = tc.input || {};
     if (Array.isArray(i.changes)) { for (const ch of i.changes) { const c = patchLines(ch && ch.diff); bump(ch && ch.path, c.added, c.removed); } continue; }
     const p = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
@@ -374,6 +377,12 @@ function filesHtml(edited, cwd, key) {
     `<span class="names muted">${esc(names)}</span></button>`;
 }
 
+/** The same card from what the engine recorded for a turn. */
+function recordedHtml(r) {
+  return `<button class="files" data-turn="${esc(r.turn)}"><span class="a">${r.files} file${r.files === 1 ? '' : 's'} changed` +
+    `<span class="r"><span class="t-success">+${Number(r.insertions) || 0}</span><span class="t-error">−${Number(r.deletions) || 0}</span><span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span></button>`;
+}
+
 function traceHtml(r) {
   if (r.declined) return `<div class="trace no">${ic('circle-x', 's14')}<span>You declined to answer — the turn was cancelled.</span></div>`;
   return `<div class="trace">${ic('circle-check', 's14 t-success')}<div>${r.questions.map((q, i) =>
@@ -394,7 +403,8 @@ export function transcriptHtml(turns, ctx) {
  *  wakes and updates the hub delivers as your turns: { block (its index),
  *  text, answer (the last thing said to it) }. `reactions` is what each message
  *  carries (reactions.js `byMessage`), `canReact` whether the reader may react
- *  to the agent's, and `picking` the message whose picker is open. */
+ *  to the agent's, and `picking` the message whose picker is open. `recorded`
+ *  is what the engine recorded of each turn's changes (changes.js), or null. */
 export function transcriptBlocks(turns, ctx) {
   const { s, open, simple } = ctx;
   const reactions = (id) => (id && ctx.reactions && ctx.reactions.get(id)) || {};
@@ -411,6 +421,7 @@ export function transcriptBlocks(turns, ctx) {
     const next = turns.findIndex((t, i) => i >= at && t.role === 'user');
     return onlyReacted(turns.slice(at, next < 0 ? turns.length : next));
   };
+  const recorded = ctx.recorded ? placeTurns(ctx.recorded.turns, turns) : new Map();
   const anchors = new Map();
   // This page's own trace of an answer stands in only until the conversation
   // carries it: same questions, answered at that place or after.
@@ -470,7 +481,9 @@ export function transcriptBlocks(turns, ctx) {
       const react = (out.at(-1) || '').startsWith('<div class="react">') ? out.pop() : '';
       out.push(`<div class="meta-line">${line}${react}</div>`);
     }
-    const edited = editedFiles(groupCalls);
+    const records = recorded.get(end) || [];
+    for (const r of records) out.push(recordedHtml(r));
+    const edited = records.length || (ctx.recorded && ctx.recorded.whole) ? new Map() : editedFiles(groupCalls);
     if (edited.size) {
       const key = `${s.sessionId}:g:${group}`;
       ctx.editedByKey.set(key, edited);

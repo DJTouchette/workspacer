@@ -467,6 +467,21 @@ holds native's hover buttons; a long press opens the menu
 (`views/sessionmenu.js`), whose rows and words the hub sends. `store.status()`
 takes the word from the hub's row while the session is at rest.
 
+What a pairing may not do is said, not offered (`scripts/test-mobile-next-pairings.mjs`
+runs the page as Read-only, Triage and Full control with the real scope lists;
+Chromium, not in make):
+- `actions.cannotSend(s)` is the one answer to "may this phone message it".
+  A paused session needs only `sessions.sendMessage` (`resumePaused: true`; the
+  hub resumes it); one the user ended needs `launch.spawn`.
+- `js/changes.js` reads `sessions.checkpoints` / `sessions.turnDiff`, which only
+  Full control may call. Without them the turn card is an estimate from the tool
+  calls. `can()` says yes before the hello, so check `bus.scope.methods.length`
+  before a first read.
+- `launch.progress` is matched by the `sessionId` the phone proposes for a new
+  session (a lowercase v4 UUID; the hub refuses any other form).
+- `can('jobs.list')` is true for any operator scope; `store.seesJobs` also asks
+  that the scope is known. Phones never approve a job (`modules/hub-jobs`).
+
 Class-name hazard: the CSS is global; generic class names collide (a `.other`
 input rule once resized the island's `.mchip.other`). Prefer specific names.
 
