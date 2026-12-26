@@ -1252,6 +1252,8 @@ mod desktop_contract_tests {
             "browser.recordings",
             "browser.recording",
             "browser.deleteRecordings",
+            "boards.open",
+            "boards.design",
         ];
         for method in owner_methods() {
             assert_ne!(

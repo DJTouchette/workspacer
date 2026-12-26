@@ -432,6 +432,9 @@ impl Workspace {
         {
             self.request(wks_native::requests::WorkspaceRequest::TicketProviders, cx);
         }
+        if screen == Screen::Settings {
+            self.read_board_design(cx);
+        }
         // The user's skills are read fresh each visit; a pending delete
         // confirmation does not outlive it.
         if screen == Screen::Settings {
