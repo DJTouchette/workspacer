@@ -1655,6 +1655,8 @@ fn account_usage_is_scoped_to_the_sessions_config_root() {
 // (claude_stream.rs registers it AFTER `Command::spawn`), which starts after
 // the spawn handler has already answered 200. So a caller that spawns and
 // then posts its prompt is talking to a session that cannot take one yet.
+// The store refuses it; the `/message` route waits for the driver first
+// (`driver_started`).
 #[test]
 fn a_message_posted_before_the_driver_is_up_is_refused() {
     let store = SessionStore::new();

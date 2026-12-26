@@ -73,6 +73,26 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(catalog.ContractError,'help omits'):
             catalog.build(root)
 
+    def test_every_tool_is_marked_read_only_or_reviewed_as_changing_something(self):
+        def edit(name,change):
+            def apply(tools):
+                for rows in tools.values():
+                    for tool in rows:
+                        if tool['name']==name:
+                            change(tool)
+            return apply
+        root=self.fixture()
+        self.mutate(root,'mcp-tools.json',edit('get_ticket',lambda tool:tool.pop('annotations')))
+        with self.assertRaisesRegex(catalog.ContractError,'mark the tool read-only.*get_ticket'):
+            catalog.build(root)
+        # Reading unless an argument says otherwise is not read-only.
+        for name in ['send_message','ticket_proposals','browser_logs']:
+            with self.subTest(name=name):
+                root=self.fixture()
+                self.mutate(root,'mcp-tools.json',edit(name,lambda tool:tool.update(annotations={'readOnlyHint':True})))
+                with self.assertRaisesRegex(catalog.ContractError,'marked read-only: '+name):
+                    catalog.build(root)
+
     def test_context_null_override_is_explicit_and_cannot_change_other_pointer_semantics(self):
         root=self.fixture()
         generated=json.loads(catalog.build(root)['mcp-effective-wire.json'])
