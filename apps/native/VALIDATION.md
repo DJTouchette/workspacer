@@ -2287,3 +2287,29 @@ in release with debug assertions on for the GPUI suite, except
 `wheel_notches_glide_instead_of_jumping` and
 `file_viewer_contains_keys_over_a_nonempty_draft`, which fail the same way in a
 release build without this change. Clippy clean. Linux only.
+
+## Long chats, the heavy parts (2026-12-25)
+
+`make bench-native-long-chat` now also runs `bench_long_chat_heavy_parts`
+(`src/ui/tests/heavy_chat.rs`). 200 turns, 1400 x 1000, real text shaping, no
+GPU, 4-core Linux, release without LTO, one run of each build back to back,
+p50 / p95 / max in ms:
+
+| | before | after |
+| --- | --- | --- |
+| a turn's 20 file diffs open (4,000 lines), idle frame | 431 / 761 / 895 | 7.5 / 8.5 / 15 |
+| History page, idle frame | 75 / 148 / 150 | 2.3 / 2.4 / 4.4 |
+| History page of edits, idle frame | 92 / 184 / 189 | 2.2 / 2.3 / 2.3 |
+| a reply streaming in after 600 edits | 8.2 / 13 / 16 | 4.9 / 9.4 / 11 |
+| switched chat, resize step | 19 / 20 / 23 | 7.2 / 7.6 / 10 |
+| opening the chat | 12 / 12 / 29 | 8.3 / 8.5 / 26 |
+| opening one step | 31 / 41 / 46 | 19 / 34 / 35 |
+| 57 KB code block, slowest frame | 369 | 214 |
+
+A key typed into the composer costs one frame: 3.5 ms, 3.6 ms with a 60 KB
+draft, 5.7 ms when that draft is a single line. The resize, opening and code
+rows come from the Linux text system alone (`vendor/gpui/WORKSPACER-PATCHES.md`,
+shaped words); macOS and Windows shape text with the system's own.
+
+Not changed: the first frame of a very long code block, and opening a step with
+a long output, still lay out and color their text on the UI thread.

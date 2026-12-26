@@ -67,6 +67,30 @@ fn shared_document_archive_and_check_contract() {
     archive_tally.require_every("brief archive", 5).unwrap();
     check.require_every("brief check", 6).unwrap();
 }
+/// Writers ahead that each finish in time do not use up the wait of the last.
+#[test]
+fn a_moving_queue_of_writers_is_waited_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".workspacer")).unwrap();
+    let lock = home.join(".workspacer/brief.md.lock");
+    std::fs::write(&lock, "writer 0").unwrap();
+    let ahead = std::thread::spawn({
+        let lock = lock.clone();
+        move || {
+            // The lock passes from one writer to the next for four seconds.
+            for writer in 1..=8 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::fs::write(&lock, format!("writer {writer}")).unwrap();
+            }
+            std::fs::remove_file(&lock).unwrap();
+        }
+    });
+    let line = json!({"project":home,"section":"Recently","line":"last in the queue"});
+    let written = Briefs::new().call("briefs.append", line, &[]);
+    ahead.join().unwrap();
+    written.unwrap();
+}
 #[test]
 fn real_parallel_appends_and_archive_preserve_text() {
     let dir = tempfile::tempdir().unwrap();
