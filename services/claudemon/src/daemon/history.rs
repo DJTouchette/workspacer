@@ -55,13 +55,15 @@ struct Recorder {
 /// What a row write is due on whenever it changes: the session's mode, the
 /// transport and config root it runs with (what a restarted engine needs to
 /// read and resume it, stamped once at its launch), whether it was used, and
-/// why it stopped (dropped when a paused session is ended).
+/// why it stopped and how its last turn ended (dropped when a paused or cut
+/// off session is ended).
 type Mark = (
     SessionMode,
     crate::session::state::Transport,
     Option<String>,
     bool,
     Option<String>,
+    Option<crate::session::state::TurnOutcome>,
 );
 
 fn mark(state: &SessionState) -> Mark {
@@ -71,6 +73,7 @@ fn mark(state: &SessionState) -> Mark {
         state.config_root.clone(),
         state.conversation_recorded(),
         state.stop_reason.clone(),
+        state.last_turn.as_ref().map(|turn| turn.outcome),
     )
 }
 

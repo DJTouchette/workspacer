@@ -199,14 +199,21 @@ impl Workspace {
         )
     }
 
-    /// A finished turn nobody opened, except one that only handed work to
-    /// agents: that is not waiting on you yet.
-    pub(in crate::ui) fn sidebar_unseen(&self, ix: usize) -> bool {
-        let session = &self.view.sessions.roster[ix];
-        wks_native::kernel::sidebar::list::sidebar_unseen(
+    /// Since when a session that is not busy needs you (ms): a finished turn
+    /// nobody opened, or one that failed or was cut off.
+    pub(in crate::ui) fn unseen_since(
+        &self,
+        session: &wks_native::sessions::session::Session,
+    ) -> Option<i64> {
+        wks_native::kernel::sidebar::list::unseen_since(
+            session,
             self.finished_unseen(session),
             self.delegated(session),
         )
+    }
+
+    pub(in crate::ui) fn sidebar_unseen(&self, ix: usize) -> bool {
+        self.unseen_since(&self.view.sessions.roster[ix]).is_some()
     }
 
     /// The sidebar's sections as drawn: each with its full count and the
@@ -346,17 +353,12 @@ impl Workspace {
             .collect()
     }
 
-    /// When a session last came to need you (ms): its unseen finish, or,
+    /// When a session last came to need you (ms): its unseen turn end, or,
     /// while an approval or question waits, its latest activity (the hub's
     /// rows carry no request time).
     pub(in crate::ui) fn needs_you_since(&self, ix: usize) -> Option<i64> {
         let session = &self.view.sessions.roster[ix];
-        let unseen = self
-            .view
-            .sessions
-            .unseen_since(session.id.as_str())
-            .filter(|_| self.sidebar_unseen(ix));
-        wks_native::kernel::sidebar::list::needs_you_since(session, unseen)
+        wks_native::kernel::sidebar::list::needs_you_since(session, self.unseen_since(session))
     }
 
     pub(in crate::ui) fn show_screen(

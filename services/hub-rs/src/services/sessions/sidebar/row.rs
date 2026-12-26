@@ -7,6 +7,7 @@ use workspacer_kernel::sidebar::{
     self, MAX_PROVIDER_CHILDREN, Reported, Work, kept_subagents, provider_active, provider_running,
     provider_terminal,
 };
+use workspacer_kernel::turn::TurnEnd;
 use workspacer_kernel::{Provider, SessionMode};
 
 /// A provider subagent.
@@ -47,6 +48,7 @@ pub(super) struct Session {
     created: Option<i64>,
     last_activity: Option<i64>,
     completed: Option<i64>,
+    pub last_turn: Option<TurnEnd>,
     pub start_failed: bool,
     pub resume_refused: bool,
     pub never_written: bool,
@@ -148,6 +150,11 @@ impl Session {
         match field(row, &["startFailed", "start_failed"]) {
             Some(why) => self.start_failed = why.as_str().is_some_and(|w| !w.trim().is_empty()),
             None if full => self.start_failed = false,
+            None => {}
+        }
+        match field(row, &["lastTurn", "last_turn"]) {
+            Some(turn) => self.last_turn = TurnEnd::read(turn),
+            None if full => self.last_turn = None,
             None => {}
         }
         if let Some(cache) = field(row, &["promptCache", "prompt_cache"]) {
@@ -433,5 +440,8 @@ impl sidebar::Row for Session {
     }
     fn completed(&self) -> Option<i64> {
         self.completed
+    }
+    fn last_turn(&self) -> Option<&TurnEnd> {
+        self.last_turn.as_ref()
     }
 }

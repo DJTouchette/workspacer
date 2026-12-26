@@ -8,6 +8,7 @@
 //! Every client (native, web, phone) edits the same queue, so this module
 //! only mirrors the row and names the calls; it keeps no queue of its own.
 use crate::kernel::methods;
+use crate::kernel::turn::{TurnEnd, TurnOutcome};
 use serde_json::{Value, json};
 
 /// Entries shown per session (the hub holds at most 50).
@@ -63,6 +64,13 @@ pub struct Queue {
     /// The hub stopped sending (a refused send or an uncertain one) until a
     /// person changes the queue.
     pub paused: bool,
+    /// The turn end that holds the entries back (`queueHeld`): one that did
+    /// not finish. `paused` with it.
+    pub held: Option<TurnEnd>,
+    /// When the hub carries on, at the usage limit's reset (epoch ms).
+    pub continues_at: Option<i64>,
+    /// When it last did so.
+    pub continued_at: Option<i64>,
     pub error: Option<String>,
     pub uncertain: Option<Uncertain>,
     pub confirmed: Option<Confirmed>,
@@ -96,6 +104,9 @@ impl Queue {
             .take(MAX_ENTRIES)
             .collect();
         self.paused = row["queuePaused"].as_bool().unwrap_or(false);
+        self.held = TurnEnd::read(&row["queueHeld"]);
+        self.continues_at = row["continuesAt"].as_i64();
+        self.continued_at = row["continuedAt"].as_i64();
         self.error = row["queueError"]
             .as_str()
             .map(str::trim)
@@ -127,6 +138,25 @@ impl Queue {
                 at: value["at"].as_i64(),
             })
         });
+    }
+
+    /// Why the queue does not send, in one line.
+    pub fn why_paused(&self) -> String {
+        let Some(turn) = &self.held else {
+            let reason = self.error.as_deref();
+            return format!("Paused: {}", reason.unwrap_or("Sending is paused."));
+        };
+        let what = match turn.outcome {
+            TurnOutcome::Stopped | TurnOutcome::Finished => "Stopped.",
+            TurnOutcome::Interrupted => "Interrupted.",
+            TurnOutcome::Failed => "The last turn failed.",
+            TurnOutcome::Limit => "Usage limit reached.",
+            TurnOutcome::SignIn => "A sign-in is needed.",
+        };
+        match self.entries.len() {
+            1 => format!("{what} 1 message held."),
+            n => format!("{what} {n} messages held."),
+        }
     }
 
     /// Something for the queue panel to show.
@@ -163,6 +193,9 @@ pub enum Op {
     /// Lifts a pause (`sessions.queueResume`). Nothing else resumes sending:
     /// adding, editing or reordering a paused queue keeps it paused.
     Resume,
+    /// Carries on when the usage limit resets, or no longer
+    /// (`sessions.continueAtReset`).
+    AtReset(bool),
     /// "Send again" for an uncertain send whose preview is the whole text:
     /// queue the text anew, then dismiss the uncertain record. Two calls, in
     /// that order, so a refused add never loses the record.
@@ -202,6 +235,10 @@ impl Op {
             ),
             Self::Clear => (methods::SESSIONS_QUEUE_CLEAR, json!({"sessionId":session})),
             Self::Resume => (methods::SESSIONS_QUEUE_RESUME, json!({"sessionId":session})),
+            Self::AtReset(on) => (
+                methods::SESSIONS_CONTINUE_AT_RESET,
+                json!({"sessionId":session,"cancel":!on}),
+            ),
         }
     }
 
@@ -385,5 +422,24 @@ mod tests {
         assert!(queue.visible());
         queue.merge(&json!({"queuedMessages":[]}));
         assert!(queue.confirmed.is_none() && !queue.visible());
+    }
+
+    #[test]
+    fn a_held_queue_says_what_holds_it() {
+        let mut queue = Queue::default();
+        let mut row = json!({"queuedMessages":[{"id":"q1","text":"next"}],"queuePaused":true,
+            "queueHeld":{"outcome":"stopped","at":5}});
+        queue.merge(&row);
+        assert_eq!(queue.why_paused(), "Stopped. 1 message held.");
+        row["queuedMessages"] = json!([{"id":"q1","text":"a"},{"id":"q2","text":"b"}]);
+        row["queueHeld"]["outcome"] = json!("limit");
+        queue.merge(&row);
+        assert_eq!(queue.why_paused(), "Usage limit reached. 2 messages held.");
+        // Released.
+        queue.merge(&json!({"queuedMessages":[],"queuePaused":false}));
+        assert_eq!(queue, Queue::default());
+        let (method, params) = Op::AtReset(false).wire("a");
+        assert_eq!(method, "sessions.continueAtReset");
+        assert_eq!(params, json!({"sessionId":"a","cancel":true}));
     }
 }

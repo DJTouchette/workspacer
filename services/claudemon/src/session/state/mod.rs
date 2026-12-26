@@ -8,6 +8,7 @@ mod status_line;
 mod subagents;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +100,7 @@ impl TryFrom<workspacer_kernel::SessionMode> for SessionMode {
 /// CLI's control protocol and hooks are enrichment-only (see
 /// `SessionStore::ingest`). The engine never produces the kernel's `Unknown`
 /// fallback; it only exists so a row from a newer peer still parses.
+pub use turn::{TurnEnd, TurnFacts, TurnOutcome};
 pub use workspacer_kernel::Transport;
 
 /// Which agent backend drives a session: the shared kernel's
@@ -276,6 +278,16 @@ pub struct SessionState {
     /// that begins the next turn.
     #[serde(skip)]
     pub rested_at: Option<i64>,
+    /// How the last turn ended ([`TurnEnd`]): finished, failed, on a usage
+    /// limit, stopped by somebody, or cut off as the engine went down. Absent
+    /// while a turn runs and before the first one. It outlives the process:
+    /// a session cut off mid-turn still says so after a restart and a resume,
+    /// until its next turn begins.
+    #[serde(default)]
+    pub last_turn: Option<TurnEnd>,
+    /// What is known so far of how the running turn will end.
+    #[serde(skip)]
+    pub turn: TurnFacts,
     /// Live background tasks visible on the WIRE — any type: async subagents,
     /// `run_in_background` shells (a dev server, a poll loop), workflows. Fed
     /// by the stream driver's `background_tasks_changed` frames
@@ -428,6 +440,8 @@ impl SessionState {
             compacting: false,
             previous_turn_ended_at: None,
             rested_at: None,
+            last_turn: None,
+            turn: TurnFacts::default(),
             resting_until: None,
             last_compact_at: None,
             compaction_count: 0,
@@ -818,10 +832,55 @@ impl SessionState {
 
     /// The mode was `before` and may have changed: note a turn's end.
     pub(crate) fn note_rest(&mut self, before: SessionMode) {
-        if super::checkpoints::is_working(before) && self.mode == SessionMode::Input {
-            let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
-            self.rested_at = Some(now as i64);
+        let worked = super::checkpoints::is_working(before);
+        if !worked {
+            if super::checkpoints::is_working(self.mode) {
+                self.last_turn = None;
+                self.turn = TurnFacts::default();
+            }
+            return;
         }
+        if !matches!(self.mode, SessionMode::Input | SessionMode::Stopped) {
+            return;
+        }
+        let now = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+        if self.mode == SessionMode::Input {
+            self.rested_at = Some(now);
+        }
+        self.last_turn = Some(std::mem::take(&mut self.turn).end(now));
+    }
+
+    /// What a restarted engine should read of the last turn: one that runs
+    /// now will have been cut off, if this engine never records its end.
+    pub fn last_turn_on_record(&self) -> Option<TurnEnd> {
+        if !super::checkpoints::is_working(self.mode) {
+            return self.last_turn.clone();
+        }
+        Some(TurnEnd {
+            outcome: TurnOutcome::Interrupted,
+            reason: None,
+            at: (self.updated_at.unix_timestamp_nanos() / 1_000_000) as i64,
+        })
+    }
+
+    /// The session was cut off mid-turn, and nothing went on with it since.
+    pub fn is_interrupted(&self) -> bool {
+        self.last_turn
+            .as_ref()
+            .is_some_and(|turn| turn.outcome == TurnOutcome::Interrupted)
+    }
+
+    /// Somebody ended the session: a failure or a cut-off turn it still
+    /// showed asks nothing of anybody any more. Whether it showed one.
+    pub(crate) fn settle_turn(&mut self) -> bool {
+        let open = self
+            .last_turn
+            .as_ref()
+            .is_some_and(|turn| !turn.outcome.settled());
+        if open {
+            self.last_turn = None;
+        }
+        open
     }
 
     /// A message reaches the agent now. At the prompt it begins a turn; the
@@ -880,6 +939,11 @@ impl SessionState {
                 self.parent_turn_ended = false;
             }
             HookEventKind::SessionEnd => {
+                // Claude Code closes in order only when it is told to.
+                if !self.turn.cut {
+                    self.turn.stopped = true;
+                    self.settle_turn();
+                }
                 self.mode = SessionMode::Stopped;
                 self.clear_pending();
                 self.live_subagents = 0;
@@ -984,6 +1048,30 @@ impl SessionState {
                     self.mode = SessionMode::Input;
                     self.clear_pending();
                 }
+            }
+
+            // The turn ended on an API error (a usage limit, a refused login,
+            // an overload), which fires this instead of `Stop`.
+            HookEventKind::StopFailure => {
+                let text = |key: &str| {
+                    let text = event.payload.get(key).and_then(Value::as_str)?.trim();
+                    (!text.is_empty()).then(|| text.to_owned())
+                };
+                let kind = text("error");
+                self.turn.kind = match kind.as_deref() {
+                    Some("authentication_failed") => Some(TurnOutcome::SignIn),
+                    Some("billing_error") => Some(TurnOutcome::Limit),
+                    _ => None,
+                };
+                self.turn.fault = text("last_assistant_message")
+                    .or_else(|| text("error_details"))
+                    .or(kind)
+                    .or_else(|| Some("the turn failed".into()));
+                self.live_subagents = 0;
+                self.background_tasks = 0;
+                self.parent_turn_ended = false;
+                self.mode = SessionMode::Input;
+                self.clear_pending();
             }
 
             // Context compaction brackets: PreCompact starts it (Claude is busy

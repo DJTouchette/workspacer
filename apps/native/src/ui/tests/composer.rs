@@ -1070,11 +1070,67 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
             this.extras.limit_dismissed,
             Some(("a".into(), "5-hour", Some(reset)))
         );
+        let now = wks_native::conversation::timing::now_ms() / 1000;
         assert!(
-            this.view.sessions.roster[0].limits.exhausted().is_some(),
+            this.view.sessions.roster[0].limits.exhausted(now).is_some(),
             "dismissing hides the card, not the limit"
         );
     });
+}
+
+/// A turn the limit cut short can go on by itself at the reset, and the card
+/// is gone once that has passed.
+#[gpui::test]
+fn a_turn_cut_short_by_a_limit_can_continue_at_the_reset(cx: &mut TestAppContext) {
+    use wks_native::sessions::message_queue::Op;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let now = wks_native::conversation::timing::now_ms();
+    let show = |visual: &mut VisualTestContext, resets_at: i64, row: serde_json::Value| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                let mut view = state("a");
+                let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+                session.provider = "codex".into();
+                session.merge(&serde_json::json!({
+                    "statusLine": {"fiveHourPct": 100.0, "fiveHourResetsAt": resets_at}}));
+                session.merge(&row);
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    let limit = serde_json::json!({"outcome": "limit", "at": now});
+    let ahead = now / 1000 + 3_600;
+    show(&mut visual, ahead, serde_json::json!({}));
+    assert!(visual.debug_bounds("limit-card").is_some());
+    assert!(visual.debug_bounds("limit-continue").is_none());
+    show(&mut visual, ahead, serde_json::json!({"lastTurn": limit}));
+    effects(&mut commands);
+    click(&mut visual, "limit-continue");
+    let armed = serde_json::json!({"lastTurn": limit, "queuedMessages": [],
+        "continuesAt": ahead * 1000});
+    show(&mut visual, ahead, armed);
+    click(&mut visual, "limit-continue");
+    let ops: Vec<_> = sent_actions(&mut commands);
+    assert!(
+        matches!(
+            ops.as_slice(),
+            [
+                Action::Queue(Op::AtReset(true)),
+                Action::Queue(Op::AtReset(false))
+            ]
+        ),
+        "{ops:?}"
+    );
+    visual.update(|window, _| window.clear_debug_bounds());
+    show(
+        &mut visual,
+        now / 1000 - 1,
+        serde_json::json!({"lastTurn": limit}),
+    );
+    assert!(visual.debug_bounds("limit-card").is_none());
 }
 
 fn composer_draft(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
