@@ -6,6 +6,7 @@
 //! survive a daemon restart — `load_recent_sessions` rehydrates the in-memory
 //! list on boot so prior agents reappear as resumable.
 
+mod forgotten;
 pub mod history;
 pub mod schema;
 
@@ -33,6 +34,8 @@ pub struct Db {
     /// The database file. Transcript copies live beside it
     /// (`history::Db::transcript_copies_dir`).
     path: PathBuf,
+    /// Sessions deleted from History, for the writers still behind them.
+    forgotten: Arc<Mutex<forgotten::Forgotten>>,
 }
 
 /// One keep-warm heartbeat (a warm ping run by `daemon::heartbeat`). Lives in
@@ -137,6 +140,7 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path,
+            forgotten: Default::default(),
         })
     }
 
@@ -172,6 +176,7 @@ impl Db {
     /// [`record_event_with_spawn_facts`](Self::record_event_with_spawn_facts)
     /// for a burst of events, committed together. Each event sits in its own
     /// savepoint, so one that fails is rolled back alone and reported in place.
+    /// One from before its session was deleted from History is left out.
     pub fn record_events_with_spawn_facts<'a>(
         &self,
         events: impl IntoIterator<Item = (&'a HookEvent, SpawnFacts<'a>)>,
@@ -179,7 +184,14 @@ impl Db {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let mut tx = guard.transaction()?;
         let mut results = Vec::new();
+        let forgotten = self.forgotten.lock().expect("forgotten mutex poisoned");
         for (event, facts) in events {
+            if event
+                .timestamp
+                .is_some_and(|at| forgotten.covers(&event.session_id, at))
+            {
+                continue;
+            }
             let mut savepoint = tx.savepoint()?;
             let result = upsert_session_tx(&savepoint, event, facts)
                 .and_then(|()| insert_event_tx(&savepoint, event));

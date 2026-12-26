@@ -306,6 +306,17 @@ fn heartbeat_hooks_never_register_a_session() {
     );
 }
 
+/// Whoever records a hook does so later, and has to know when it arrived.
+#[test]
+fn a_hook_is_passed_on_with_the_time_it_arrived() {
+    let store = SessionStore::new();
+    let mut hooks = store.subscribe_hooks();
+    let before = OffsetDateTime::now_utc();
+    store.ingest(hook("SessionStart", "timed", "/w"));
+    let at = hooks.try_recv().unwrap().timestamp.unwrap();
+    assert!(before <= at && at <= OffsetDateTime::now_utc());
+}
+
 #[test]
 fn unregister_ask_answer_if_only_removes_its_own_channel() {
     // The MCP AskUserQuestion endpoint parks one short-lived channel per

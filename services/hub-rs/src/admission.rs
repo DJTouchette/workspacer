@@ -55,7 +55,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
     }
     // A ticket proposal, the built-in browser an agent drives, the
     // boards it makes, and what a
-    // session may do with the project memory, are its session's, which only a
+    // session may do with the shared memory, are its session's, which only a
     // credential names: a
     // session's own token is stamped here whatever its params say, and only
     // the hub's own connections (a facade that checked the token itself) may

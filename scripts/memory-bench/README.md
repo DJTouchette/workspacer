@@ -30,9 +30,22 @@ python3 report.py
   lists the topics of the notes not shown, as Workspacer does.
 - `saving_at_once.py` has six agents save at the same moment.
 - `overhead.py` prints what each memory adds to a session that does nothing.
-- `memserver.mjs` stands in for the hub. It knows notes about the user as well
-  as notes about a project, which Workspacer does not yet, and `guide.md` is the
-  wording it was measured with.
+- `memserver.mjs` stands in for the hub, and `guide.md` for its instructions.
+
+## Through the real hub
+
+```sh
+cargo build --manifest-path ../../services/hub-rs/Cargo.toml --bin workspacer-rust
+export MEMORY_BENCH_HUB=../../services/hub-rs/target/debug/workspacer-rust
+python3 bench.py claude-sonnet-5-6 none,native,shared 0-4 6
+```
+
+Each chain of sessions then has a hub, a home folder and a config of its own, and
+launches with `workspacer run`. `shared` turns `agents.sharedMemory` on, `native`
+leaves it off, and `none` turns Claude's own memory off as well. This is Claude
+only, and transcripts hold tokens rather than dollars, so the cost reads 0. The
+project brief is kept from one session to the next, as in a real checkout: with
+no memory at all, agents put lasting facts there.
 
 Runs are kept in `runs/`, or in `MEMORY_BENCH_OUT`; a run that has finished is not
 repeated, so delete its folder to do it again. The last three scripts use
