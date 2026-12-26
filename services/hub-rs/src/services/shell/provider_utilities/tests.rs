@@ -538,7 +538,7 @@ async fn handoff_summaries_use_the_title_target_and_report_failures_by_reason() 
 fn brief_limits_are_wider_than_titles_but_bounded() {
     let (title, brief) = (completion::Limits::TITLE, completion::Limits::BRIEF);
     assert_eq!((title.timeout.as_secs(), title.chars), (25, 416));
-    assert!(!title.no_tools && brief.no_tools);
+    assert!(title.no_tools && brief.no_tools);
     assert!(brief.timeout > title.timeout && brief.timeout.as_secs() <= 120);
     assert!(brief.chars > 4_000 && brief.output <= 1024 * 1024);
 }

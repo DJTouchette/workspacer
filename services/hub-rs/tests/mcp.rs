@@ -110,6 +110,25 @@ async fn modern_and_legacy_catalogs_have_private_cache_hints_and_preserve_scope(
                     .as_array()
                     .unwrap_or_else(|| panic!("{method}: {body}"));
                 if method == "tools/list" {
+                    // What lets an agent call the ones that read side by side.
+                    for tool in rows {
+                        let reads = !matches!(
+                            tool["name"].as_str().unwrap(),
+                            "write_file"
+                                | "focus_agent"
+                                | "open_browser"
+                                | "open_pane"
+                                | "open_spawn_dialog"
+                                | "run_ui_action"
+                        );
+                        assert_eq!(
+                            tool["annotations"]["readOnlyHint"] == true,
+                            reads,
+                            "{version}: {tool}"
+                        );
+                        // Only the assistant's credential loads some at once.
+                        assert!(tool.get("_meta").is_none(), "{tool}");
+                    }
                     assert!(rows.iter().any(|tool| tool["name"] == "get_host_cwd"));
                     assert_eq!(
                         rows.iter().any(|tool| tool["name"] == "write_file"),
@@ -2243,6 +2262,78 @@ async fn an_agent_reads_the_load_of_every_host_and_a_viewer_cannot() {
     assert!(
         refused.get("error").is_some() || refused["result"]["isError"] == true,
         "{refused}"
+    );
+    hub.shutdown().unwrap();
+}
+
+/// Claude Code finds MCP tools with a search, a request of its own. The
+/// assistant's catalog says which few to load from the start; an ordinary
+/// session's says nothing, since each one costs a place in every request.
+#[tokio::test]
+async fn only_the_assistants_catalog_loads_its_everyday_tools_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let tokens = root.path().join("tokens.json");
+    let worker = auth::mint(&tokens, Scope::Operator, "session:worker").unwrap();
+    let assistant = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    auth::update_records(&tokens, |records| {
+        for record in records.iter_mut().filter(|r| r.label == "session:juno") {
+            record.metadata.insert("lookout".into(), json!(true));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut options = Options::default();
+    for method in [
+        "lookout.briefing",
+        "lookout.recall",
+        "lookout.note",
+        "lookout.react",
+        "sessions.snapshots",
+        "sessions.snapshot",
+        "sessions.conversation",
+        "launch.spawn",
+    ] {
+        options = options.handler(method, |_, _| async { Ok(json!({})) });
+    }
+    options.control_plane_only = true;
+    options.token = "owner".into();
+    options.scoped_tokens = Some(tokens);
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("missing MCP listener"),
+    };
+    let http = reqwest::Client::new();
+    let mut loaded = Vec::new();
+    for token in [&worker.token, &assistant.token] {
+        let body = result(rpc(&http, &address, token, "tools/list", json!({})).await).await;
+        let tools = body["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "spawn_agent"));
+        let mut names: Vec<String> = tools
+            .iter()
+            .filter(|tool| tool["_meta"]["anthropic/alwaysLoad"] == true)
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        loaded.push(names);
+    }
+    assert!(loaded[0].is_empty(), "{loaded:?}");
+    assert_eq!(
+        loaded[1],
+        [
+            "get_conversation",
+            "get_snapshot",
+            "list_agents",
+            "lookout_briefing",
+            "lookout_note",
+            "lookout_recall",
+            "react"
+        ]
     );
     hub.shutdown().unwrap();
 }

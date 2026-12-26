@@ -97,6 +97,11 @@ pub(super) struct ImageRef {
     pub(super) path: String,
 }
 
+/// How long a message waits for the driver of a session that was just
+/// started. Well inside the embedded client's command timeout, after which a
+/// sender could no longer tell whether its message was delivered.
+const DRIVER_START: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub(super) async fn post_message(
     State(store): State<SessionStore>,
     Path(id): Path<String>,
@@ -116,6 +121,8 @@ pub(super) async fn post_message(
     }
     .hyphenated()
     .to_string();
+    // Before anything below asks how this session takes messages.
+    store.driver_started(&id, DRIVER_START).await;
     // Only the Claude stream driver stamps the uuid on its frame; reporting
     // one for any other session would name a message no receipt will name.
     let stamped = store.get(&id).is_some_and(|state| {
@@ -205,6 +212,47 @@ mod tests {
     use tokio::sync::mpsc;
     // for `oneshot`
     use crate::daemon::api::test_support::{next_input, post_json, request, test_state, wrapper};
+
+    // --- /message right after a spawn -----------------------------------------
+
+    /// The spawn has answered and the driver is not up yet: the message waits
+    /// for it instead of being refused.
+    #[tokio::test]
+    async fn a_message_sent_before_the_driver_is_up_waits_for_it() {
+        let state = test_state();
+        state.store.register_managed("new", "/w", "claude");
+        let sending = tokio::spawn(request(
+            state.clone(),
+            post_json("/sessions/new/message", json!({ "text": "hi" })),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!sending.is_finished(), "waits for the driver");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        state.store.register_managed_input("new", tx);
+        let (status, _) = sending.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rx.try_recv().unwrap(), "hi");
+        assert!(rx.try_recv().is_err(), "delivered once");
+    }
+
+    /// A driver that never came up: refused as any stopped session, at once.
+    #[tokio::test]
+    async fn a_message_to_a_session_that_failed_to_start_is_refused() {
+        let state = test_state();
+        let generation = state.store.claim_generation("new");
+        state.store.register_managed("new", "/w", "claude");
+        let sending = tokio::spawn(request(
+            state.clone(),
+            post_json("/sessions/new/message", json!({ "text": "hi" })),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(state.store.deregister_managed("new", generation));
+        let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(5), sending)
+            .await
+            .expect("no longer waits")
+            .unwrap();
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
 
     // --- /input -------------------------------------------------------------
 

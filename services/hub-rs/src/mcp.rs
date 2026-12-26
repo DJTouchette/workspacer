@@ -71,7 +71,26 @@ struct Identity {
     ephemeral: Option<access::Lease>,
     /// Launched with the shared memory: its catalog has those tools.
     memory: bool,
+    /// Launched as the Lookout: its catalog says which tools to load at once.
+    lookout: bool,
 }
+/// The credential record's mark of a session launched as the Lookout.
+pub(crate) const LOOKOUT_RECORD_KEY: &str = "lookout";
+/// What the Lookout uses in nearly every conversation (`lookout-doctrine.md`).
+/// Claude Code hides MCP tools behind its ToolSearch, a request of its own,
+/// and loads these from the start. Each one's schema is in every request the
+/// Lookout makes, so a big or rare tool (`spawn_agent`) stays behind the search.
+const LOOKOUT_LOADED: [&str; 7] = [
+    "lookout_briefing",
+    "list_agents",
+    "get_snapshot",
+    "get_conversation",
+    "lookout_note",
+    "lookout_recall",
+    "react",
+];
+/// The tool `_meta` key by which Claude Code loads a tool without a search.
+const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 #[derive(Clone)]
 struct Adapter {
     upstream: Option<Arc<crate::provider_relay::UpstreamCaller>>,
@@ -132,6 +151,7 @@ impl Gate {
                 session_id: String::new(),
                 ephemeral: Some(lease),
                 memory: false,
+                lookout: false,
             });
         };
         if token.is_empty() {
@@ -144,6 +164,7 @@ impl Gate {
                 session_id: String::new(),
                 ephemeral: None,
                 memory: false,
+                lookout: false,
             });
         }
         if let Some(lease) = self.access.static_credential(&token) {
@@ -153,6 +174,7 @@ impl Gate {
                 session_id: String::new(),
                 ephemeral: Some(lease),
                 memory: false,
+                lookout: false,
             });
         }
         if let Some(record) = self
@@ -173,6 +195,7 @@ impl Gate {
                 memory: record
                     .metadata
                     .contains_key(crate::services::workspace::memory::RECORD_KEY),
+                lookout: record.metadata.get(LOOKOUT_RECORD_KEY) == Some(&Value::Bool(true)),
             });
         }
         None
@@ -431,6 +454,15 @@ impl ServerHandler for Adapter {
             })
             .cloned()
             .collect();
+        if identity.lookout {
+            for tool in &mut result.tools {
+                if LOOKOUT_LOADED.contains(&tool.name.as_ref()) {
+                    tool.meta
+                        .get_or_insert_default()
+                        .insert(ALWAYS_LOAD.into(), true.into());
+                }
+            }
+        }
         if identity.scope != Scope::Provider {
             result.tools.extend(self.plugins.tools());
         }

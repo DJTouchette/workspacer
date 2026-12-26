@@ -312,6 +312,32 @@ impl SessionStore {
         self.channels.inputs.contains_key(session_id)
     }
 
+    /// Whether `session_id` was just started and its driver does not take
+    /// messages yet: the row says `Input` from the spawn on, but the driver
+    /// registers its prompt channel only once its CLI process is up.
+    fn driver_starting(&self, session_id: &str) -> bool {
+        self.managed_activity.contains_key(session_id)
+            && !self.is_managed(session_id)
+            // An outside engine takes its own messages; no channel comes here.
+            && self.engines.pausable(session_id)
+            && self.wrapper(session_id).is_none()
+            && self
+                .states
+                .get(session_id)
+                .is_some_and(|state| state.mode != SessionMode::Stopped)
+    }
+
+    /// Wait, up to `limit`, for a session that was just started to take
+    /// messages. Returns at once for every other session. A message sent the
+    /// moment a spawn answered would otherwise be refused. It is not queued:
+    /// a sender is told "accepted" only once a driver has the message.
+    pub async fn driver_started(&self, session_id: &str, limit: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while self.driver_starting(session_id) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     /// Externally terminate a managed session. Dropping its prompt channel makes
     /// the adapter's driver loop see `rx.recv() == None` and break, which runs its
     /// cleanup (kills the provider server + TUI child) and then calls
