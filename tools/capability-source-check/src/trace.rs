@@ -2,7 +2,10 @@ use crate::{
     Bound, Report,
     index::{Data, Function, Index, type_name},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 use syn::{Expr, Pat, Stmt, Type};
 #[derive(Clone, Default)]
 struct Value {
@@ -15,10 +18,10 @@ struct Value {
     known_none: bool,
     items: Vec<Value>,
     known_items: bool,
-    closure: Option<Box<syn::ExprClosure>>,
-    captured: Option<Box<Env>>,
+    closure: Option<Rc<syn::ExprClosure>>,
+    captured: Option<Rc<Env>>,
     /// A named function passed as a value (a handler given by name).
-    function: Option<Box<Function>>,
+    function: Option<Rc<Function>>,
     /// Raw caller JSON that the receiver deserializes into its declared
     /// type: a typed handler's parameters before that type is known.
     deserialize: bool,
@@ -58,7 +61,8 @@ struct Trace<'a> {
     return_type: Option<Type>,
     returning: bool,
     scope_key: String,
-    lexical_blocks: Vec<(String, syn::Block)>,
+    /// The local functions of each open block, outermost first.
+    lexical_blocks: Vec<(String, Rc<Vec<syn::ItemFn>>)>,
     next_block_id: usize,
     /// Reading a typed handler's parameter struct (see [`Trace::settle`]).
     typed_payload: bool,
@@ -327,7 +331,17 @@ impl Trace<'_> {
     fn block(&mut self, block: &syn::Block, env: &mut Env) -> Value {
         let key = format!("{}::block{}", self.scope_key, self.next_block_id);
         self.next_block_id += 1;
-        self.lexical_blocks.push((key, block.clone()));
+        let local_functions = block
+            .stmts
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Item(syn::Item::Fn(f)) if !crate::index::excluded(&f.attrs) => {
+                    Some(f.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        self.lexical_blocks.push((key, Rc::new(local_functions)));
         let mut last = Value::default();
         for statement in &block.stmts {
             match statement {
@@ -379,20 +393,10 @@ impl Trace<'_> {
         value.items.clear();
         value
     }
-    fn function(&self, name: &str, receiver: Option<&Value>) -> Option<Function> {
+    fn function(&self, name: &str, receiver: Option<&Value>) -> Option<Rc<Function>> {
         if let Some(receiver) = receiver {
             let hint = receiver.hint.as_ref()?;
-            let found: Vec<_> = self
-                .index
-                .functions
-                .values()
-                .filter(|f| {
-                    f.sig.ident == name
-                        && f.owner
-                            .as_ref()
-                            .is_some_and(|o| self.index.resolve(&f.module, o) == *hint)
-                })
-                .collect();
+            let found = self.index.methods(hint, name);
             if found.len() == 1 {
                 return Some(found[0].clone());
             }
@@ -418,19 +422,8 @@ impl Trace<'_> {
             };
         }
         if !name.contains("::") {
-            for (scope, block) in self.lexical_blocks.iter().rev() {
-                let local: Vec<_> = block
-                    .stmts
-                    .iter()
-                    .filter_map(|s| match s {
-                        Stmt::Item(syn::Item::Fn(f))
-                            if f.sig.ident == name && !crate::index::excluded(&f.attrs) =>
-                        {
-                            Some(f)
-                        }
-                        _ => None,
-                    })
-                    .collect();
+            for (scope, functions) in self.lexical_blocks.iter().rev() {
+                let local: Vec<_> = functions.iter().filter(|f| f.sig.ident == name).collect();
                 if local.len() > 1 {
                     return None;
                 }
@@ -441,14 +434,14 @@ impl Trace<'_> {
                         .position(|(key, _)| key == scope)
                         .unwrap()
                         + 1;
-                    return Some(Function {
+                    return Some(Rc::new(Function {
                         key: format!("{scope}::local::{name}"),
                         module: self.module.clone(),
                         owner: None,
                         sig: function.sig.clone(),
                         block: (*function.block).clone(),
                         lexical_blocks: self.lexical_blocks[..depth].to_vec(),
-                    });
+                    }));
                 }
             }
         }
@@ -602,18 +595,15 @@ impl Trace<'_> {
             return;
         };
         let callback = match handler {
-            Expr::Closure(c) => Some(c.clone()),
-            Expr::Path(p) => env
-                .get(&path_name(&p.path))
-                .and_then(|v| v.closure.as_deref())
-                .cloned(),
+            Expr::Closure(c) => Some(Rc::new(c.clone())),
+            Expr::Path(p) => env.get(&path_name(&p.path)).and_then(|v| v.closure.clone()),
             _ => None,
         };
         let named = match handler {
             Expr::Path(p) if callback.is_none() => {
                 let name = path_name(&p.path);
                 env.get(&name)
-                    .and_then(|v| v.function.as_deref().cloned())
+                    .and_then(|v| v.function.clone())
                     .or_else(|| self.function(&name, None))
             }
             _ => None,
@@ -670,15 +660,16 @@ impl Trace<'_> {
         match expr {
             Expr::Path(p) => {
                 let name = path_name(&p.path);
-                let constant = self.index.resolve(&self.module, &name);
+                let index = self.index;
+                let constant = index.resolve(&self.module, &name);
                 if let Some(value) = env.get(&name) {
                     value.clone()
-                } else if let Some(value) = self.index.constants.get(&constant).cloned() {
+                } else if let Some(value) = index.constants.get(&constant) {
                     if self.constants.contains(&constant) {
                         return Value::default();
                     }
                     self.constants.push(constant);
-                    let value = self.expr(&value, env, expected);
+                    let value = self.expr(value, env, expected);
                     self.constants.pop();
                     value
                 } else if matches!(
@@ -695,7 +686,7 @@ impl Trace<'_> {
                 } else if self.collect {
                     // A handler passed by name to a registration helper.
                     Value {
-                        function: self.function(&name, None).map(Box::new),
+                        function: self.function(&name, None),
                         ..Default::default()
                     }
                 } else {
@@ -735,8 +726,8 @@ impl Trace<'_> {
                     self.returning = previous;
                 }
                 Value {
-                    closure: Some(Box::new(c.clone())),
-                    captured: Some(Box::new(env.clone())),
+                    closure: Some(Rc::new(c.clone())),
+                    captured: Some(Rc::new(env.clone())),
                     ..Default::default()
                 }
             }
@@ -1086,7 +1077,10 @@ impl Trace<'_> {
                         return self.invoke(function, args.get(skip..).unwrap_or_default());
                     }
                     if let Some(callback) = value.closure {
-                        let mut nested = value.captured.map(|e| *e).unwrap_or_else(|| env.clone());
+                        let mut nested = value
+                            .captured
+                            .map(Rc::unwrap_or_clone)
+                            .unwrap_or_else(|| env.clone());
                         for (p, arg) in callback.inputs.iter().zip(&args) {
                             let arg = match p {
                                 Pat::Type(t) if arg.deserialize => {
