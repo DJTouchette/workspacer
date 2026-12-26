@@ -123,6 +123,7 @@ impl SessionStore {
                 st.tool_calls = s.tool_calls;
                 st.user_prompts = s.user_prompt_count;
                 st.conversation_on_record = s.conversation_on_record;
+                st.last_turn = s.last_turn.clone();
                 // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a
@@ -331,6 +332,7 @@ impl SessionStore {
             }
             // A new life: whatever ended the last one no longer describes it.
             entry.stop_reason = None;
+            entry.turn = Default::default();
             entry.never_written = false;
             entry.looked_at = None;
             entry.transport_assumed = false;
@@ -627,7 +629,11 @@ impl SessionStore {
             if st.mode == SessionMode::Stopped {
                 return None;
             }
-            st.mode = SessionMode::Stopped;
+            let before = std::mem::replace(&mut st.mode, SessionMode::Stopped);
+            if !st.turn.cut {
+                st.turn.exited("its process ended");
+            }
+            st.note_rest(before);
             st.updated_at = OffsetDateTime::now_utc();
             Some(st.clone())
         });
@@ -836,6 +842,42 @@ impl SessionStore {
                 entry.looked_at = Some(std::time::Instant::now());
             }
         });
+    }
+
+    /// Somebody asked for the running turn to stop, or for the session to
+    /// end. How the turn ends next is that, whatever the provider calls it.
+    pub fn note_stop_asked(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            if crate::session::checkpoints::is_working(entry.mode) {
+                entry.turn.stopped = true;
+            }
+        }
+    }
+
+    /// The session's agent outlived the engine that recorded its turn as cut
+    /// off: it was not. Its own state is read again next.
+    pub(crate) fn note_found_running(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            if entry.is_interrupted() {
+                entry.last_turn = None;
+            }
+        }
+    }
+
+    /// Workspacer is taking the session's process down for reasons of its
+    /// own: a turn that ends with it was cut off, not stopped by anybody.
+    pub(crate) fn note_cut(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.turn.cut = true;
+        }
+    }
+
+    /// The provider's word on the running turn: an error that will be its
+    /// end unless more output follows it (`None`).
+    pub(crate) fn note_turn_fault(&self, session_id: &str, fault: Option<&str>) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.turn.fault = fault.map(str::to_owned);
+        }
     }
 
     /// How the provider of this life ended, when Workspacer did not stop it.

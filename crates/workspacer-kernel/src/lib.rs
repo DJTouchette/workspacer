@@ -25,7 +25,10 @@
 //!   user's words in a message to the Lookout, which every client hides;
 //! - **sidebar** ([`sidebar`], [`model_name`]): the rules of the session list
 //!   (sections, order, status words, menu) that native runs itself and the Hub
-//!   runs for the phone.
+//!   runs for the phone;
+//! - **turn ends** ([`turn`]): how a session's last turn ended, and what a
+//!   provider's failure text says about it;
+//! - **usage** ([`usage`]): which usage window stops an account, until when.
 //!
 //! The glossary that names these concepts lives in
 //! `.rivet/context/paradigms/ubiquitous-language.md`; the plan behind the
@@ -53,6 +56,8 @@ pub mod reactions;
 mod session;
 pub mod sidebar;
 mod transport;
+pub mod turn;
+pub mod usage;
 #[rustfmt::skip]
 pub mod vocabulary;
 

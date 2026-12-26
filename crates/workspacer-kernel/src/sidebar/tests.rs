@@ -1,9 +1,10 @@
 //! The rules on their own. Whole fleets are held to
 //! `contracts/sidebar-cases.json` by the hub's and the native app's tests.
-use super::list::{lineage_filter, listable, session_sections, sidebar_unseen, SessionSection};
+use super::list::{lineage_filter, listable, session_sections, unseen_since, SessionSection};
 use super::menu::{items, Facts, Item, TriageFacts};
 use super::state::Life;
 use super::*;
+use crate::turn::{TurnEnd, TurnOutcome};
 use crate::SessionMode;
 use std::collections::BTreeSet;
 
@@ -16,6 +17,7 @@ struct Fake {
     made: i64,
     active: i64,
     tools: u64,
+    turn: Option<TurnEnd>,
 }
 
 fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> Fake {
@@ -28,6 +30,7 @@ fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> 
         made,
         active: made,
         tools: 1,
+        turn: None,
     }
 }
 
@@ -55,6 +58,9 @@ impl Row for Fake {
             subagents_ended: true,
             ..Work::default()
         }
+    }
+    fn last_turn(&self) -> Option<&TurnEnd> {
+        self.turn.as_ref()
     }
     fn tool_calls(&self) -> Option<u64> {
         Some(self.tools)
@@ -171,7 +177,10 @@ fn agents_at_work_show_on_whoever_waits_for_them() {
     assert_eq!(delegated(&fleet[0], &fleet), Some(Delegated::Agents));
     assert_eq!(delegated(&fleet[2], &fleet), None, "it works itself");
     // Its finished turn only handed the work on, so it is not waiting on you.
-    assert!(!sidebar_unseen(true, delegated(&fleet[0], &fleet)));
+    assert_eq!(
+        unseen_since(&fleet[0], Some(5), delegated(&fleet[0], &fleet)),
+        None
+    );
     let word = status::status(
         fleet[0].life(),
         status::Facts {
@@ -181,6 +190,75 @@ fn agents_at_work_show_on_whoever_waits_for_them() {
         },
     );
     assert_eq!((word.label, word.tone.as_str()), ("Agents working", "busy"));
+}
+
+#[test]
+fn a_turn_that_did_not_finish_says_so_until_the_next_one() {
+    use TurnOutcome::*;
+    let ended = |outcome, mode| Fake {
+        turn: Some(TurnEnd {
+            outcome,
+            reason: None,
+            at: 9,
+        }),
+        ..row("a", "", mode, 1)
+    };
+    let word = |session: &Fake, facts: status::Facts| {
+        let word = status::status(
+            session.life(),
+            status::Facts {
+                turn: session.turn.as_ref().map(|turn| turn.outcome),
+                ..facts
+            },
+        );
+        (word.label.to_owned(), word.tone.as_str())
+    };
+    let plain = status::Facts::default();
+    for (outcome, label, tone, needs) in [
+        (Finished, "Idle", "muted", false),
+        (Failed, "Failed", "error", true),
+        (SignIn, "Failed", "error", true),
+        (Limit, "Limit", "muted", false),
+        (Stopped, "Stopped", "muted", false),
+        (Interrupted, "Interrupted", "warning", true),
+    ] {
+        let idle = ended(outcome, SessionMode::Input);
+        assert_eq!(word(&idle, plain), (label.into(), tone), "{outcome:?}");
+        // Whoever looked at it, a failure needs you until the next turn.
+        let since = unseen_since(&idle, None, None);
+        assert_eq!(since, needs.then_some(9), "{outcome:?}");
+        assert_eq!(
+            SessionSection::of(&idle, since.is_some()),
+            if needs {
+                SessionSection::NeedsYou
+            } else {
+                SessionSection::Inactive
+            }
+        );
+        let again = ended(outcome, SessionMode::Responding);
+        assert_eq!(word(&again, plain).0, "Working");
+        assert_eq!(unseen_since(&again, None, None), None);
+        // Agents it handed work to come first.
+        let handed = status::Facts {
+            delegated: Some(Delegated::Agents),
+            ..plain
+        };
+        assert_eq!(word(&idle, handed).0, "Agents working");
+        assert_eq!(unseen_since(&idle, None, Some(Delegated::Agents)), None);
+    }
+    let paused = status::Facts {
+        paused: true,
+        ..plain
+    };
+    for (outcome, open, over) in [
+        (Stopped, "Paused", "Ended"),
+        (Interrupted, "Interrupted", "Interrupted"),
+        (Failed, "Failed", "Failed"),
+    ] {
+        let gone = ended(outcome, SessionMode::Stopped);
+        assert_eq!(word(&gone, paused).0, open);
+        assert_eq!(word(&gone, plain).0, over);
+    }
 }
 
 #[test]

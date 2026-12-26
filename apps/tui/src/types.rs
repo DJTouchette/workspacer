@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 pub use workspacer_kernel::{
     HostName, ProfileId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus, Transport,
 };
@@ -316,6 +317,12 @@ pub struct ExecutionEngineMetadata {
     pub readiness: String,
 }
 
+/// A turn end this build cannot read is one it was not told about.
+fn last_turn<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<TurnEnd>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(TurnEnd::read(&value))
+}
+
 /// One live session, as returned by claudemon's `GET /sessions`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Agent {
@@ -399,6 +406,10 @@ pub struct Agent {
     /// tool: waiting between checks, spending no tokens). Still mid-turn.
     #[serde(default, alias = "restingUntil")]
     pub resting_until: Option<i64>,
+    /// How its last turn ended; absent while one runs, and from an older
+    /// daemon.
+    #[serde(default, alias = "lastTurn", deserialize_with = "last_turn")]
+    pub last_turn: Option<TurnEnd>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
     /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
@@ -544,6 +555,8 @@ impl Agent {
     pub fn display_state(&self) -> &str {
         if let Some(failed) = self.launch_failed {
             failed
+        } else if let Some(word) = self.unfinished() {
+            word
         } else if self.is_stopped() && self.paused {
             "paused"
         } else if !self.is_stopped() && self.starting {
@@ -552,6 +565,21 @@ impl Agent {
             "resting"
         } else {
             self.state()
+        }
+    }
+
+    /// The word for a turn that did not finish, while nothing newer runs. One
+    /// the user stopped is waiting for input like any other here: `stopped`
+    /// already names a session that is over.
+    pub fn unfinished(&self) -> Option<&'static str> {
+        if !self.is_stopped() && self.mode != SessionMode::Input {
+            return None;
+        }
+        match self.last_turn.as_ref()?.outcome {
+            TurnOutcome::Failed | TurnOutcome::SignIn => Some("failed"),
+            TurnOutcome::Limit => Some("limit"),
+            TurnOutcome::Interrupted => Some("interrupted"),
+            TurnOutcome::Finished | TurnOutcome::Stopped => None,
         }
     }
 
@@ -2739,6 +2767,30 @@ mod tests {
     }
 
     /// "input" — user's turn to type the next message.
+    #[test]
+    fn a_turn_that_did_not_finish_says_so() {
+        let shown = |mode: &str, outcome: &str| {
+            let a: Agent = serde_json::from_value(serde_json::json!({
+                "session_id": "s", "mode": mode,
+                "last_turn": {"outcome": outcome, "at": 1}}))
+            .unwrap();
+            a.display_state().to_owned()
+        };
+        for (outcome, idle, over) in [
+            ("finished", "input", "stopped"),
+            ("failed", "failed", "failed"),
+            ("sign_in", "failed", "failed"),
+            ("limit", "limit", "limit"),
+            ("interrupted", "interrupted", "interrupted"),
+            ("stopped", "input", "stopped"),
+            ("of a newer daemon", "input", "stopped"),
+        ] {
+            assert_eq!(shown("input", outcome), idle, "{outcome}");
+            assert_eq!(shown("stopped", outcome), over, "{outcome}");
+            assert_eq!(shown("responding", outcome), "responding", "{outcome}");
+        }
+    }
+
     #[test]
     fn mode_input_is_waiting_not_busy() {
         let a = agent_with_mode("input");

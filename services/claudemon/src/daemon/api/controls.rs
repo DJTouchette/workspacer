@@ -37,6 +37,7 @@ pub(super) async fn post_signal(
             return super::pending::stale_card(shown, got);
         }
     }
+    store.note_stop_asked(&id);
     // Managed (adapter-driven) sessions have no Claude-style PTY lifecycle: a
     // terminate/kill must stop the driver loop (which then kills the provider
     // server + TUI), not just poke the attached TUI. SIGINT still forwards to the

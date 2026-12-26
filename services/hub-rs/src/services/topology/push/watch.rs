@@ -6,6 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 
 #[derive(Default)]
 struct State {
@@ -20,6 +21,8 @@ struct State {
     /// Bumped for every notification this session produces, so a delivery
     /// retry can tell that a newer event has replaced the one it carries.
     generation: u64,
+    /// When the hub last carried it on at a usage limit's reset.
+    continued: Option<i64>,
 }
 
 #[derive(Default)]
@@ -238,6 +241,25 @@ fn request_key(s: &Value, ambient: &str) -> String {
     }
 }
 
+/// A turn that did not finish, as title, body and detail; `None` when it did,
+/// or when somebody stopped it.
+fn unfinished(name: &str, turn: Option<&TurnEnd>, ran: i64) -> Option<(String, String, String)> {
+    let turn = turn?;
+    let said = match turn.outcome {
+        TurnOutcome::Finished | TurnOutcome::Stopped => return None,
+        TurnOutcome::Limit => "hit a usage limit",
+        TurnOutcome::SignIn => "needs a sign-in",
+        TurnOutcome::Failed => "failed",
+        TurnOutcome::Interrupted => "was cut off",
+    };
+    let why = turn.reason.as_deref().unwrap_or_default();
+    Some((
+        format!("{name} {said}"),
+        format!("After {}", duration(ran)),
+        clip(&redact(why)),
+    ))
+}
+
 impl Watcher {
     /// The request `session` is blocked on, if it still is.
     pub fn blocked_on(&self, session: &str) -> Option<&str> {
@@ -284,7 +306,28 @@ impl Watcher {
         .find(|name| !name.is_empty())
         .unwrap_or_else(|| "Worker".into());
         if crate::services::sessions::row::SessionRow::new(s).status_ended() {
+            let turn = TurnEnd::read(&s["lastTurn"]);
             return match self.states.remove(id) {
+                // Its process died under a turn, or the turn's error ended it.
+                Some(previous)
+                    if active(&previous.ambient)
+                        && turn.as_ref().is_some_and(|turn| turn.outcome.errored()) =>
+                {
+                    let ran = previous.since.map_or(0, |since| (now - since).max(0));
+                    let (title, body, detail) =
+                        unfinished(&name, turn.as_ref(), ran).unwrap_or_default();
+                    vec![Notification {
+                        kind: Kind::Failed,
+                        title,
+                        body,
+                        detail,
+                        session: id.into(),
+                        ran_for: ran,
+                        at: now,
+                        request: String::new(),
+                        generation: previous.generation + 1,
+                    }]
+                }
                 Some(previous) => vec![Notification {
                     kind: Kind::Ended,
                     title: name,
@@ -409,25 +452,59 @@ impl Watcher {
             && let Some(since) = prior_since
         {
             let elapsed = (now - since).max(0);
-            let detail = s["conversation"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .rev()
-                .find(|row| row["role"] == "assistant" && !text(row, "content").trim().is_empty())
-                .map(|row| clip(&redact(text(row, "content"))))
-                .unwrap_or_default();
-            events.push(Notification {
-                kind: Kind::Finished,
-                title: format!("{name} landed"),
-                body: format!("Ran for {}", duration(elapsed)),
-                detail,
-                session: id.into(),
-                ran_for: elapsed,
-                at: now,
-                request: String::new(),
-                generation: 0,
-            });
+            let turn = TurnEnd::read(&s["lastTurn"]);
+            let (kind, words) = match turn.as_ref().map(|turn| turn.outcome) {
+                // Whoever stopped it knows.
+                Some(TurnOutcome::Stopped) => (Kind::Finished, None),
+                None | Some(TurnOutcome::Finished) => {
+                    let said = s["conversation"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .rev()
+                        .find(|row| {
+                            row["role"] == "assistant" && !text(row, "content").trim().is_empty()
+                        })
+                        .map(|row| clip(&redact(text(row, "content"))))
+                        .unwrap_or_default();
+                    let ran = format!("Ran for {}", duration(elapsed));
+                    (Kind::Finished, Some((format!("{name} landed"), ran, said)))
+                }
+                Some(_) => (Kind::Failed, unfinished(&name, turn.as_ref(), elapsed)),
+            };
+            if let Some((title, body, detail)) = words {
+                events.push(Notification {
+                    kind,
+                    title,
+                    body,
+                    detail,
+                    session: id.into(),
+                    ran_for: elapsed,
+                    at: now,
+                    request: String::new(),
+                    generation: 0,
+                });
+            }
+        }
+        // A row that began this watch may carry an old one.
+        const FRESH_MS: i64 = 2 * 60_000;
+        if let Some(at) = s["continuedAt"].as_i64()
+            && previous.continued != Some(at)
+        {
+            previous.continued = Some(at);
+            if now - at < FRESH_MS {
+                events.push(Notification {
+                    kind: Kind::Resumed,
+                    title: format!("{name} goes on"),
+                    body: "Its usage limit reset".into(),
+                    detail: String::new(),
+                    session: id.into(),
+                    ran_for: 0,
+                    at: now,
+                    request: String::new(),
+                    generation: 0,
+                });
+            }
         }
         if !active(ambient) {
             previous.since = None;

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use workspacer_kernel::model_name::{model_display_name, model_provider, session_model_name};
 use workspacer_kernel::sidebar::list::{
     self, FIRST_TIDY_MIN, SessionSection, TriageLineage, session_cleared, session_sections,
-    sidebar_unseen, stale_idle_roots, triage_sections,
+    stale_idle_roots, triage_sections, unseen_since,
 };
 use workspacer_kernel::sidebar::menu::{self, TriageFacts};
 use workspacer_kernel::sidebar::status::{self, Word};
@@ -210,13 +210,14 @@ fn facts<'a>(session: &'a Session, sessions: &'a [Session], context: &Context) -
     let unseen = status::finished_unseen(life, marked.is_some(), session.resume_refused, failed);
     let delegated = delegated(session, sessions);
     Facts {
-        unseen_since: marked.filter(|_| sidebar_unseen(unseen, delegated)),
+        unseen_since: unseen_since(session, marked.filter(|_| unseen), delegated),
         word: if reachable {
             status::status(
                 life,
                 status::Facts {
                     start_failed: failed,
                     finished_unseen: unseen,
+                    turn: session.last_turn.as_ref().map(|turn| turn.outcome),
                     delegated,
                     paused: paused(session, context),
                     archived: context.archived.contains(&session.key),
