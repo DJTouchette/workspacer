@@ -80,7 +80,7 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. See [branch-review.md](branch-review.md) | Working |
+| Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. Pick lines to quote in a message, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
 | Push | Publishes the checked-out branch under its own name. Never forced | Working |
 | Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in. Agents can open one with `create_pull_request` | Partial (not yet tried against the live services) |
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks, conflicts and the merge while it is idle, and can answer threads | Working |

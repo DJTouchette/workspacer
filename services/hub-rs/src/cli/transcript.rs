@@ -18,8 +18,22 @@ pub(super) fn line(text: &str, width: usize) -> String {
     cut.push('…');
     cut
 }
-/// What a tool call is about: its command, file or query.
+/// The whole plan a call puts forward (`ExitPlanMode`), on its own lines.
+pub(super) fn plan(name: &str, input: &Value) -> Option<String> {
+    let text = input["plan"].as_str().filter(|_| name == "ExitPlanMode")?;
+    Some(clean(text).trim().to_owned()).filter(|text| !text.is_empty())
+}
+/// What a tool call is about: its command, file or query; a plan's title.
 pub(super) fn tool(name: &str, input: &Value) -> String {
+    if let Some(plan) = plan(name, input) {
+        let mut lines = plan.lines().map(str::trim).filter(|l| !l.is_empty());
+        let title = lines
+            .clone()
+            .find(|line| line.starts_with('#'))
+            .or_else(|| lines.next())
+            .unwrap_or_default();
+        return format!("Plan: {}", line(title.trim_start_matches('#'), 160));
+    }
     const TELLING: &[&str] = &[
         "command",
         "file_path",
@@ -127,8 +141,12 @@ impl Printer {
                 self.block(out, &format!("> {}\n", line(&command, 200)));
             }
             "tool_use" => {
-                let call = tool(text("name"), &item["input"]);
-                self.block(out, &format!("[{call}]\n"));
+                // A plan is what the reader is asked to approve: never cut.
+                let call = match plan(text("name"), &item["input"]) {
+                    Some(plan) => format!("[Plan]\n\n{plan}\n"),
+                    None => format!("[{}]\n", tool(text("name"), &item["input"])),
+                };
+                self.block(out, &call);
             }
             "tool_result" if self.full || item["is_error"] == true => {
                 let content = clean(text("content"));
@@ -177,6 +195,26 @@ mod tests {
             out,
             "> go\n\nOne two three\n\n[Bash: cargo test]\n\nOne more\n"
         );
+    }
+    #[test]
+    fn a_plan_is_printed_whole() {
+        let steps: String = (1..60)
+            .map(|n| format!("{n}. A step of the plan\n"))
+            .collect();
+        let input = json!({"plan": format!("# Tidy up\n\n{steps}Last \u{1b}[2Jline\n")});
+        let call = json!({"kind":"tool_use","name":"ExitPlanMode","input":input});
+        assert_eq!(
+            Printer::new(false).print(&[call]),
+            format!("[Plan]\n\n# Tidy up\n\n{steps}Last [2Jline\n")
+        );
+        assert_eq!(tool("ExitPlanMode", &input), "Plan: Tidy up");
+        assert_eq!(
+            tool("ExitPlanMode", &json!({"plan":"Just do it\nnow"})),
+            "Plan: Just do it"
+        );
+        // Another tool's `plan` is an input like any other.
+        assert_eq!(plan("update_plan", &json!({"plan":"x"})), None);
+        assert_eq!(tool("ExitPlanMode", &json!({})), "ExitPlanMode");
     }
     #[test]
     fn agent_text_cannot_drive_the_terminal() {

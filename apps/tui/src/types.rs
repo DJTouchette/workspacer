@@ -647,6 +647,20 @@ impl Agent {
         }
     }
 
+    /// The plan waiting for approval (`ExitPlanMode`), as the agent wrote it.
+    pub fn waiting_plan(&self) -> Option<&str> {
+        let (tool, raw) = self.approval()?;
+        let input = raw
+            .get("tool_input")
+            .or_else(|| raw.get("input"))
+            .unwrap_or(raw);
+        (tool == "ExitPlanMode")
+            .then(|| input.get("plan")?.as_str())
+            .flatten()
+            .map(str::trim)
+            .filter(|plan| !plan.is_empty())
+    }
+
     pub fn questions(&self) -> Option<&[Question]> {
         match &self.pending {
             Some(Pending::Question { questions, .. }) => Some(questions),

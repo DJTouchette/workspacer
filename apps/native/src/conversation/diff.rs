@@ -2,6 +2,7 @@
 //! each line keeps its old and new line numbers, as a Git client shows them.
 
 use std::collections::HashMap;
+use std::ops::{Range, RangeInclusive};
 
 /// Rows shown before the view asks the user to open the file instead.
 pub const MAX_ROWS: usize = 20_000;
@@ -207,6 +208,158 @@ pub fn rows_by_file<'a>(
         .collect()
 }
 
+fn is_line(row: &Row) -> bool {
+    matches!(row.kind, Kind::Context | Kind::Added | Kind::Removed)
+}
+
+/// The rows of the hunk that line `ix` is in: how far a selection begun there
+/// reaches. `None` for a row that is no line of a file.
+pub fn hunk_around(rows: &[Row], ix: usize) -> Option<Range<usize>> {
+    rows.get(ix).filter(|row| is_line(row))?;
+    let within = |row: &Row| is_line(row) || row.kind == Kind::Note;
+    let start = rows[..ix]
+        .iter()
+        .rposition(|row| !within(row))
+        .map_or(0, |at| at + 1);
+    let end = rows[ix..]
+        .iter()
+        .position(|row| !within(row))
+        .map_or(rows.len(), |at| ix + at);
+    Some(start..end)
+}
+
+/// Lines picked out of one hunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picked {
+    /// `src/lib.rs:41-44`, with the old numbers for lines that are gone.
+    pub place: String,
+    /// The lines. With removed ones among others, each keeps its marker.
+    pub text: String,
+    /// Where they are in the file as it is after the change.
+    pub line: Option<u32>,
+}
+
+/// The lines in `range` of `rows`, from the file `path`.
+pub fn pick(rows: &[Row], range: RangeInclusive<usize>, path: &str) -> Option<Picked> {
+    let first = *range.start();
+    let lines: Vec<&Row> = rows.get(range)?.iter().filter(|row| is_line(row)).collect();
+    let gone = lines.iter().all(|row| row.kind == Kind::Removed);
+    let marked = !gone && lines.iter().any(|row| row.kind == Kind::Removed);
+    let numbers = |row: &&Row| if gone { row.old } else { row.new };
+    let from = lines.iter().find_map(numbers)?;
+    let to = lines.iter().rev().find_map(numbers)?;
+    let mut place = format!("{path}:{from}");
+    if to != from {
+        place.push_str(&format!("-{to}"));
+    }
+    if gone {
+        place.push_str(if to == from {
+            " (removed line)"
+        } else {
+            " (removed lines)"
+        });
+    }
+    let text: Vec<String> = lines
+        .iter()
+        .map(|row| {
+            let marker = match row.kind {
+                _ if !marked => "",
+                Kind::Added => "+",
+                Kind::Removed => "-",
+                _ => " ",
+            };
+            let more = if row.cut { "…" } else { "" };
+            format!("{marker}{}{more}", row.text)
+        })
+        .collect();
+    Some(Picked {
+        place,
+        text: text.join("\n"),
+        line: if gone {
+            new_line(rows, first)
+        } else {
+            Some(from)
+        },
+    })
+}
+
+/// The line of the new file at row `ix`; for a removed one, the line that
+/// took its place.
+fn new_line(rows: &[Row], ix: usize) -> Option<u32> {
+    let hunk = hunk_around(rows, ix)?;
+    rows[ix..hunk.end]
+        .iter()
+        .find_map(|row| row.new)
+        .or_else(|| rows[hunk.start..ix].iter().rev().find_map(|row| row.new))
+}
+
+/// The first changed line of a file's diff, in the file as it is now.
+pub fn first_change(rows: &[Row]) -> Option<u32> {
+    let ix = rows
+        .iter()
+        .position(|row| matches!(row.kind, Kind::Added | Kind::Removed))?;
+    new_line(rows, ix)
+}
+
+/// The file row `ix` belongs to, by the `---`/`+++` lines above it: its new
+/// name, or the old one of a deleted file.
+pub fn path_at(rows: &[Row], ix: usize) -> Option<String> {
+    rows.get(..ix)?
+        .iter()
+        .rev()
+        .skip_while(|row| row.kind != Kind::File)
+        .take_while(|row| row.kind == Kind::File)
+        .find_map(|row| {
+            // Git ends a name that has spaces with a tab.
+            let name = row.text.get(4..)?.trim_end_matches('\t');
+            let name = unquote(name);
+            (name != "/dev/null").then(|| {
+                name.strip_prefix("a/")
+                    .or_else(|| name.strip_prefix("b/"))
+                    .unwrap_or(&name)
+                    .to_owned()
+            })
+        })
+}
+
+/// A name as git C-quotes it ([`header_path`]), read back.
+fn unquote(name: &str) -> String {
+    let Some(inner) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else {
+        return name.to_owned();
+    };
+    let mut out = Vec::new();
+    let mut bytes = inner.bytes().peekable();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        match bytes.next() {
+            Some(b'a') => out.push(0x07),
+            Some(b'b') => out.push(0x08),
+            Some(b't') => out.push(b'\t'),
+            Some(b'n') => out.push(b'\n'),
+            Some(b'v') => out.push(0x0b),
+            Some(b'f') => out.push(0x0c),
+            Some(b'r') => out.push(b'\r'),
+            Some(d @ b'0'..=b'7') => {
+                let mut value = u32::from(d - b'0');
+                for _ in 0..2 {
+                    let Some(d @ b'0'..=b'7') = bytes.peek().copied() else {
+                        break;
+                    };
+                    bytes.next();
+                    value = value * 8 + u32::from(d - b'0');
+                }
+                out.push(value as u8);
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Git's one-letter status for a porcelain row, preferring the working tree.
 pub fn status_letter(staged: &str, unstaged: &str) -> char {
     let pick = |s: &str| s.chars().next().filter(|c| *c != ' ');
@@ -264,6 +417,56 @@ index 1111111..2222222 100644
         assert_eq!(diff.rows[7].text, "new");
         assert_eq!((diff.added, diff.removed), (2, 1));
         assert!(!diff.truncated && !diff.binary);
+    }
+
+    #[test]
+    fn picked_lines_say_where_they_are() {
+        let rows = parse(SAMPLE).rows;
+        let picked = |range| pick(&rows, range, "src/lib.rs").unwrap();
+        // keep, -old, +new, +more, blank, then the note.
+        assert_eq!(hunk_around(&rows, 7), Some(5..11));
+        assert_eq!(hunk_around(&rows, 4), None, "a heading is no line");
+        let one = picked(8..=8);
+        assert_eq!(
+            (one.place.as_str(), one.text.as_str()),
+            ("src/lib.rs:12", "more")
+        );
+        assert_eq!(one.line, Some(12));
+        let added = picked(7..=8);
+        assert_eq!(
+            (added.place.as_str(), added.text.as_str()),
+            ("src/lib.rs:11-12", "new\nmore")
+        );
+        // Mixed, each line says which side it is on.
+        let mixed = picked(5..=10);
+        assert_eq!(mixed.place, "src/lib.rs:10-13");
+        assert_eq!(mixed.text, " keep\n-old\n+new\n+more\n ");
+        // Removed only: the old numbers, and the line now in their place.
+        let gone = picked(6..=6);
+        assert_eq!(
+            (gone.place.as_str(), gone.text.as_str()),
+            ("src/lib.rs:11 (removed line)", "old")
+        );
+        assert_eq!(gone.line, Some(11));
+        assert_eq!(first_change(&rows), Some(11));
+        assert_eq!(pick(&rows, 10..=10, "x"), None);
+        assert_eq!(pick(&rows, 9..=99, "x"), None);
+    }
+
+    #[test]
+    fn a_row_of_a_longer_patch_knows_its_file() {
+        let rows = parse(
+            "diff --git a/a b.txt b/a b.txt\n--- a/a b.txt\t\n+++ b/a b.txt\t\n@@ -1 +1 @@\n-one\n+two\ndiff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\n--- \"a/caf\\303\\251.txt\"\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+        )
+        .rows;
+        assert_eq!(path_at(&rows, 5).as_deref(), Some("a b.txt"));
+        assert_eq!(path_at(&rows, rows.len() - 1).as_deref(), Some("café.txt"));
+        assert_eq!(path_at(&rows, 1), None);
+        // Nothing of the file is left to open at.
+        assert_eq!(pick(&rows, 10..=10, "café.txt").unwrap().line, None);
+        for name in ["plain.rs", "with \"quotes\"\t\\.rs", "naïve/ü.rs"] {
+            assert_eq!(unquote(&header_path('b', name)), format!("b/{name}"));
+        }
     }
 
     #[test]

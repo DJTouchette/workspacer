@@ -49,7 +49,7 @@ session, under the agent's own credential.
 |---|---|
 | `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
 | `ps` | List agents, paused ones included; `--all` adds ended ones |
-| `logs AGENT` | Print the transcript; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
+| `logs AGENT` | Print the transcript, plans whole; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
 | `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
 | `wait AGENT…` | Block until each has finished or needs you |
 | `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval; `approve --always=N` also grants the "always allow" choice `ps` lists as N |

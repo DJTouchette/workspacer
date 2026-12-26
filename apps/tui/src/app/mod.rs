@@ -116,6 +116,8 @@ pub struct App {
     /// overlay is open (see [`crate::runs`]) — nothing is read for a session
     /// nobody is looking at.
     pub runs: std::collections::HashMap<SessionId, crate::runs::SessionRuns>,
+    /// The note going with a refusal, while it is typed.
+    pub deny_note: Option<DenyForm>,
     /// The rename overlay, when open.
     pub rename: Option<RenameForm>,
     /// Custom per-cwd display names (persisted); empty when none set.
@@ -385,6 +387,7 @@ impl App {
             picker: None,
             managed_providers: HashMap::new(),
             perm_modes: HashMap::new(),
+            deny_note: None,
             rename: None,
             names: crate::names::load(),
             projects: crate::projects::Projects::new(),

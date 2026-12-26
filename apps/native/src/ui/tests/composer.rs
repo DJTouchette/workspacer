@@ -1799,3 +1799,99 @@ fn a_new_message_starting_like_the_waiting_one_stays_whole(cx: &mut TestAppConte
         );
     }
 }
+
+/// "a" with a plan waiting.
+fn plan_state() -> View {
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+        wks_native::wire::dto::session::approval(&serde_json::json!({
+            "toolName": "ExitPlanMode",
+            "toolInput": {"plan": "1. Add the parser\n2. Wire the CLI"},
+        })),
+    );
+    view
+}
+
+#[gpui::test]
+fn a_message_while_a_plan_waits_keeps_planning_and_never_approves(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let draft = |visual: &mut VisualTestContext, text: &str| {
+        let text = text.to_owned();
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |c, cx| c.set_value(text, window, cx));
+                this.composer.update(cx, |c, cx| c.focus(window, cx));
+            })
+        });
+        visual.run_until_parked();
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(plan_state()), window, cx);
+            this.extras
+                .quotes
+                .insert("a".into(), vec!["Wire the CLI".into()]);
+        })
+    });
+    draft(&mut visual, "not yet, tests first");
+    effects(&mut commands);
+    assert!(visual.debug_bounds("composer-send-now").is_none());
+    let kept = |sent: Vec<Command>| match sent.as_slice() {
+        [
+            Command::Act {
+                session,
+                action: Action::DenyWithNote(note, _),
+            },
+        ] => {
+            assert_eq!(session.as_str(), "a");
+            note.clone()
+        }
+        other => panic!("expected one refusal with a note, got {}", other.len()),
+    };
+    // The button and the send key do the same, the quote included.
+    click(&mut visual, "composer-keep-planning");
+    let note = kept(effects(&mut commands));
+    assert_eq!(note, "> Wire the CLI\n\nnot yet, tests first");
+    // Refused, it stays, and the send key does the same; taken, it goes.
+    let answer = |visual: &mut VisualTestContext, number: u64, error: Option<&str>| {
+        let mut view = plan_state();
+        let card = view.sessions.roster[0].card();
+        view.sessions.receipt = Some(ActionReceipt {
+            number,
+            session: "a".into(),
+            action: Action::DenyWithNote(note.clone(), card),
+            error: error.map(str::to_owned),
+            refusal: None,
+            delivered: Default::default(),
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        workspace.read_with(visual, |this, cx| {
+            let quotes = this.extras.quotes.get("a").map_or(0, Vec::len);
+            (this.composer.read(cx).value().to_string(), quotes)
+        })
+    };
+    assert_eq!(
+        answer(&mut visual, 1, Some("Disconnected")),
+        ("not yet, tests first".to_owned(), 1)
+    );
+    // The click took the focus.
+    draft(&mut visual, "not yet, tests first");
+    effects(&mut commands);
+    visual.simulate_keystrokes("ctrl-enter");
+    assert_eq!(kept(effects(&mut commands)), note);
+    assert_eq!(answer(&mut visual, 2, None), (String::new(), 0));
+    effects(&mut commands);
+
+    // More than a note can hold is said, not cut or sent.
+    draft(&mut visual, &"x".repeat(4001));
+    click(&mut visual, "composer-keep-planning");
+    assert!(effects(&mut commands).is_empty());
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value().len(), 4001)
+    });
+}

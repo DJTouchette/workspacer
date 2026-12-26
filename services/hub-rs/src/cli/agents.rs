@@ -353,7 +353,8 @@ async fn pick(target: &Target, reference: &str) -> Result<Picked> {
 }
 
 /// What `row` waits for, as lines to show, and the commands that settle it.
-fn request(row: &Value, short: &str) -> String {
+/// `printed`: its transcript is on the screen above, a waiting plan with it.
+fn request(row: &Value, short: &str, printed: bool) -> String {
     let mut out = String::new();
     if let Some(questions) = row["pendingQuestions"].as_array() {
         for question in questions {
@@ -381,15 +382,22 @@ fn request(row: &Value, short: &str) -> String {
         return out;
     }
     let pending = &row["pendingApproval"];
+    let (name, input) = (
+        pending["toolName"].as_str().unwrap_or("a tool"),
+        &pending["toolInput"],
+    );
+    let plan = transcript::plan(name, input);
+    out.push_str(&format!("  {}\n", transcript::tool(name, input)));
+    if plan.is_some() && !printed {
+        out.push_str(&format!("  workspacer logs {short}   to read it\n"));
+    }
+    let reason = if plan.is_some() {
+        "WHAT TO CHANGE"
+    } else {
+        "REASON"
+    };
     out.push_str(&format!(
-        "  {}\n",
-        transcript::tool(
-            pending["toolName"].as_str().unwrap_or("a tool"),
-            &pending["toolInput"]
-        )
-    ));
-    out.push_str(&format!(
-        "  workspacer approve {short}   or   workspacer deny {short} REASON\n"
+        "  workspacer approve {short}   or   workspacer deny {short} {reason}\n"
     ));
     for (at, option) in pending["alwaysOptions"]
         .as_array()
@@ -411,7 +419,7 @@ fn say(err: &mut dyn Write, outcome: &Outcome, short: &str) -> Result<()> {
         Outcome::Failed(why) => writeln!(err, "{short} failed: {}", transcript::line(why, 400))?,
         Outcome::NeedsYou(row) => {
             let state = State::of(row, &Value::Null).words();
-            write!(err, "{short} {state}:\n{}", request(row, short))?;
+            write!(err, "{short} {state}:\n{}", request(row, short, false))?;
         }
         Outcome::TimedOut => writeln!(err, "{short} is still working; stopped waiting for it")?,
     }
@@ -798,7 +806,7 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
         if let Some((row, state)) = at.checked_sub(1).map(|at| &shown[at])
             && state.needs_you()
         {
-            write!(out, "{}", request(row, short(id_of(row), &listed)))?;
+            write!(out, "{}", request(row, short(id_of(row), &listed), false))?;
         }
     }
     Ok(0)
@@ -862,7 +870,7 @@ pub(super) async fn logs(
             err,
             "{}:\n{}",
             state.words(),
-            request(&picked.row, &picked.short)
+            request(&picked.row, &picked.short, true)
         )?;
     }
     Ok(0)
@@ -927,7 +935,8 @@ async fn follow(
             Some(Outcome::NeedsYou(row)) => {
                 if asked != row["pendingRequestId"] || asked.is_null() {
                     write!(out, "{}", if args.json { "" } else { printer.end() })?;
-                    say(err, &Outcome::NeedsYou(row.clone()), short)?;
+                    let state = State::of(&row, &Value::Null).words();
+                    write!(err, "{short} {state}:\n{}", request(&row, short, true))?;
                     asked = match &row["pendingRequestId"] {
                         Value::Null => true.into(),
                         id => id.clone(),
@@ -1368,6 +1377,27 @@ mod tests {
     fn code(error: &anyhow::Error) -> i32 {
         error.downcast_ref::<target::Stop>().unwrap().code
     }
+    #[test]
+    fn a_waiting_plan_says_where_to_read_it_unless_it_was_just_printed() {
+        let row = json!({"pendingApproval": {
+            "toolName": "ExitPlanMode",
+            "toolInput": {"plan": "# Add a parser\n\n1. Lexer\n2. Parser"},
+        }});
+        let asked = request(&row, "3f2a91c0", false);
+        assert!(asked.contains("Plan: Add a parser"), "{asked}");
+        assert!(asked.contains("workspacer logs 3f2a91c0"), "{asked}");
+        assert!(asked.contains("WHAT TO CHANGE"), "{asked}");
+        let followed = request(&row, "3f2a91c0", true);
+        assert!(!followed.contains("workspacer logs"), "{followed}");
+        let other =
+            json!({"pendingApproval": {"toolName": "Bash", "toolInput": {"command": "ls"}}});
+        let asked = request(&other, "3f2a91c0", false);
+        assert!(
+            !asked.contains("logs") && asked.contains("REASON"),
+            "{asked}"
+        );
+    }
+
     #[test]
     fn an_agent_is_named_by_id_unique_prefix_or_name_and_never_guessed() {
         let rows = [

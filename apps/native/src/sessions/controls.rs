@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 
 use crate::kernel::{PendingRequestId, methods};
 
+/// The most characters a denial's note may have; the engine keeps no more.
+pub const MAX_NOTE: usize = 4000;
+
 #[derive(Clone, Debug)]
 pub enum Action {
     /// `sessions.sendMessage` with the hub's default delivery: while a turn
@@ -254,9 +257,10 @@ impl Action {
     }
 
     /// The composer draft this action carries away once it succeeds: a send,
-    /// or a draft put on the queue.
+    /// a draft put on the queue, or one that answered a waiting plan.
     pub fn draft_text(&self) -> Option<&str> {
         match self {
+            Self::DenyWithNote(note, _) => Some(note),
             Self::Queue(crate::sessions::message_queue::Op::Add(text)) => Some(text),
             other => other.sent_text(),
         }

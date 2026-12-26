@@ -2671,3 +2671,115 @@ fn a_commit_message_belongs_to_its_folder(cx: &mut TestAppContext) {
     open(&mut visual, "/two");
     assert_eq!(typed(&visual), "For two");
 }
+
+#[gpui::test]
+fn lines_picked_in_changes_go_to_the_sessions_composer_or_the_editor(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    use wks_native::requests::WorkspaceRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = before_branch_review(state("a"));
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
+            this.update_view(Arc::new(view), window, cx);
+            this.composer
+                .update(cx, |c, cx| c.set_value("why this?", window, cx));
+            this.open_feature(Screen::Changes, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Changes {
+            cwd: "/repo".into(),
+        }),
+        1,
+        serde_json::json!({"branch": "main", "root": "/repo", "files": [
+            {"path": "src/lib.rs", "staged": " ", "unstaged": "M"},
+        ]}),
+    );
+    let read = |visual: &mut VisualTestContext, number, new: &str| {
+        request_state(
+            &workspace,
+            visual,
+            ContextRequest::Workspace(WorkspaceRequest::Diff {
+                cwd: "/repo".into(),
+                path: "src/lib.rs".into(),
+                old_path: None,
+                staged: false,
+                untracked: false,
+            }),
+            number,
+            serde_json::json!({"diff": format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -40,3 +40,3 @@\n keep\n-old\n+{new}\n end\n")}),
+        );
+        visual.run_until_parked();
+    };
+    read(&mut visual, 2, "new");
+    let click_line = |visual: &mut VisualTestContext, ix: usize| {
+        let row = bounds_of(visual, &format!("diff-line-{ix}"));
+        visual.simulate_click(
+            gpui::point(row.left() + px(140.), row.center().y),
+            Modifiers::default(),
+        );
+        visual.run_until_parked();
+    };
+    let opened = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        effects(commands).into_iter().find_map(|c| match c {
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::FilePreview {
+                target,
+                ..
+            })) => Some((target.path, target.line)),
+            _ => None,
+        })
+    };
+    // With nothing picked, the file opens at its first change.
+    effects(&mut commands);
+    click(&mut visual, "review-open-file");
+    assert_eq!(
+        opened(&mut commands),
+        Some(("/repo/src/lib.rs".into(), Some(41)))
+    );
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.close_file_viewer(window, cx)));
+    visual.run_until_parked();
+
+    // A pick does not outlive the diff it was made on.
+    click_line(&mut visual, 6);
+    assert!(visual.debug_bounds("diff-pick").is_some());
+    read(&mut visual, 3, "newer");
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("diff-pick").is_none());
+
+    click_line(&mut visual, 7);
+    click(&mut visual, "diff-pick-open");
+    assert_eq!(
+        opened(&mut commands),
+        Some(("/repo/src/lib.rs".into(), Some(42)))
+    );
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.close_file_viewer(window, cx)));
+    visual.run_until_parked();
+
+    // The removed line: its old place is said, and the chat opens with the
+    // quote above the draft.
+    click_line(&mut visual, 5);
+    click(&mut visual, "diff-pick-quote");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.screen, Screen::Conversation);
+        assert_eq!(
+            this.extras.quotes["a"],
+            ["src/lib.rs:41 (removed line)\nold"]
+        );
+        assert_eq!(this.composer.read(cx).value().as_ref(), "why this?");
+    });
+    assert!(
+        effects(&mut commands)
+            .iter()
+            .all(|c| !matches!(c, Command::Act { .. })),
+        "nothing is sent"
+    );
+}
