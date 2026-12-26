@@ -2827,6 +2827,10 @@
             "kind": "boolean",
             "omit": "zero"
           },
+          "dialog": {
+            "kind": "string",
+            "omit": "zero"
+          },
           "height": {
             "kind": "number",
             "omit": "zero"

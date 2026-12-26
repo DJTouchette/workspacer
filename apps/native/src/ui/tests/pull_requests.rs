@@ -411,6 +411,7 @@ fn pull_request_and_ticket_switches_write_the_hubs_settings(cx: &mut TestAppCont
         ("pr-auto-link-switch", "/pullRequests/autoLink", false),
         ("pr-notify-agent-switch", "/pullRequests/notifyAgent", true),
         ("ticket-notify-agent-switch", "/tickets/notifyAgent", true),
+        ("browser-allow-all-switch", "/browser/allowAllSites", true),
     ] {
         effects(&mut commands);
         let bounds = visual.debug_bounds(switch).unwrap();

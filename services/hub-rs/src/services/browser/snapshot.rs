@@ -10,7 +10,7 @@
 //! A ref is the element's backend DOM node id. What a password field holds
 //! is never in it, not even its length.
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Bytes of one snapshot, about.
 const LIMIT: usize = 40 * 1024;
@@ -33,8 +33,12 @@ pub(super) struct Frame {
 pub(super) struct Snapshot {
     pub text: String,
     /// Every element a ref was written for.
-    pub refs: BTreeSet<u64>,
+    pub refs: BTreeMap<u64, Called>,
 }
+
+/// The role and name of an element that no other of its snapshot has: enough
+/// to know it by when the page has drawn it anew. None for any other.
+pub(super) type Called = Option<(String, String)>;
 
 struct Tree<'a> {
     nodes: HashMap<&'a str, &'a Value>,
@@ -60,6 +64,9 @@ impl Line {
             value: value.into(),
             ..Self::default()
         }
+    }
+    fn called(&self) -> (String, String) {
+        (self.role.to_string(), self.name.to_string())
     }
     fn is_text(&self) -> bool {
         self.role.is_empty()
@@ -276,12 +283,15 @@ fn shown_role(role: &str) -> String {
 #[derive(Default)]
 struct Writer {
     text: String,
-    refs: BTreeSet<u64>,
+    refs: BTreeMap<u64, Called>,
+    /// How often each role and name is there.
+    seen: HashMap<(String, String), usize>,
     left_out: usize,
 }
 
 impl Writer {
     fn write(&mut self, line: &Line, depth: usize) {
+        *self.seen.entry(line.called()).or_default() += 1;
         if self.text.len() >= LIMIT {
             self.left_out += 1;
         } else {
@@ -301,7 +311,8 @@ impl Writer {
         }
         if let Some(backend) = line.backend {
             self.text.push_str(&format!(" [ref=e{backend}]"));
-            self.refs.insert(backend);
+            let called = Some(line.called()).filter(|(_, name)| !name.is_empty());
+            self.refs.insert(backend, called);
         }
         for mark in &line.marks {
             self.text.push_str(&format!(" [{mark}]"));
@@ -350,6 +361,12 @@ pub(super) fn format(frames: &[Frame], page: &str) -> Snapshot {
     }
     if writer.text.is_empty() {
         writer.text.push_str("(the page is empty)\n");
+    }
+    let seen = writer.seen;
+    for called in writer.refs.values_mut() {
+        if called.as_ref().is_some_and(|called| seen[called] > 1) {
+            *called = None;
+        }
     }
     Snapshot {
         text: writer.text,
@@ -452,7 +469,20 @@ mod tests {
              - list [ref=e40]\n\
              \x20 - listitem [ref=e41]: One\n"
         );
-        assert!(snapshot.refs.contains(&14) && !snapshot.refs.contains(&1));
+        assert!(snapshot.refs.contains_key(&14) && !snapshot.refs.contains_key(&1));
+    }
+
+    #[test]
+    fn only_a_name_no_other_element_has_tells_which_one_it_is() {
+        let nodes = vec![
+            node(1, "RootWebArea", "", json!({}), &[2, 3, 4]),
+            node(2, "button", "Edit", json!({}), &[]),
+            node(3, "button", "Edit", json!({}), &[]),
+            node(4, "button", "Save", json!({}), &[]),
+        ];
+        let refs = format(&page(nodes), "http://localhost/").refs;
+        assert_eq!(refs[&4], Some(("button".into(), "Save".into())));
+        assert!([2, 3].iter().all(|id| refs[id].is_none()), "{refs:?}");
     }
 
     #[test]

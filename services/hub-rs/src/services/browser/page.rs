@@ -125,7 +125,7 @@ const SET_VALUE: &str = r"function (value) {
 }";
 
 const CHOOSE: &str = r"function (wanted) {
-  if (this.localName !== 'select') return { error: 'not a <select>' };
+  if (this.localName !== 'select') return { error: 'the page made this list itself. Click it, take a snapshot, and click the choice' };
   const same = (a, b) => (a || '').replace(/\s+/g, ' ').trim() === b.trim();
   const options = [...this.options];
   const found = options.find((o) => o.value === wanted) || options.find((o) => same(o.label, wanted) || same(o.text, wanted));
@@ -266,6 +266,12 @@ impl Page {
             json!({"objectId": object}),
         );
         answer(result.map_err(|error| about(node, error))?)
+    }
+
+    /// Whether the element is still a part of the page.
+    pub(super) async fn has(&self, node: u64) -> bool {
+        let there = self.on(node, "function () { return this.isConnected; }", json!([]));
+        !matches!(there.await, Ok(Value::Bool(false)) | Err(_))
     }
 
     pub(super) async fn describe(&self, node: u64) -> Result<Element> {
@@ -823,6 +829,33 @@ pub(super) fn request_ended(tab: &mut Tab, params: &Value) {
             entry["error"] = json!(error);
         }
     }
+}
+
+/// The scripts' requests since `from` that the server refused or that failed,
+/// in words; a page often says less.
+pub(super) fn failures(tab: &Tab, from: i64) -> Option<String> {
+    let failed: Vec<String> = tab
+        .network
+        .entries
+        .iter()
+        .filter(|entry| entry["at"].as_i64().is_some_and(|at| at >= from))
+        .filter(|entry| matches!(entry["type"].as_str(), Some("xhr" | "fetch")))
+        .filter_map(|entry| {
+            let status = entry["status"].as_u64().filter(|status| *status >= 400);
+            let error = entry["error"].as_str().filter(|e| *e != "net::ERR_ABORTED");
+            let why = status.map(|s| s.to_string()).or(error.map(str::to_owned))?;
+            let text = |key: &str| entry[key].as_str().unwrap_or_default();
+            Some(format!("{} {} ({why})", text("method"), text("url")))
+        })
+        .collect();
+    let first = super::service::cut(failed.first()?, 200);
+    let more = match failed.len() {
+        1 => String::new(),
+        count => format!(" and {} more", count - 1),
+    };
+    Some(format!(
+        "A request failed: {first}{more}. See the page's logs."
+    ))
 }
 
 #[cfg(test)]

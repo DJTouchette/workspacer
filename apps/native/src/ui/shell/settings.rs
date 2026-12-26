@@ -973,8 +973,8 @@ impl Workspace {
             S::Integrations,
             "browser-sites",
             "Sites",
-            "Sites you always allow in the built-in browser. Pages on this machine need no answer.",
-            "browser sites allowed blocked permission always allow remove",
+            "Which sites agents may open in the built-in browser. Pages on this machine need no answer.",
+            "browser sites allowed blocked permission always allow all approve ask every remove",
             Layout::Block,
             self.render_browser_sites(cx),
         ));
