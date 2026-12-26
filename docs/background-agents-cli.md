@@ -48,7 +48,7 @@ session, under the agent's own credential.
 | Command | Does |
 |---|---|
 | `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
-| `ps` | List agents, paused and crashed ones included; `--all` adds ended ones |
+| `ps` | List agents, paused and crashed ones included; `--all` adds ended and archived ones |
 | `logs AGENT` | Print the transcript; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
 | `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
 | `wait AGENT…` | Block until each has finished or needs you |
@@ -175,12 +175,17 @@ under it. Waiting on any of these returns 1 with that reason.
 A turn that did not finish also holds the messages queued behind it: `ps` and
 `stop --interrupt` say how many.
 
+An agent that shows nothing for five minutes, with no command running, has "No
+activity for N min" under it. One that leaves an interrupt unanswered says so:
+`stop` ends it, and a message resumes its conversation.
+
 ## Approvals and permissions
 
 An unattended agent that needs an approval **waits**. It is never approved or
 denied on a timer. `ps` shows what it wants, phones get the usual notification,
 and `run --wait`, `send --wait` and `wait` return 4 with the command that settles
-it. `logs --follow` keeps following, since someone else may settle it.
+it. An agent whose browser waits for you to allow a site reads `needs site` and
+returns 4 as well; only the desktop app can answer that. `logs --follow` keeps following, since someone else may settle it.
 
 `approve`, `deny` and `answer` name the request the CLI just showed. If the agent
 has moved on to another, the hub refuses instead of settling the wrong one.

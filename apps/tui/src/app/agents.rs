@@ -65,6 +65,9 @@ impl App {
             if !a.is_stopped() {
                 self.seen_live.insert(a.session_id.clone());
             }
+            if !a.is_remote() {
+                a.site = self.sites.get(a.session_id.as_str()).cloned();
+            }
             a.paused = a.is_stopped()
                 && !a.is_remote()
                 && open.is_some_and(|o| o.is_paused(a.session_id.as_str()));

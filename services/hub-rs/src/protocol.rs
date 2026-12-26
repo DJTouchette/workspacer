@@ -265,6 +265,8 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
     }
     let seconds = match method {
         "launch.spawn" => 360,
+        // The agent ends, then that launch runs.
+        "sessions.endAndResume" => 390,
         // Inventory, preparation and the engine starting a CLI.
         "launch.prewarm" => 90,
         "launch.handoffAgentBrief" => 180,

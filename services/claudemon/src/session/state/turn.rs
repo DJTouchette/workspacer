@@ -14,6 +14,8 @@ pub struct TurnFacts {
     pub cut: bool,
     /// The last error, unless output followed it.
     pub fault: Option<String>,
+    /// The agent's last message.
+    pub reply: Option<String>,
     /// What kind of error `fault` is, when the provider says so itself.
     pub kind: Option<TurnOutcome>,
 }
@@ -40,12 +42,37 @@ impl TurnFacts {
         } else {
             (TurnOutcome::Finished, None)
         };
+        let reply = self
+            .reply
+            .filter(|_| outcome == TurnOutcome::Finished)
+            .and_then(|reply| first_words(&reply));
         TurnEnd {
             outcome,
             reason,
+            reply,
             at,
         }
     }
+}
+
+/// A reply as a row carries it: the first line that says something, without
+/// the Markdown that opens it.
+fn first_words(reply: &str) -> Option<String> {
+    const MAX_CHARS: usize = 200;
+    let line = reply
+        .lines()
+        .map(|line| {
+            line.trim_start_matches(['#', '>', '*', '-', '`', ' ', '\t'])
+                .trim_end()
+        })
+        .find(|line| line.chars().any(char::is_alphanumeric))?;
+    Some(
+        line.replace("**", "")
+            .replace('`', "")
+            .chars()
+            .take(MAX_CHARS)
+            .collect(),
+    )
 }
 
 /// An error's text as a row carries it: its first line, bounded.

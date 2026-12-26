@@ -14,6 +14,7 @@
 //!
 //! Bus namespace: `browser.*`.
 mod agent;
+pub(crate) mod asks;
 mod cdp;
 mod chromium;
 mod handlers;
@@ -41,6 +42,7 @@ pub(crate) fn open(
     endpoints: &Endpoints,
     rows: Rows,
     config: Option<Arc<Config>>,
+    asks: Arc<asks::Asks>,
 ) -> Option<Arc<Browsers>> {
     if host.control_plane_only || host.browser.off {
         return None;
@@ -55,6 +57,7 @@ pub(crate) fn open(
         hub,
         rows,
         config,
+        asks,
         config_dir: host.config_dir.clone(),
         engine: host.engine.clone(),
         listeners: [endpoints.address, endpoints.mcp_address]
