@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::data_dir::{PREVIEW_DATA_FOLDER, adopt_preview_directory};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Backend stores are isolated from an existing Go stack. Provider accounts
 /// and the cleanup of old Claude hooks still use their chosen home.
@@ -211,6 +212,7 @@ pub(super) async fn run(
         }
         else{anyhow::bail!("Owned hub stopped before native readiness");}
         tracing::info!(stage="native",elapsed_ms=started.elapsed().as_millis() as u64,"backend startup");
+        RUNNING.store(true,Ordering::Release);
         status.send_replace(Status::Ready(Ready {bus_url:"in-process".into(),engine_api:Some(format!("http://{}",engine.api_addr)),engine_hook:Some(format!("http://{}",engine.hook_addr)),owned_listeners}));
         let mut hub_status=handle.status();
         tokio::select! {
@@ -226,6 +228,7 @@ pub(super) async fn run(
         }
     }.await;
     let cleanup = owner.shutdown().await;
+    RUNNING.store(false, Ordering::Release);
     match (result, cleanup) {
         (Err(error), Err(cleanup)) => {
             Err(error.context(format!("Rust backend cleanup also failed: {cleanup:#}")))
@@ -233,6 +236,13 @@ pub(super) async fn run(
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
         (Ok(()), Ok(())) => Ok(()),
     }
+}
+
+/// This process runs an engine, whose agents end with it.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn running() -> bool {
+    RUNNING.load(Ordering::Acquire)
 }
 
 /// The MCP facade's port in the desktop app and `workspacer serve`.

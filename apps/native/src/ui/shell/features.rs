@@ -338,6 +338,8 @@ pub(in crate::ui) struct Extras {
     pub title_sent_after: u64,
     /// Archive changes sent to the hub and not yet confirmed: shown at once,
     /// settled by the hub's document or by the request's receipt.
+    /// Sessions at work whose archive can still be undone.
+    pub archive_leaving: Vec<super::super::sessions::archive::Leaving>,
     pub archive_pending: std::collections::BTreeMap<String, bool>,
     /// A session [`Self::notice`] is about, by that notice's words, for the
     /// button that opens it.
@@ -615,6 +617,7 @@ impl Extras {
             title_picker_key: String::new(),
             title_sent: None,
             title_sent_after: 0,
+            archive_leaving: Vec::new(),
             archive_pending: Default::default(),
             notice_session: None,
             resume_open: None,

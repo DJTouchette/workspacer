@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::providers::{apply_updates, AgentUpdate, UsageAcc};
-use crate::session::conversation::ConversationStore;
+use crate::session::conversation::{ConversationItem, ConversationStore};
 use crate::session::state::{TurnEnd, TurnOutcome};
 
 struct Agent {
@@ -218,8 +218,80 @@ fn a_cut_off_turn_survives_the_engine_and_ending_it_settles_it() {
     store.states.get_mut("a").unwrap().last_turn = Some(TurnEnd {
         outcome: TurnOutcome::Interrupted,
         reason: None,
+        reply: None,
         at: 1,
     });
     store.note_found_running("a");
     assert_eq!(store.get("a").unwrap().last_turn, None);
+}
+
+#[test]
+fn a_finished_turn_carries_the_first_words_of_its_reply() {
+    let mut agent = Agent::working();
+    agent.says(vec![
+        text("Looking."),
+        text("\n## **Done**: `npm test` passes\n\nDetails follow."),
+        AgentUpdate::Idle,
+    ]);
+    let turn = agent.store.get("a").unwrap().last_turn.unwrap();
+    assert_eq!(turn.reply.as_deref(), Some("Done: npm test passes"));
+
+    agent.says(vec![AgentUpdate::Busy]);
+    agent.says(vec![error("boom"), AgentUpdate::Idle]);
+    let turn = agent.store.get("a").unwrap().last_turn.unwrap();
+    assert_eq!(turn.reply, None, "a failure says why instead");
+}
+
+const LATER: i64 = 6 * 60_000;
+
+#[test]
+fn a_silent_turn_is_marked_until_the_next_sign_of_life() {
+    let mut agent = Agent::working();
+    let now = crate::session::prompt_cache::now_ms();
+    let quiet = |agent: &Agent| agent.store.get("a").unwrap().quiet_since.is_some();
+    agent.store.mark_quiet(&agent.conv, now);
+    assert!(!quiet(&agent), "not at once");
+    agent.store.mark_quiet(&agent.conv, now + LATER);
+    assert!(quiet(&agent));
+    agent.says(vec![text("Still here")]);
+    assert!(!quiet(&agent));
+
+    // A command that takes its time is no silence.
+    let command = ConversationItem::ToolUse {
+        id: "t1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "sleep 900"}),
+        timestamp: None,
+    };
+    agent.conv.push("a", vec![command]);
+    agent.store.mark_quiet(&agent.conv, now + 2 * LATER);
+    assert!(!quiet(&agent));
+
+    // Nor is a prompt that waits for its user.
+    let mut agent = Agent::working();
+    agent.says(vec![AgentUpdate::Idle]);
+    agent.store.mark_quiet(&agent.conv, now + 2 * LATER);
+    assert!(!quiet(&agent));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupt_nobody_answers_is_said_so() {
+    let wait = || tokio::time::sleep(std::time::Duration::from_secs(11));
+    let unanswered = |agent: &Agent| agent.store.get("a").unwrap().interrupt_unanswered.is_some();
+    let mut agent = Agent::working();
+    agent.store.note_stop_asked("a");
+    agent.store.watch_interrupt("a");
+    assert!(!unanswered(&agent));
+    wait().await;
+    assert!(unanswered(&agent));
+    agent.says(vec![AgentUpdate::Idle]);
+    assert!(!unanswered(&agent), "it ended after all");
+
+    // One that stopped in time, and works on something else since.
+    let mut agent = Agent::working();
+    agent.store.note_stop_asked("a");
+    agent.store.watch_interrupt("a");
+    agent.says(vec![AgentUpdate::Idle, AgentUpdate::Busy]);
+    wait().await;
+    assert!(!unanswered(&agent));
 }

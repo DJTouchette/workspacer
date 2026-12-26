@@ -423,6 +423,7 @@ impl SessionStore {
     }
 
     pub async fn record_output(&self, session_id: &str, chunk: &[u8]) {
+        self.note_sign(session_id);
         // Track the child's bracketed-paste state. When the TUI (re-)enables
         // paste mode — the strongest available signal that its composer is
         // mounted and accepting input — release any messages held behind the
@@ -462,6 +463,7 @@ impl SessionStore {
         chunk: &[u8],
         generation: u64,
     ) {
+        self.note_sign(session_id);
         let Some(buf) = self.pty.buffers.get(session_id).map(|e| e.clone()) else {
             return;
         };

@@ -259,6 +259,45 @@ async fn open_set(client: &Client) -> Value {
         .await
         .unwrap_or_default()
 }
+/// `listed`, and every session the list leaves out: archived ones, and ones
+/// that ended long ago. Those say so in `archived` and have no live state.
+async fn with_older(client: &Client, listed: Vec<Value>) -> Result<Vec<Value>> {
+    let (recent, archive) = tokio::join!(
+        client.call(methods::SESSIONS_RECENT, json!({})),
+        client.call(methods::SESSION_ARCHIVE_GET, json!({}))
+    );
+    let archived = archive.unwrap_or_default()["archived"].take();
+    let Value::Array(recent) = recent? else {
+        anyhow::bail!("the hub sent no list of older sessions");
+    };
+    Ok(add_older(listed, recent, &archived))
+}
+fn add_older(mut listed: Vec<Value>, recent: Vec<Value>, archived: &Value) -> Vec<Value> {
+    let known: std::collections::BTreeSet<String> =
+        listed.iter().map(|row| id_of(row).to_owned()).collect();
+    for mut row in recent {
+        if known.contains(id_of(&row)) {
+            continue;
+        }
+        let put_away = row["archived"] == true || !archived[id_of(&row)].is_null();
+        row["archived"] = put_away.into();
+        row["label"] = row["name"].take();
+        row["lastActivity"] = row["updatedAt"].clone();
+        if row["mode"] == "unknown" {
+            row["mode"] = "stopped".into();
+        }
+        listed.push(row);
+    }
+    listed
+}
+/// The state shown: an archived session is that, however it ended.
+fn says(state: State, row: &Value) -> &'static str {
+    if state.over() && row["archived"] == true {
+        "archived"
+    } else {
+        state.says(row)
+    }
+}
 fn id_of(row: &Value) -> &str {
     row["sessionId"].as_str().unwrap_or("")
 }
@@ -347,14 +386,47 @@ async fn pick(target: &Target, reference: &str) -> Result<Picked> {
     let client = target.connect().await?;
     let (rows, open) = tokio::join!(rows(&client), open_set(&client));
     let rows = rows?;
-    let row = resolve(reference, &rows, &open)?;
+    let (row, rows) = match resolve(reference, &rows, &open) {
+        Ok(row) => (row, rows),
+        // Perhaps one the list leaves out.
+        Err(error) => {
+            let Ok(all) = with_older(&client, rows).await else {
+                return Err(error);
+            };
+            (resolve(reference, &all, &open)?, all)
+        }
+    };
     let short = short(id_of(&row), &rows).to_owned();
     Ok(Picked { client, row, short })
+}
+
+/// What there is to say of an agent at work that gives no sign of it.
+fn stuck(row: &Value, state: State, short: &str) -> Option<String> {
+    if state != State::Working {
+        return None;
+    }
+    if row["interruptUnanswered"].is_i64() {
+        return Some(format!(
+            "it has not answered the interrupt; `workspacer stop {short}` ends it, and a message resumes it"
+        ));
+    }
+    let since = row["quietSince"].as_i64()?;
+    let now = chrono::Utc::now().timestamp_millis();
+    Some(workspacer_kernel::sidebar::status::quiet(since, now))
 }
 
 /// What `row` waits for, as lines to show, and the commands that settle it.
 fn request(row: &Value, short: &str) -> String {
     let mut out = String::new();
+    if let (State::NeedsSite, Some(site)) = (
+        State::of(row, &Value::Null),
+        row["browserAsk"]["site"].as_str(),
+    ) {
+        return format!(
+            "  Open {} in its browser? Answer in the desktop app\n",
+            transcript::line(site, 200)
+        );
+    }
     if let Some(questions) = row["pendingQuestions"].as_array() {
         for question in questions {
             let asked = question["question"]
@@ -715,8 +787,11 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     let target = target::require(args).await?;
     let client = target.connect().await?;
     let (listed, open) = tokio::join!(rows(&client), open_set(&client));
+    let listed = match (listed?, all) {
+        (listed, true) => with_older(&client, listed).await?,
+        (listed, false) => listed,
+    };
     client.close();
-    let listed = listed?;
     let mut shown: Vec<(&Value, State)> = listed
         .iter()
         .map(|row| (row, State::of(row, &open)))
@@ -728,12 +803,12 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     // What needs you, then what works, then the rest; the latest first.
     shown.sort_by_key(|(row, state)| {
         let rank = match state {
-            State::NeedsApproval | State::NeedsAnswer => 0,
+            _ if state.needs_you() => 0,
             _ if state.left(row).is_some_and(|turn| turn.outcome.needs_you()) => 0,
             State::Starting | State::Working => 1,
             State::Idle => 2,
             State::Paused => 3,
-            State::Ended | State::Failed => 4,
+            _ => 4,
         };
         (rank, quiet_for(row).unwrap_or(i64::MAX))
     });
@@ -744,7 +819,7 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
                 let mut row = (*row).clone();
                 let short = short(id_of(&row), &listed).to_owned();
                 row["shortId"] = short.into();
-                row["state"] = state.says(&row).replace(' ', "-").into();
+                row["state"] = says(*state, &row).replace(' ', "-").into();
                 row
             })
             .collect();
@@ -775,7 +850,7 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
         let dash = |text: String| if text.is_empty() { "-".into() } else { text };
         table.push([
             short(id_of(row), &listed).to_owned(),
-            state.says(row).to_owned(),
+            says(*state, row).to_owned(),
             dash(name_of(row)),
             dash(transcript::line(row["provider"].as_str().unwrap_or(""), 20)),
             dash(permission(row).to_owned()),
@@ -806,6 +881,9 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
             write!(out, "{}", request(row, short(id_of(row), &listed)))?;
         } else if let Some(why) = state.left(row).and_then(|turn| turn.reason) {
             writeln!(out, "  {}", transcript::line(&why, 200))?;
+        }
+        if let Some(stuck) = stuck(row, *state, short(id_of(row), &listed)) {
+            writeln!(out, "  {stuck}")?;
         }
         if row["queueHeld"].is_object()
             && let Some(held) = held(row)
@@ -1418,6 +1496,45 @@ mod tests {
         }
         assert_eq!(short("3f2a91c0-aaaa", &rows), "3f2a91c0-a");
         assert_eq!(short("77777777-cccc", &rows), "77777777");
+    }
+    #[test]
+    fn a_site_and_a_silent_agent_are_said_in_the_list() {
+        let site = json!({"mode":"responding","browserAsk":{"site":"https://a.test"}});
+        assert_eq!(
+            request(&site, "3f2a"),
+            "  Open https://a.test in its browser? Answer in the desktop app\n"
+        );
+        let since = chrono::Utc::now().timestamp_millis() - 6 * 60_000 - 1;
+        let mut row = json!({"mode":"responding","quietSince":since});
+        let said = |row: &Value| stuck(row, State::of(row, &Value::Null), "3f2a");
+        assert_eq!(said(&row).unwrap(), "No activity for 6 min");
+        row["interruptUnanswered"] = since.into();
+        assert!(said(&row).unwrap().contains("workspacer stop 3f2a"));
+        row["mode"] = "input".into();
+        assert_eq!(said(&row), None);
+    }
+    #[test]
+    fn the_whole_list_has_archived_sessions_too() {
+        let recent = vec![
+            json!({"sessionId":"a","name":"Live","mode":"input"}),
+            json!({"sessionId":"b","name":"Put away","mode":"stopped","updatedAt":5}),
+            json!({"sessionId":"c","name":"Long ago","mode":"unknown","archived":true}),
+            json!({"sessionId":"d","name":"Ended","mode":"stopped","archived":false}),
+        ];
+        let listed = vec![row("a", "Live", "responding")];
+        let rows = add_older(listed, recent, &json!({"b": 1}));
+        let said: Vec<_> = rows
+            .iter()
+            .map(|row| (name_of(row), says(State::of(row, &Value::Null), row)))
+            .collect();
+        let expected = [
+            ("Live", "working"),
+            ("Put away", "archived"),
+            ("Long ago", "archived"),
+            ("Ended", "ended"),
+        ];
+        assert_eq!(said, expected.map(|(name, state)| (name.to_owned(), state)));
+        assert_eq!(rows[1]["lastActivity"], 5);
     }
     #[test]
     fn a_permission_mode_the_provider_lacks_is_refused_not_approximated() {

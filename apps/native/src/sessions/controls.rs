@@ -2,7 +2,7 @@
 //! and how a card's decision binds to the pending request the user saw.
 use serde_json::{Value, json};
 
-use crate::kernel::{PendingRequestId, methods};
+use crate::kernel::{PendingRequestId, SessionId, methods};
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -42,7 +42,16 @@ pub enum Action {
         message: String,
         emoji: Option<String>,
     },
+    /// Allow, once each, every approval named: the sessions of one project
+    /// that ask the very same (`sessions.approveSame`).
+    ApproveSame(Vec<(SessionId, PendingRequestId)>),
     Stop,
+    /// Go on with a turn that was cut off, resuming its session first when
+    /// it stopped.
+    Continue,
+    /// End an agent that answers nothing and start it again on the same
+    /// conversation (`sessions.endAndResume`).
+    EndAndResume,
     Answer(String, Option<PendingRequestId>),
     Answers(Vec<String>, Option<PendingRequestId>),
     Terminate,
@@ -123,6 +132,18 @@ impl Action {
                 methods::SESSIONS_APPROVE,
                 json!({"sessionId":id,"decision":"yes","alwaysOption":option,"requestId":card}),
             ),
+            Self::ApproveSame(cards) => {
+                let items: Vec<_> = cards
+                    .iter()
+                    .map(|(session, request)| json!({"sessionId":session,"requestId":request}))
+                    .collect();
+                (methods::SESSIONS_APPROVE_SAME, json!({"items":items}))
+            }
+            Self::Continue => (
+                methods::SESSIONS_SEND_MESSAGE,
+                json!({"sessionId":id, "text":"continue", "resumePaused":true}),
+            ),
+            Self::EndAndResume => (methods::SESSIONS_END_AND_RESUME, json!({"sessionId":id})),
             Self::Compact(instructions) => {
                 let mut params = json!({"sessionId":id});
                 if !instructions.trim().is_empty() {

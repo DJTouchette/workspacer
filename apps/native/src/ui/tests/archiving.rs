@@ -405,3 +405,49 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
         "restoring never signals"
     );
 }
+
+/// A working agent is hidden at once and only ended when the offer to undo
+/// has lapsed; undone, it was never touched.
+#[gpui::test]
+fn archiving_a_session_at_work_can_be_undone(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[1].mode = Some("responding".into());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings_path = None;
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let _ = archive_effects(&mut commands);
+    // At work, it is listed first.
+    let listed = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, cx| this.visible_sessions(cx))
+    };
+    click(&mut visual, "sidebar-archive-0");
+    assert_eq!(listed(&visual), [0]);
+    assert!(archive_effects(&mut commands).is_empty(), "not ended yet");
+    click(&mut visual, "archive-undo-button-0");
+    assert_eq!(listed(&visual), [1, 0]);
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    visual.run_until_parked();
+    assert!(archive_effects(&mut commands).is_empty(), "never ended");
+
+    click(&mut visual, "sidebar-archive-0");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(7));
+    visual.run_until_parked();
+    let sent = archive_effects(&mut commands);
+    assert!(
+        sent.iter().any(
+            |c| matches!(c, Command::Request(wks_native::requests::ContextRequest::Sessions(
+            wks_native::requests::SessionsRequest::EndSession { session })) if session == "b")
+        ),
+        "ended once the offer lapsed"
+    );
+    assert_eq!(listed(&visual), [0]);
+}

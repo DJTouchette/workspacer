@@ -67,10 +67,13 @@
       "required": ["outcome", "at"],
       "properties": {
         "outcome": { "enum": ["finished", "failed", "limit", "sign_in", "stopped", "interrupted"], "description": "failed: an error or its process ended it. limit: the account's usage limit. sign_in: the provider refused the login. stopped: somebody stopped it. interrupted: Workspacer or the machine went down under it. Read an unknown word as absent." },
+        "reply": { "type": "string", "description": "The first words of the agent's last message. Only with finished." },
         "reason": { "type": "string", "description": "The provider's words, or how its process exited. Only with failed, limit and sign_in." },
         "at": { "type": "integer", "description": "Unix ms." }
       }
     },
+    "quiet_since": { "type": "integer", "description": "Unix ms of the running turn's last sign of life. Present once it has been silent for minutes with no command or subagent of its own running and no card open; gone at the next sign." },
+    "interrupt_unanswered": { "type": "integer", "description": "Unix ms an interrupt was sent that the turn it was meant for still runs under 10 seconds later. Gone when that turn ends." },
     "background_tasks": { "type": "integer", "minimum": 0 },
     "background_task_list": { "type": "array", "items": { "$ref": "#/$defs/backgroundTask" } },
     "goal": { "$ref": "#/$defs/codexGoal" },

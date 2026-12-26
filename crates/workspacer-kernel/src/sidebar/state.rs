@@ -15,7 +15,7 @@ use crate::SessionMode;
 ///    [`Paused`](Self::Paused), else [`Archived`](Self::Archived), else
 ///    [`Ended`](Self::Ended);
 /// 2. a pending Approval or Question card: [`Approval`](Self::Approval) /
-///    [`Question`](Self::Question);
+///    [`Question`](Self::Question), a held page [`Site`](Self::Site);
 /// 3. launching or resuming (the `starting` mark, or a mode of `unknown`):
 ///    [`Starting`](Self::Starting);
 /// 4. otherwise the mode itself, with the hub's `ambientState` spellings
@@ -35,6 +35,8 @@ pub enum DisplayState<'a> {
     /// Waiting on an answer: a pending Question card, or a mode of
     /// `question` (`waiting_input`).
     Question,
+    /// Its browser asks whether it may open a site.
+    Site,
     /// Launching or resuming, before its first runtime event.
     Starting,
     /// Producing a turn (`responding`; the hub's `streaming`, `working`...).
@@ -56,9 +58,9 @@ impl DisplayState<'_> {
         matches!(self, Self::Paused | Self::Archived | Self::Ended)
     }
 
-    /// Blocked on a person: an Approval or a Question.
+    /// Blocked on a person: an Approval, a Question or a site to allow.
     pub fn is_blocked(&self) -> bool {
-        matches!(self, Self::Approval | Self::Question)
+        matches!(self, Self::Approval | Self::Question | Self::Site)
     }
 }
 
@@ -154,6 +156,8 @@ pub struct Life<'a> {
     pub approval: bool,
     /// A Question card is pending.
     pub question: bool,
+    /// Its browser holds a page until the user allows the site.
+    pub site: bool,
 }
 
 impl<'a> Life<'a> {
@@ -163,7 +167,7 @@ impl<'a> Life<'a> {
 
     /// A card waits on a person (whether or not the session still runs).
     pub fn pending(self) -> bool {
-        self.approval || self.question
+        self.approval || self.question || self.site
     }
 
     /// What a client shows: its mode, status, `starting` mark and pending
@@ -184,6 +188,9 @@ impl<'a> Life<'a> {
         }
         if self.question {
             return DisplayState::Question;
+        }
+        if self.site {
+            return DisplayState::Site;
         }
         if self.starting() {
             return DisplayState::Starting;

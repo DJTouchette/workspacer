@@ -433,6 +433,19 @@ impl Draw<'_> {
             "menu": self.menu(session, root).iter().map(|item| item.id()).collect::<Vec<_>>(),
         });
         let mut put = |key: &str, value: Value| row[key] = value;
+        // What it wants, or how it ended, while it needs somebody.
+        if let Some(line) = status::line(
+            life,
+            facts.unseen_since.is_some(),
+            session.last_turn.as_ref(),
+            session.asks.as_deref(),
+        ) {
+            put("line", json!(line));
+        }
+        // Each client counts the minutes on its own clock.
+        if let Some(since) = session.quiet_since.filter(|_| life.working()) {
+            put("quietSince", json!(since));
+        }
         if let Some(host) = &session.host {
             put("host", json!(host));
         }

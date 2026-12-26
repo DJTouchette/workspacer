@@ -550,6 +550,34 @@ fn rows_without_ambient_state_change_nothing_and_runs_count_from_their_start() {
     assert_eq!(watcher.snapshot(&row("idle"), 460_000)[0].ran_for, 60_000);
 }
 #[test]
+fn a_held_site_is_asked_about_once() {
+    let mut watcher = watch::Watcher::default();
+    let row = |ambient: &str, ask: Value| json!({"sessionId":"s","label":"api","ambientState":ambient,"browserAsk":ask});
+    let ask = |id: &str, site: &str| json!({"id":id,"site":site,"at":1});
+    assert!(
+        watcher
+            .snapshot(&row("thinking", Value::Null), 0)
+            .is_empty()
+    );
+    let one = row("thinking", ask("1", "https://one.test"));
+    let events = watcher.snapshot(&one, 1_000);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, Kind::Needs);
+    assert_eq!(events[0].body, "Allow a site in its browser?");
+    assert_eq!(events[0].detail, "https://one.test");
+    assert!(watcher.snapshot(&one, 2_000).is_empty(), "a republish");
+    let two = row("streaming", ask("2", "https://two.test"));
+    assert_eq!(watcher.snapshot(&two, 3_000).len(), 1, "another site");
+    // Answered: the turn goes on, and still ends as one.
+    assert!(
+        watcher
+            .snapshot(&row("thinking", Value::Null), 4_000)
+            .is_empty()
+    );
+    let landed = watcher.snapshot(&row("idle", Value::Null), 60_000);
+    assert_eq!(landed[0].kind, Kind::Finished);
+}
+#[test]
 fn a_turn_that_did_not_finish_never_landed() {
     let row = |ambient: &str, turn: Value| {
         json!({"sessionId":"s","label":"api","ambientState":ambient,"lastTurn":turn,

@@ -72,6 +72,8 @@ const FULL: &[&str] = &[
     "sessions.queueClear",
     "sessions.queueResume",
     "sessions.continueAtReset",
+    "sessions.approveSame",
+    "sessions.endAndResume",
     "sessions.snapshots",
     "sessions.snapshot",
     "sessions.terminalInput",

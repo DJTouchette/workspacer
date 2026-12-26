@@ -2,7 +2,8 @@
 # model provider. Every user turn is recorded; a prompt containing
 # "hold:<name>" keeps its turn open until the test creates release-<name>,
 # "limit:<seconds>" then ends it on a usage limit that resets so much later,
-# "until-stopped" waits for an interrupt, and "ask-question" parks an
+# "until-stopped" waits for an interrupt, "frozen" never reads another line,
+# "run:<command>" asks to run it, and "ask-question" parks an
 # AskUserQuestion until answered.
 import json
 import os
@@ -12,7 +13,7 @@ import time
 
 root = Path(os.environ["WKS_QUEUE_FIXTURE"])
 args = sys.argv[1:]
-session = args[args.index("--session-id") + 1]
+session = args[args.index("--session-id" if "--session-id" in args else "--resume") + 1]
 logfile = root / ("received-" + session + ".jsonl")
 
 
@@ -42,7 +43,7 @@ def finish(reply):
 emit({"type": "system", "subtype": "init", "session_id": session, "model": "claude-sonnet-4-6", "claude_code_version": "2.1.299", "tools": [], "mcp_servers": []})
 for line in sys.stdin:
     frame = json.loads(line)
-    if frame.get("type") == "control_response" and frame.get("response", {}).get("request_id") == "queue-question":
+    if frame.get("type") == "control_response" and frame.get("response", {}).get("request_id") in ("queue-question", "queue-command"):
         record({"answered": True})
         finish("answered")
         continue
@@ -80,6 +81,13 @@ for line in sys.stdin:
         deadline = time.monotonic() + 60
         while not release.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
+    if "frozen" in prompt:
+        time.sleep(120)
+    if "run:" in prompt:
+        emit({"type": "control_request", "request_id": "queue-command", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "t1", "input": {
+                "command": prompt.split("run:", 1)[1].strip(), "description": "For " + session}}})
+        continue
     if "until-stopped" in prompt:
         continue
     if "limit:" in prompt:

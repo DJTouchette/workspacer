@@ -15,7 +15,7 @@ pub(in crate::ui) const LARGE_CONTEXT: u64 = 50_000;
 #[derive(Default)]
 pub(in crate::ui) struct CacheUi {
     /// The redraw pending at the next expiry, with the expiry it is for.
-    clock: Option<(i64, gpui::Task<()>)>,
+    pub(in crate::ui) clock: Option<(i64, gpui::Task<()>)>,
     /// Notes closed, by session and expiry: a cache that warms up and goes
     /// cold again is news again.
     dismissed: std::collections::HashSet<String>,
@@ -113,9 +113,18 @@ pub(in crate::ui) fn marker(p: Palette, size: f32, word: bool) -> Div {
 
 impl Workspace {
     /// Redraw when the next warm cache in `view` expires, so its markers and
-    /// note appear on time without a new snapshot.
+    /// note appear on time without a new snapshot, and by the minute while
+    /// an agent is silent.
     pub(in crate::ui) fn arm_cache_clock(&mut self, view: &View, cx: &mut Context<Self>) {
         let now = now();
+        // A silent agent's row counts the minutes.
+        let minute = view
+            .sessions
+            .roster
+            .iter()
+            .filter_map(|s| s.quiet_since)
+            .map(|since| now + 60_000 - (now - since).rem_euclid(60_000))
+            .min();
         let next = view
             .sessions
             .roster
@@ -123,6 +132,7 @@ impl Workspace {
             .filter_map(|s| s.prompt_cache.as_ref())
             .map(|cache| cache.expires_at)
             .filter(|at| *at > now)
+            .chain(minute)
             .min();
         let Some(next) = next else {
             self.cache.clock = None;

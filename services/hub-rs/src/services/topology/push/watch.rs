@@ -33,8 +33,10 @@ pub(super) struct Watcher {
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
+/// Its row says it works, and its browser holds a page (`browserAsk`).
+const WAITING_SITE: &str = "waiting_site";
 fn blocked(s: &str) -> bool {
-    matches!(s, "waiting_approval" | "waiting_input")
+    matches!(s, "waiting_approval" | "waiting_input" | WAITING_SITE)
 }
 fn working(s: &str) -> bool {
     matches!(s, "thinking" | "streaming" | "background")
@@ -227,6 +229,9 @@ fn request_key(s: &Value, ambient: &str) -> String {
     ]
     .into_iter()
     .find(|id| !id.is_empty());
+    if ambient == WAITING_SITE {
+        return format!("site:{}", text(&s["browserAsk"], "id"));
+    }
     if let Some(id) = id {
         return format!("id:{id}");
     }
@@ -347,6 +352,12 @@ impl Watcher {
         let Some(ambient) = s["ambientState"].as_str() else {
             return vec![];
         };
+        // The turn stands still until the user allows a site.
+        let ambient = if working(ambient) && s["browserAsk"].is_object() {
+            WAITING_SITE
+        } else {
+            ambient
+        };
         let mut previous = self.states.remove(id).unwrap_or_default();
         let prior = std::mem::replace(&mut previous.ambient, ambient.into());
         let prior_since = previous.since;
@@ -387,7 +398,10 @@ impl Watcher {
             .as_ref()
             .filter(|key| !blocked(&prior) || previous.request.as_deref() != Some(key.as_str()))
         {
-            let (body, detail) = if ambient == "waiting_approval" {
+            let (body, detail) = if ambient == WAITING_SITE {
+                let site = text(&s["browserAsk"], "site");
+                ("Allow a site in its browser?".to_owned(), site.to_owned())
+            } else if ambient == "waiting_approval" {
                 let tool = &s["pendingApproval"];
                 let input = &tool["toolInput"];
                 let detail = [

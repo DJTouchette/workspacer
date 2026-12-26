@@ -287,6 +287,47 @@ fn closing_asks_before_it_ends_a_terminals_command(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_names_the_agents_it_would_stop(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let close = |visual: &mut VisualTestContext| {
+        let closes = visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.confirm_window_close(window, cx))
+        });
+        repaint(visual);
+        closes
+    };
+    let stops = |visual: &mut VisualTestContext, stops: Option<bool>| {
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, _| {
+                this.extras.closing.stops_agents = Box::new(move || stops)
+            })
+        });
+    };
+    let mut view = asking("a", "b", "Bash", json!({"command":"ls"}));
+    Arc::make_mut(&mut view.sessions.roster)[0].mode = Some("responding".into());
+    show(&workspace, &mut visual, view);
+    // Another process runs them: they go on.
+    assert!(close(&mut visual));
+    stops(&mut visual, Some(false));
+    assert!(!close(&mut visual));
+    workspace.read_with(&visual, |this, _| {
+        let asked = this.extras.closing.asking.as_ref().unwrap();
+        assert_eq!(asked.working, ["Alpha"]);
+        assert_eq!(asked.waiting, ["Beta"]);
+    });
+    assert!(visual.debug_bounds("closing-detach").is_none(), "cannot be");
+    click(&mut visual, "closing-keep");
+    repaint(&mut visual);
+    assert!(visual.debug_bounds("closing-jobs").is_none());
+    stops(&mut visual, Some(true));
+    assert!(!close(&mut visual));
+    assert!(visual.debug_bounds("closing-detach").is_some());
+    click(&mut visual, "closing-close");
+    visual.run_until_parked();
+    assert!(visual.cx.windows().is_empty(), "the window closed");
+}
+
+#[gpui::test]
 fn a_fork_from_a_message_brings_it_along_and_a_refused_one_says_so(cx: &mut TestAppContext) {
     use wks_native::requests::LaunchRequest;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);

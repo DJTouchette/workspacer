@@ -317,6 +317,18 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::continue_at_reset,
     );
+    route(
+        registrar,
+        methods::SESSIONS_APPROVE_SAME,
+        service,
+        Sessions::approve_same,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_END_AND_RESUME,
+        service,
+        Sessions::end_and_resume,
+    );
 }
 
 /// The session id a method names, as one safe URL path segment.

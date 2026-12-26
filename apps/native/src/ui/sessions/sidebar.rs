@@ -5,7 +5,8 @@ use crate::ui::shell::settings;
 use crate::ui::usage::cache;
 use gpui_component::tooltip::Tooltip;
 use std::collections::BTreeMap;
-use wks_native::kernel::Provider;
+use wks_native::kernel::turn::TurnOutcome;
+use wks_native::kernel::{Provider, methods};
 use wks_native::requests::SessionsRequest;
 use wks_native::sessions::child_agents::{
     ChildAgent, ClearMark, clear_key_provider, clear_key_session, clear_mark,
@@ -210,6 +211,15 @@ pub(in crate::ui) struct ListedSection {
     pub collapsed: Option<bool>,
 }
 
+/// How tall a row of the docked list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum RowHeight {
+    Heading,
+    Row,
+    /// A session with a line of its own under the other two.
+    Tall,
+}
+
 #[derive(Clone)]
 pub(in crate::ui) enum SidebarRow {
     /// A group's heading, with how many sessions it holds; `collapsed` is
@@ -364,10 +374,21 @@ impl Workspace {
     }
 
     /// Keep the docked list's measurements in step with `rows`: headings and
-    /// sessions differ in height, so a change in where headings fall
-    /// re-measures every row, keeping the scroll position.
+    /// sessions differ in height, so a change in where headings (or rows with a line
+    /// of their own) fall re-measures every row, keeping the scroll position.
     fn sync_sidebar_list(&self, rows: &[SidebarRow]) {
-        let shape: Vec<bool> = rows.iter().map(SidebarRow::heading).collect();
+        let shape: Vec<RowHeight> = rows
+            .iter()
+            .map(|row| match row {
+                SidebarRow::Session { index, .. }
+                    if self.row_line(&self.view.sessions.roster[*index]).is_some() =>
+                {
+                    RowHeight::Tall
+                }
+                row if row.heading() => RowHeight::Heading,
+                _ => RowHeight::Row,
+            })
+            .collect();
         let mut held = self.sidebar_shape.borrow_mut();
         if *held == shape && self.sidebar_list.item_count() == rows.len() {
             return;
@@ -382,6 +403,67 @@ impl Workspace {
             });
         }
         *held = shape;
+    }
+
+    /// What a row that needs somebody says under its title: the command or
+    /// question, why its turn failed, or the first words of its reply.
+    pub(in crate::ui) fn row_line(&self, session: &Session) -> Option<String> {
+        use wks_native::kernel::sidebar::{list, status};
+        let unreachable = wks_native::topology::federation::host_of(session.id.as_str())
+            .is_some_and(|host| !self.host_reachable(host));
+        if !self.view.shell.connected || unreachable {
+            return None;
+        }
+        let needs = list::unseen_since(
+            session,
+            self.finished_unseen(session),
+            self.delegated(session),
+        );
+        let asks = wks_native::sessions::session::wanted(session);
+        status::line(
+            session.life(),
+            needs.is_some(),
+            session.last_turn.as_ref(),
+            asks.as_deref(),
+        )
+        .map(str::to_owned)
+    }
+
+    /// Go on with the turn that was cut off, and open its session.
+    fn row_continue(
+        &self,
+        id: wks_native::kernel::SessionId,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let can = self.view.may_call(methods::SESSIONS_SEND_MESSAGE);
+        self.quiet_button(
+            SharedString::from(format!("continue-{id}")),
+            "Continue",
+            IconName::ArrowRight,
+            can,
+        )
+        .px(px(6.))
+        .py_0()
+        .gap_1()
+        .text_size(px(scale::CAPTION))
+        .debug_selector(move || format!("sidebar-continue-{ix}"))
+        .when(can, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.new_session = false;
+                this.screen = Screen::Conversation;
+                this.command(Command::Select(id.clone()), cx);
+                let action = Action::Continue;
+                this.command(
+                    Command::Act {
+                        session: id.clone(),
+                        action,
+                    },
+                    cx,
+                );
+            }))
+        })
     }
 
     /// A group's heading in the docked list: short, so the full-height
@@ -819,7 +901,10 @@ impl Workspace {
                 || s.questions.is_some()
                 || matches!(
                     s.display_state(Overlays::NONE),
-                    DisplayState::Approval | DisplayState::Question | DisplayState::Background
+                    DisplayState::Approval
+                        | DisplayState::Question
+                        | DisplayState::Site
+                        | DisplayState::Background
                 )
                 || marks
                     .get(&key)
@@ -1410,6 +1495,7 @@ impl Workspace {
                 )
             })
             .children(self.render_lookout_row(cx))
+            .children(self.render_archive_undo(cx))
             .children(self.render_first_tidy(cx))
             .when(no_visible_sessions, |d| {
                 d.child(
@@ -1512,12 +1598,23 @@ impl Workspace {
                                 let unreachable = host
                                     .as_deref()
                                     .is_some_and(|host| !this.host_reachable(host));
+                                // Silent for minutes: said in place of the
+                                // loader, which would claim the opposite.
+                                let quiet = session
+                                    .quiet_since
+                                    .filter(|_| session.working() && this.view.shell.connected && !unreachable);
                                 let (status, color) = if !this.view.shell.connected {
-                                    ("Offline", p.muted)
+                                    ("Offline".to_owned(), p.muted)
                                 } else if unreachable {
-                                    ("Unreachable", p.disabled)
+                                    ("Unreachable".to_owned(), p.disabled)
+                                } else if let Some(since) = quiet {
+                                    (
+                                        wks_native::kernel::sidebar::status::quiet(since, cache::now()),
+                                        p.warning,
+                                    )
                                 } else {
-                                    this.status_of(session, p)
+                                    let (status, color) = this.status_of(session, p);
+                                    (status.to_owned(), color)
                                 };
                                 let provider = match session.provider_name() {
                                     "" => "Agent",
@@ -1529,6 +1626,12 @@ impl Workspace {
                                 } else {
                                     model
                                 };
+                                let line = this.row_line(session);
+                                let cut_off = line.is_some()
+                                    && session.last_turn.as_ref().is_some_and(|turn| {
+                                        turn.outcome == TurnOutcome::Interrupted
+                                    })
+                                    && !session.life().pending();
                                 let model_info = format!("{provider} · {model}");
                                 let working = session.working();
                                 // Nested, finished children offer Clear (this
@@ -1580,7 +1683,7 @@ impl Workspace {
                                     None => details,
                                 };
                                 div()
-                                    .h(px(64.))
+                                    .h(px(if line.is_some() { 82. } else { 64. }))
                                     .px_2()
                                     .pl(px(8. + depth.min(6) as f32 * 16.))
                                     .pb_1()
@@ -1645,14 +1748,15 @@ impl Workspace {
                                                     )
                                                 })
                                                 .when(
-                                                    this.shows_working(session) && !unreachable,
+                                                    this.shows_working(session) && !unreachable && quiet.is_none(),
                                                     |d| {
                                                         d.child(brand_spinner(12., p))
                                                     },
                                                 )
                                                 .when(
                                                     session.approval.is_some()
-                                                        || session.questions.is_some(),
+                                                        || session.questions.is_some()
+                                                        || session.site_ask.is_some(),
                                                     |d| d.child(status_dot(p.warning)),
                                                 )
                                                 .when(!clearable.is_empty(), |d| {
@@ -1792,15 +1896,30 @@ impl Workspace {
                                                             .child(tag),
                                                     )
                                                 })
-                                                .when(!(working && this.view.shell.connected) || unreachable, |d| {
+                                                .when(!(working && this.view.shell.connected) || unreachable || quiet.is_some(), |d| {
                                                     d.child(
                                                         div()
+                                                            .debug_selector(move || format!("sidebar-status-{ix}"))
                                                             .flex_shrink_0()
                                                             .text_color(rgb(color))
-                                                            .child(if !child_limit_note(session).is_empty() { format!("{status} · {}", wks_native::kernel::sidebar::CHILDREN_CAPPED) } else { status.to_owned() }),
+                                                            .child(if !child_limit_note(session).is_empty() { format!("{status} · {}", wks_native::kernel::sidebar::CHILDREN_CAPPED) } else { status }),
                                                     )
                                                 }),
                                         )
+                                        .when_some(line, |d, line| {
+                                            d.child(
+                                                div()
+                                                    .debug_selector(move || format!("sidebar-line-{ix}"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .text_size(px(scale::CAPTION))
+                                                    .child(div().flex_1().min_w_0().truncate().child(line))
+                                                    .when(cut_off, |d| {
+                                                        d.child(this.row_continue(id.clone(), ix, cx))
+                                                    }),
+                                            )
+                                        })
                                         .on_mouse_down(gpui::MouseButton::Right, cx.listener({
                                             let id = id.clone();
                                             move |this, event: &gpui::MouseDownEvent, _, cx| {

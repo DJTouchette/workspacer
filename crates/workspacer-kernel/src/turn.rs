@@ -112,6 +112,9 @@ pub struct TurnEnd {
     /// process exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The first words of the last reply, for one that finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     /// When (epoch ms).
     pub at: i64,
 }
@@ -387,6 +390,7 @@ mod tests {
             let end = TurnEnd {
                 outcome,
                 reason: Some("why".into()),
+                reply: None,
                 at: 5,
             };
             let wire = serde_json::to_value(&end).unwrap();

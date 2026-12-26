@@ -269,7 +269,10 @@ pub fn clear_lifted(session: &impl Row, subagent_active: bool, mark: &ClearMark)
         || life.pending()
         || matches!(
             life.display_state(Overlays::NONE),
-            DisplayState::Approval | DisplayState::Question | DisplayState::Background
+            DisplayState::Approval
+                | DisplayState::Question
+                | DisplayState::Site
+                | DisplayState::Background
         )
         || !mark.covers(&ClearMark::of_session(session, 0))
 }

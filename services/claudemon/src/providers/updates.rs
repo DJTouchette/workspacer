@@ -414,6 +414,7 @@ fn apply_updates_current(
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
 ) {
+    store.note_sign(session_id);
     let mut items = Vec::new();
     // The mode this batch resolves to, paired with what it means to do to the
     // session's single pending slot. Carrying the intent (rather than a bare
@@ -741,6 +742,9 @@ fn apply_updates_current(
         // Approval always re-applies: its `pending` payload can change even
         // when the mode doesn't (a second parked request replacing the card).
         if mode != *cur_mode || mode == SessionMode::Approval {
+            if mode == SessionMode::Input {
+                store.note_reply(session_id, conv.last_reply(session_id));
+            }
             set_mode(store, session_id, mode, write, cur_mode);
         }
     }

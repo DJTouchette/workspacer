@@ -165,7 +165,7 @@ pub(super) fn badge(state: &str) -> String {
 pub(super) fn state_color(t: &Theme, state: &str) -> Color {
     match state.to_lowercase().as_str() {
         "input" | "waiting" => t.warn,
-        "limit" | "interrupted" => t.warn,
+        "limit" | "interrupted" | "needs site" | "no activity" => t.warn,
         "error" | "failed" => t.bad,
         _ => t.ok,
     }

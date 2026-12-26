@@ -156,7 +156,14 @@ impl Workspace {
                     && (!s.stopped() && self.resuming.as_deref() != Some(s.id.as_str())
                         || s.stopped() && !self.nothing_to_resume(s) && self.resuming.is_none())
             });
-        let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
+        // An agent whose browser waits for a site is still in its turn, and can
+        // be stopped.
+        let working = self.view.shell.connected
+            && selected.as_ref().is_some_and(|s| {
+                let mut life = s.life();
+                life.site = false;
+                life.working()
+            });
         let layout = ChatLayout {
             narrow,
             compact,
@@ -576,6 +583,7 @@ impl Workspace {
                 d.child(self.render_approval_card(approval, layout, window, cx))
             })
             .children(selected.and_then(|session| self.render_limit_card(session, compact, cx)))
+            .children(selected.and_then(|session| self.render_deaf_card(session, compact, cx)))
             .when_some(docked.filter(|s| s.questions.is_some()), |d, session| {
                 d.child(self.render_questions(session, layout.enabled, compact, window, cx))
             })
@@ -733,6 +741,19 @@ impl Workspace {
         // never land on a newer one.
         let card = self.selected_session().and_then(Session::card);
         let always = approval.always.clone();
+        // Others of this project that wait on the very same.
+        let same = self
+            .selected_session()
+            .map(|session| {
+                wks_native::sessions::session::same_asks(&self.view.sessions.roster, session)
+            })
+            .filter(|same| {
+                same.len() > 1
+                    && self
+                        .view
+                        .may_call(wks_native::kernel::methods::SESSIONS_APPROVE_SAME)
+            })
+            .unwrap_or_default();
         div()
             .debug_selector(|| "approval-card".into())
             .block_mouse_except_scroll()
@@ -832,6 +853,18 @@ impl Workspace {
                                     this.decide(Action::Approve(true, card.clone()), cx)
                                 }))
                             })
+                    })
+                    .when(!same.is_empty(), |d| {
+                        let label = format!("Allow for all {}", same.len());
+                        d.child(
+                            self.button("approve-same", label, enabled)
+                                .debug_selector(|| "approve-same".into())
+                                .when(enabled, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.decide(Action::ApproveSame(same.clone()), cx)
+                                    }))
+                                }),
+                        )
                     })
                     // One button per grant the card offers, in the hub's own
                     // words: the user sees exactly what "always" would allow.
@@ -979,6 +1012,62 @@ impl Workspace {
                         )
                     }),
             )
+    }
+
+    /// An interrupt the agent did not answer: say so, and offer to end it
+    /// and start it again on the same conversation.
+    fn render_deaf_card(
+        &self,
+        session: &Session,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        session.interrupt_unanswered?;
+        let p = self.palette();
+        let can = session.provider.resumable()
+            && self.view.shell.connected
+            && !self.view.shell.busy
+            && self
+                .view
+                .may_call(wks_native::kernel::methods::SESSIONS_END_AND_RESUME);
+        Some(
+            div()
+                .debug_selector(|| "deaf-card".into())
+                .block_mouse_except_scroll()
+                .w_full()
+                .p(px(if compact { 8. } else { 12. }))
+                .rounded(px(p.panel_radius))
+                .shadow(chrome::floating_shadow(p))
+                .bg(rgb(p.surface))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_size(px(scale::META))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(rgb(p.warning))
+                        .child(status_dot(p.warning))
+                        .child("The agent has not answered the interrupt"),
+                )
+                .child(div().text_color(rgb(p.muted)).child(
+                    "It may still stop by itself. Ending it stops what it is running; the conversation goes on from here.",
+                ))
+                .child(
+                    div().flex().child(
+                        self.primary_button("end-and-resume", "End and resume", can)
+                            .debug_selector(|| "end-and-resume".into())
+                            .when(can, |d| {
+                                d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.act(Action::EndAndResume, cx)
+                                }))
+                            }),
+                    ),
+                ),
+        )
     }
 
     /// The account behind this session is out of a usage window: say which,
@@ -1544,7 +1633,7 @@ impl Workspace {
             || starting
             || self.view.conversation.loading
             || self.composer_held()
-            || layout.working;
+            || (layout.working && self.quiet_label(now).is_none());
         let live = if !self.view.shell.connected {
             Some(self.connection_copy().label.to_owned())
         } else if self.view.conversation.loading {
@@ -1566,6 +1655,8 @@ impl Workspace {
             .flatten()
         {
             Some(retry.label())
+        } else if let Some(quiet) = layout.working.then(|| self.quiet_label(now)).flatten() {
+            Some(quiet)
         } else if layout.working {
             Some(
                 clock
@@ -1594,6 +1685,12 @@ impl Workspace {
             live: false,
             animate: false,
         }
+    }
+
+    /// "No activity for 6 min", when the open session works in silence.
+    pub(in crate::ui) fn quiet_label(&self, now: i64) -> Option<String> {
+        let since = self.selected_session()?.quiet_since?;
+        Some(wks_native::kernel::sidebar::status::quiet(since, now))
     }
 
     /// The hint line of a composer with nothing live to show: the last
