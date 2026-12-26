@@ -1689,7 +1689,8 @@ mod tests {
             })
         };
         for _ in 0..100 {
-            if pids.exists() {
+            // The shell creates the file before it writes the line into it.
+            if std::fs::read_to_string(&pids).is_ok_and(|text| text.ends_with('\n')) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
