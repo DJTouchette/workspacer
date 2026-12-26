@@ -46,7 +46,8 @@
     "`browser` is a whole section: browser.path is argv[0] of the Chromium the hub",
     "starts, and browser.record/keepRecordingsDays decide whether the user can play",
     "back what an agent did there, which the agent itself must not switch off or",
-    "shorten. (homepage, bookmarks and hibernateAfter beside them belonged to the",
+    "shorten. browser.allowAllSites answers for the user which sites an agent may",
+    "open, so an agent must not turn it on. (homepage, bookmarks and hibernateAfter beside them belonged to the",
     "retired Electron app; nothing reads them over the bus.)",
     "",
     "Both bus entry points must agree: the Go brain (dropHostTrusted, the default under",
@@ -445,12 +446,13 @@
       }
     },
     {
-      "name": "the built-in browser is host-trusted: an agent can neither choose the program nor stop the recording of its runs",
+      "name": "the built-in browser is host-trusted: an agent can neither choose the program, stop the recording of its runs nor allow itself every site",
       "partial": {
         "browser": {
           "path": "/tmp/pwned-chromium",
           "record": false,
-          "keepRecordingsDays": 1
+          "keepRecordingsDays": 1,
+          "allowAllSites": true
         },
         "ui": {
           "theme": "dark"

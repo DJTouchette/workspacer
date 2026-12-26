@@ -578,6 +578,58 @@ async fn an_agent_opens_reads_and_works_a_page() {
     assert!(warned["note"].as_str().unwrap().contains("Careful!"));
     assert_eq!(warned["title"], "after alert");
 
+    // A question is a no unless the agent says otherwise, for that action.
+    agent
+        .js("onmouseup = () => { document.title = String([confirm('Delete?'), prompt('Why?')]) }; 0")
+        .await;
+    let no = agent.act("click", "button Save", json!({})).await.unwrap();
+    assert_eq!(no["title"], "false,", "{no}");
+    assert!(no["note"].as_str().unwrap().contains("`dialog`: accept"));
+    let yes = json!({"dialog": "accept", "value": "old"});
+    let yes = agent.act("click", "button Save", yes).await.unwrap();
+    assert_eq!(yes["title"], "true,old", "{yes}");
+    let no = agent.act("click", "button Save", json!({})).await.unwrap();
+    assert_eq!(no["title"], "false,", "{no}");
+    agent.js("onmouseup = null; 0").await;
+
+    // A request the action's page made and was refused is told of.
+    agent
+        .js("onmouseup = () => { fetch('/nowhere', {method: 'PUT'}) }; 0")
+        .await;
+    let failed = agent.act("click", "button Save", json!({})).await.unwrap();
+    let note = failed["note"].as_str().unwrap();
+    assert!(
+        note.contains("PUT") && note.contains("/nowhere (404)"),
+        "{note}"
+    );
+    agent.js("onmouseup = null; 0").await;
+    let fine = agent.act("click", "button Save", json!({})).await.unwrap();
+    assert!(fine["note"].is_null(), "{fine}");
+
+    // An element drawn anew is the same one to an agent, if its name is its
+    // own.
+    let anew = "document.body.insertAdjacentHTML('beforeend', '<p id=board></p>'); \
+        draw = (...names) => { board.innerHTML = names.map((name) => \
+        `<button onclick=\"document.title='took ' + this.textContent\">${name}</button>`).join(''); }; \
+        draw('Oak', 'Elm', 'Fir', 'Fir'); 0";
+    agent.js(anew).await;
+    let tree = agent.call("snapshot", json!({})).await.unwrap();
+    let tree = tree["tree"].as_str().unwrap().to_owned();
+    let click = |name: &str| {
+        let line = tree.lines().find(|line| line.contains(name)).unwrap();
+        let named = line.split("ref=").nth(1).unwrap().split(']').next();
+        json!({"action": "click", "ref": named.unwrap()})
+    };
+    agent.js("draw('Elm', 'Fir', 'Oak'); 0").await;
+    let took = agent.call("act", click("button \"Oak\"")).await.unwrap();
+    assert_eq!(took["title"], "took Oak");
+    for (name, page) in [("Fir", "draw('Fir'); 0"), ("Elm", "draw('Elm', 'Elm'); 0")] {
+        agent.js(page).await;
+        let click = click(&format!("button \"{name}\""));
+        let error = agent.call("act", click).await.unwrap_err();
+        assert!(error.contains("not on the page any more"), "{error}");
+    }
+
     // What a script gives, throws, and may not give.
     assert_eq!(agent.js("({a: [1, null]})").await, json!({"a": [1, null]}));
     assert_eq!(agent.js("undefined").await, Value::Null);
@@ -812,6 +864,41 @@ async fn a_new_site_waits_for_the_user_and_the_hub_itself_is_never_reached() {
             s["tabs"][0]["title"] == "Two" && s["asks"] == json!([])
         })
         .await;
+
+    // All sites at once: the user's to say, never an agent's.
+    let third = world.agent("third").await;
+    let all = json!({"browser": {"allowAllSites": true}});
+    let _ = third.client.call("config.save", all.clone()).await;
+    let error = third.open(&two).await.unwrap_err();
+    assert!(error.contains("not answered"), "{error}");
+    let owner = Client::connect_remote(&world.bus, "browser-owner")
+        .await
+        .unwrap();
+    // A no for good stays one.
+    let refused = world.agent("refused").await;
+    let state = world.when("third", |s| s["asks"][0].is_object()).await;
+    let one_site = format!("http://one.test:{port}");
+    let _ = refused
+        .open(&format!("{one_site}/plain"))
+        .await
+        .unwrap_err();
+    let ask = world.state("refused").await["asks"][0]["id"].clone();
+    let no = json!({"sessionId": "refused", "id": ask, "allow": false, "remember": true});
+    world.own("decideSite", no).await.unwrap();
+    owner.call("config.save", all).await.unwrap();
+    assert_eq!(state["asks"].as_array().unwrap().len(), 1);
+    world
+        .when("third", |s| {
+            s["tabs"][0]["title"] == "Two" && s["asks"] == json!([])
+        })
+        .await;
+    let fourth = world.agent("fourth").await;
+    assert_eq!(fourth.open(&two).await.unwrap()["title"], "Two");
+    let error = fourth.open(&format!("{one_site}/plain")).await.unwrap_err();
+    assert!(error.contains("does not allow"), "{error}");
+    let list = world.own("list", json!({})).await.unwrap();
+    assert_eq!(list["sites"], json!([{"site": one_site, "allowed": false}]));
+    // What is never loaded still is not, from here on with that setting.
 
     // This hub's bus, for a page and for any script, and for the user too.
     let bus = world.bus.replace("ws://", "").replace("/bus", "");
