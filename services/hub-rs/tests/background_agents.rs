@@ -361,12 +361,9 @@ fn agents_run_from_the_command_line_without_an_app() {
             .unwrap()
     };
     assert_eq!(find("kid")["parentSessionId"], find("boss")["sessionId"]);
-    cli(&["send", "boss", "--wait", "cli workspacer shutdown --force"])
-        .is(0)
-        .says("not available inside an agent's session");
-
     // The hub tells an agent when one it started has finished, which is a turn
-    // of its own: closing now would rightly say that it is still at work.
+    // of its own: its reply would hide the next one from --wait, and closing
+    // now would rightly say that it is still at work.
     let deadline = Instant::now() + Duration::from_secs(60);
     while !cli(&["logs", "boss"])
         .is(0)
@@ -377,6 +374,9 @@ fn agents_run_from_the_command_line_without_an_app() {
         std::thread::sleep(Duration::from_millis(100));
     }
     cli(&["wait", "boss"]).is(0);
+    cli(&["send", "boss", "--wait", "cli workspacer shutdown --force"])
+        .is(0)
+        .says("not available inside an agent's session");
 
     // Closing pauses, and the user's next message resumes.
     cli(&["shutdown"]).is(0).says("stopped");

@@ -143,6 +143,14 @@ pub struct Session {
     /// How its last turn ended (`lastTurn`). Absent while a turn runs, and
     /// from engines that do not say.
     pub last_turn: Option<TurnEnd>,
+    /// Since when its running turn has shown no sign of life, with no command
+    /// running (epoch ms, `quietSince`).
+    pub quiet_since: Option<i64>,
+    /// When the interrupt was sent that it has not answered (epoch ms,
+    /// `interruptUnanswered`).
+    pub interrupt_unanswered: Option<i64>,
+    /// The site its browser holds a page for (`browserAsk`).
+    pub site_ask: Option<HeldSite>,
     /// Codex: the thread's goal, its own name, Windows sandbox readiness and
     /// collaboration mode (`plan` / `default`; absent while plan mode is
     /// unavailable). See [`crate::sessions::codex_extras`].
@@ -161,6 +169,14 @@ pub struct Session {
     /// The tickets, pull requests and links attached to it (the hub's
     /// `references`); see [`crate::sessions::session_references`].
     pub references: Vec<crate::sessions::session_references::SessionReference>,
+}
+
+/// A page an agent's browser holds until the user allows its site.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldSite {
+    /// The question's id, as `browser.decideSite` takes it.
+    pub id: String,
+    pub site: String,
 }
 
 /// What a session has spent so far, as its row reports it: tokens, tool
@@ -295,6 +311,7 @@ impl Session {
             starting: self.starting_flag,
             approval: self.approval.is_some(),
             question: self.questions.is_some(),
+            site: self.site_ask.is_some(),
         }
     }
 
@@ -457,6 +474,8 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
         Some("Approval needed")
     } else if new.questions.is_some() && new.questions != old.questions {
         Some("Your answer is needed")
+    } else if new.site_ask.is_some() && new.site_ask != old.site_ask {
+        Some("A site needs your OK")
     } else if new.queue.continued_at.is_some() && new.queue.continued_at != old.queue.continued_at {
         Some(LIMIT_RESET)
     } else if old.mid_turn() && (new.at_prompt() || new.life().stopped()) {
@@ -477,38 +496,64 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
 }
 
 /// What a session is waiting to be told, in one line: the tool and what it
-/// would do, the question, or that a plan is ready.
+/// would do, the question, that a plan is ready, or the site to allow.
 pub fn wanted(session: &Session) -> Option<String> {
-    let text = if let Some(approval) = &session.approval {
-        if approval.plan.is_some() {
-            "A plan is ready to review".to_owned()
-        } else if approval.summary.is_empty() {
-            approval.label.clone()
+    use sidebar::status::{ASKS_PLAN, asks_answer, asks_site, asks_tool};
+    if let Some(approval) = &session.approval {
+        return Some(if approval.plan.is_some() {
+            ASKS_PLAN.to_owned()
         } else {
-            format!("{}: {}", approval.label, approval.summary)
-        }
-    } else {
-        let questions = &session.questions.as_ref()?.questions;
+            asks_tool(&approval.label, &approval.summary)
+        });
+    }
+    if let Some(questions) = &session.questions {
+        let questions = &questions.questions;
         let first = questions.first()?;
         let asked = first.question.as_ref().or(first.header.as_ref())?;
-        match questions.len() - 1 {
-            0 => asked.clone(),
-            more => format!("{asked} (+{more} more)"),
-        }
-    };
-    Some(one_line(&text))
+        return Some(asks_answer(asked, questions.len() - 1));
+    }
+    session.site_ask.as_ref().map(|ask| asks_site(&ask.site))
 }
 
-/// `text` on one line, short enough for an alert.
-pub fn one_line(text: &str) -> String {
-    /// Notification centers cut long text; so does this, at a sane length.
-    const LONGEST: usize = 180;
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match text.char_indices().nth(LONGEST) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
+pub use sidebar::status::one_line;
+
+/// The approvals that ask what `session`'s does, of sessions of the same
+/// project, its own first: what "Allow for all" allows, each by its own
+/// request. Just its own, or none, when there is nothing to put together.
+pub fn same_asks(sessions: &[Session], session: &Session) -> Vec<(SessionId, PendingRequestId)> {
+    fn project(session: &Session) -> &str {
+        let cwd = match session.project_cwd.as_str() {
+            "" => session.cwd.as_str(),
+            project => project,
+        };
+        cwd.trim_end_matches(['/', '\\'])
     }
+    let ask = |other: &Session| {
+        let approval = other.approval.as_ref()?;
+        (!approval.same.is_empty()
+            && !other.stopped()
+            && crate::topology::federation::host_of(other.id.as_str()).is_none())
+        .then(|| (approval.same.clone(), project(other).to_owned()))
+    };
+    let named = |other: &Session| {
+        let request = other.approval.as_ref()?.request_id.as_ref()?;
+        Some((other.id.clone(), PendingRequestId::from(request.as_str())))
+    };
+    let Some(own) = ask(session).filter(|(_, project)| !project.is_empty()) else {
+        return Vec::new();
+    };
+    let others = sessions
+        .iter()
+        .filter(|other| other.id != session.id && ask(other).as_ref() == Some(&own));
+    std::iter::once(session)
+        .chain(others)
+        .filter_map(named)
+        .take(MOST_AT_ONCE)
+        .collect()
 }
+
+/// What the hub takes in one `sessions.approveSame`.
+const MOST_AT_ONCE: usize = 32;
 
 #[cfg(test)]
 mod tests {
@@ -533,6 +578,7 @@ mod tests {
             last_turn: Some(TurnEnd {
                 outcome: TurnOutcome::Limit,
                 reason: None,
+                reply: None,
                 at: 1,
             }),
             ..Default::default()
@@ -576,6 +622,7 @@ mod tests {
                 last_turn: Some(TurnEnd {
                     outcome,
                     reason: None,
+                    reply: None,
                     at: 1,
                 }),
                 ..Default::default()

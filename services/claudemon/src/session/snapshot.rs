@@ -102,6 +102,12 @@ pub struct SessionSnapshot<'a> {
     /// See [`SessionState::last_turn`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<&'a TurnEnd>,
+    /// See [`SessionState::quiet_since`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<i64>,
+    /// See [`SessionState::interrupt_unanswered`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupt_unanswered: Option<i64>,
     pub background_tasks: u32,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub background_task_list: &'a [BackgroundTask],
@@ -179,6 +185,8 @@ impl<'a> SessionSnapshot<'a> {
             resting_until: state.resting_until,
             previous_turn_ended_at: state.previous_turn_ended_at,
             last_turn: state.last_turn.as_ref(),
+            quiet_since: state.quiet_since,
+            interrupt_unanswered: state.interrupt_unanswered,
             background_tasks: state.background_tasks,
             background_task_list: &state.background_task_list,
             goal: state.goal.as_ref(),

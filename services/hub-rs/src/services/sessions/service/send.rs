@@ -22,7 +22,7 @@ use workspacer_kernel::{Refusal, methods};
 const RESUME_SEND_WINDOW: Duration = Duration::from_secs(20);
 
 /// What the broker allows the launch that resumes a stopped session.
-fn launch_budget() -> Duration {
+pub(super) fn launch_budget() -> Duration {
     crate::protocol::provider_timeout(methods::LAUNCH_SPAWN, crate::protocol::CALL_BUDGET)
 }
 
@@ -47,10 +47,10 @@ pub(super) fn send_budget() -> Duration {
 #[derive(Default)]
 pub(super) struct Resumes(Mutex<BTreeMap<String, Flight>>);
 
-type Flight = Arc<tokio::sync::Mutex<Option<Instant>>>;
+pub(super) type Flight = Arc<tokio::sync::Mutex<Option<Instant>>>;
 
 impl Resumes {
-    fn flight(&self, id: &str) -> Flight {
+    pub(super) fn flight(&self, id: &str) -> Flight {
         let mut flights = self.0.lock().unwrap();
         // One nobody holds or waits for, and no message can still be behind.
         flights.retain(|_, flight| {
@@ -648,7 +648,7 @@ mod tests {
 /// record (this hub launched it) supplies everything else; the row covers a
 /// session it did not. A transport the engine only assumed is left out, for
 /// the config to decide.
-fn resume_params(id: &str, row: &Value) -> Value {
+pub(super) fn resume_params(id: &str, row: &Value) -> Value {
     let mut params = json!({"resumeSessionId": id});
     for key in ["provider", "cwd", "transport"] {
         if key == "transport" && row["transport_assumed"] == true {

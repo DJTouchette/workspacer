@@ -1,6 +1,6 @@
 //! The word and colour a sidebar row shows.
 use super::state::{DisplayState, Life, Overlays};
-use crate::turn::TurnOutcome;
+use crate::turn::{TurnEnd, TurnOutcome};
 
 use super::{provider_active, provider_running, provider_terminal, provider_waiting, Delegated};
 
@@ -143,6 +143,7 @@ pub fn display(state: DisplayState<'_>) -> Word<'_> {
         DisplayState::Archived | DisplayState::Ended => word("Ended", Tone::Muted),
         DisplayState::Approval => word("Needs approval", Tone::Warning),
         DisplayState::Question => word("Needs your input", Tone::Warning),
+        DisplayState::Site => word("Allow a site?", Tone::Warning),
         DisplayState::Starting => word("Starting", Tone::Muted),
         DisplayState::Responding => word("Working", Tone::Busy),
         DisplayState::Background => word("Background", Tone::Muted),
@@ -151,6 +152,75 @@ pub fn display(state: DisplayState<'_>) -> Word<'_> {
         DisplayState::Input => word("Idle", Tone::Muted),
         DisplayState::Unreported => word("Session", Tone::Muted),
         DisplayState::Other(mode) => word(mode, Tone::Muted),
+    }
+}
+
+/// What a row says under its title, while it needs somebody: what it `asks`,
+/// else how its last turn ended, in the agent's or the provider's own words.
+/// `needs`: [`super::list::unseen_since`] says so.
+pub fn line<'a>(
+    life: Life,
+    needs: bool,
+    turn: Option<&'a TurnEnd>,
+    asks: Option<&'a str>,
+) -> Option<&'a str> {
+    let text = if !life.stopped() && life.pending() {
+        asks
+    } else {
+        let turn = turn.filter(|_| needs)?;
+        match left(life, Some(turn.outcome))? {
+            TurnOutcome::Finished => turn.reply.as_deref(),
+            // The one that goes without a reason, and has one all the same.
+            TurnOutcome::Interrupted => Some(turn.why()),
+            _ => turn.reason.as_deref(),
+        }
+    };
+    text.map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// `text` on one line, short enough for a row or an alert.
+pub fn one_line(text: &str) -> String {
+    /// Notification centers cut long text; so does this, at a sane length.
+    const LONGEST: usize = 180;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+/// What an approval asks for: the tool, and the first line of its command or
+/// the file it touches.
+pub fn asks_tool(tool: &str, about: &str) -> String {
+    match about {
+        "" => one_line(tool),
+        about => one_line(&format!("{tool}: {about}")),
+    }
+}
+
+/// What a plan put up for approval asks for.
+pub const ASKS_PLAN: &str = "A plan is ready to review";
+
+/// What a question card asks: its first question, and how many follow.
+pub fn asks_answer(first: &str, more: usize) -> String {
+    match more {
+        0 => one_line(first),
+        more => one_line(&format!("{first} (+{more} more)")),
+    }
+}
+
+/// What a page held until the user allows its site asks for.
+pub fn asks_site(site: &str) -> String {
+    one_line(&format!("Open {site} in its browser?"))
+}
+
+/// What a working session reads once it has been silent since `since` (epoch
+/// ms), by the reader's clock.
+pub fn quiet(since: i64, now: i64) -> String {
+    match now.saturating_sub(since).max(0) / 60_000 {
+        0 => "No activity".into(),
+        minutes @ 1..=119 => format!("No activity for {minutes} min"),
+        minutes => format!("No activity for {} h", minutes / 60),
     }
 }
 

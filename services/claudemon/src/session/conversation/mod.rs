@@ -564,6 +564,47 @@ impl ConversationStore {
         self.logs.get(session_id).map(|l| (l.seq, l.items.clone()))
     }
 
+    /// The agent's last message, when nothing but its own notes came after the
+    /// last thing the user said.
+    pub fn last_reply(&self, session_id: &str) -> Option<String> {
+        let log = self.logs.get(session_id)?;
+        log.items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item, ConversationItem::UserMessage { .. }))
+            .find_map(|item| match item {
+                ConversationItem::AssistantText { text, .. } if !text.trim().is_empty() => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether a tool call of the running turn has no result yet. A message
+    /// may have been steered into the turn while its tool ran, so the look
+    /// goes on past one, up to the last thing the agent said before it.
+    pub fn tool_running(&self, session_id: &str) -> bool {
+        let Some(log) = self.logs.get(session_id) else {
+            return false;
+        };
+        let mut answered = std::collections::HashSet::new();
+        let mut steered = false;
+        for item in log.items.iter().rev() {
+            match item {
+                ConversationItem::UserMessage { .. } => steered = true,
+                ConversationItem::AssistantText { .. } if steered => return false,
+                ConversationItem::ToolResult { tool_use_id, .. } => {
+                    answered.insert(tool_use_id.as_str());
+                }
+                ConversationItem::ToolUse { id, .. } if !answered.contains(id.as_str()) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Whether the bounded log already let go of this session's oldest items.
     pub fn history_truncated(&self, session_id: &str) -> bool {
         self.logs

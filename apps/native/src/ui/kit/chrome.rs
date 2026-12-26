@@ -284,6 +284,8 @@ pub(in crate::ui) fn notice_tone(text: &str) -> Tone {
         || lower.starts_with("session created in an isolated worktree")
         || lower.starts_with("handoff ready:")
         || lower.starts_with("switched to ")
+        || lower.starts_with("allowed for ")
+        || lower == "the agent was ended and started again"
         || lower.starts_with("pinned")
         || lower.starts_with("unpinned")
         || lower.ends_with(" applied")

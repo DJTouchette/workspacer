@@ -22,6 +22,7 @@
           "working": true
         },
         "ask": {
+          "line": "Bash: npm test",
           "menu": [
             "open",
             "rename",
@@ -74,6 +75,7 @@
           "working": false
         },
         "cut": {
+          "line": "it was cut off before it finished",
           "menu": [
             "open",
             "rename",
@@ -128,6 +130,7 @@
           "working": false
         },
         "failed": {
+          "line": "API Error: 529 overloaded",
           "menu": [
             "open",
             "rename",
@@ -145,6 +148,7 @@
           "working": false
         },
         "fin": {
+          "line": "Both tests pass now.",
           "menu": [
             "open",
             "rename",
@@ -410,6 +414,24 @@
           "tone": "success",
           "working": false
         },
+        "site": {
+          "line": "Open https://example.com in its browser?",
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Allow a site?",
+          "title": "Reads the web",
+          "tone": "warning",
+          "working": false
+        },
         "think": {
           "menu": [
             "open",
@@ -423,6 +445,7 @@
           ],
           "model": "Opus 5.6",
           "project": "The Shop",
+          "quietSince": 1700000000250,
           "status": "Working",
           "title": "Mid turn",
           "tone": "busy",
@@ -491,6 +514,7 @@
             "cut 0",
             "failed 0",
             "fin 0",
+            "site 0",
             "ask 0"
           ]
         },
@@ -889,6 +913,22 @@
           "done",
           "archive"
         ],
+        "site": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
         "think": [
           "open",
           "rename",
@@ -974,6 +1014,7 @@
             "crashed 0",
             "cut 0",
             "failed 0",
+            "site 0",
             "ask 0"
           ]
         },
@@ -1035,6 +1076,9 @@
       "label": "Asks first",
       "mode": "responding",
       "pendingApproval": {
+        "toolInput": {
+          "command": "npm  test\nnpm run lint"
+        },
         "toolName": "Bash"
       },
       "provider": "claude",
@@ -1048,11 +1092,26 @@
       }
     },
     {
+      "browserAsk": {
+        "at": 1700000000120,
+        "id": "q1",
+        "site": "https://example.com"
+      },
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Reads the web",
+      "mode": "responding",
+      "provider": "claude",
+      "sessionId": "site",
+      "startedAt": 1700000000120
+    },
+    {
       "compacting": false,
       "cwd": "/work/shop",
       "label": "Mid turn",
       "mode": "thinking",
       "provider": "claude",
+      "quietSince": 1700000000250,
       "sessionId": "think",
       "settings": {
         "model": "opus"
@@ -1135,6 +1194,11 @@
       "cwd": "/work/shop",
       "label": "Finished, not opened",
       "lastActivity": 1700000000900,
+      "lastTurn": {
+        "at": 1700000000900,
+        "outcome": "finished",
+        "reply": "Both tests pass now."
+      },
       "mode": "input",
       "provider": "claude",
       "sessionId": "fin",
@@ -1456,6 +1520,7 @@
         "refused": 1700000000000,
         "resuming": 1700000000000,
         "shell": 1700000000000,
+        "site": 1700000000000,
         "think": 1700000000000,
         "tool": 1700000000000,
         "untitled": 1700000000000,

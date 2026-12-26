@@ -45,7 +45,10 @@ enum Sent {
 fn settles_approval(action: &Action) -> bool {
     matches!(
         action,
-        Action::Approve(..) | Action::DenyWithNote(..) | Action::AlwaysAllow { .. }
+        Action::Approve(..)
+            | Action::DenyWithNote(..)
+            | Action::AlwaysAllow { .. }
+            | Action::ApproveSame(_)
     )
 }
 
@@ -639,7 +642,7 @@ impl Workspace {
         self.screen == Screen::Conversation
             && !self.new_session
             && !self.usage_open
-            && self.extras.closing.asking.is_empty()
+            && self.extras.closing.asking.is_none()
             && self.view.sessions.child.is_none()
             && self.focus.is_focused(window)
             && self
