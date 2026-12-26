@@ -482,15 +482,16 @@ impl Workspace {
         self.lines.at.get(&ix).map(|line| self.render_line(line))
     }
 
-    /// "Today" between two thin rules; what is unseen in the accent colour, and
-    /// both in one line where they meet.
+    /// "Today" between two thin rules; what is unseen in the accent colour at
+    /// the right end of one, and both together there where they meet.
     pub(in crate::ui) fn render_line(&self, line: &Line) -> Div {
         let p = self.palette();
         let (day, unseen) = line.words(self.lines.today);
         let words = day.iter().chain(&unseen).cloned().collect::<Vec<_>>();
         let selector = format!("chat-line:{}", words.join(" · "));
         let rule = |color| div().flex_1().h(px(1.)).bg(color);
-        let edge = if unseen.is_some() {
+        let centred = unseen.is_none();
+        let edge = if !centred {
             gpui::Hsla::from(rgb(p.accent)).opacity(alpha::RULE)
         } else {
             rgb(p.border).into()
@@ -516,7 +517,7 @@ impl Workspace {
                     })
                     .children(unseen.map(|new| div().text_color(rgb(p.accent)).child(new))),
             )
-            .child(rule(edge))
+            .when(centred, |d| d.child(rule(edge)))
     }
 }
 
