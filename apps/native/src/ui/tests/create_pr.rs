@@ -120,6 +120,8 @@ fn offer(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Option<Pr
 #[gpui::test]
 fn review_opens_a_pull_request_for_the_branch(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = review(cx, None);
+    // Room for the whole form in any system's font.
+    visual.simulate_resize(size(px(1400.), px(1100.)));
     // The branch is asked about once per checkout state, not per file
     // count: the same branch, upstream and commit ask nothing new.
     status(&workspace, &mut visual, 1, "feature/login", None, "abc1");
