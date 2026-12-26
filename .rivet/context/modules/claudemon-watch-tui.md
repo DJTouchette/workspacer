@@ -7,7 +7,6 @@ related_paths:
   - "services/claudemon/src/tui/sse.rs"
   - "services/claudemon/src/tui/view/*.rs"
   - "services/claudemon/src/tui/editor.rs"
-  - "services/claudemon/src/tui/preview.rs"
   - "services/claudemon/src/tui/syntax.rs"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
@@ -27,7 +26,6 @@ This is the small terminal UI shipped **inside the claudemon Rust binary**, invo
 - `services/claudemon/src/tui/view/chat.rs` — focused per-session chat: transcript pane (with pending-approval/question banners, tool-use/tool-result rendering, syntax-highlighted code fences) + multi-line input box sized off `Editor::visual_rows`.
 - `services/claudemon/src/tui/editor.rs` — UTF-8-safe line-editor for the chat composer: byte-offset cursor, `HISTORY_CAP = 100` ring buffer for sent messages, `history_prev/next` browsing with a `composing` stash.
 - `services/claudemon/src/tui/syntax.rs` — `syntect`-backed `Highlighter`, grammars from `two_face::syntax::extra_newlines` (adds TypeScript/TSX/JSX over syntect defaults), fixed `base16-ocean.dark` theme, lazily built via `once_cell::Lazy`.
-- `services/claudemon/src/tui/preview.rs` — NOT the chat rendering path; it is a `ScenarioBuilder` + `snapshot_dashboard`/`snapshot_chat` test-harness module that renders `App` states into a `TestBackend` string buffer, consumed by `services/claudemon/tests/ui_preview.rs` (`cargo test --test ui_preview -- --nocapture`) for eyeballing UI states without a real terminal.
 
 ## Failure modes
 - Initial fetch (`App::refresh_initial`, GET `/sessions`) is best-effort: failure just shows a toast (`services/claudemon/src/tui/mod.rs` (L35-37)) and the UI still comes up with an empty session list; user must press `r` to retry.
@@ -45,4 +43,3 @@ This is the small terminal UI shipped **inside the claudemon Rust binary**, invo
 - Quick-action keys (`a`/`d`/digit) are intentionally suppressed while the chat editor has text (`input_empty` checks in `handle_chat_key`, `mod.rs:222-243`) to avoid accidental approve/deny while typing — a resurrected/duplicated hotkey must preserve that guard or typed text like "deny" would trigger an action.
 - `render_cache` on `ChatState` (`app.rs:61-66`, `TranscriptRenderKey`) caches syntax-highlighted transcript lines keyed on message count + last-message signature + wrap width + tool-expand flag; any new mutable rendering input (e.g. a new toggle) that isn't added to `TranscriptRenderKey` can render stale cached output. Earlier-message edits with unchanged count and last-message content also do not invalidate this key.
 - Only `/events` (session.update stream) is actually consumed by this TUI (`sse.rs`, hard-coded to `{api}/events`) — `/hooks/stream` and `/statusline/stream` exist on the daemon and are consumed by other clients (desktop, wks-tui) but this embedded TUI does not subscribe to them; don't assume feature parity with those streams here.
-- `services/claudemon/src/tui/preview.rs` is a test-only rendering harness (used from `services/claudemon/tests/ui_preview.rs`) despite being a `pub mod`, not gated behind `#[cfg(test)]` — it's fine to read for understanding rendering scenarios but is not part of the live `claudemon watch` runtime path.

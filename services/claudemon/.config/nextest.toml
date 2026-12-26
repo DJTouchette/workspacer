@@ -1,0 +1,9 @@
+# CI runs this suite with cargo-nextest: tests from every binary run at the same
+# time.
+[profile.default]
+fail-fast = false
+# No retries: a test that only passes the second time is a bug to fix.
+retries = 0
+slow-timeout = "60s"
+status-level = "fail"
+final-status-level = "slow"

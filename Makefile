@@ -218,6 +218,7 @@ check-hub-rust-assets:
 	python3 scripts/gen-mobile-tokens.py --check
 	python3 scripts/test-gen-mobile-tokens.py
 	node scripts/check-mobile-next-assets.mjs
+	node --test scripts/test-changelog-section.mjs
 	node scripts/test-mobile-next-fleet.mjs
 	node scripts/test-link-update-cards.mjs
 	node --no-warnings scripts/test-mobile-next-bus.mjs

@@ -2,7 +2,6 @@
 """Build/check Rust MCP presentation from authored contracts, without Go or services."""
 import argparse
 import copy
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -192,14 +191,10 @@ def build(root=ROOT):
         require(rule.get('pointer') is True and rule.get('kind') == 'number' and rule.get('omit') == 'nil', 'wire override must target a captured nullable numeric pointer')
         rule.pop('omit')
     validate_contracts(tools, help_doc, wire)
-    # Semantic hashes are portable across checkout newline policies. Original Go
-    # byte hashes remain in the archived wire capture, without requiring Go files.
-    provenance = {'schemaVersion': 1, 'inputs': {
-        name: hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
-        for name, value in inputs.items()
-    }}
+    # No hash of the inputs is written: --check rebuilds every output from them,
+    # and one shared file of hashes made any two catalog changes conflict.
     return {'mcp-effective-tools.json': encoded(tools), 'mcp-effective-help.json': encoded(help_doc),
-            'mcp-effective-provenance.json': encoded(provenance), 'mcp-effective-wire.json': encoded(wire)}
+            'mcp-effective-wire.json': encoded(wire)}
 
 
 def main():
@@ -219,7 +214,7 @@ def main():
                         'generated MCP asset differs: ' + str(path) + '; run python3 scripts/mcp-catalog.py --write')
     except (ContractError, KeyError, TypeError, OSError, ValueError) as error:
         parser.exit(1, 'mcp-catalog: ' + str(error) + '\n')
-    print('Rust MCP catalog, help, typed wire rules and provenance are valid')
+    print('Rust MCP catalog, help, and typed wire rules are valid')
 
 
 if __name__ == '__main__':

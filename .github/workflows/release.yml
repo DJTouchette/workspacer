@@ -58,6 +58,13 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# No Rust cache here: the dependencies are the small part of these builds, and
+# their caches pushed the ones every pull request needs out of the 10 GB limit.
+env:
+  # What ships gets the smallest binary. A pull request only checks that the
+  # packages build and start, and 16 units compile in 60% of the time.
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
+
 jobs:
   # Decides whether this run is a nightly (schedule, or dispatch with the
   # nightly input) and whether to build at all — a scheduled run with no new
@@ -186,17 +193,6 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache release Rust backends
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: |
-            services/claudemon
-            services/hub-rs
-          cache-on-failure: true
-          cache-bin: false
-          shared-key: release-backends-${{ matrix.server }}
 
       - name: Stamp nightly version
         if: needs.gate.outputs.nightly == 'true'
@@ -418,14 +414,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache native release dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: apps/native
-          cache-on-failure: true
-          cache-bin: false
-          shared-key: release-native-windows
       - name: Build native Windows application and probe
         working-directory: apps/native
         run: cargo build --locked --release --bin wks-native --bin native-harness
@@ -662,14 +650,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache native release dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: apps/native
-          cache-on-failure: true
-          cache-bin: false
-          shared-key: release-native-macos-${{ matrix.arch }}
       # A throwaway keychain holds the certificate and the notarytool
       # profile; package-macos.sh reads them through WKS_MACOS_* (no secret
       # is passed on, only the identity's hash and the keychain path).
@@ -808,14 +788,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache native release dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: apps/native
-          cache-on-failure: true
-          cache-bin: false
-          shared-key: release-native-linux-${{ matrix.arch }}
       - name: Linux native libraries
         run: |
           sudo apt-get update
