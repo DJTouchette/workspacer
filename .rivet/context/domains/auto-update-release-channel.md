@@ -353,9 +353,11 @@ a preview, payload hashes, shortcuts, registrations, the installed CLI's
 harness is not the installed GUI executable: this is backend/installer
 evidence, not visual launch verification.
 
-`.github/workflows/rust-native-preview.yml` separately runs Rust service tests
-and preview packaging/smoke on PRs and manual dispatch. It publishes nothing
-and is not a `needs` dependency of `release.yml`.
+`.github/workflows/rust-native-preview.yml` separately builds and smokes a
+preview installer of any branch on manual dispatch. It publishes nothing and is
+not a `needs` dependency of `release.yml`. `release.yml` itself runs on a pull
+request only when it changes the packaging; the nightly packages everything
+else that merged.
 
 ## Extracted standalone archive smoke
 
