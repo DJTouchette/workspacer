@@ -181,6 +181,14 @@ impl Lookout {
         let _ = self.home.set(home);
     }
 
+    /// The watches a fresh conversation takes over from the last one.
+    pub(crate) fn attach_watches(
+        &self,
+        watches: Arc<crate::services::fleet::thresholds::Thresholds>,
+    ) {
+        let _ = self.watches.set(watches);
+    }
+
     /// Launch and end the Lookout through `launcher` instead of the spawn
     /// coordinator (tests).
     #[cfg(test)]
