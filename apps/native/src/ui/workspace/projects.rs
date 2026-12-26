@@ -1036,6 +1036,7 @@ impl Workspace {
                 branch,
                 changes,
                 behind,
+                unborn,
             })) => (
                 IconName::CircleCheck,
                 p.success,
@@ -1043,7 +1044,8 @@ impl Workspace {
                     (Some(b), 0) => format!("{b} · clean"),
                     (Some(b), 1) => format!("{b} · 1 uncommitted change"),
                     (Some(b), n) => format!("{b} · {n} uncommitted changes"),
-                    // Detached, or a repository with no commits yet.
+                    (None, _) if unborn => "Git repository · no commits yet".into(),
+                    // Detached.
                     (None, 0) => "Git repository · clean".into(),
                     (None, 1) => "Git repository · 1 uncommitted change".into(),
                     (None, n) => format!("Git repository · {n} uncommitted changes"),

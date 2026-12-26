@@ -175,6 +175,24 @@ impl Reply for Setup {
             installed: installed(&reply["installed"]).unwrap_or_default(),
             readiness: text(&reply["readiness"]["state"]),
             readiness_error: text(&reply["readinessError"]),
+            install: reply["installed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    let command = text(&row["install"]["command"]).filter(|c| !c.is_empty())?;
+                    let url = text(&row["install"]["url"]).unwrap_or_default();
+                    // It is opened on a click: a web page or nothing.
+                    let url = Some(url).filter(|u| u.starts_with("https://"));
+                    Some((
+                        text(&row["provider"])?,
+                        crate::launch::state::Install {
+                            command,
+                            url: url.unwrap_or_default(),
+                        },
+                    ))
+                })
+                .collect(),
         })
     }
 }

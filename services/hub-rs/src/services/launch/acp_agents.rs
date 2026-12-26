@@ -97,7 +97,7 @@ pub fn configured_agent(config: &Value, id: &str) -> Result<AcpAgentDef> {
 /// `launch.providers` rows for the configured agents: one per agent, found
 /// when its command is an existing absolute (or `~/`) path or on `PATH`.
 pub fn readiness(config: &Value) -> Vec<Value> {
-    let search_path = std::env::var_os("PATH").unwrap_or_default();
+    let search_path = claudemon::search_path::current();
     let home = claudemon::harness_bin::home_dir();
     agents(config)
         .into_iter()

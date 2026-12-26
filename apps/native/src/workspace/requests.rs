@@ -67,6 +67,10 @@ pub enum GitAction {
     Pull {
         cwd: String,
     },
+    /// Start tracking a folder that is in no repository (`git.init`).
+    Init {
+        cwd: String,
+    },
     /// Throw away one file's unstaged changes (`git.discard`); an untracked
     /// file is deleted. Destructive, so Review asks twice.
     Discard {
@@ -83,6 +87,7 @@ impl GitAction {
             | Self::Commit { cwd, .. }
             | Self::Push { cwd }
             | Self::Pull { cwd }
+            | Self::Init { cwd }
             | Self::Discard { cwd, .. } => cwd,
         }
     }
@@ -1057,6 +1062,7 @@ impl Request {
                     }
                     GitAction::Push { cwd } => (methods::GIT_PUSH, json!({"cwd":cwd})),
                     GitAction::Pull { cwd } => (methods::GIT_PULL, json!({"cwd":cwd})),
+                    GitAction::Init { cwd } => (methods::GIT_INIT, json!({"cwd":cwd})),
                     GitAction::Discard { cwd, path } => {
                         ensure!(!path.is_empty(), "Choose a file to discard.");
                         (methods::GIT_DISCARD, json!({"cwd":cwd,"path":path}))
@@ -1341,8 +1347,11 @@ async fn inspect_project(backend: &Backend, path: &str) -> Result<Value> {
         match backend.call(methods::GIT_STATUS, json!({"cwd":path})).await {
             Ok(status) => {
                 let (branch, changes) = status_summary(&status);
-                json!({"path":path,"exists":true,
-                    "git":{"branch":branch,"changes":changes,"behind":status["behind"]}})
+                // Named and null before the first commit; an older hub does
+                // not name it.
+                let unborn = status.get("head").is_some_and(Value::is_null);
+                json!({"path":path,"exists":true,"git":{"branch":branch,"changes":changes,
+                    "behind":status["behind"],"unborn":unborn}})
             }
             Err(error) => json!({"path":path,"exists":true,"gitError":error.to_string()}),
         },

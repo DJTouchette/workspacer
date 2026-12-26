@@ -428,7 +428,8 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
         Inspection::Repository {
             branch: Some("trunk".into()),
             changes: 1,
-            behind: 0
+            behind: 0,
+            unborn: false,
         }
     );
     assert_eq!(inspect(plain_path.clone()).await, Inspection::NotRepository);

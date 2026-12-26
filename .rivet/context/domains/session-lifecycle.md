@@ -667,3 +667,13 @@ must bring its row up to date first (`Sessions::catch_up`, used when a message
 resumes one), or a client that reads it straight after finds the old state.
 Ask the engine, not the projection, when a decision depends on it
 (`Sessions::waiting_stopped`).
+
+## Unsent text on disk (native)
+
+`apps/native/src/sessions/kept_drafts.rs` keeps composer drafts, half-typed
+answers and the New session message in one 0600 file per hub
+(`native-drafts/<sha of scope>.json`). `Workspace::unsent` builds the whole set
+from the live inputs, so a draft that was sent, or a deleted session's, is gone
+because it is no longer in the set; no send path has to clear the file. A
+blocking question card is keyed by its words, not its id, because a card asked
+again after a restart has another id. Secret answers are never in the set.

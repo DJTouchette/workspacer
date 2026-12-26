@@ -146,6 +146,7 @@
     "git.diff",
     "git.discard",
     "git.fetch",
+    "git.init",
     "git.log",
     "git.numstat",
     "git.pull",
