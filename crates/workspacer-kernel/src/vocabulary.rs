@@ -279,6 +279,11 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BROWSER_RECORDINGS,
     methods::BROWSER_RECORDING,
     methods::BROWSER_DELETE_RECORDINGS,
+    methods::BOARDS_ADD_IMAGE,
+    methods::BOARDS_PUBLISH,
+    methods::BOARDS_READ,
+    methods::BOARDS_OPEN,
+    methods::BOARDS_DESIGN,
     methods::MEMORY_NOTE,
     methods::MEMORY_RECALL,
     methods::MEMORY_FORGET,
@@ -884,6 +889,16 @@ pub mod methods {
     pub const BROWSER_RECORDING: &str = "browser.recording";
     /// `browser.deleteRecordings`
     pub const BROWSER_DELETE_RECORDINGS: &str = "browser.deleteRecordings";
+    /// `boards.addImage`
+    pub const BOARDS_ADD_IMAGE: &str = "boards.addImage";
+    /// `boards.publish`
+    pub const BOARDS_PUBLISH: &str = "boards.publish";
+    /// `boards.read`
+    pub const BOARDS_READ: &str = "boards.read";
+    /// `boards.open`
+    pub const BOARDS_OPEN: &str = "boards.open";
+    /// `boards.design`
+    pub const BOARDS_DESIGN: &str = "boards.design";
     /// `memory.note`
     pub const MEMORY_NOTE: &str = "memory.note";
     /// `memory.recall`

@@ -39,6 +39,14 @@ pub struct ShellState {
     pub claude_profiles: Slot<crate::shell::launch_profiles::Profiles, ShellRequest>,
     /// An explanation of an error on screen; its request names the error.
     pub diagnose: Slot<Result<Diagnosis, String>, ShellRequest>,
+    /// The address of the board page last asked for.
+    pub board_open: Slot<crate::shell::boards::Opened, ShellRequest>,
+    /// How boards look; its request names the change.
+    pub board_design: Slot<crate::shell::boards::Design, ShellRequest>,
+    /// The user's own file last asked for.
+    pub board_file: Slot<crate::shell::boards::OwnFile, ShellRequest>,
+    /// The theme boards were last given, apart from what Settings shows.
+    pub board_theme: Slot<crate::requests::Done, ShellRequest>,
     /// Whether a newer release is out.
     pub updates: Slot<UpdateCheck, ShellRequest>,
     /// The downloaded, verified installer.
@@ -72,6 +80,10 @@ crate::typed_slots!(ShellState {
     "hub-settings" => hub_settings,
     "claude-profiles" => claude_profiles,
     "diagnose" => diagnose,
+    "board-open" => board_open,
+    "board-design" => board_design,
+    "board-file" => board_file,
+    "board-theme" => board_theme,
     "updates" => updates,
     "update-download" => update_download,
 });

@@ -113,6 +113,8 @@ pub(in crate::ui) struct BrowserPane {
     pub(super) address: Entity<InputState>,
     /// What the hub said the address is when it was last put in the field.
     address_shown: String,
+    /// That is a board's title, not an address.
+    address_titled: bool,
     /// The pane shows another browser and the field not yet its address.
     switched: bool,
     address_events: gpui::Subscription,
@@ -170,6 +172,7 @@ impl BrowserPane {
             mark: None,
             address,
             address_shown: String::new(),
+            address_titled: false,
             switched: false,
             address_events,
             new_tab: false,
@@ -195,7 +198,11 @@ impl BrowserPane {
             window,
             |this: &mut Self, field, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
-                    if let Some(url) = address::resolve(&field.read(cx).value()) {
+                    let value = field.read(cx).value();
+                    if this.address_titled && value == this.address_shown {
+                        return;
+                    }
+                    if let Some(url) = address::resolve(&value) {
                         this.go(Go::Url(url), cx);
                         window.focus(&this.focus);
                         cx.notify();
@@ -565,13 +572,27 @@ impl BrowserPane {
 
     // ── Drawing ───────────────────────────────────────────────────────────
 
-    /// The field says where the page is, unless the user is typing in it.
-    fn follow_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self
-            .browser()
-            .and_then(|b| b.active_tab())
+    /// The field says where the page is, unless the user is typing in it. A
+    /// board goes by its title until the field is in use, and says that it is
+    /// one: what a page calls itself must not read as an address.
+    fn follow_address(
+        &mut self,
+        ws: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.address.focus_handle(cx).is_focused(window);
+        let tab = self.browser().and_then(|b| b.active_tab());
+        let url = tab
             .map(|tab| address::shown(&tab.url).to_owned())
             .unwrap_or_default();
+        let title = tab
+            .filter(|tab| !focused && ws.read(cx).is_board(&tab.url))
+            .map(|tab| tab.title.trim())
+            .filter(|title| !title.is_empty())
+            .map(|title| format!("Board: {title}"));
+        let titled = std::mem::replace(&mut self.address_titled, title.is_some());
+        let url = title.unwrap_or(url);
         if self.new_tab && url.is_empty() {
             self.new_tab = false;
             let field = self.address.clone();
@@ -582,8 +603,9 @@ impl BrowserPane {
         // Another browser's address goes even with the cursor in it, and an
         // empty field gives way to the first page.
         let untouched = self.switched
-            || (self.address_shown.is_empty() && self.address.read(cx).value().is_empty());
-        let typing = !untouched && self.address.focus_handle(cx).is_focused(window);
+            || (self.address_shown.is_empty() && self.address.read(cx).value().is_empty())
+            || (titled && self.address.read(cx).value() == self.address_shown);
+        let typing = !untouched && focused;
         if url == self.address_shown || typing {
             return;
         }
@@ -1035,7 +1057,7 @@ impl Render for BrowserPane {
                 }),
             ]);
         }
-        self.follow_address(window, cx);
+        self.follow_address(&workspace, window, cx);
         let width = if self.room.size.width > px(1.) {
             unzoom(self.room.size.width)
         } else {
