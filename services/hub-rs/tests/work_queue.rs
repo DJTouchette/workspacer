@@ -612,7 +612,8 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
             .unwrap()
             .ends_with(directory.path().file_name().unwrap().to_str().unwrap())
     );
-    // Close this machine's gate: the first-named eligible peer wins.
+    // Close this machine's gate: a peer wins. "box" and "ops" are one hub, each
+    // asked at its own moment, so which of them does depends on its load then.
     owner
         .call("queue.setConfig", json!({"minFreeDiskMb":1_073_741_824u64}))
         .await
@@ -621,7 +622,8 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
         .call("queue.targets", json!({"kind":"shell"}))
         .await
         .unwrap();
-    assert_eq!(targets["best"], "box");
+    let peers = [json!("box"), json!("ops")];
+    assert!(peers.contains(&targets["best"]), "{targets}");
     let local_reasons = targets["targets"][0]["reasons"].to_string();
     assert!(
         local_reasons.contains("not accepting work: free disk"),
@@ -630,7 +632,7 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
     let mut anywhere = shell("echo placed");
     anywhere["host"] = json!("any");
     let landed = owner.call("queue.submit", anywhere).await.unwrap();
-    assert_eq!(landed["host"], "box");
+    assert!(peers.contains(&landed["host"]), "{landed}");
     wait_state(&hubs.remote_owner, &landed["item"]["id"], "done").await;
     hubs.local.shutdown().unwrap();
     hubs.remote.shutdown().unwrap();
