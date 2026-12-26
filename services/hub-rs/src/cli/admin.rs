@@ -139,7 +139,7 @@ async fn find_job(args: &CommandLine, prefix: &str) -> Result<Value> {
         bail!("job id must match exactly one job")
     };
     let mut job = matches[0].clone();
-    for field in ["nextRunAt", "running", "lastRun"] {
+    for field in ["nextRunAt", "running", "run", "lastRun", "problems", "access"] {
         job.as_object_mut().unwrap().remove(field);
     }
     Ok(job)
