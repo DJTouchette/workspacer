@@ -1526,7 +1526,9 @@ async fn init_starts_tracking_a_plain_folder_and_adds_nothing_to_it() {
         );
     }
     assert!(!inner.join(".git").exists());
-    let error = call("git.init", json!({"cwd":"/"})).await.unwrap_err();
+    // The filesystem's own root: `/`, or the drive on Windows.
+    let top = folder.path().ancestors().last().unwrap().to_str().unwrap();
+    let error = call("git.init", json!({"cwd":top})).await.unwrap_err();
     assert!(
         error.to_string().contains("Choose a project folder"),
         "{error}"

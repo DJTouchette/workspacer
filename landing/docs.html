@@ -274,10 +274,11 @@
 <h2>Undoing a turn</h2>
 <p>In a Git repository, each turn that changed files ends in a card: how many files, how many lines, and the diff of each. To take changes back:</p>
 <ul>
-<li><strong>Claude</strong>: hover one of your messages and choose <strong>Rewind files to here</strong>. It shows what would change first.</li>
-<li><strong>Codex</strong>: <strong>Undo from here</strong> drops that message and everything after it from the conversation. It does not put files back. Use the diff, or Git.</li>
-<li><strong>Antigravity and other agents</strong>: <strong>Restore files to before this turn</strong>, with a preview, and <strong>Undo restore</strong> until the next turn starts.</li>
+<li>Open the card and choose <strong>Restore files to before this turn</strong>. It shows what would change first and warns about files edited since. <strong>Undo</strong> takes it back until the next turn starts.</li>
+<li><strong>Claude</strong>: you can also hover one of your messages and choose <strong>Rewind files to here</strong>. If the turn was not recorded, this is Claude's own rewind: it misses what shell commands changed and drops later edits to the same files.</li>
+<li><strong>Codex</strong>: <strong>Undo from here</strong> drops a message and everything after it from the conversation. It does not put files back, so restore them first.</li>
 </ul>
+<p>The snapshots are of the whole folder. When another agent worked in it during the turn, the card says <strong>may include work by</strong> that agent. Give agents their own worktrees to keep their changes apart.</p>
 <p>Your branch, staged files and stash are left alone. Ignored files and submodules are not covered. The hub keeps 50 turns per session, 500 per repository, for up to 30 days. The newest ten of a session you still use are always kept.</p>
 </section>
 
