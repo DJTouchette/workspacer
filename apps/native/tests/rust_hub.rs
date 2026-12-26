@@ -663,6 +663,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
 /// What the terminal of `agent` came to, for a test that never saw its
 /// output: what the window was told, the programs this process started, and
 /// whether attaching again replays what the shell wrote.
+#[cfg(unix)]
 async fn why_blank(
     controller: &wks_native::controller::Controller,
     agent: &str,
