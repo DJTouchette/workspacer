@@ -2100,7 +2100,9 @@ impl Workspace {
                         // Its own child, so the row keeps the height it was
                         // measured at.
                         column = column.children(
-                            lines.get(&(first + row_ix)).map(|line| self.render_line(line)),
+                            lines
+                                .get(&(first + row_ix))
+                                .map(|line| self.render_line(line)),
                         );
                         let (this, parts) = (cx.entity(), parts.clone());
                         column = column.child(gpui_component::LazyBlock::new(

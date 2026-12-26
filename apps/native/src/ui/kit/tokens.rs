@@ -92,7 +92,7 @@ pub(in crate::ui) mod chat {
     pub const META_GAP_BELOW: f32 = 4.;
     /// The line where a day, or what is unseen, starts: its rules and words,
     /// with the gap to the messages on both sides.
-    pub const LINE_HEIGHT: f32 = super::control::HEIGHT;
+    pub const MARKER_HEIGHT: f32 = super::control::HEIGHT;
 }
 
 /// Washes of the palette's text color (see `chrome::tonal`) for tonal

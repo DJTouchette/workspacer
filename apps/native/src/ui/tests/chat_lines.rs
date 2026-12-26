@@ -90,7 +90,8 @@ impl Chat {
             .read_with(&self.visual, |this, _| this.list.logical_scroll_top())
     }
     fn follows(&self) -> bool {
-        self.workspace.read_with(&self.visual, |this, _| this.follow)
+        self.workspace
+            .read_with(&self.visual, |this, _| this.follow)
     }
     fn wheel(&mut self, y: f32) {
         self.visual.simulate_event(gpui::ScrollWheelEvent {
@@ -108,7 +109,8 @@ impl Chat {
                     Some(None)
                 }
                 Command::Request(ContextRequest::Sessions(SessionsRequest::MarkRead {
-                    at, ..
+                    at,
+                    ..
                 })) => Some(Some(at)),
                 _ => None,
             })

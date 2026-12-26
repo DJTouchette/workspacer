@@ -98,7 +98,7 @@ fn redraw(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
 /// Where the conversation's first message starts at the top of the reading
 /// area: under the header, and under the line naming its day.
 fn first_message_line(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) -> Pixels {
-    top_line(workspace, visual) + px(tokens::chat::LINE_HEIGHT)
+    top_line(workspace, visual) + px(tokens::chat::MARKER_HEIGHT)
 }
 
 /// The top of the reading area, under the header.

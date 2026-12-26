@@ -131,7 +131,9 @@ pub fn chat_lines(
 /// Whether the rows held reach back to something seen at `from`, so the first
 /// unseen message is the one in them and not on an older page.
 pub fn reaches(rows: &[Place], from: i64) -> bool {
-    rows.iter().find_map(|row| row.at).is_some_and(|at| at <= from)
+    rows.iter()
+        .find_map(|row| row.at)
+        .is_some_and(|at| at <= from)
 }
 
 /// Where the line for message `ix` goes: over the work that led to it, as far
@@ -386,11 +388,7 @@ mod tests {
 
     #[test]
     fn midnight_is_found_across_clock_changes() {
-        let at = |s: &str| {
-            DateTime::parse_from_rfc3339(s)
-                .unwrap()
-                .timestamp_millis()
-        };
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
         for (now, next) in [
             ("2026-06-10T15:00:00-04:00", "2026-06-11T00:00:00-04:00"),
             // A 23-hour day, then a 25-hour one.

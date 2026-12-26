@@ -181,14 +181,13 @@ export const STATES = [
   { id: 'other-links', group: 'Cards and markers', title: 'From a pull request and a ticket', items: talk(12, you(PR), says('Looking at the build first.'), you(TICKET, { after: 100 }), says('The ticket is done.')), native: { height: 1160 } },
   { id: 'other-switch', group: 'Cards and markers', title: 'Model switch, compaction and a notice', items: talk(40, you('Fix the upload queue'), says(REPLY), { kind: 'model_switch', model: 'claude-opus-5-6', effort: 'high', after: 30 }, you('Now the docs', { after: 40 }), says('Done.'), { kind: 'compaction', trigger: 'auto', pre_tokens: 182000, post_tokens: 24000, after: 60 }, { kind: 'assistant_text', notice: true, text: 'The connection to the model was lost and came back. Nothing was missed.', after: 10 }, you('And the changelog', { after: 60 }), says('Added.')), native: { height: 1000 } },
   { id: 'other-days', group: 'Cards and markers', title: 'Over several days', items: [...talk(2 * 1440 + 60, you('Fix the upload queue'), says(REPLY)), ...talk(1440 + 30, you('Did it hold overnight?'), says('Yes. No upload stopped.')), ...talk(12, you('Ship it'), says('Shipped.'))] },
-  // Where a day and the unseen messages start. On Simplified chat off, so the
-  // work around them shows too.
+  // Where a day and the unseen messages start.
   ...[['dark', 'dark'], ['light', 'light'], ['gruvbox', 'Gruvbox'], ['custom', 'a custom theme']].flatMap(([theme, title]) => [
-    { id: `line-days-${theme}`, title: `Days, ${title}`, items: daysOf(), seen: 60 },
-    { id: `line-new-${theme}`, title: `Unseen, ${title}`, items: whileAway(), seen: 3500 },
-    { id: `line-both-${theme}`, title: `A day and unseen in one, ${title}`, items: overnight(), seen: since(1, '18:30') * 60 },
+    { id: `line-days-${theme}`, title: `Days, ${title}`, items: daysOf(), seen: 60, row: { label: 'Uploads after sleep' } },
+    { id: `line-new-${theme}`, title: `Unseen, ${title}`, items: whileAway(), seen: 3500, row: { label: 'Settings form fields' } },
+    { id: `line-both-${theme}`, title: `A day and unseen in one, ${title}`, items: overnight(), seen: since(1, '18:30') * 60, row: { label: 'Overnight suite' } },
   ].map((s) => ({ group: 'Days and unseen messages', theme, native: { width: 1180, height: 820 }, ...(theme === 'custom' ? { phone: false } : {}), ...s }))),
-  { id: 'line-land', group: 'Days and unseen messages', title: 'Opened at the unseen line', seen: 60 * 60, native: { height: 700 },
+  { id: 'line-land', group: 'Days and unseen messages', title: 'Opened at the unseen line', seen: 60 * 60, row: { label: 'Upload queue review' }, native: { height: 700 },
     items: [...talk(200, ...Array.from({ length: 8 }, (_, i) => [you(`Check step ${i + 1}`, { after: 200 }), says(`Step ${i + 1} holds.`)])), ...talk(50, says('The first half is done.'), says(LONG_REPLY, { after: 300 }), says('The second half is done too.', { after: 300 }))] },
   { id: 'other-empty', group: 'Cards and markers', title: 'Empty chat', items: [] },
   { id: 'other-older', group: 'Cards and markers', title: 'Loading older messages', older: 'hold', items: talk(300, ...Array.from({ length: 160 }, (_, i) => [you(`Step ${i + 1}: check the queue`, { after: 20 }), says(`Step ${i + 1} holds.`)]).flat()), native: { top: true }, phone: { top: true } },

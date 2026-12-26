@@ -4,9 +4,9 @@
 //! dock keeps it only while there is no transcript to put it in.
 pub(super) mod decisions;
 pub(super) mod island;
+pub(super) mod lines;
 pub(super) mod plan;
 pub(super) mod quotes;
-pub(super) mod lines;
 mod reactions;
 pub(super) mod tools;
 pub(super) mod transcript;

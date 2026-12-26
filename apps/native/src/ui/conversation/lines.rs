@@ -111,7 +111,10 @@ impl Workspace {
             simplified: self.settings.simplified_chat,
         };
         let new_day = now >= self.lines.midnight;
-        if !new_day && !self.lines.sent && self.lines.key.as_ref().is_some_and(|held| held.same(&key)) {
+        if !new_day
+            && !self.lines.sent
+            && self.lines.key.as_ref().is_some_and(|held| held.same(&key))
+        {
             return;
         }
         if new_day {
@@ -184,8 +187,8 @@ impl Workspace {
                     .is_some_and(|(folds, turn, _)| folds.turns[*turn].first != ix)
                     || self.hides(ix)
                     || self.group_of(ix).is_some_and(|span| span.start != ix);
-                let quiet = folded.is_some()
-                    || read.kind == Kind::Mine && self.is_takeover(&rows[ix]);
+                let quiet =
+                    folded.is_some() || read.kind == Kind::Mine && self.is_takeover(&rows[ix]);
                 Place {
                     kind: if quiet { Kind::Quiet } else { read.kind },
                     at: read.at,
@@ -229,7 +232,9 @@ impl Workspace {
             // that has none, or will not say, marks nothing as new.
             let slot = &self.view.sessions.read_mark;
             let unanswered = hub.is_none()
-                && self.view.may_call(wks_native::kernel::methods::SESSION_READ_GET)
+                && self
+                    .view
+                    .may_call(wks_native::kernel::methods::SESSION_READ_GET)
                 && !(slot.failure().is_some()
                     && matches!(&slot.request, Some(SessionsRequest::Read { session: s }) if *s == session.as_str()));
             if !front || unanswered || places.is_empty() {
@@ -403,7 +408,7 @@ impl Workspace {
             });
         } else if let Some(row) = rows.get(top.item_ix) {
             // The line comes and goes above what the row says.
-            let height = px(chat::LINE_HEIGHT);
+            let height = px(chat::MARKER_HEIGHT);
             let offset_in_item = match (held.contains(&row.key), keys.contains(&row.key)) {
                 (false, true) if top.offset_in_item > px(0.) => top.offset_in_item + height,
                 (true, false) => (top.offset_in_item - height).max(px(0.)),
@@ -486,7 +491,7 @@ impl Workspace {
         div()
             .debug_selector(move || selector.clone())
             .w_full()
-            .h(px(chat::LINE_HEIGHT))
+            .h(px(chat::MARKER_HEIGHT))
             .flex()
             .items_center()
             .gap_3()
