@@ -100,6 +100,25 @@ was measured. Consumers such as `useSessionAnalytics` treat those stored zeros
 as unrecorded and show absence. That convention must not be copied onto the
 new tagged usage report, where an explicitly measured zero is a valid answer.
 
+## Saved folds and the first list
+
+`usage.rs` saves each session's fold under `usage-cache/` beside the database.
+A fold holds billed TOKENS (per model, long prompts apart, cache writes by
+lifetime) and no dollars: `Ledger::cost_usd` prices them on every read, so a new
+price table or an edited `model-rates.json` never re-reads a transcript. What
+does: `FOLD_VERSION`, and `pricing::LONG_PROMPT_TOKENS` (the split point). A
+price that depends on anything else about a turn needs a new `BilledTokens`
+column and a version bump. Folds unused for 30 days are swept at daemon start,
+except those of the sessions just hydrated.
+
+The hub's session projection never waits for a fold. It lists with
+`ready_usage`, and `service/usage_fill.rs` reads the rows marked
+`usage_pending` one at a time beside the observer, then merges only the usage
+keys and republishes. Do not route that through `publish`: a stopped row would
+reach the sidebar's and wakes' observers as news. Asks for a session being
+folded wait for that fold (`USAGE_CACHE` holds a lock per session) rather than
+reading the file twice.
+
 ## Context window and runtime health
 
 Canonical selection is `{model, contextWindow}` (snake-case on the daemon wire),

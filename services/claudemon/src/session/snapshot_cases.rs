@@ -25,6 +25,9 @@ pub(crate) enum Surface {
     /// `GET /sessions?state_only=true`: the bare state plus `archived`, no
     /// transcript-derived extras.
     StateOnly,
+    /// `GET /sessions?ready_usage=true` for a session whose transcript is
+    /// still to be read: the `state_only` row marked `usage_pending`.
+    UsagePending,
     /// `/events` `session.update`: `{session_id, event, state}` where `state`
     /// is the snapshot without `usage`/`archived`.
     Update,
@@ -35,6 +38,7 @@ impl Surface {
         match self {
             Surface::Get => "get",
             Surface::StateOnly => "state_only",
+            Surface::UsagePending => "usage_pending",
             Surface::Update => "update",
         }
     }
@@ -329,13 +333,16 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(c);
     }
 
-    // The same rich row on the other two surfaces.
+    // The same rich row on the other surfaces.
     {
         let rich = cases.iter().find(|c| c.name == "claude_rich").unwrap();
         let (state, usage) = (rich.state.clone(), rich.usage.clone());
         let mut c = case("claude_rich_state_only", state.clone());
         c.surface = Surface::StateOnly;
         c.usage = usage;
+        cases.push(c);
+        let mut c = case("claude_rich_usage_pending", state.clone());
+        c.surface = Surface::UsagePending;
         cases.push(c);
         let mut c = case("claude_rich_update", state);
         c.surface = Surface::Update;

@@ -323,7 +323,14 @@ async fn claude_models(
     let mut live = Vec::new();
     let mut alias_runs = Vec::new();
     if let Some(engine) = &engine
-        && let Ok(rows) = engine.request(Command::Sessions).await
+        // The models known now: the picker does not wait for transcripts.
+        && let Ok(rows) = engine
+            .request(Command::Request {
+                method: "GET".into(),
+                path: "/sessions?ready_usage=true".into(),
+                payload: None,
+            })
+            .await
         && let Some(rows) = rows.as_array()
     {
         for row in rows {

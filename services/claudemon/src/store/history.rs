@@ -1405,13 +1405,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_transcript_growing_during_the_copy_is_recorded_as_copied() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
         let c = Copied::new();
+        let rounds = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| {
-                // Bounded: a failed assertion below must not leave it running.
+                let grow = || c.append(&"{\"row\":\"grown while copying\"}\n".repeat(50));
                 for _ in 0..400 {
-                    c.append(&"{\"row\":\"grown while copying\"}\n".repeat(50));
-                    std::thread::sleep(std::time::Duration::from_micros(500));
+                    grow();
+                    std::thread::sleep(Duration::from_micros(500));
+                }
+                // A slow disk copies less often: go on until it has. Bounded: a
+                // failed assertion below must not leave it running.
+                let until = Instant::now() + Duration::from_secs(30);
+                while rounds.load(Ordering::Relaxed) <= 4 && Instant::now() < until {
+                    grow();
+                    std::thread::sleep(Duration::from_millis(5));
                 }
             });
             let mut round = 0;
@@ -1421,6 +1431,7 @@ mod tests {
                     std::fs::write(&c.record.copy, "not the same").unwrap();
                 }
                 round += 1;
+                rounds.store(round, Ordering::Relaxed);
                 let copied = copy_transcript(&c.db, &c.id, "claude", &c.original).unwrap();
                 let Some(now) = copied else { continue };
                 let copy = std::fs::read(&now.copy).unwrap();

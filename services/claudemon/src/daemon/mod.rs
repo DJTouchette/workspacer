@@ -216,6 +216,9 @@ async fn run_controlled(
     match db.load_recent_sessions(SESSION_HYDRATE_LIMIT) {
         Ok(sessions) if !sessions.is_empty() => {
             let count = sessions.len();
+            crate::session::usage::sweep_persisted_usage(
+                sessions.iter().filter_map(|s| s.transcript_path.as_deref()),
+            );
             store.hydrate(sessions);
             store.hydrate_execution(&db);
             tracing::info!(count, "hydrated prior sessions from db");

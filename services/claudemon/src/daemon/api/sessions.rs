@@ -20,6 +20,12 @@ pub(super) struct ListSessionsQuery {
     /// state only: do not read transcripts to derive usage for the whole fleet.
     #[serde(default)]
     pub(super) state_only: bool,
+    /// Do not hold the list back to read transcripts: a row whose usage needs
+    /// more than [`READY_USAGE_BYTES`] read goes out without it, marked
+    /// `usage_pending`. For clients that show the list first and ask
+    /// `GET /sessions/:id` for the rest.
+    #[serde(default)]
+    pub(super) ready_usage: bool,
     /// Include archived (stopped + long-idle) sessions in the response. Off by
     /// default so the list shows only live and recently-active agents; the UI
     /// opts in (`?include_archived=true`) to browse older ones.
@@ -35,6 +41,10 @@ pub(super) struct ListSessionsQuery {
     pub(super) include_empty: bool,
 }
 
+/// What one `ready_usage` answer may read off disk, over all its rows: enough
+/// for what sessions append while the daemon restarts.
+const READY_USAGE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// A REST row (`GET /sessions`, `GET /sessions/:id`): the [`SessionSnapshot`]
 /// with what the usage fold derives (`resolved_context_window`, from the exact
 /// same owner resolver as `usage.context_limit`, never from an occupancy
@@ -44,6 +54,23 @@ pub(super) struct ListSessionsQuery {
 pub(super) fn session_row(state: &SessionState, usage: &usage::Usage, archived: bool) -> Value {
     SessionSnapshot::from_state(state, Some(usage))
         .with_usage(usage)
+        .with_archived(archived)
+        .to_value()
+}
+
+/// [`session_row`] if its usage can be had within `budget`, else the state
+/// marked `usage_pending`.
+fn ready_row(state: &SessionState, budget: &mut u64, archived: bool) -> Value {
+    match usage::usage_for_session_within(state, budget) {
+        Some(usage) => session_row(state, &usage, archived),
+        None => pending_row(state, archived),
+    }
+}
+
+/// A `ready_usage` row whose usage is still to be read.
+fn pending_row(state: &SessionState, archived: bool) -> Value {
+    SessionSnapshot::from_state(state, None)
+        .with_usage_pending()
         .with_archived(archived)
         .to_value()
 }
@@ -77,6 +104,7 @@ pub(super) async fn list_sessions(
     let include_archived = q.include_archived;
     let include_empty = q.include_empty;
     let state_only = q.state_only;
+    let mut ready = q.ready_usage.then_some(READY_USAGE_BYTES);
     // `usage_for_path` reads each session's transcript from disk — doing it inline
     // would block a runtime worker (and its SSE streams) across N file reads, so
     // run the whole fold on the blocking pool.
@@ -102,6 +130,8 @@ pub(super) async fn list_sessions(
                 }
                 Some(if state_only {
                     state_only_row(&state, archived)
+                } else if let Some(budget) = &mut ready {
+                    ready_row(&state, budget, archived)
                 } else {
                     session_row(&state, &usage::usage_for_session(&state), archived)
                 })
@@ -116,6 +146,9 @@ pub(super) async fn list_sessions(
 #[derive(Debug, Deserialize)]
 pub(super) struct SessionQuery {
     pub(super) summary_meta: Option<u8>,
+    /// As on the list ([`ListSessionsQuery::ready_usage`]).
+    #[serde(default)]
+    pub(super) ready_usage: bool,
 }
 
 pub(super) async fn get_session(
@@ -145,10 +178,17 @@ pub(super) async fn get_session(
             // not happen on a runtime worker — it would stall that worker's SSE
             // streams for the duration.
             let for_usage = state.clone();
-            let u = tokio::task::spawn_blocking(move || usage::usage_for_session(&for_usage))
-                .await
-                .unwrap_or_default();
-            Json(session_row(&state, &u, archived)).into_response()
+            let row = tokio::task::spawn_blocking(move || {
+                if q.ready_usage {
+                    let mut budget = READY_USAGE_BYTES;
+                    ready_row(&for_usage, &mut budget, archived)
+                } else {
+                    session_row(&for_usage, &usage::usage_for_session(&for_usage), archived)
+                }
+            })
+            .await
+            .unwrap_or_else(|_| session_row(&state, &usage::Usage::default(), archived));
+            Json(row).into_response()
         }
         // Evicted from memory (stopped and idle past the archive window) but
         // still in permanent history: answer with the sparse stopped row, so a
@@ -212,6 +252,7 @@ mod tests {
                 let value = match case.surface {
                     Surface::Get => session_row(&case.state, &case.usage, case.archived),
                     Surface::StateOnly => state_only_row(&case.state, case.archived),
+                    Surface::UsagePending => pending_row(&case.state, case.archived),
                     Surface::Update => serde_json::from_str(
                         &serialize_session_update(crate::session::store::SessionUpdate {
                             session_id: case.state.session_id.clone(),
@@ -461,6 +502,58 @@ mod tests {
         assert_eq!(rows[0]["mode"], "input");
         assert!(rows[0].get("updated_at").is_some());
         assert!(rows[0].get("usage").is_none());
+    }
+
+    /// The first list after an update that saved no usage: it must not wait
+    /// for the transcripts, and the per-session read supplies what it left out.
+    #[tokio::test]
+    async fn a_ready_usage_list_leaves_out_what_a_long_transcript_has_not_given_yet() {
+        let state = test_state();
+        let dir = std::env::temp_dir().join(format!("claudemon-ready-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::session::transcript::allow_root(&dir);
+        let row = format!(
+            "{}\n",
+            json!({"type": "assistant", "message": {"id": "m1", "model": "claude-opus-4-8",
+                "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}})
+        );
+        let long = format!("{row}{}\n", " ".repeat(READY_USAGE_BYTES as usize));
+        for (id, text) in [("short", &row), ("long", &long)] {
+            let path = dir.join(format!("{id}.jsonl"));
+            std::fs::write(&path, text).unwrap();
+            let hook = json!({"hook_event_name": "SessionStart", "session_id": id,
+                "cwd": "/tmp/proj", "transcript_path": path});
+            state.store.ingest(serde_json::from_value(hook).unwrap());
+        }
+        let read = |uri: &'static str| {
+            let state = state.clone();
+            async move {
+                let (status, body) = request(state, get(uri)).await;
+                assert_eq!(status, StatusCode::OK);
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let row_of = |rows: Value, id: &str| {
+            let rows = rows.as_array().unwrap().clone();
+            rows.into_iter().find(|r| r["session_id"] == id).unwrap()
+        };
+        let first = read("/sessions?ready_usage=true").await;
+        let short = row_of(first.clone(), "short");
+        assert_eq!(short["usage"]["cost_usd"], 5.0);
+        assert!(short.get("usage_pending").is_none());
+        let pending = row_of(first, "long");
+        assert_eq!(pending["usage_pending"], true);
+        assert!(pending.get("usage").is_none(), "unknown, not zero");
+        let one = read("/sessions/long?ready_usage=true").await;
+        assert_eq!(one["usage_pending"], true, "asking did not read it");
+
+        // The read that does wait, after which the list has it too.
+        let one = read("/sessions/long").await;
+        assert_eq!(one["usage"]["cost_usd"], 5.0);
+        assert!(one.get("usage_pending").is_none());
+        let after = row_of(read("/sessions?ready_usage=true").await, "long");
+        assert_eq!(after["usage"]["cost_usd"], 5.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
