@@ -1088,6 +1088,9 @@ pub(super) async fn send(
     Ok(0)
 }
 
+/// How long a resumed session may take to show as running.
+const SHOWN_BUDGET: Duration = Duration::from_secs(10);
+
 /// Start a paused or ended agent again: the same session, on the settings it
 /// was launched with.
 pub(super) async fn resume(
@@ -1136,6 +1139,12 @@ pub(super) async fn resume(
         )
         .await
         .map_err(|error| error.context(format!("{short} was not confirmed to have resumed")))?;
+    shown_running(async || {
+        client
+            .call(methods::SESSIONS_SNAPSHOT, json!({"sessionId":id}))
+            .await
+    })
+    .await;
     client.close();
     let about = json!({"sessionId":id,"shortId":short,"resumed":true});
     if resume.wait {
@@ -1147,6 +1156,22 @@ pub(super) async fn resume(
         writeln!(out, "Resumed {short}")?;
     }
     Ok(0)
+}
+
+/// Read a resumed session's row until it no longer says stopped. The hub can
+/// confirm the resume a moment before its row shows it, and by that row the
+/// next command, or the wait for the answer, would take it for ended. One that
+/// stopped again at once says so after `SHOWN_BUDGET`.
+async fn shown_running(mut row: impl AsyncFnMut() -> Result<Value>) {
+    let _ = tokio::time::timeout(SHOWN_BUDGET, async {
+        while matches!(
+            row().await.map(|row| State::of(&row, &Value::Null)),
+            Ok(State::Paused | State::Ended | State::Failed)
+        ) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
 }
 
 pub(super) async fn wait(
@@ -1495,6 +1520,16 @@ pub(super) async fn working(client: &Client) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resumed_agent_is_waited_for_until_its_row_says_it_runs() {
+        let mut rows = ["stopped", "stopped", "input", "responding"].iter();
+        shown_running(async || Ok(json!({"sessionId":"a","mode":rows.next().unwrap()}))).await;
+        assert_eq!(rows.next(), Some(&"responding"), "read until it ran");
+        // One that never does, and a hub that is gone, hold nothing up for good.
+        shown_running(async || Ok(json!({"mode":"stopped"}))).await;
+        shown_running(async || anyhow::bail!("gone")).await;
+    }
 
     fn row(id: &str, label: &str, mode: &str) -> Value {
         json!({"sessionId":id,"label":label,"mode":mode})
