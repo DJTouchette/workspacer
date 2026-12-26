@@ -1241,14 +1241,7 @@ async fn browsers_are_apart_and_outlive_neither_a_crash_nor_the_hub() {
     assert!(world.state("one").await["error"].is_null());
     let (pids, second) = running(&world.mark);
     let second = second.unwrap();
-    assert_ne!(second, profile);
-    // A dead Chromium's helpers may still be writing there: the hub keeps
-    // trying to remove it for a while.
-    let until = Instant::now() + Duration::from_secs(5);
-    while profile.exists() && Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!profile.exists(), "{} was left", profile.display());
+    assert!(second != profile && !profile.exists());
     assert!(pids.len() > 2, "no helpers? {pids:?}");
 
     // The hub ends while a page loads and nothing of it is left.
