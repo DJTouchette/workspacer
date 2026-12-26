@@ -10,6 +10,7 @@
 //     screen with the hub's timestamp, an older push never replaces a newer
 //     one, and a duplicate does not alert again
 //   - pushsubscriptionchange re-subscribes even without an old subscription
+//   - a needs-you notice is closed once its session waits no more
 //   - a tap on an /m notification never focuses an /m-next window
 import fs from 'node:fs';
 import path from 'node:path';
@@ -294,6 +295,24 @@ for (const [file, scope] of [['sw.js', 'https://hub.example/'], ['m-next/sw.js',
   const open = w.window('https://hub.example/m-next/#/');
   await w.click({ sessionId: 's1', proposalId: 'p1' });
   check('an open /m-next is told which proposal', open.focused === 1 && open.messages[0].type === 'open-ticket' && open.messages[0].proposalId === 'p1');
+}
+
+// A settled request takes its notice down; nothing else does.
+{
+  const shown = [];
+  const note = (data) => { const n = { data, closed: false, close() { this.closed = true; } }; shown.push(n); return n; };
+  registration.getNotifications = async () => shown.filter((n) => !n.closed);
+  const old = Date.now() - 60000;
+  const answered = note({ kind: 'needs', sessionId: 'answered', at: old }), waits = note({ kind: 'needs', sessionId: 'waits', at: old });
+  const done = note({ kind: 'finished', sessionId: 'answered', at: old }), ticket = note({ kind: 'ticket', sessionId: 'answered', proposalId: 'p', at: old });
+  const early = note({ kind: 'needs', sessionId: 'early', at: Date.now() });
+  push.closeSettled((id) => id !== 'waits');
+  push.closeSettled(() => true);
+  await new Promise((r) => setTimeout(r, 350));
+  check('an answered request takes its notice down', answered.closed);
+  check('one that still waits stays', !waits.closed);
+  check('what finished and what a ticket proposes stay', !done.closed && !ticket.closed);
+  check('one that came ahead of its session is given time', !early.closed);
 }
 
 if (failures.length) {

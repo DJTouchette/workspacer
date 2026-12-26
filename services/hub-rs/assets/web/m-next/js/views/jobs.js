@@ -1,13 +1,14 @@
-// Jobs (native jobs.rs / ui/jobs.rs). Agents write jobs; the phone does the
-// owner's few writes: approve or reject a proposal, pause/resume, run now.
-// Every write is a whole-spec jobs.upsert built from the listed row (live
-// fields stripped), so fields this client does not know survive it.
-import { call, can } from '../bus.js';
-import { jobs, jobsError, loadJobs } from '../store.js';
-import { esc, ic, when, errText } from '../util.js';
-import { notice, ask } from '../ui.js';
+// Jobs (native jobs.rs / ui/jobs.rs), for a phone with Full control: what each
+// job does, its runs, pause/resume and run now. Approving, changing and
+// removing one are done on the computer, and the hub refuses them from here.
+// Pausing is a jobs.upsert of the listed row (live fields stripped) with only
+// `enabled` changed.
+import { call } from '../bus.js';
+import { jobs, jobsError, loadJobs, seesJobs, jobRuns, loadJobRuns } from '../store.js';
+import { esc, ic, when, errText, fmtElapsed } from '../util.js';
+import { notice } from '../ui.js';
 
-const LIVE = ['nextRunAt', 'running', 'lastRun'];
+const LIVE = ['nextRunAt', 'running', 'lastRun', 'problems', 'access'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const spec = (job) => { const s = { ...job }; for (const k of LIVE) delete s[k]; return s; };
 const proposed = (j) => !!String(j.proposedBy || '').trim();
@@ -27,15 +28,25 @@ function action(a) {
   if (a.kind === 'shell') return `$ ${(a.shell && a.shell.command) || '?'}`;
   return a.kind || '';
 }
-/** Everything the job will do: read before approving (there is no editor). */
+// What a job's session may do (native fleet/jobs.rs Access::words).
+const ACCESS = {
+  default: 'Asks before it runs anything, and will wait for you',
+  acceptEdits: 'Edits files on its own; will wait for you for the rest',
+  auto: 'Runs edits and safe commands on its own; will wait for you for the rest',
+  plan: 'Only plans; will wait for you before it changes anything',
+  bypassPermissions: 'Full access: runs anything on this computer without asking you',
+};
+/** Everything the job will do (there is no editor). */
 function details(j) {
   const rows = [['Name', j.name || j.id], ['When', trigger(j.trigger)]];
   const a = j.action || {};
   if (a.kind === 'spawn') {
     const s = a.spawn || {};
     rows.push(['Agent in', s.cwd || '']);
-    const using = ['provider', 'model', 'effort', 'permissionMode'].map((k) => s[k]).filter(Boolean);
+    const using = ['provider', 'model', 'effort'].map((k) => s[k]).filter(Boolean);
     if (using.length) rows.push(['Using', using.join(' · ')]);
+    const mode = j.access && j.access.mode;
+    if (mode) rows.push(['Access', ACCESS[mode] || `Permission mode “${mode}”; may wait for you`]);
     (s.context || []).forEach((step, i) => rows.push([`Step ${i + 1}`, typeof step === 'string' ? step : JSON.stringify(step)]));
     rows.push(['Prompt', s.prompt || '']);
   } else if (a.kind === 'shell') {
@@ -48,12 +59,33 @@ function details(j) {
   return rows;
 }
 
+/** When a job runs next: "4:30 PM", "tomorrow 9:00 AM", "Jan 4 9:00 AM". */
+function ahead(ts) {
+  const d = new Date(ts), next = new Date(); next.setDate(next.getDate() + 1);
+  const at = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === new Date().toDateString()) return at;
+  return `${d.toDateString() === next.toDateString() ? 'tomorrow' : d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${at}`;
+}
+const RUN = { ok: ['Finished', 'success'], error: ['Failed', 'error'], skipped: ['Skipped', 'muted'] };
+/** The job's last runs, once they are read. */
+function runsHtml(id) {
+  const runs = jobRuns.get(id);
+  if (!runs) return '<div class="muted small">Loading its runs…</div>';
+  if (runs.error) return `<div class="t-error small">Could not load its runs: ${esc(runs.error)}</div>`;
+  if (!runs.length) return '<div class="muted small">It has not run yet.</div>';
+  return `<div class="glabel">Runs</div>` + runs.slice(0, 10).map((r) => {
+    const [word, tone] = RUN[r.status] || [r.status || 'Unknown', 'muted'];
+    const took = r.finishedAt > r.startedAt ? ` · ${fmtElapsed(r.finishedAt - r.startedAt)}` : '';
+    return `<div class="kv run"><span class="muted">${esc(when(r.startedAt))}</span><span><span class="t-${tone}">${esc(word)}</span>${took}${r.detail ? `<span class="rd muted">${esc(String(r.detail).slice(0, 400))}</span>` : ''}</span></div>`;
+  }).join('');
+}
+
 export function mount(root, ctx) {
   root.innerHTML = `<div class="screen page-screen">
     <div class="pagehead"><button class="ibtn" data-back aria-label="Back">${ic('chevron-left', 's20')}</button><span class="grow"></span>
       <button class="ibtn" data-refresh aria-label="Refresh">${ic('refresh-cw', 's18')}</button></div>
     <div class="page scrolly">
-      <div class="ptitle"><span class="overline">Workspace</span><h1>Jobs</h1><p>Work the hub runs on a schedule. Agents propose jobs; nothing runs until you approve it.</p></div>
+      <div class="ptitle"><span class="overline">Workspace</span><h1>Jobs</h1><p>Work the hub runs on a schedule. Agents propose jobs, and you approve them on your computer. Here you can pause a job or run it.</p></div>
       <div data-list></div>
     </div>
   </div>`;
@@ -61,7 +93,6 @@ export function mount(root, ctx) {
   $('[data-back]').onclick = () => ctx.back();
   $('[data-refresh]').onclick = () => loadJobs();
   const open = new Set();
-  const write = can('jobs.upsert');
   $('[data-list]').onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -72,14 +103,8 @@ export function mount(root, ctx) {
       try { await fn(); notice(label, 'success'); } catch (err) { notice(errText(err), 'error'); }
       await loadJobs();
     };
-    if (b.hasAttribute('data-toggle-job')) { open.has(j.id) ? open.delete(j.id) : open.add(j.id); update(); }
-    else if (b.hasAttribute('data-approve')) {
-      // Approving clears proposedBy and arms it; a `replaces` proposal is applied in place by the hub.
-      const s = spec(j); s.enabled = true; delete s.proposedBy;
-      run(j.replaces ? 'Change approved' : 'Job approved', () => call('jobs.upsert', s));
-    } else if (b.hasAttribute('data-reject')) {
-      if (await ask({ title: 'Reject this proposal?', body: `“${j.name || j.id}” is removed and will not run.`, confirm: 'Reject', danger: true })) run('Proposal rejected', () => call('jobs.remove', { id: j.id }));
-    } else if (b.hasAttribute('data-pause')) {
+    if (b.hasAttribute('data-toggle-job')) { if (open.has(j.id)) open.delete(j.id); else { open.add(j.id); if (!proposed(j)) loadJobRuns(j.id); } update(); }
+    else if (b.hasAttribute('data-pause')) {
       const s = spec(j); s.enabled = !j.enabled;
       run(j.enabled ? 'Paused' : 'Resumed', () => call('jobs.upsert', s));
     } else if (b.hasAttribute('data-run')) {
@@ -87,7 +112,7 @@ export function mount(root, ctx) {
     }
   };
   function update() {
-    if (!can('jobs.list')) { $('[data-list]').innerHTML = `<div class="empty"><b>Jobs need an operator token</b></div>`; return; }
+    if (!seesJobs()) { $('[data-list]').innerHTML = `<div class="empty"><b>Jobs need Full control</b><p>Pair this phone again with Full control, or see them on your computer.</p></div>`; return; }
     if (jobs === null && jobsError) {
       $('[data-list]').innerHTML = `<div class="empty">${ic('triangle-alert', 's20 muted')}<b>Could not load jobs</b><p>${esc(jobsError === 'offline' ? 'The connection to the hub dropped. They load when it is back.' : jobsError === 'timeout' ? 'The hub did not answer in time. Refresh to try again.' : jobsError)}</p></div>`;
       return;
@@ -103,11 +128,11 @@ export function mount(root, ctx) {
       return `<div class="card job${isProp ? ' prop' : ''}" data-job="${esc(j.id)}">
         <button class="jh" data-toggle-job data-id="${esc(j.id)}">${ic('calendar', 's16 t-accent')}<span class="tx"><span class="n">${esc(j.name || j.id)}</span>
           <span class="m">${esc(trigger(j.trigger))} · ${esc(action(j.action))}</span>
-          ${isProp ? `<span class="m t-warning">${j.replaces ? `Proposes a change to ${esc(j.replaces)} · ` : ''}from ${esc(j.proposedBy)}</span>` : `<span class="m">${j.nextRunAt ? `Next ${esc(when(j.nextRunAt))}` : ''}${last ? ` · last ${esc(last)}` : ''}</span>`}</span>${st}</button>
-        ${isOpen ? `<div class="jd">${details(j).map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><span class="${k === 'Params' || k === 'Runs' ? 'mono' : ''}">${esc(v)}</span></div>`).join('')}</div>` : ''}
-        ${write ? `<div class="ja">${isProp
-          ? `<button class="btn sm" data-reject data-id="${esc(j.id)}">Reject</button><button class="btn sm primary" data-approve data-id="${esc(j.id)}">${j.replaces ? 'Approve change' : 'Approve'}</button>`
-          : `<button class="btn sm" data-pause data-id="${esc(j.id)}">${j.enabled ? 'Pause' : 'Resume'}</button><button class="btn sm" data-run data-id="${esc(j.id)}"${j.running ? ' disabled' : ''}>${ic('play', 's14')}Run now</button>`}</div>` : ''}
+          ${isProp ? `<span class="m t-warning">${j.replaces ? `Proposes a change to ${esc(j.replaces)} · ` : ''}from ${esc(j.proposedBy)}</span>` : `<span class="m">${j.nextRunAt ? `Next ${esc(ahead(j.nextRunAt))}` : ''}${last ? `${j.nextRunAt ? ' · last' : 'Last'} ${esc(last)}` : ''}</span>`}</span>${st}</button>
+        ${isOpen ? `<div class="jd">${details(j).map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><span class="${k === 'Params' || k === 'Runs' ? 'mono' : ''}">${esc(v)}</span></div>`).join('')}${isProp ? '' : runsHtml(j.id)}</div>` : ''}
+        <div class="ja">${isProp
+          ? `<span class="muted small grow">${j.replaces ? 'Approve this change on your computer.' : 'It won’t run until you approve it on your computer.'}</span>`
+          : `<button class="btn sm" data-pause data-id="${esc(j.id)}">${j.enabled ? 'Pause' : 'Resume'}</button><button class="btn sm" data-run data-id="${esc(j.id)}"${j.running ? ' disabled' : ''}>${ic('play', 's14')}Run now</button>`}</div>
       </div>`;
     }).join('');
   }

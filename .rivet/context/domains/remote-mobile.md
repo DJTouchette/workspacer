@@ -467,6 +467,42 @@ holds native's hover buttons; a long press opens the menu
 (`views/sessionmenu.js`), whose rows and words the hub sends. `store.status()`
 takes the word from the hub's row while the session is at rest.
 
+What a pairing may not do is said, not offered (`scripts/test-mobile-next-pairings.mjs`
+runs the page as Read-only, Triage and Full control with the real scope lists;
+Chromium, not in make):
+- `actions.cannotSend(s)` is the one answer to "may this phone message it".
+  A paused session needs only `sessions.sendMessage` (`resumePaused: true`; the
+  hub resumes it); one the user ended needs `launch.spawn`.
+- `js/changes.js` reads `sessions.checkpoints` / `sessions.turnDiff`, which only
+  Full control may call. Without them the turn card is an estimate from the tool
+  calls. `can()` says yes before the hello, so check `bus.scope.methods.length`
+  before a first read.
+- `launch.progress` is matched by the `sessionId` the phone proposes for a new
+  session (a lowercase v4 UUID; the hub refuses any other form).
+- `can('jobs.list')` is true for any operator scope; `store.seesJobs` also asks
+  that the scope is known. Phones never approve a job (`modules/hub-jobs`).
+- Pictures and files (`js/files.js`) need `fs.readImage` / `fs.read`, so only
+  Full control. `markdown.js` renders `data-img` / `data-path` buttons for every
+  pairing; the `nopics` / `nofiles` class on the transcript makes them words.
+  A picture on the web stays a link.
+- Boards are served to the computer alone, so the phone draws only a card.
+
+What a row carries, and when it goes away (`store.fold`): rows merge when
+`sparse`, so a key the hub drops must be dropped here too. `queuedMessages`
+speaks for the whole queue (`queueError`, `queueUncertain`, …), but only a row of a
+fleet read speaks for `pullRequest` and `references`.
+- The assistant's sessions have no parent. `transcript.spawnedId` reads the
+  session id from the `spawn_agent` receipt, which `MAX_RESULT` may have cut.
+- `continuesFrom` parts are read once, when the first message of the current one
+  is on screen (`store.earlierOf`). The provider switch's first message is
+  dropped by its `TAKEOVER_LEAD`; the divider says it.
+- `bus.away` is 20 s of trying in view; a phone that was locked starts anew.
+- Only the page can close a settled needs-you notification
+  (`push.closeSettled`), so it goes when the app is next open.
+
+`[hidden]` wins over any class's `display` (app.css). A test of what is offered
+must ask whether it is drawn, not for the attribute.
+
 Class-name hazard: the CSS is global; generic class names collide (a `.other`
 input rule once resized the island's `.mchip.other`). Prefer specific names.
 

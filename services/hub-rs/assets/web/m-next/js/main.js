@@ -7,9 +7,9 @@
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
 //   #/tickets[/<id>]      Ticket changes agents propose
 import { bus, start, on as onBus } from './bus.js';
-import { onChange, changed } from './store.js';
+import { onChange, changed, seeded, sessions, peers, isBlocked, isLive, hubDown } from './store.js';
 import { apply as applyTheme } from './theme.js';
-import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate } from './push.js';
+import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled } from './push.js';
 import { closeSheet, closeOverlay, popped, backSteps } from './ui.js';
 import * as sessionsView from './views/sessions.js';
 import * as chatView from './views/chat.js';
@@ -87,6 +87,15 @@ document.addEventListener('keydown', (e) => {
   else closeSheet();
 });
 onChange((ids) => { if (view && view.update) view.update(ids); });
+/** Whether session `id` waits on nobody any more, as far as this phone can
+ *  tell now: one it does not have may be a linked machine's. */
+function settled(id) {
+  if (!bus.connected || !seeded) return false;
+  const s = sessions.get(id);
+  if (!s) return !peers.length;
+  return !hubDown(s) && !(isLive(s) && (isBlocked(s) || String(s.ambientState || '').startsWith('waiting')));
+}
+onChange(() => { if (bus.connected && seeded) closeSettled(settled); });
 onBus('unauthorized', route);
 onBus('paused', route);
 onBus('state', () => { if (!view) route(); });

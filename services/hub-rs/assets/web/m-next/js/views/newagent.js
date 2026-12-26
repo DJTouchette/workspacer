@@ -1,12 +1,12 @@
 // New agent (native ui/launch.rs order): Project card → Agent → Model +
 // Refresh / Effort → Task → Options (access, session name, continue a
 // conversation) → a sticky footer summary with Start agent.
-import { call, can, bus } from '../bus.js';
-import { cfg, recents, recentsFresh, loadRecents, seed, sessions, drafts, newTask, keepNewTask } from '../store.js';
+import { call, can, bus, on, SPAWN_ANSWER_MS } from '../bus.js';
+import { cfg, recents, recentsFresh, loadRecents, seed, sessions, isLive, drafts, newTask, keepNewTask } from '../store.js';
 import { esc, ic, mark, modelName, errText, providerName, basename, when } from '../util.js';
 import { notice, pick, sheet, closeSheet } from '../ui.js';
 import * as act from '../actions.js';
-import { projectList, inspect, absoluteDir } from '../projects.js';
+import { projectList, inspect, absoluteDir, sameDir } from '../projects.js';
 
 const AGENTS = [
   { id: 'claude', name: 'Claude', sub: 'Claude Code' },
@@ -14,13 +14,28 @@ const AGENTS = [
 ];
 let probe = null;   // launch.providers, as last answered
 
+/** The id this phone proposes for the session it starts, so the hub's
+ *  `launch.progress` can be told from another launch's. (No randomUUID: a page
+ *  read over plain http has none.) */
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const hex = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+/** What a new worktree's setup is doing (native launch/state.rs). */
+export function setupLabel(d) {
+  const command = String(d.command || '').split(/\s+/).filter(Boolean).join(' ');
+  return `Setting up the worktree${d.total > 1 ? ` (${d.index} of ${d.total})` : ''}: ${command.length > 60 ? command.slice(0, 59) + '…' : command}`;
+}
+
 export function mount(root, ctx, params) {
   const chosen = cfg && cfg.agents && cfg.agents.defaultProvider;
   const st = {
     cwd: params.get('cwd') || '',
     provider: act.startProvider(chosen, probe), picked: false,
     model: null, models: null, modelsError: '', effort: '', mode: '', label: '', resume: null,
-    task: newTask(), inspection: null, busy: false,
+    task: newTask(), inspection: null, busy: false, worktree: false, launching: '', progress: '',
   };
   st.mode = st.provider === 'claude' ? 'default' : 'ask';
   root.innerHTML = `<div class="screen page-screen">
@@ -53,7 +68,7 @@ export function mount(root, ctx, params) {
     if (!st.cwd || !can('fs.listDir')) { render(); return; }
     const cwd = st.cwd;
     const r = await inspect(cwd);
-    if (cwd === st.cwd) { st.inspection = r; render(); }
+    if (cwd === st.cwd) { st.inspection = r; if (!r.unreached && !r.branch) st.worktree = false; render(); }
   }
 
   function projectCard() {
@@ -75,6 +90,19 @@ export function mount(root, ctx, params) {
         <div class="mono muted small ell">${esc(p.path)}</div>
         <div class="small gitline">${can('fs.listDir') ? git : ''}</div></div>
         <button class="btn sm" data-change>Change</button></div></div></div>`;
+  }
+
+  // A worktree is made from the folder's repository, for a new conversation.
+  const worktreeOffered = () => !st.resume && !!(st.inspection && st.inspection.branch);
+  /** Agents running in the folder itself: two there edit the same files. */
+  const agentsHere = () => [...sessions.values()].filter((s) => !s.hub && s.lookout !== true && isLive(s) && s.cwd && sameDir(s.cwd, st.cwd)).length;
+  function worktreeHtml() {
+    if (!worktreeOffered()) return '';
+    const n = agentsHere();
+    const near = `${n === 1 ? 'Another agent is' : `${n} agents are`} already working in this folder`;
+    return `<div class="group"><button class="gi wtree" data-worktree role="switch" aria-checked="${st.worktree}"${st.busy ? ' disabled' : ''}><span class="ico">${ic('git-branch', 's16')}</span><span class="tx">Worktree${n && !st.worktree ? '<span class="badge accent">Suggested</span>' : ''}` +
+      `<span class="s">${esc(st.worktree ? `Works on a branch of its own in a separate folder, starting from ${st.inspection.branch}. The project folder stays as it is.`
+        : n ? `${near}. A worktree keeps their changes apart.` : 'The agent works in the project folder itself.')}</span></span><span class="toggle${st.worktree ? ' on' : ''}"></span></button></div>`;
   }
 
   function render() {
@@ -103,13 +131,14 @@ export function mount(root, ctx, params) {
       ${st.modelsError ? `<div class="t-error small">${esc(st.modelsError)}</div>` : ''}
       <div class="field"><div class="fl">Task <span class="muted normal">Optional · you can also start empty</span></div>
         <textarea class="taskbox" data-task rows="4" placeholder="What would you like to work on?" aria-label="Task"></textarea></div>
+      ${worktreeHtml()}
       <div class="field"><div class="fl">Options</div>
         <div class="chips">
           <button class="chip on" data-access>${ic('shield-check', 's14')}${esc(act.accessLabel(st.mode))}</button>
           <button class="chip${st.label ? ' on' : ''}" data-name>${ic('type', 's14')}${st.label ? esc(st.label) : 'Session name'}</button>
           <button class="chip${st.resume ? ' on' : ''}" data-resume>${ic('history', 's14')}${st.resume ? esc(st.resume.title) : 'Continue a conversation'}</button>
         </div>
-        ${!allowed ? `<div class="muted small">This device holds a ${esc(bus.scope.name || 'scoped')} token — starting an agent needs operator access.</div>` : ''}
+        ${!allowed ? `<div class="muted small">This device holds a ${esc(bus.scope.name || 'scoped')} token — starting an agent needs Full control.</div>` : ''}
       </div>`;
     const ta = $('[data-task]');
     ta.value = st.task;
@@ -121,8 +150,10 @@ export function mount(root, ctx, params) {
     void modes;
   }
   function renderFooter() {
-    const ok = can('launch.spawn') && absoluteDir(st.cwd) && !st.busy && !(st.inspection && st.inspection.exists === false);
-    $('[data-footer]').innerHTML = `<span class="sum">${esc(providerName(st.provider))} · ${esc(st.model ? st.model.label : 'Provider default')}${st.effort ? ' · ' + esc(st.effort) : ''}<br>${esc(basename(st.cwd) || 'No project')}</span>
+    const ok = can('launch.spawn') && absoluteDir(st.cwd) && !st.busy && !(st.inspection && st.inspection.exists === false)
+      // Never started in the project folder while it is not known whether a worktree can be made.
+      && !(st.worktree && !st.resume && !(st.inspection && st.inspection.branch));
+    $('[data-footer]').innerHTML = `<span class="sum">${esc(providerName(st.provider))} · ${esc(st.model ? st.model.label : 'Provider default')}${st.effort ? ' · ' + esc(st.effort) : ''}<br>${esc(st.progress || (basename(st.cwd) || 'No project') + (st.worktree && worktreeOffered() ? ' · in a worktree' : ''))}</span>
       <button class="btn primary big" data-start${ok ? '' : ' disabled'}>${st.busy ? 'Starting…' : st.resume ? 'Resume' : 'Start agent'} ${ic('arrow-right', 's16')}</button>`;
     $('[data-start]').onclick = start;
   }
@@ -142,7 +173,8 @@ export function mount(root, ctx, params) {
         on: st.mode === m.id, disabled: act.fullAccess(m.id) && !bus.scope.fullAccess,
       })));
       if (v) { st.mode = v; render(); }
-    } else if (b.hasAttribute('data-name')) nameSheet();
+    } else if (b.hasAttribute('data-worktree')) { st.worktree = !st.worktree; render(); }
+    else if (b.hasAttribute('data-name')) nameSheet();
     else if (b.hasAttribute('data-resume')) chooseResume();
   });
 
@@ -212,9 +244,15 @@ export function mount(root, ctx, params) {
     const task = st.task.trim();
     if (task) params.message = task;
     if (st.resume) params.resumeSessionId = st.resume.id;
-    st.busy = true; renderFooter();
+    // Asked for by name: refused rather than started in the project folder.
+    if (st.worktree && worktreeOffered()) {
+      params.worktree = true; params.requireWorktree = true;
+      params.sessionId = st.launching = newId();
+      st.progress = 'Making the worktree…';
+    }
+    st.busy = true; render();
     try {
-      const r = await call('launch.spawn', params, 60000);
+      const r = await call('launch.spawn', params, SPAWN_ANSWER_MS);
       const id = r && r.sessionId;
       if (id) keepNewTask('');
       // An older host answers without messageQueued: send the task the old way.
@@ -224,11 +262,13 @@ export function mount(root, ctx, params) {
       }
       await seed();
       notice('Agent started', 'success');
+      // Setting up a worktree takes a while: whoever went elsewhere stays there.
+      if (gone) return;
       if (id) ctx.go('#/s/' + encodeURIComponent(id), true); else ctx.go('#/', true);
     } catch (e) {
       if (act.sendUnknown(e)) { notice('No answer from the hub: the agent may have started. Check Sessions before starting it again.', 'warning'); seed(); }
       else notice('Could not start the agent: ' + errText(e), 'error');
-    } finally { st.busy = false; if (root.isConnected) renderFooter(); }
+    } finally { st.busy = false; st.launching = ''; st.progress = ''; if (!gone) render(); }
   }
 
   // Asked again for each form: a CLI may have been installed since.
@@ -243,6 +283,13 @@ export function mount(root, ctx, params) {
       render();
     }).catch(() => {});
   }
+  let gone = false;
+  const progress = on('event', (ev) => {
+    const d = ev.data || {};
+    if (ev.type !== 'launch.progress' || ev.hub || !st.launching || d.sessionId !== st.launching || d.stage !== 'setup') return;
+    st.progress = setupLabel(d);
+    renderFooter();
+  });
   render();
   loadModels();
   loadInspection();
@@ -255,5 +302,5 @@ export function mount(root, ctx, params) {
     if (!back) return;
     if (st.inspection && st.inspection.unreached) loadInspection();
     if (st.modelsLost) loadModels();
-  }, destroy() { closeSheet(); } };
+  }, destroy() { gone = true; progress(); closeSheet(); } };
 }
