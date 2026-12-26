@@ -16,6 +16,7 @@
 //! Bus namespaces: `fleet.*` (including `fleet.notifyWhen` and
 //! `fleet.reportProgress`), `workflows.*`, `briefs.*` and `lookout.*`.
 pub mod briefs;
+pub(crate) mod child_finishes;
 pub(crate) mod delivery;
 pub mod desktop_workflows;
 pub mod fleet_messages;

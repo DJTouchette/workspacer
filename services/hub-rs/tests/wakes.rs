@@ -30,6 +30,19 @@ impl Fixture {
         manager: bool,
         history: Option<Arc<workspacer_hub::services::fleet::task_store::TaskStore>>,
     ) -> Self {
+        Self::started(manager, history, None, |_| ())
+    }
+    /// A hub that keeps what parents are owed in `saved`, starting from the
+    /// usual rows after `change`.
+    fn saved(saved: &std::path::Path, change: impl FnOnce(&mut BTreeMap<String, Value>)) -> Self {
+        Self::started(false, None, Some(saved), change)
+    }
+    fn started(
+        manager: bool,
+        history: Option<Arc<workspacer_hub::services::fleet::task_store::TaskStore>>,
+        saved: Option<&std::path::Path>,
+        change: impl FnOnce(&mut BTreeMap<String, Value>),
+    ) -> Self {
         let rows = Arc::new(Mutex::new(BTreeMap::from([
             (
                 "parent".into(),
@@ -54,6 +67,7 @@ impl Fixture {
                 json!({"items":[{"kind":"user_message","text":"task"},{"kind":"assistant_text","text":"two done"}]}),
             ),
         ])));
+        change(&mut rows.lock().unwrap());
         let lookup_rows = rows.clone();
         let lookup: OwnerLookup = Arc::new(move |id| lookup_rows.lock().unwrap().get(id).cloned());
         let list_rows = rows.clone();
@@ -106,7 +120,10 @@ impl Fixture {
                 Ok(())
             })
         });
-        let wakes = Wakes::new(lookup, list, capture, delivery, history, None);
+        let mut wakes = Wakes::new(lookup, list, capture, delivery, history, None);
+        if let Some(saved) = saved {
+            wakes.persist(saved.to_owned());
+        }
         wakes.prime(&rows.lock().unwrap().values().cloned().collect::<Vec<_>>());
         Self {
             wakes,
@@ -130,6 +147,205 @@ impl Fixture {
         };
         self.wakes.observe(&row, now);
     }
+}
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+impl Fixture {
+    /// Every message sent once whatever is due by now, and soon, has gone out.
+    async fn told(&self) -> Vec<String> {
+        self.wakes.tick(now() + 60_000).await.unwrap();
+        let sent = self.sent.lock().unwrap();
+        sent.iter().map(|(_, message)| message.clone()).collect()
+    }
+}
+#[tokio::test]
+async fn a_finish_nobody_was_told_of_survives_a_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("child-finishes.json");
+    // The hub stops between the finish and its wake.
+    let before = Fixture::saved(&path, |_| ());
+    before.mode("one", "idle", now());
+    before.wakes.save();
+    // The next one finds both sessions idle: "one" had finished, "two" did
+    // while no hub was there.
+    let idle = |rows: &mut BTreeMap<String, Value>| {
+        for id in ["one", "two"] {
+            rows.get_mut(id).unwrap()["ambientState"] = "idle".into();
+        }
+    };
+    let after = Fixture::saved(&path, idle);
+    let told = after.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("[fleet] Worker finished:"), "{told:?}");
+    assert!(told[0].contains("one done") && told[0].contains("two done"));
+    // Told is told, also after another restart.
+    after.wakes.save();
+    assert!(Fixture::saved(&path, idle).told().await.is_empty());
+    Ok(())
+}
+#[tokio::test]
+async fn a_child_cut_off_by_the_closing_app_is_reported_when_its_parent_is_back() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("child-finishes.json");
+    let before = Fixture::saved(&path, |_| ());
+    // What the closing app stops did not finish.
+    before.wakes.begin_close();
+    before.mode("one", "idle", now());
+    before.wakes.save();
+
+    // Nothing of the earlier run is resident, the parent included.
+    let after = Fixture::saved(&path, BTreeMap::clear);
+    assert!(after.told().await.is_empty(), "nobody is there to tell");
+    // The user's message brings the parent back, and starts with the news.
+    let note = after.wakes.children_note("parent").unwrap();
+    assert!(note.starts_with("While you were away"), "{note}");
+    // The clients show only what the user typed.
+    let sent = format!("{note}how is it going?");
+    assert_eq!(
+        workspacer_kernel::hub_blocks::user_words(&sent),
+        "how is it going?"
+    );
+    for id in ["one", "two"] {
+        let line = format!("- interrupted when the app closed: project (session:{id})");
+        assert!(note.contains(&line), "{note}");
+    }
+    let back = || {
+        let row = json!({"sessionId":"parent","ambientState":"idle","status":"active"});
+        after
+            .rows
+            .lock()
+            .unwrap()
+            .insert("parent".into(), row.clone());
+        after.wakes.observe(&row, now());
+    };
+    back();
+    assert!(after.told().await.is_empty(), "the message says it already");
+    // It did not arrive: the parent, running, hears it as a wake.
+    after.wakes.children_told("parent", false);
+    let told = after.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("[fleet] Worker ended without finishing its turn:"));
+    assert!(told[0].contains("interrupted when the app closed — last reply: one done"));
+    // And once told, neither way again.
+    assert_eq!(after.wakes.children_note("parent"), None);
+
+    let noted = Fixture::saved(&path, BTreeMap::clear);
+    assert!(noted.wakes.children_note("parent").is_some());
+    noted.wakes.children_told("parent", true);
+    assert_eq!(noted.wakes.children_note("parent"), None);
+    Ok(())
+}
+#[tokio::test]
+async fn a_finish_waits_for_a_parent_that_is_not_running() -> Result<()> {
+    let f = Fixture::new(false);
+    let parent = |status: &str| {
+        let row = {
+            let mut rows = f.rows.lock().unwrap();
+            let row = rows.get_mut("parent").unwrap();
+            row["status"] = status.into();
+            row.clone()
+        };
+        f.wakes.observe(&row, now());
+    };
+    parent("ended");
+    f.mode("one", "idle", now());
+    assert!(f.told().await.is_empty());
+    parent("active");
+    let told = f.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("one done"), "{told:?}");
+    Ok(())
+}
+#[tokio::test]
+async fn a_parent_hears_who_ended_its_child() -> Result<()> {
+    for (by_user, exit, says) in [
+        (
+            None,
+            Some(("startFailed", "Not logged in")),
+            " — its process ended: Not logged in — last reply: one done",
+        ),
+        (
+            Some(true),
+            None,
+            " — stopped by the user: do not restart it unless asked — last reply: one done",
+        ),
+        (
+            None,
+            Some(("exitReason", "exit code — 137\nkilled")),
+            " — its process ended: exit code - 137 killed — last reply: one done",
+        ),
+        (
+            Some(false),
+            None,
+            " — stopped/killed — last reply: one done",
+        ),
+    ] {
+        let f = Fixture::new(false);
+        if let Some(by_user) = by_user {
+            f.wakes.stopping("one", by_user);
+        }
+        {
+            let mut rows = f.rows.lock().unwrap();
+            let row = rows.get_mut("one").unwrap();
+            row["status"] = "ended".into();
+            if let Some((key, reason)) = exit {
+                row[key] = reason.into();
+            }
+        }
+        f.mode("one", "idle", now());
+        let told = f.told().await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains(says), "{told:?}");
+        assert_eq!(
+            told[0].starts_with("[fleet] Worker finished:"),
+            by_user == Some(false),
+            "{told:?}"
+        );
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn a_child_stopped_before_it_wrote_anything_is_still_reported() -> Result<()> {
+    let f = Fixture::new(false);
+    for id in ["one", "two"] {
+        f.replies
+            .lock()
+            .unwrap()
+            .insert(id.into(), json!({"items":[]}));
+        f.wakes.stopping(id, true);
+        let mut rows = f.rows.lock().unwrap();
+        let row = rows.get_mut(id).unwrap();
+        row["status"] = "ended".into();
+        // "two" was never given anything to do.
+        row["user_prompts"] = json!(if id == "one" { 1 } else { 0 });
+    }
+    f.mode("one", "idle", now());
+    f.mode("two", "idle", now());
+    let told = f.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("(session:one,") && !told[0].contains("(session:two,"));
+    Ok(())
+}
+#[tokio::test]
+async fn a_finish_says_how_many_of_its_own_children_still_run() -> Result<()> {
+    let f = Fixture::new(false);
+    for (id, parent) in [("leaf-1", "one"), ("leaf-2", "one"), ("deep", "leaf-2")] {
+        let mode = if id == "leaf-2" { "idle" } else { "streaming" };
+        f.rows.lock().unwrap().insert(
+            id.into(),
+            json!({"sessionId":id,"parentSessionId":parent,"ambientState":mode,"status":"active"}),
+        );
+    }
+    f.mode("one", "idle", now());
+    f.wakes.tick(now() + 60_000).await?;
+    let sent = f.sent.lock().unwrap().clone();
+    let (_, told) = sent.iter().find(|(to, _)| to == "parent").unwrap();
+    assert!(
+        told.contains(" — has 2 children still running — last reply: one done"),
+        "{told}"
+    );
+    Ok(())
 }
 #[tokio::test]
 async fn finishes_coalesce_and_confirmed_signatures_deduplicate() -> Result<()> {

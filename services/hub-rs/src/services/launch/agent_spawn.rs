@@ -5,7 +5,7 @@ use crate::services::{
     accounts::profiles::{Profile, Profiles},
     launch::agent_lifecycle::Lifecycle,
     launch::dispatch_templates,
-    launch::fleet_hooks::{DispatchAdmission, LaunchLineage, WorkflowClaim},
+    launch::fleet_hooks::{DispatchAdmission, LaunchLineage, ReturningParent, WorkflowClaim},
     launch::review::ReviewSource,
     launch::spawn_plan::{self, Plan},
     platform::paths,
@@ -101,6 +101,7 @@ pub struct SpawnCoordinator {
     worktrees: Arc<Worktrees>,
     /// Fleet's manager replacement journal, behind Launch's port.
     replacements: Mutex<Option<Arc<dyn LaunchLineage>>>,
+    returning: std::sync::OnceLock<Arc<dyn ReturningParent>>,
     /// Client-proposed session ids whose launches have not settled yet.
     proposing: ProposedIds,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
@@ -179,6 +180,7 @@ impl SpawnCoordinator {
             workflow,
             worktrees,
             replacements: Mutex::new(None),
+            returning: std::sync::OnceLock::new(),
             proposing: ProposedIds::default(),
             launch_integrations: Mutex::new(None),
             lookout_session: Mutex::new(None),
@@ -211,6 +213,23 @@ impl SpawnCoordinator {
     }
     pub(crate) fn set_replacements(&self, state: Arc<dyn LaunchLineage>) {
         *self.replacements.lock().unwrap() = Some(state);
+    }
+    pub(crate) fn set_returning(&self, parents: Arc<dyn ReturningParent>) {
+        let _ = self.returning.set(parents);
+    }
+    /// Put the state of its children before the message `params` resume a
+    /// session with. The session told, for [`ReturningParent::children_told`].
+    fn note_children(&self, params: &mut Value) -> Option<(Arc<dyn ReturningParent>, String)> {
+        let id = text(params, "resumeSessionId").to_owned();
+        let message = text(params, "message");
+        // A command stays one.
+        if id.is_empty() || message.trim().is_empty() || message.starts_with('/') {
+            return None;
+        }
+        let parents = self.returning.get()?;
+        let note = parents.children_note(&id)?;
+        params["message"] = format!("{note}{message}").into();
+        Some((parents.clone(), id))
     }
     pub fn set_launch_integrations(
         &self,
@@ -493,10 +512,19 @@ impl SpawnCoordinator {
             // The whole of what a `launch.spawn` caller waits for; the
             // lifecycle's own phases log beside it under the same message.
             let started = std::time::Instant::now();
+            let mut params = params;
+            // A client's own launch: the hub's sends say it themselves.
+            let told = caller
+                .is_some()
+                .then(|| active.0.note_children(&mut params))
+                .flatten();
             let result = active
                 .0
                 .spawn_owned(params, caller, remote, fork, role)
                 .await;
+            if let Some((parents, id)) = told {
+                parents.children_told(&id, result.is_ok());
+            }
             launch_timing("spawn total", started, result.is_ok());
             drop(active);
             result

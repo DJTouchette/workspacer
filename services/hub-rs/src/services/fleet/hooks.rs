@@ -89,6 +89,15 @@ impl TaskHistory for TaskStore {
     }
 }
 
+impl crate::services::launch::fleet_hooks::ReturningParent for Wakes {
+    fn children_note(&self, id: &str) -> Option<String> {
+        Wakes::children_note(self, id)
+    }
+    fn children_told(&self, id: &str, delivered: bool) {
+        Wakes::children_told(self, id, delivered)
+    }
+}
+
 impl WakeObserver for Wakes {
     fn prime(&self, rows: &[Value]) {
         Wakes::prime(self, rows)
@@ -101,6 +110,15 @@ impl WakeObserver for Wakes {
     }
     fn forget(&self, id: &str) {
         Wakes::forget(self, id)
+    }
+    fn stopping(&self, id: &str, by_user: bool) {
+        Wakes::stopping(self, id, by_user)
+    }
+    fn children_note(&self, id: &str) -> Option<String> {
+        Wakes::children_note(self, id)
+    }
+    fn children_told(&self, id: &str, delivered: bool) {
+        Wakes::children_told(self, id, delivered)
     }
 }
 

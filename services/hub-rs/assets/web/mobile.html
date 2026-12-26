@@ -3190,17 +3190,20 @@
       '[fleet] Progress update from a worker — it is STILL RUNNING; this is NOT a completion:',
   };
   const FLEET_ALT_HEADERS = { 'worker-finished': '[fleet] Worker FAILED — did not complete:' };
+  const FLEET_ENDED_HEADERS = { 'worker-finished': '[fleet] Worker ended without finishing its turn:' };
   const FLEET_ENTRY_RE =
-    /^(.+?) \(session:([\w-]+), (?:cwd (.+?)|(approval|question))\)(?: — (stopped\/killed))?(?: — FAILED: ((?:(?! — ).)+))?(?: — crossed: ((?:(?! — ).)+))?(?: — (NEEDS A DECISION))?(?: — (?:last reply: (.*)|reports: (.*)))?$/;
+    /^(.+?) \(session:([\w-]+), (?:cwd (.+?)|(approval|question))\)(?: — (stopped\/killed))?(?: — (stopped by the user(?:: (?:(?! — ).)+)?|its process ended: (?:(?! — ).)+|interrupted when the app closed))?(?: — has (\d+) child(?:ren)? still running)?(?: — FAILED: ((?:(?! — ).)+))?(?: — crossed: ((?:(?! — ).)+))?(?: — (NEEDS A DECISION))?(?: — (?:last reply: (.*)|reports: (.*)))?$/;
 
   function parseFleetEntry(body) {
     const m = FLEET_ENTRY_RE.exec(body);
     if (!m) return null;
-    const [, label, sessionId, cwd, blockedOn, stopped, failed, crossed, decision, lastReply, note] = m;
+    const [, label, sessionId, cwd, blockedOn, stopped, ended, running, failed, crossed, decision, lastReply, note] = m;
     const e = { label, sessionId };
     if (cwd !== undefined) e.cwd = cwd;
     if (blockedOn) e.blockedOn = blockedOn;
     if (stopped) e.stopped = true;
+    if (ended) e.ended = ended;
+    if (running) e.running = Number(running);
     if (failed) e.failed = failed;
     if (crossed) e.crossed = crossed;
     if (decision) e.needsDecision = true;
@@ -3244,7 +3247,7 @@
   function parseFleetMessage(text) {
     const trimmed = String(text || '').trim();
     for (const kind of Object.keys(FLEET_HEADERS)) {
-      const header = [FLEET_HEADERS[kind], FLEET_ALT_HEADERS[kind]].find((h) => h && trimmed.startsWith(h));
+      const header = [FLEET_HEADERS[kind], FLEET_ALT_HEADERS[kind], FLEET_ENDED_HEADERS[kind]].find((h) => h && trimmed.startsWith(h));
       if (!header) continue;
       const rest = trimmed.slice(header.length);
       if (!rest.startsWith('\n')) return null;
@@ -3491,6 +3494,7 @@
   // lie the wake header used to tell. Mixed wakes keep the normal face, and
   // each failed row still carries its own FAILED chip.
   const FLEET_FAILED_META = { badge: 'FLEET · WORKER FAILED', badgePlural: 'FLEET · WORKERS FAILED', icon: '⚠', color: C.red };
+  const FLEET_ENDED_META = { badge: 'FLEET · WORKER ENDED', badgePlural: 'FLEET · WORKERS ENDED', icon: '⚠', color: C.amber };
   const FLEET_BLOCKED_ON_COLOR = { approval: C.red, question: C.amber };
 
   const fleetChip = (text, color, title) =>
@@ -3500,6 +3504,8 @@
     const short = entry.sessionId.length > 10 ? entry.sessionId.slice(0, 8) + '…' : entry.sessionId;
     const chips = [];
     if (entry.stopped) chips.push(fleetChip('stopped/killed', C.red));
+    if (entry.ended) chips.push(fleetChip(oneLine(entry.ended, 60), entry.ended.startsWith('its process') ? C.red : C.amber, entry.ended));
+    if (entry.running) chips.push(fleetChip(`${entry.running === 1 ? '1 child' : `${entry.running} children`} still running`, C.blue));
     if (entry.failed) chips.push(fleetChip(`FAILED: ${oneLine(entry.failed, 60)}`, C.red, entry.failed));
     if (entry.crossed) chips.push(fleetChip(entry.crossed, C.amber, entry.crossed));
     if (entry.needsDecision) chips.push(fleetChip('needs a decision', C.amber));
@@ -3534,7 +3540,8 @@
    *  toggles survive a re-render but don't leak into any other wake. */
   function fleetCardHtml(msg, msgKey) {
     const allFailed = msg.kind === 'worker-finished' && msg.entries.length > 0 && msg.entries.every((e) => e.failed);
-    const meta = allFailed ? FLEET_FAILED_META : FLEET_KIND_META[msg.kind];
+    const allEnded = msg.kind === 'worker-finished' && msg.entries.length > 0 && msg.entries.every((e) => e.ended);
+    const meta = allFailed ? FLEET_FAILED_META : allEnded ? FLEET_ENDED_META : FLEET_KIND_META[msg.kind];
     const badge = msg.entries.length > 1 ? meta.badgePlural : meta.badge;
     return `<div class="fleetcard" style="border-left-color:${meta.color}">
       <div class="fch" style="color:${meta.color}">${meta.icon} <span>${esc(badge)}${msg.entries.length > 1 ? ` (${msg.entries.length})` : ''}</span></div>

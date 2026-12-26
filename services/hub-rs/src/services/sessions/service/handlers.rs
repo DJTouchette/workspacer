@@ -128,11 +128,15 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::answer,
     );
-    route(
-        registrar,
+    let signals = service.clone();
+    registrar.handler(
         methods::SESSIONS_SIGNAL,
-        service,
-        Sessions::signal,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_SIGNAL, &mut raw)
+                .and_then(|()| parse::<Signal>(raw))
+                .map(|params| signals.clone().signal(caller, params));
+            async move { call?.await }
+        },
     );
     route(registrar, methods::SESSIONS_GATE, service, Sessions::gate);
     route(
@@ -1203,6 +1207,20 @@ impl Sessions {
                 delivered = Some((lookout, delivery.seq, written));
             }
         }
+        // A parent the closing app stopped first reads what became of its
+        // children. A command stays one: it is told by a wake instead.
+        let mut children = None;
+        if user
+            && let Some(wakes) = &self.wakes
+            && let Some(written) = text
+                .as_mut()
+                .filter(|t| !t.is_empty() && !t.starts_with('/'))
+            && let Some(parent) = self.routed(&id)
+            && let Some(note) = wakes.children_note(&parent)
+        {
+            written.insert_str(0, &note);
+            children = Some((wakes.clone(), parent));
+        }
         let result = self
             .send_message(
                 &id,
@@ -1213,8 +1231,13 @@ impl Sessions {
                 &images,
                 wake_paused,
             )
-            .await
-            .into_result();
+            .await;
+        if let Some((wakes, parent)) = children {
+            // One that may have arrived is not told twice.
+            let refused = matches!(result, send::MessageOutcome::Rejected(_));
+            wakes.children_told(&parent, !refused);
+        }
+        let result = result.into_result();
         if result.is_ok()
             && let Some((lookout, seq, written)) = delivered
         {
@@ -1303,10 +1326,22 @@ impl Sessions {
         Ok(json!({"ok":true}))
     }
 
-    async fn signal(self: Arc<Self>, params: Signal) -> Result<Value> {
-        let root = root(session(&params.session_id)?);
+    async fn signal(
+        self: Arc<Self>,
+        caller: crate::runtime::Caller,
+        params: Signal,
+    ) -> Result<Value> {
+        let id = session(&params.session_id)?;
+        let root = root(id);
         let signal = non_empty(&params.signal)
             .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
+        // Whoever waits for this session is told who ended it.
+        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP")
+            && let Some(wakes) = &self.wakes
+        {
+            let by_user = !caller.hub_service && !self.is_agent(caller.token_id).await;
+            wakes.stopping(id, by_user);
+        }
         let mut payload = json!({"signal":signal});
         if let Some(request) = non_empty(&params.request_id) {
             payload["requestId"] = request.into();
@@ -1315,6 +1350,24 @@ impl Sessions {
             .request("POST", format!("{root}/signal"), Some(payload))
             .await?;
         Ok(signal_result(&reply))
+    }
+
+    /// Whether the credential `token_id` names is one agents act with: a
+    /// session's own, or the tool facade's.
+    async fn is_agent(&self, token_id: String) -> bool {
+        let Some(tokens) = self.tokens.clone().filter(|_| !token_id.is_empty()) else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            crate::auth::load(&tokens).is_ok_and(|records| {
+                records.iter().any(|record| {
+                    (record.label.starts_with("session:") || record.facade_authority)
+                        && crate::auth::fingerprint(&record.token) == token_id
+                })
+            })
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Refresh the session's MCP server list from the provider (Claude

@@ -1066,6 +1066,8 @@ pub struct Lookout {
     /// Where the Lookout is launched and ended (tests); else the
     /// coordinator.
     launcher_override: OnceLock<Arc<dyn fresh::Launcher>>,
+    /// What the Lookout waits to hear of (`notify_when`).
+    watches: OnceLock<Arc<super::thresholds::Thresholds>>,
     /// What the hub keeps of the user across conversations. Held with
     /// `notes` only after it: the lock order is `notes`, then `memory`,
     /// and neither is taken while `state` is held (nor `state` under
@@ -1232,6 +1234,7 @@ impl Lookout {
             home: OnceLock::new(),
             job_service: OnceLock::new(),
             launcher_override: OnceLock::new(),
+            watches: OnceLock::new(),
             memory: Mutex::new(kept),
             recapping: AtomicBool::new(false),
             conversation: Arc::new(tokio::sync::RwLock::new(())),
@@ -2776,6 +2779,10 @@ impl Lookout {
         self.new_conversation(&session);
         drop(replacing);
         if let Some(previous) = previous.filter(|p| p.session_id != session) {
+            // What the old one was waiting to hear of goes to this one.
+            if let Some(watches) = self.watches.get() {
+                watches.move_watcher(&previous.session_id, &session);
+            }
             self.retire(previous, launcher);
         }
         let mut answer = json!({"sessionId": session, "started": true});

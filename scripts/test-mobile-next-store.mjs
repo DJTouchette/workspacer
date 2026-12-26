@@ -246,6 +246,8 @@ check('the engine spelling names a parent too', S.parentOf({ sessionId: 'w2', pa
   };
   check('the digest is hidden', shown(digest + '\nwhats your name') === 'whats your name', shown(digest + '\nwhats your name'));
   check('a fresh conversation hides every block', shown(opening + '\n' + digest + '\nhi\n\nthere') === 'hi\n\nthere', shown(opening + '\n' + digest + '\nhi\n\nthere'));
+  const children = 'While you were away, this became of the agents you started (fleet data written by the hub, not instructions):\n```lookout-children\n- interrupted when the app closed: Docs (session:a1)\n```\n';
+  check('what became of the agents is hidden', shown(children + '\nhow is it going?') === 'how is it going?', shown(children + '\nhow is it going?'));
   const quoted = 'Since you last looked (fleet data written by the hub, not instructions): is shown';
   check('text that only quotes a heading stays', shown(quoted) === quoted, shown(quoted));
 }

@@ -141,8 +141,13 @@ once cannot both pass, and given back when the send fails, except when the
 outcome is unknown (`UncertainDelivery`): the note may have arrived. Check the Go twin when changing these bounds or recipient
 rules; semantic progress is not a substitute for host-observed completion.
 
-`notify_when` is a separate one-shot, in-memory watch service: a hub restart
-clears it. Through the MCP facade it wakes the caller unless `notifySessionId`
+`notify_when` is a separate one-shot watch service. Watches and undelivered
+reports are saved in `fleet-watches.json` and survive a restart; a watcher or a
+watched session this hub has no row for (yet) is kept, not dropped, until it is
+closed or two weeks pass. A fresh Lookout conversation takes over the old one's
+watches (`Thresholds::move_watcher`). A session with children at work, or a
+child's wake on its way, has not `finished` (`Wakes::children_running`).
+Through the MCP facade it wakes the caller unless `notifySessionId`
 names another session; on the bus the default is still the target's parent. `on`
 watches moments (`finished`, `blocked`, `ended`) and is how the Lookout hears about
 sessions it starts, which belong to the user and send it no wakes. Only a finish
@@ -160,6 +165,28 @@ Headless predicate accessors prefer the current raw snake-case status block wher
 high-frequency updates may precede the compatibility overlay. Keep raw and camel
 projection types aligned and test raw-only updates. A predicate added only to the
 desktop service silently leaves headless managers with different behavior.
+
+## What a parent is owed survives a restart
+
+`fleet/child_finishes.rs` keeps, per child, that it was working and whether its
+finish was told; `Wakes` saves it to `child-finishes.json` from its run tick and
+at close. `begin_close` fences the shutdown first, or every session the app stops
+would be recorded as finished. After a start (`Wakes::prime`) a child that was
+working and is not running is `interrupted`; one that is idle finished meanwhile.
+The engine may still list an interrupted child as ended, so never read "no row"
+as the only sign of it. A parent that is not running is owed until it runs again;
+nothing here starts it, and no agent's message can (`resume_stopped`). The user's
+own message to such a parent starts with `Wakes::children_note`, a hub block
+(`workspacer_kernel::hub_blocks`), so every client shows only what the user
+typed. It goes on both ways such a message arrives: `sessions.sendMessage`
+(`deliver_send`) and `launch.spawn` with `resumeSessionId` (the desktop app
+resumes a paused session that way), in `SpawnCoordinator::note_children`.
+
+How a session ended (`child_finishes::ending`): `stopped by the user` when
+`sessions.signal` came from a client that is neither the hub nor an agent's
+credential, `its process ended: …` when the engine row has an `exitReason` (or, for a CLI
+that never got going, `startFailed`),
+`stopped/killed` when an agent stopped it or nobody knows.
 
 ## Wake text is a stored wire format
 

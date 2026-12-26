@@ -190,6 +190,15 @@ impl Workspace {
                 .may_call(wks_native::kernel::methods::LOOKOUT_OPEN)
     }
 
+    /// Whether opening the Lookout does anything here, in whichever view: it
+    /// has a conversation to show, or this connection may start one.
+    pub(in crate::ui) fn lookout_reachable(&self) -> bool {
+        self.view
+            .sessions
+            .lookout()
+            .is_some_and(|status| self.lookout_can_open() || status.open_session().is_some())
+    }
+
     /// The dot's colour for `state`: hollow when off.
     fn lookout_dot(&self, state: LookoutState, size: f32) -> Div {
         let p = self.palette();

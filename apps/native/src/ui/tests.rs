@@ -44,6 +44,7 @@ mod long_chat;
 mod lookout_row;
 mod message_queue;
 mod new_agent;
+mod open_assistant;
 mod palette;
 mod phone_notifications;
 mod portrait;

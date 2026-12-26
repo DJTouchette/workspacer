@@ -1,5 +1,8 @@
 //! Owned finish/block wake scheduling over the shared engine projection.
-use super::delivery;
+use super::{
+    child_finishes::{self, Children, Ledger, Owed},
+    delivery,
+};
 use crate::services::sessions::row::SessionRow;
 use crate::services::{
     fleet::fleet_messages,
@@ -86,6 +89,20 @@ struct State {
     blocks: BTreeMap<String, Block>,
     signatures: BTreeMap<String, String>,
     finishes: BTreeMap<String, Value>,
+    /// What parents have yet to hear of their children ([`child_finishes`]).
+    owed: Children,
+    /// Sessions last seen running, to notice a parent coming back.
+    running: BTreeSet<String>,
+    /// Who asked for a session's stop: the user, or (`false`) an agent.
+    stops: BTreeMap<String, bool>,
+    /// Parents whose user's message carries [`Wakes::children_note`] now, and
+    /// the children it names as interrupted.
+    noting: BTreeMap<String, Vec<String>>,
+    /// Sessions closed for good in this run.
+    closed: BTreeSet<String>,
+    primed_at: i64,
+    /// The app is closing: what it stops now has not ended.
+    closing: bool,
 }
 pub struct Wakes {
     remote:
@@ -99,7 +116,15 @@ pub struct Wakes {
     state: Mutex<State>,
     serial: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stop: tokio::sync::watch::Sender<bool>,
+    ledger: Ledger,
 }
+/// How long after a start, or after a parent comes back, its children are
+/// reported: a session picked up again first replays what it missed.
+const SETTLE_MS: i64 = 10_000;
+const RETURNED_MS: i64 = 3_000;
+/// A child seen again this soon after a start was never interrupted: its
+/// process outlived the hub.
+const PICKED_UP_MS: i64 = 20_000;
 fn schedule(
     state: &mut State,
     kind: &str,
@@ -161,7 +186,180 @@ impl Wakes {
             state: Mutex::new(State::default()),
             serial: Mutex::new(BTreeMap::new()),
             stop,
+            ledger: Ledger::default(),
         })
+    }
+    /// Keep what parents are owed in `path`, starting from what an earlier run
+    /// left there. Before the first [`Self::prime`].
+    pub fn persist(self: &mut Arc<Self>, path: std::path::PathBuf) {
+        let wakes = Arc::get_mut(self).expect("persisted before it is shared");
+        let (ledger, mut owed) = Ledger::open(path);
+        child_finishes::trim(&mut owed, chrono::Utc::now().timestamp_millis());
+        wakes.ledger = ledger;
+        wakes.state.get_mut().unwrap().owed = owed;
+    }
+    /// Save what parents are owed, when it changed. Blocks.
+    pub fn save(&self) {
+        let owed = self.state.lock().unwrap().owed.clone();
+        self.ledger.save(owed);
+    }
+    /// The app is closing: the sessions it stops from now on were interrupted,
+    /// they did not finish.
+    pub fn begin_close(&self) {
+        self.state.lock().unwrap().closing = true;
+    }
+    /// `id` was closed for good in this run.
+    pub(crate) fn closed(&self, id: &str) -> bool {
+        self.state.lock().unwrap().closed.contains(id)
+    }
+    /// `id` is about to be stopped, by the user or by an agent.
+    pub fn stopping(&self, id: &str, by_user: bool) {
+        self.state.lock().unwrap().stops.insert(id.into(), by_user);
+    }
+    /// How `row`'s session ended, when that is known ([`child_finishes::ending`]).
+    pub(crate) fn ending(&self, row: &Value) -> Option<String> {
+        let stops = &self.state.lock().unwrap().stops;
+        let by_user = stops.get(SessionRow::new(row).id_str()) == Some(&true);
+        child_finishes::ending(row, by_user)
+    }
+    /// The last words of `id`, empty when they cannot be read.
+    pub(crate) async fn last_reply(&self, id: &str) -> String {
+        self.final_turn(id).await.1
+    }
+    async fn final_turn(&self, id: &str) -> (Option<String>, String) {
+        final_turn(
+            tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.into()))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result),
+        )
+    }
+    /// The row of `id`, or what is left of a child an earlier run knew.
+    fn child(&self, id: &str) -> Option<Value> {
+        let row = (self.lookup)(id);
+        let owed = self.state.lock().unwrap().owed.get(id).cloned();
+        match (row, owed) {
+            (Some(mut row), Some(owed)) if owed.interrupted => {
+                row["interrupted"] = true.into();
+                Some(row)
+            }
+            (Some(row), _) => Some(row),
+            (None, Some(owed)) if owed.finished || owed.interrupted => {
+                let mut row = owed.row(id);
+                row["interrupted"] = owed.interrupted.into();
+                Some(row)
+            }
+            (None, _) => None,
+        }
+    }
+    /// How many children of `id` have work under way: working or waiting on
+    /// someone, with children of their own that do, or done and about to tell
+    /// `id`, which then works again.
+    pub(crate) fn children_running(&self, id: &str) -> usize {
+        let rows: Vec<_> = (self.list)()
+            .into_iter()
+            .filter(|row| {
+                !SessionRow::new(row).is_remote() || self.is_remote(text(row, "sessionId"))
+            })
+            .collect();
+        let telling: BTreeSet<String> = {
+            let state = self.state.lock().unwrap();
+            let owed = state.owed.iter();
+            owed.filter(|(_, owed)| owed.finished && !owed.gave_up)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        fn count(
+            id: &str,
+            rows: &[Value],
+            told: &BTreeSet<String>,
+            seen: &mut BTreeSet<String>,
+        ) -> usize {
+            rows.iter()
+                .filter(|row| {
+                    let child = text(row, "sessionId");
+                    text(row, "parentSessionId") == id
+                        && seen.insert(child.to_owned())
+                        && (!idle(row)
+                            || told.contains(child)
+                            || count(child, rows, told, seen) > 0)
+                })
+                .count()
+        }
+        count(id, &rows, &telling, &mut BTreeSet::from([id.to_owned()]))
+    }
+    /// Report every child that `parent` is still owed, `wait` ms from now.
+    fn schedule_owed(&self, state: &mut State, parent: &str, now: i64, wait: i64) {
+        let noted = state.noting.get(parent).cloned().unwrap_or_default();
+        let due: Vec<_> = state
+            .owed
+            .iter_mut()
+            .filter(|(id, owed)| {
+                (owed.finished || owed.interrupted)
+                    && !noted.contains(id)
+                    && self.target(&owed.parent, id).is_ok_and(|to| to == parent)
+            })
+            .map(|(id, owed)| {
+                owed.gave_up = false;
+                id.clone()
+            })
+            .collect();
+        for id in due {
+            schedule(state, "worker-finished", parent, &id, 0, now, wait);
+        }
+    }
+    /// How the children of `id` stand, when the closing app cut some of their
+    /// work short: what the user's next message to it starts with.
+    pub fn children_note(&self, id: &str) -> Option<String> {
+        let rows = (self.list)();
+        let mut state = self.state.lock().unwrap();
+        if state.noting.contains_key(id) {
+            return None;
+        }
+        let mut cut = Vec::new();
+        let mut lines = Vec::new();
+        for (child, owed) in &state.owed {
+            if self.target(&owed.parent, child).ok().as_deref() != Some(id) {
+                continue;
+            }
+            let (label, how) = if owed.interrupted {
+                cut.push(child.clone());
+                (&owed.label, child_finishes::INTERRUPTED)
+            } else if owed.finished {
+                (&owed.label, "finished; its report follows")
+            } else if rows
+                .iter()
+                .any(|row| text(row, "sessionId") == child && !idle(row))
+            {
+                (&owed.label, "still running")
+            } else {
+                continue;
+            };
+            lines.push(format!("- {how}: {label} (session:{child})"));
+        }
+        if cut.is_empty() {
+            return None;
+        }
+        state.noting.insert(id.into(), cut);
+        Some(fleet_messages::children_note(&lines))
+    }
+    /// The message that carried [`Self::children_note`] was delivered, or not.
+    pub fn children_told(&self, id: &str, delivered: bool) {
+        let mut state = self.state.lock().unwrap();
+        let Some(cut) = state.noting.remove(id) else {
+            return;
+        };
+        if delivered {
+            for child in cut {
+                // One that works again since is a new wait.
+                if state.owed.get(&child).is_some_and(|owed| owed.interrupted) {
+                    state.owed.remove(&child);
+                }
+            }
+        } else if state.running.contains(id) {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.schedule_owed(&mut state, id, now, RETURNED_MS);
+        }
     }
     pub fn forget(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
@@ -171,6 +369,23 @@ impl Wakes {
         state.blocks.remove(id);
         state.signatures.remove(id);
         state.finishes.remove(id);
+        state.running.remove(id);
+        state.stops.remove(id);
+        state.noting.remove(id);
+        state
+            .owed
+            // A replaced manager's children belong to its successor.
+            .retain(|child, owed| {
+                child != id
+                    && (owed.parent != id
+                        || self
+                            .target(&owed.parent, child)
+                            .is_ok_and(|parent| parent != id))
+            });
+        if state.closed.len() >= 4096 {
+            state.closed.clear();
+        }
+        state.closed.insert(id.into());
         for pending in state.groups.values_mut() {
             pending.workers.retain(|(worker, _)| worker != id);
         }
@@ -178,16 +393,71 @@ impl Wakes {
             .groups
             .retain(|(_, parent, _), pending| parent != id && !pending.workers.is_empty());
     }
+    /// The rows this run starts from. Nothing in them is news, except what a
+    /// parent was still owed when the last run stopped.
     pub fn prime(&self, rows: &[Value]) {
+        let now = chrono::Utc::now().timestamp_millis();
         let mut state = self.state.lock().unwrap();
+        state.primed_at = now;
         for row in rows {
             let id = text(row, "sessionId");
             if !id.is_empty() {
                 state
                     .previous
                     .insert(id.into(), text(row, "ambientState").into());
+                if !ended(row) {
+                    state.running.insert(id.into());
+                }
             }
         }
+        for row in rows.iter().filter(|row| !idle(row)) {
+            // Working already: its finish is owed even if this run never sees
+            // it start.
+            self.owe(&mut state, row, now);
+        }
+        let State { owed, running, .. } = &mut *state;
+        for (id, owed) in owed.iter_mut().filter(|(_, owed)| !owed.finished) {
+            owed.interrupted = !running.contains(id);
+            // Idle with its process still there: it finished meanwhile.
+            owed.finished = !owed.interrupted
+                && rows
+                    .iter()
+                    .any(|row| text(row, "sessionId") == id && idle(row));
+        }
+        let parents: BTreeSet<_> = state
+            .owed
+            .iter()
+            .filter_map(|(id, owed)| self.target(&owed.parent, id).ok())
+            .filter(|parent| state.running.contains(parent))
+            .collect();
+        for parent in parents {
+            self.schedule_owed(&mut state, &parent, now, SETTLE_MS);
+        }
+    }
+    /// `row`'s session is working: its parent is owed how that ends.
+    fn owe(&self, state: &mut State, row: &Value, now: i64) {
+        let id = text(row, "sessionId");
+        let parent = text(row, "parentSessionId");
+        if parent.is_empty() || parent == id || self.is_remote(id) {
+            state.owed.remove(id);
+            return;
+        }
+        let at = state.owed.get(id).map(|owed| owed.at);
+        if at.is_none() {
+            child_finishes::trim(&mut state.owed, now);
+        }
+        state.owed.insert(
+            id.into(),
+            Owed {
+                parent: parent.into(),
+                label: label(row),
+                cwd: text(row, "cwd").into(),
+                // To the minute: a working session's every row would
+                // otherwise be a change to save.
+                at: at.filter(|at| now - at < 60_000).unwrap_or(now),
+                ..Owed::default()
+            },
+        );
     }
     /// `id` worked since its last observed row. The next row is a finish if it
     /// is idle, though no row ever showed the turn.
@@ -268,6 +538,26 @@ impl Wakes {
             Vec::new()
         };
         let mut state = self.state.lock().unwrap();
+        if state.closing {
+            return;
+        }
+        if ended(row) {
+            state.running.remove(id);
+        } else if state.running.insert(id.into()) {
+            // Back (or new): it hears what happened while it was away.
+            self.schedule_owed(&mut state, id, now, RETURNED_MS);
+            let primed = state.primed_at;
+            if let Some(owed) = state.owed.get_mut(id)
+                && owed.interrupted
+                && now - primed < PICKED_UP_MS
+            {
+                (owed.interrupted, owed.finished) = (false, true);
+                let parent = owed.parent.clone();
+                if state.running.contains(&parent) {
+                    self.schedule_owed(&mut state, &parent, now, SETTLE_MS);
+                }
+            }
+        }
         let previous = state.previous.insert(id.into(), mode.into());
         let worked = state.worked.remove(id) || previous.as_deref().is_some_and(working);
         let continuous_block = previous.as_deref().is_some_and(blocked) && blocked(mode);
@@ -296,6 +586,23 @@ impl Wakes {
         // end is the edge. One that merely unblocks to idle is not a finish.
         let finished =
             mode == "idle" && (worked || (previous.as_deref().is_some_and(blocked) && ended(row)));
+        if working(mode) || blocked(mode) || worked {
+            self.owe(&mut state, row, now);
+        }
+        if working(mode) && !previous.as_deref().is_some_and(working) {
+            // At work again: whoever stopped it before is history. (One that
+            // just works on may be about to stop.)
+            state.stops.remove(id);
+        }
+        if finished {
+            let by_user = state.stops.get(id) == Some(&true);
+            if let Some(owed) = state.owed.get_mut(id) {
+                owed.finished = true;
+                owed.ended = over(row)
+                    .then(|| child_finishes::ending(row, by_user))
+                    .flatten();
+            }
+        }
         if finished && parent_available {
             schedule_for(
                 &mut state,
@@ -441,6 +748,7 @@ impl Wakes {
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone();
         let _serial = serial.lock().await;
+        // One nobody can tell stays owed, until its parent runs again.
         if !action.remote && !self.available(&action.parent) {
             return Ok(());
         }
@@ -452,7 +760,7 @@ impl Wakes {
         let mut completed = Vec::new();
         let mut escalated = Vec::new();
         for (id, generation) in action.workers {
-            let Some(row) = (self.lookup)(&id) else {
+            let Some(row) = self.child(&id) else {
                 continue;
             };
             if action.kind == "blocked" {
@@ -487,16 +795,16 @@ impl Wakes {
                 }
                 continue;
             }
-            let (task, reply) = final_turn(
-                tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.clone()))
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .and_then(|result| result),
-            );
-            let Some(task) = task else {
+            let (task, reply) = self.final_turn(&id).await;
+            let Some(current) = self.child(&id) else {
                 continue;
             };
-            let Some(current) = (self.lookup)(&id) else {
+            // Cut off before its CLI wrote anything down, it still had a task.
+            let cut_off = current["interrupted"] == true
+                || over(&current) && current["user_prompts"].as_u64() > Some(0);
+            let Some(task) = task.or_else(|| cut_off.then(String::new)) else {
+                // It was never given anything to do.
+                self.state.lock().unwrap().owed.remove(&id);
                 continue;
             };
             if !idle(&current) {
@@ -517,7 +825,26 @@ impl Wakes {
                 );
                 continue;
             }
-            let mut entry = json!({"label":label(&current),"sessionId":id,"cwd":current["cwd"],"stopped":over(&current),"_wakeActivity":current["lastActivity"]});
+            let interrupted = current["interrupted"] == true;
+            let how = if interrupted {
+                Some(child_finishes::INTERRUPTED.to_owned())
+            } else if over(&current) {
+                self.ending(&current)
+            } else {
+                None
+            }
+            .or_else(|| {
+                let state = self.state.lock().unwrap();
+                state.owed.get(&id).and_then(|owed| owed.ended.clone())
+            });
+            let mut entry = json!({"label":label(&current),"sessionId":id,"cwd":current["cwd"],"stopped":over(&current)&&how.is_none(),"_wakeActivity":current["lastActivity"]});
+            if let Some(how) = &how {
+                entry["ended"] = how.clone().into();
+            }
+            let running = self.children_running(&id);
+            if running > 0 {
+                entry["running"] = running.into();
+            }
             if !reply.is_empty() {
                 let excerpt = fleet_messages::excerpt(&reply);
                 entry["lastReply"] = excerpt.clone().into();
@@ -540,7 +867,7 @@ impl Wakes {
                     entry["escalationError"] = error.into();
                 }
             }
-            if contract != "escalated" && current["resultSchema"].is_object() {
+            if contract != "escalated" && !interrupted && current["resultSchema"].is_object() {
                 let report = worker_results::read_result(&reply, &current["resultSchema"]);
                 if let Some(json) = report.json {
                     outcome = serde_json::from_str(&json).ok();
@@ -556,7 +883,13 @@ impl Wakes {
             // message are a new finish, not a repeat of the last one.
             let signature = format!(
                 "{reply} {task} {} {} {}",
-                if over(&current) { 1 } else { 0 },
+                if interrupted {
+                    2
+                } else if over(&current) {
+                    1
+                } else {
+                    0
+                },
                 text(&entry, "failed"),
                 if !text(&entry, "escalation").is_empty() {
                     "escalated"
@@ -573,6 +906,7 @@ impl Wakes {
                     .and_then(|state| state.signature(&id))
             });
             if prior.as_deref() == Some(&signature) {
+                self.settle(&id);
                 continue;
             }
             self.state.lock().unwrap().finishes.insert(
@@ -585,6 +919,7 @@ impl Wakes {
                 state.record_finish(&action.parent, &id, &reply, over(&current))?;
             }
             if !action.remote
+                && !interrupted
                 && let Some(history) = self.history.clone()
             {
                 let session = id.clone();
@@ -607,7 +942,7 @@ impl Wakes {
                 .into_iter()
                 .filter(|(entry, _, _)| {
                     let id = text(entry, "sessionId");
-                    let Some(row) = (self.lookup)(id) else {
+                    let Some(row) = self.child(id) else {
                         return false;
                     };
                     if kind == "blocked" {
@@ -684,7 +1019,7 @@ impl Wakes {
                         .is_none_or(|row| !SessionRow::new(&row).is_wake_target())
                     || entries.iter().any(|entry| {
                         let id = text(entry, "sessionId");
-                        (self.lookup)(id).is_none_or(|row| {
+                        self.child(id).is_none_or(|row| {
                             !idle(&row)
                                 || row["lastActivity"] != entry["_wakeActivity"]
                                 || !self
@@ -719,10 +1054,20 @@ impl Wakes {
             if let Err(error) =
                 (self.delivery)(action.parent.clone(), message, signatures.clone()).await
             {
-                if delivery::refused(&error)
-                    && let Some(wait) = delivery::retry_after(action.refused + 1)
-                {
+                if !delivery::refused(&error) {
+                    // It may have arrived: not told again, not even later.
+                    for entry in entries.iter().filter(|_| kind != "blocked") {
+                        self.settle(text(entry, "sessionId"));
+                    }
+                } else if let Some(wait) = delivery::retry_after(action.refused + 1) {
                     self.retry(&action.parent, kind, &entries, wait, action.refused + 1);
+                } else {
+                    let mut state = self.state.lock().unwrap();
+                    for entry in &entries {
+                        if let Some(owed) = state.owed.get_mut(text(entry, "sessionId")) {
+                            owed.gave_up = true;
+                        }
+                    }
                 }
                 delivery_error.get_or_insert(error);
                 continue;
@@ -730,6 +1075,7 @@ impl Wakes {
             if kind != "blocked" {
                 for (entry, signature, reply) in items {
                     let id = text(&entry, "sessionId");
+                    self.settle(id);
                     {
                         let mut state = self.state.lock().unwrap();
                         state.signatures.insert(id.into(), signature.clone());
@@ -755,6 +1101,17 @@ impl Wakes {
         match delivery_error {
             Some(error) => Err(error),
             None => Ok(()),
+        }
+    }
+    /// The parent knows how `id`'s work ended, unless it works again.
+    fn settle(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .owed
+            .get(id)
+            .is_some_and(|owed| owed.finished || owed.interrupted)
+        {
+            state.owed.remove(id);
         }
     }
     /// The parent did not take this: tell it again in `wait` ms, from what the
@@ -806,16 +1163,21 @@ impl Wakes {
         let mut backstop = tokio::time::interval(Duration::from_secs(120));
         backstop.tick().await;
         let mut tasks = tokio::task::JoinSet::new();
+        // One save at a time, off this loop: each is a file written whole.
+        let mut saves = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _=stop.changed()=>break,
                 _=backstop.tick()=>self.backstop(chrono::Utc::now().timestamp_millis()),
-                _=interval.tick()=>{let now=chrono::Utc::now().timestamp_millis();for action in self.due(now,16usize.saturating_sub(tasks.len())){let service=self.clone();tasks.spawn(async move{service.deliver_action(action).await});}},
+                _=interval.tick()=>{if saves.is_empty(){let service=self.clone();saves.spawn_blocking(move||service.save());}let now=chrono::Utc::now().timestamp_millis();for action in self.due(now,16usize.saturating_sub(tasks.len())){let service=self.clone();tasks.spawn(async move{service.deliver_action(action).await});}},
+                Some(_)=saves.join_next()=>(),
                 Some(result)=tasks.join_next()=>match result{Ok(Ok(()))=>(),Ok(Err(error))=>eprintln!("fleet wake was not confirmed: {error}"),Err(error)=>eprintln!("fleet wake task failed: {error}")},
             }
         }
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+        while saves.join_next().await.is_some() {}
+        tokio::task::spawn_blocking(move || self.save()).await?;
         Ok(())
     }
     pub fn close(&self) {
@@ -938,6 +1300,7 @@ pub(crate) fn open(
     tasks: Option<Arc<TaskStore>>,
     lineage: Option<&crate::services::fleet::hooks::Lineage>,
     delivery: &Arc<crate::services::fleet::delivery::FleetDelivery>,
+    directory: Option<&std::path::Path>,
 ) -> Arc<Wakes> {
     let list: Inventory = Arc::new(move || {
         let rows: Vec<_> = rows.read().unwrap().values().cloned().collect();
@@ -957,14 +1320,18 @@ pub(crate) fn open(
                 .await
         })
     });
-    Wakes::new(
+    let mut wakes = Wakes::new(
         lookup,
         list,
         capture,
         delivery.wakes(),
         tasks,
         lineage.map(|lineage| lineage.state.clone()),
-    )
+    );
+    if let Some(directory) = directory {
+        wakes.persist(directory.join("child-finishes.json"));
+    }
+    wakes
 }
 
 #[cfg(test)]
