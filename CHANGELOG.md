@@ -37,6 +37,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
+- An agent that finished on a linked machine no longer keeps showing as working
+  when the link is slow. The text of open chats is no longer sent over links,
+  where nothing used it, and a machine whose updates did not fit says so, so its
+  list is read again. Update both machines to get all of it.
+- The hub reads the sessions of linked machines for the phone page's list only
+  while someone looks at it, and then only what changed.
 - Showing the title's tools in a narrow chat no longer keeps the window redrawing
   while the context figures come and go.
 - The title's tools stay inside the capsule in narrow windows. Tools that do not

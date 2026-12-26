@@ -9,7 +9,7 @@ fn case() -> (Fleet, Context, Value) {
     ))
     .unwrap();
     let mut fleet = Fleet::default();
-    fleet.replace(None, case["rows"].as_array().unwrap());
+    fleet.replace(None, &Listed::parse(case["rows"].clone()).unwrap(), &[]);
     let sets = &case["sets"];
     let open = &sets["open"];
     let context = Context {
@@ -133,4 +133,61 @@ fn the_phone_has_every_menu_icon() {
         let symbol = format!("id=\"i-{icon}\"");
         assert!(sprite.contains(&symbol), "{id}: no {icon} in icons.svg");
     }
+}
+
+/// A read whose answer is older than an event that overtook it.
+#[test]
+fn what_events_said_during_a_read_outlives_its_answer() {
+    let mut fleet = Fleet::default();
+    fleet.linked([("box".to_owned(), true)].into());
+    fleet.start(true);
+    let read = fleet.reads.get_mut("box").unwrap();
+    read.since = vec![
+        json!({"sessionId":"a","mode":"input"}),
+        json!({"sessionId":"new","mode":"responding"}),
+    ];
+    let answer = json!({"same":[],"hashes":{"a":"1","b":"2"},"rows":[
+        {"sessionId":"a","mode":"responding"},{"sessionId":"b","mode":"input"}]});
+    fleet.answered("box", Listed::parse(answer));
+    let mut now = Session::new("hub:box/a".into(), "a", Some("box"));
+    now.merge(&json!({"sessionId":"a","mode":"input"}));
+    assert_eq!(fleet.sessions[fleet.index["hub:box/a"]], now);
+    assert!(fleet.index.contains_key("hub:box/new"));
+    // Only `b` is surely as its hub hashed it.
+    let known: Vec<_> = fleet.reads["box"].known.keys().collect();
+    assert_eq!(known, ["b"]);
+}
+
+/// Reads wait for a client that looks, or a clear that names the machine; one
+/// at a time per machine; and none that is unreachable.
+#[test]
+fn a_fleet_is_read_only_when_something_needs_it() {
+    let mut fleet = Fleet {
+        reads: BTreeMap::from([(OWN.to_owned(), Read::default())]),
+        ..Fleet::default()
+    };
+    fleet.all_due();
+    let hosts = [("box", true), ("asleep", false)];
+    fleet.linked(hosts.map(|(name, up)| (name.to_owned(), up)).into());
+    assert!(fleet.start(false).is_empty());
+    let names = |reads: Vec<(String, _)>| -> Vec<String> {
+        reads.into_iter().map(|(name, _)| name).collect()
+    };
+    fleet.reads.get_mut("box").unwrap().asked = true;
+    assert_eq!(names(fleet.start(false)), ["box"]);
+    // Events lost meanwhile: read again, but after this one.
+    fleet.all_due();
+    assert_eq!(names(fleet.start(true)), [OWN]);
+    let rows = Listed::parse;
+    assert!(fleet.answered("box", rows(json!([{"sessionId":"a","mode":"input"}]))));
+    assert!(fleet.start(false).is_empty());
+    assert_eq!(names(fleet.start(true)), ["box"]);
+    // No answer: the rows stay, and it is not asked again at once.
+    assert!(!fleet.answered("box", None));
+    assert!(fleet.index.contains_key("hub:box/a"));
+    assert!(fleet.start(true).is_empty());
+    // Unlinked: gone, with its rows, and a late answer changes nothing.
+    fleet.linked(BTreeMap::new());
+    assert!(!fleet.answered("box", rows(json!([{"sessionId":"a"}]))));
+    assert!(fleet.sessions.is_empty());
 }

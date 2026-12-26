@@ -9,6 +9,7 @@ related_paths:
   - "services/hub-rs/src/socket.rs"
   - "services/hub-rs/src/client.rs"
   - "services/hub-rs/src/runtime/federation_routing_tests.rs"
+  - "services/hub-rs/src/services/sessions/sidebar/mod.rs"
   - "services/hub-rs/tests/federation.rs"
   - "services/hub-rs/assets/web/mobile.html"
   - "apps/tui/src/federation.rs"
@@ -18,7 +19,7 @@ related_paths:
   - "apps/native/tests/federation_hub.rs"
   - "docs/hub-federation.md"
 owner: Damien Touchette
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-26
 ---
 
 # Hub federation: peer events and qualified calls
@@ -150,7 +151,34 @@ never the values later rows refer to. A deflated frame may inflate to 64 MB,
 the limit a text frame has.
 
 Not covered: a Node's provider relay publishes whole rows as text to its
-central hub, and chats watched at the peer still cross under `sessions.*`.
+central hub.
+
+`sessions.conversation.*` does not cross. `Peer::takes` (`runtime/broker.rs`)
+leaves it out of a federated connection's `sessions.*`; such a connection gets a
+conversation only by naming one. `forward_event` drops what an older peer still
+sends, but that peer's bytes still cross until it is updated. No client reads a
+peer's stamped deltas: they poll the open chat.
+
+## Lost events
+
+A connection's event queue holds `event_buffer` events and the broker drops what
+does not fit. To an in-process client and, since 2026-12, to a linked hub
+(`/bus?peer=1`), the hub then sends `events.missed` (`EVENTS_MISSED`) behind
+every older event that did fit. `run_link` turns it, like its own lagged
+broadcast, into `hub.peer.connected {resync: true}`, at most once per
+`RESYNC_GAP` (5 s), always once after the last loss. Every fleet client already
+reseeds on that event. An older linked hub ignores the topic. Other sockets are
+still not told. Answers go ahead of the drained backlog.
+
+A reseed that sends `known` hashes must first forget the hash of every row an
+event changed since: the peer's row may be back to what it was when hashed, by
+an event that was the one lost, and `same` would then keep the wrong row. The
+hub's sidebar (`services/sessions/sidebar`) and `/m-next` (`fold`) both do.
+
+The sidebar service reads a peer (`{view: "fleet", known}`) only while a client
+called `sidebar.get` in the last five minutes, or once when `sidebar.clear`
+names one of its children. Otherwise it notes the read as due. Native never
+calls `sidebar.get`, and does its own whole read of each peer every 30 seconds.
 
 ## Silent peers
 

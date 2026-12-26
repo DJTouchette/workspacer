@@ -20,12 +20,16 @@ struct Network {
     address: std::net::SocketAddr,
     from_peer: Arc<AtomicU64>,
     dead: tokio::sync::watch::Sender<bool>,
+    /// Nothing the peer sends arrives while this is set; it all does after.
+    stalled: tokio::sync::watch::Sender<bool>,
 }
 impl Network {
     async fn to(peer: std::net::SocketAddr) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (dead, _) = tokio::sync::watch::channel(false);
+        let (stalled, _) = tokio::sync::watch::channel(false);
+        let stall = stalled.clone();
         let from_peer = Arc::new(AtomicU64::new(0));
         let (switch, counted) = (dead.clone(), from_peer.clone());
         tokio::spawn(async move {
@@ -34,14 +38,18 @@ impl Network {
                 let (near_in, near_out) = near.into_split();
                 let (far_in, far_out) = far.into_split();
                 let unread = Arc::new(AtomicU64::new(0));
-                tokio::spawn(carry(near_in, far_out, unread, switch.subscribe()));
-                tokio::spawn(carry(far_in, near_out, counted.clone(), switch.subscribe()));
+                let flowing = tokio::sync::watch::channel(false).1;
+                let (up, down) = (switch.subscribe(), switch.subscribe());
+                tokio::spawn(carry(near_in, far_out, unread, up, flowing));
+                let stall = stall.subscribe();
+                tokio::spawn(carry(far_in, near_out, counted.clone(), down, stall));
             }
         });
         Self {
             address,
             from_peer,
             dead,
+            stalled,
         }
     }
 }
@@ -50,9 +58,12 @@ async fn carry(
     mut to: tokio::net::tcp::OwnedWriteHalf,
     count: Arc<AtomicU64>,
     mut dead: tokio::sync::watch::Receiver<bool>,
+    mut stalled: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut buffer = vec![0; 64 * 1024];
     loop {
+        // An error is a sender that is gone: nothing stalls it any more.
+        let _ = stalled.wait_for(|stalled| !*stalled).await;
         // A connection the network lost stays lost, still open at both ends.
         tokio::select! {
             biased;
@@ -69,7 +80,10 @@ async fn carry(
 }
 
 async fn peer_hub() -> (Hub, std::net::SocketAddr) {
-    let mut options = Options::default()
+    peer_hub_with(Options::default()).await
+}
+async fn peer_hub_with(options: Options) -> (Hub, std::net::SocketAddr) {
+    let mut options = options
         .handler("fixture.hang", |_, _| async {
             std::future::pending::<Result<Value>>().await
         })
@@ -81,6 +95,9 @@ async fn peer_hub() -> (Hub, std::net::SocketAddr) {
     (hub, address)
 }
 async fn linked(address: std::net::SocketAddr) -> (Hub, Manager, Client) {
+    linked_with(address, QUICK).await
+}
+async fn linked_with(address: std::net::SocketAddr, patience: Patience) -> (Hub, Manager, Client) {
     let hub = Hub::start(Options::default()).unwrap();
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
@@ -95,7 +112,7 @@ async fn linked(address: std::net::SocketAddr) -> (Hub, Manager, Client) {
         token: "link".into(),
         dispatch: false,
     };
-    let manager = Manager::start_with(hub.handle(), vec![peer], QUICK).unwrap();
+    let manager = Manager::start_with(hub.handle(), vec![peer], patience).unwrap();
     connected(&manager, true, Duration::from_secs(5)).await;
     (hub, manager, client)
 }
@@ -272,6 +289,151 @@ async fn a_peers_rows_arrive_whole_for_a_fraction_of_their_bytes() {
     manager.shutdown().await;
     local.shutdown().unwrap();
     remote.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_watched_chat_does_not_cross_a_link() {
+    let (remote, address) = peer_hub().await;
+    let network = Network::to(address).await;
+    let (local, mut manager, client) = linked(network.address).await;
+    settled(&manager).await;
+    let mut events = client.events();
+    let start = network.from_peer.load(Ordering::SeqCst);
+    let publish = |topic: &str, data: Value| {
+        let event = Event::new(topic, "brain", data);
+        let handle = remote.handle();
+        async move { handle.publish_wait(event).await.unwrap() }
+    };
+    for seq in 0..50 {
+        let item = json!({"kind":"assistant_text","text":"x".repeat(900)});
+        let data = json!({"session_id":"s1","seq":seq,"items":[item]});
+        publish("sessions.conversation.s1", data).await;
+    }
+    publish(
+        "sessions.snapshot",
+        json!({"sessionId":"s1","mode":"input"}),
+    )
+    .await;
+    let first = tokio::time::timeout(Duration::from_secs(5), events.recv());
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.topic, "sessions.snapshot");
+    let crossed = network.from_peer.load(Ordering::SeqCst) - start;
+    assert!(crossed < 2_000, "{crossed} bytes crossed for one small row");
+
+    // A client that connects as a linked hub does may still name one chat.
+    let protocol = crate::protocol::HUB_PROTOCOL;
+    let address = format!("ws://{address}/bus?peer=1&hubProtocol={protocol}");
+    let naming = Client::connect_remote(&address, "link").await.unwrap();
+    let mut named = naming.events();
+    let topics = ["sessions.*".into(), "sessions.conversation.s1".into()];
+    naming.topics(topics.into()).await.unwrap();
+    naming.call("fixture.echo", json!({})).await.unwrap();
+    publish("sessions.conversation.s2", json!({"session_id":"s2"})).await;
+    publish("sessions.conversation.s1", json!({"session_id":"s1"})).await;
+    let got = tokio::time::timeout(Duration::from_secs(5), named.recv());
+    assert_eq!(
+        got.await.unwrap().unwrap().topic,
+        "sessions.conversation.s1"
+    );
+    naming.close();
+    manager.shutdown().await;
+    local.shutdown().unwrap();
+    remote.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_link_that_lost_events_says_so_after_the_ones_that_fit() {
+    let mut options = Options::default();
+    options.event_buffer = 8;
+    let (remote, address) = peer_hub_with(options).await;
+    let network = Network::to(address).await;
+    // A stalled network is not a dead one here.
+    let (local, mut manager, client) = linked_with(network.address, Patience::default()).await;
+    settled(&manager).await;
+    let mut events = client.events();
+    network.stalled.send_replace(true);
+    // More than the sockets between the two hold, and it hardly deflates.
+    let mut seed = 7u64;
+    let mut noise = String::new();
+    while noise.len() < 400_000 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        noise.push_str(&format!("{seed:x}"));
+    }
+    for turn in 0..80 {
+        let row = json!({"sessionId":"s1","mode":"responding","turn":turn,"noise":noise});
+        let event = Event::new("sessions.snapshot", "brain", row);
+        remote.handle().publish_wait(event).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // The agent finishes, and there is no room to say it.
+    let done = json!({"sessionId":"s1","mode":"input"});
+    let event = Event::new("sessions.snapshot", "brain", done);
+    remote.handle().publish_wait(event).await.unwrap();
+    network.stalled.send_replace(false);
+    let mut last = Value::Null;
+    let resync = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            match event.topic.as_str() {
+                "sessions.snapshot" => last = event.data.unwrap(),
+                "hub.peer.connected" => return event.data.unwrap(),
+                other => panic!("{other} reached the clients"),
+            }
+        }
+    })
+    .await
+    .expect("the link says it lost events");
+    assert_eq!(resync, json!({"peer":"laptop","resync":true}));
+    assert_eq!(last["mode"], "responding", "the last row was to be lost");
+    assert!(manager.peers()[0].connected, "on the same connection");
+    manager.shutdown().await;
+    local.shutdown().unwrap();
+    remote.shutdown().unwrap();
+}
+
+/// A link that keeps losing events asks for one more read at a time, and
+/// always for one after the last loss.
+#[tokio::test]
+async fn repeated_losses_are_told_together_and_the_last_one_is_told() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        let mut socket = old_hub(&listener).await;
+        for _ in 0..30 {
+            let missed = Event::new(EVENTS_MISSED, "hub", Value::Null);
+            let frame = json!({"op":"event","event":missed});
+            socket.send(Message::Text(frame.to_string())).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        while socket.next().await.is_some_and(|m| m.is_ok()) {}
+    });
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let client = Client::connect(&hub.handle()).await.unwrap();
+    client.topics(["hub.peer.*".into()].into()).await.unwrap();
+    let mut events = client.events();
+    let link = Peer {
+        name: "laptop".into(),
+        url: format!("ws://{address}/bus"),
+        token: "link".into(),
+        dispatch: false,
+    };
+    let mut manager = Manager::start(hub.handle(), vec![link]).unwrap();
+    let mut told = Vec::new();
+    let _ = tokio::time::timeout(RESYNC_GAP + Duration::from_secs(2), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.data.unwrap()["resync"] == true {
+                told.push(Instant::now());
+            }
+        }
+    })
+    .await;
+    assert_eq!(told.len(), 2, "at once, and once for all the later ones");
+    assert!(told[1] - told[0] >= RESYNC_GAP - Duration::from_millis(100));
+    manager.shutdown().await;
+    peer.abort();
+    hub.shutdown().unwrap();
 }
 
 type Accepted = tokio_tungstenite::WebSocketStream<TcpStream>;

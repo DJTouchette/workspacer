@@ -72,6 +72,19 @@ pub(super) struct Peer {
     pub(super) held_demand: BTreeSet<String>,
     pub(super) desynced: Arc<Mutex<BTreeSet<String>>>,
 }
+impl Peer {
+    /// Whether this connection subscribed to `topic`. A linked hub gets a
+    /// conversation only by naming one: its links ask for `sessions.*`, whose
+    /// text fragments nobody there reads (open chats of a Peer are polled) and
+    /// which push the session rows out of its queue.
+    fn takes(&self, topic: &str) -> bool {
+        let prefix = workspacer_kernel::events::SESSIONS_CONVERSATION_PREFIX;
+        let named_only = self.identity.federated && topic.starts_with(prefix);
+        self.topics
+            .iter()
+            .any(|asked| matches(asked, topic) && (!named_only || asked.starts_with(prefix)))
+    }
+}
 pub(super) struct Pending {
     pub(super) caller: u64,
     pub(super) provider: Option<u64>,
@@ -250,7 +263,7 @@ impl Core {
             // it. Do not enqueue protected data or desync metadata in that gap.
             if *peer.closed.borrow()
                 || !peer.identity.may_consume(&event.topic)
-                || !peer.topics.iter().any(|t| matches(t, &event.topic))
+                || !peer.takes(&event.topic)
             {
                 continue;
             }
