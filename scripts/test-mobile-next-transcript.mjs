@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { renderMarkdown } from '../services/hub-rs/assets/web/m-next/js/markdown.js';
+import { localTarget, namedPictures, renderMarkdown } from '../services/hub-rs/assets/web/m-next/js/markdown.js';
 
 const store = new Map();
 globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
@@ -16,7 +16,7 @@ globalThis.window ??= globalThis;
 globalThis.addEventListener ??= () => {};
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { transcriptBlocks, isAside, workedLabel } = await import(
+const { transcriptBlocks, isAside, workedLabel, spawnedId, boardOf, switchHtml } = await import(
   pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/views/transcript.js')).href
 );
 
@@ -207,5 +207,64 @@ assert.ok(lines(out)[0].indexOf('class="h"') < lines(out)[0].indexOf('<svg'));
 turns = fold([{ kind: 'assistant_text', notice: true, text: 'Reconnected.' }, { kind: 'assistant_text', text: 'Done.' }]);
 assert.match(render(turns).join(''), /class="noticeline".*Reconnected\..*class="prose".*Done\./s);
 assert.ok(renderMarkdown('| a | b |\n|-|:-:|\n| 1 | 2 |').includes('<table>'), 'one dash makes a table');
+
+// The pictures and files an agent names (files.js draws them).
+assert.deepEqual(localTarget('src/a.rs:12:4'), { path: 'src/a.rs', line: 12 });
+assert.deepEqual(localTarget('file:///w/my%20notes.md#L7'), { path: '/w/my notes.md', line: 7 });
+assert.deepEqual(localTarget('C:\\w\\a.ts'), { path: 'C:\\w\\a.ts', line: 0 });
+for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscode://file/a', 'mailto:a@b.c']) assert.equal(localTarget(no), null, no);
+{
+  const html = renderMarkdown('![The page](shots/home.png) and [the parser](src/a.rs:3), not [this](javascript:alert(1)).');
+  assert.ok(html.includes('data-img="shots/home.png" data-alt="The page"') && html.includes('data-path="src/a.rs:3">the parser</button>') && !html.includes('javascript'), html);
+  // A picture on the web is a link: drawing it would tell its server you looked.
+  assert.ok(!/data-img|<img/.test(renderMarkdown('![x](https://a.example/x.png)')) && renderMarkdown('![x](https://a.example/x.png)').includes('href="https://a.example/x.png"'));
+  assert.ok(!/data-img|<img/.test(renderMarkdown('`![x](a.png)`')), 'code stays code');
+  const quote = renderMarkdown('![a" onerror="x](b"c.png)');
+  assert.ok(!/ onerror="/.test(quote), quote);
+  assert.equal((namedPictures('Saved `/w/a.png`, /w/b.jpg. and ![c](/w/c.png), https://x.example/d.png, e.png').match(/data-img/g) || []).length, 2, 'full paths, once each');
+}
+
+// What the assistant started: its receipt names the session, no parent does.
+{
+  const receipt = { sessionId: 'w1', cwd: '/p' };
+  const spawn = (output, more) => ({ ...call('sp', 'mcp__workspacer__spawn_agent', { cwd: '/p', label: 'Worker' }, 'complete'), output, ...more });
+  const text = JSON.stringify(receipt, null, 2);
+  for (const output of [text, JSON.stringify([{ type: 'text', text }]), JSON.stringify({ content: [{ type: 'text', text }] }), JSON.stringify({ structuredContent: receipt }), `Wall time: 1 s\nOutput:\n${text}`, text.slice(0, 30)]) {
+    assert.equal(spawnedId(spawn(output)), 'w1', output);
+  }
+  assert.equal(spawnedId(spawn(text, { name: 'workspacer-spawn_agent' })), 'w1', 'as Copilot names it');
+  for (const no of [spawn(text, { status: 'error' }), spawn(JSON.stringify({ isError: true, sessionId: 'w1' })), spawn('no room for it'), spawn(''), spawn(text, { name: 'Bash' })]) assert.equal(spawnedId(no), '');
+  const { sessions } = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/store.js')).href);
+  sessions.set('w1', { sessionId: 'w1', label: 'Another name', cwd: '/p', status: 'active' });
+  sessions.set('w2', { sessionId: 'w2', label: 'Worker', cwd: '/p', status: 'active' });
+  const work = [user, says('', read), says('', spawn(text)), says('On it.')];
+  const own = render(work, { s: { sessionId: 's', cwd: '/p', lookout: true } });
+  assert.ok(lines(own).length === 1 && own.some((b) => b.includes('data-open="w1"') && b.includes('Another name')), 'the assistant’s stay out of the fold: ' + own.join(''));
+  assert.ok(!own.join('').includes('w2'), 'not one with its label');
+  assert.ok(!render(work).join('').includes("data-open=\"w1"), 'an agent’s own are part of its work');
+  sessions.clear();
+}
+
+// A board has a card, which stands out of the fold.
+{
+  const id = '0123456789abcdef0123456789abcdef';
+  const publish = (output, more) => ({ ...call('bd', 'mcp__workspacer__publish_board', { summary: ' Two layouts. ', body: '<b>x</b>' }, 'complete'), output, ...more });
+  const said = `published version 2\nid: ${id}\ntitle: Where the button goes <x>\n`;
+  assert.deepEqual(boardOf(publish(said)), { title: 'Where the button goes <x>', summary: 'Two layouts.', version: 2 });
+  assert.equal(boardOf(publish(JSON.stringify([{ type: 'text', text: said }]))).version, 2);
+  assert.equal(boardOf(publish(`Wall time: 1 s\nOutput:\n${said}`)).title, 'Where the button goes <x>');
+  for (const no of [publish('published\nid: ../../x\ntitle: t'), publish('could not publish'), publish(said, { status: 'error' }), publish(said, { name: 'Bash' })]) assert.equal(boardOf(no), null);
+  const blocks = render([user, says('', read), says('', publish(said)), says('See the board.')]);
+  const card = blocks.find((b) => b.includes('board'));
+  assert.ok(lines(blocks).length === 1 && card && card.includes('Where the button goes &lt;x&gt;') && card.includes('Open it on your computer') && !card.includes('<x>'), blocks.join(''));
+}
+
+// A session that switched provider: its instructions are the divider's to tell.
+{
+  const lead = { role: 'user', content: 'You are taking over an in-progress session from another AI coding agent.\n\nRead the brief.', timestamp: 1000 };
+  const turns = [lead, says('I have the brief.'), user, says('Fixed.')];
+  assert.ok(!render(turns, { switched: true }).join('').includes('taking over') && render(turns).join('').includes('taking over'));
+  assert.match(switchHtml({ provider: 'codex', settings: { model: '<gpt>' } }), /Switched to Codex · .*&lt;gpt&gt;/);
+}
 
 console.log('test-mobile-next-transcript: Simplified chat folds work and nothing else, settled cards read as chips, lines and receipts');

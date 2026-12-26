@@ -384,6 +384,37 @@ check('a later call is a new question', calls().length === (takes ? 1 : 2) && ca
 ahead.bus.machinePaused = true;
 }
 
+// 11. Nothing answers for a while: say so, with when the computer was last
+// heard from. A phone that only just woke has waited for nothing yet.
+{
+  const real = globalThis.setTimeout, waits = [];
+  store.set(`wks.lastHeard:${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/bus`, String(new Date(2026, 0, 2, 15, 51).getTime()));
+  globalThis.setTimeout = (fn, ms, ...a) => { const t = real(fn, ms, ...a); if (ms === 20000) waits.push(fn); return t; };
+  const url = pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href;
+  document.visibilityState = 'hidden';
+  handlers.document.clear(); handlers.window.clear();   // the clients before it
+  const away = await import(url + '?away');
+  away.connect();
+  check('no waiting is counted while the phone is locked', waits.length === 0);
+  document.visibilityState = 'visible';
+  fire('document', 'visibilitychange');
+  check('twenty seconds in view are', waits.length > 0);
+  check('until then it reconnects', away.offlineLabel() === 'Reconnecting…' && away.awayText() === '');
+  let told = 0;
+  away.on('state', () => { told++; });
+  waits.at(-1)();
+  const text = away.awayText();
+  check('then it says when the computer last answered', /^Your computer hasn’t answered since .*3:51.*\. It may be asleep, or Workspacer may be closed\.$/.test(text) && told === 1, text);
+  check('and no longer that it is connecting', away.offlineLabel() === 'Not answering');
+  const last = sockets.findLast((s) => s.readyState === 0 && s.onclose);
+  for (const s of sockets) if (s !== last && s.readyState === 0) s.readyState = 3;
+  last.send = () => {};
+  last.open();
+  last.frame({ op: 'hello', scope: 'operator', methods: [] });
+  check('an answer ends it', away.awayText() === '' && away.bus.away === false, JSON.stringify([away.awayText(), away.bus.connected, sockets.length, last === undefined]));
+  globalThis.setTimeout = real;
+}
+
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold, sleep-on-idle detach and waking');
 process.exit(0); // section 10 runs on real timers; its clients would keep redialling
