@@ -471,6 +471,13 @@ pub(super) async fn run(
     if let Some(open) = &session_open {
         open.begin_close();
     }
+    // Nor did they finish, or end, for whoever waits to hear of them.
+    if let Some(wakes) = &core.services.wakes {
+        wakes.begin_close();
+    }
+    if let Some(thresholds) = &thresholds {
+        thresholds.close();
+    }
     close_command_channel(commands).await;
     if let Some(service) = &core.services.workflow_artifacts {
         service.close().await;

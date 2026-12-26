@@ -850,6 +850,8 @@ pub enum FleetKind {
     Finished,
     /// "Worker FAILED": every worker in the wake died.
     Failed,
+    /// "Worker ended": every worker's session is over, none finished.
+    Ended,
     Escalated,
     CatchUp,
     Blocked,
@@ -859,7 +861,8 @@ pub enum FleetKind {
 
 /// One worker line of a wake, following desktop `shared/fleetMessages.ts`
 /// (`ENTRY_RE`): `label (session:<id>, cwd <path>|approval|question)` and
-/// the optional ` — stopped/killed`, ` — FAILED: …`, ` — crossed: …`,
+/// the optional ` — stopped/killed`, how its session ended, ` — has N
+/// children still running`, ` — FAILED: …`, ` — crossed: …`,
 /// ` — NEEDS A DECISION` and ` — last reply: …` / ` — reports: …` tails.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FleetEntry {
@@ -869,6 +872,10 @@ pub struct FleetEntry {
     /// "approval" or "question": what the agent was blocked on when woken.
     pub blocked_on: Option<String>,
     pub stopped: bool,
+    /// How its session ended: by the user, by itself, or with the app.
+    pub ended: Option<String>,
+    /// How many of its own children still work.
+    pub running: Option<usize>,
     pub failed: Option<String>,
     pub crossed: Option<String>,
     pub needs_decision: bool,
@@ -929,6 +936,22 @@ impl FleetEntry {
             self.stopped = true;
             rest = r;
         }
+        if let Some((body, used)) = segment(rest)
+            && fleet_ending(&body).is_some()
+        {
+            self.ended = Some(body);
+            rest = &rest[used..];
+        }
+        if let Some((body, used)) = segment(rest)
+            && let Some(running) = body.strip_prefix("has ").and_then(|body| {
+                body.strip_suffix(" child still running")
+                    .or_else(|| body.strip_suffix(" children still running"))
+            })
+            && let Ok(running) = running.parse()
+        {
+            self.running = Some(running);
+            rest = &rest[used..];
+        }
         for (prefix, slot) in [("FAILED: ", 0), ("crossed: ", 1)] {
             if let Some((body, used)) = segment(rest)
                 && let Some(value) = body.strip_prefix(prefix)
@@ -968,11 +991,30 @@ pub struct Fleet {
     pub reports: Vec<(String, String)>,
     pub text: String,
 }
+/// How a session ended, in the hub's words (`fleet::child_finishes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FleetEnding {
+    ByUser,
+    Process,
+    Interrupted,
+}
+pub fn fleet_ending(words: &str) -> Option<FleetEnding> {
+    if words.starts_with("stopped by the user") {
+        Some(FleetEnding::ByUser)
+    } else if words.starts_with("its process ended: ") {
+        Some(FleetEnding::Process)
+    } else if words.starts_with("interrupted when the app closed") {
+        Some(FleetEnding::Interrupted)
+    } else {
+        None
+    }
+}
 /// What a wake's first line says it is.
 fn fleet_header(header: &str) -> Option<(FleetKind, &'static str)> {
     Some(match header {
         "[fleet] Worker finished:" => (FleetKind::Finished, "Worker finished"),
         "[fleet] Worker FAILED — did not complete:" => (FleetKind::Failed, "Worker failed"),
+        "[fleet] Worker ended without finishing its turn:" => (FleetKind::Ended, "Worker ended"),
         "[fleet] Worker escalated — blocked and did not complete:" => {
             (FleetKind::Escalated, "Worker escalated")
         }
@@ -1689,6 +1731,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: not recognized"));
             let kind = match case["kind"].as_str().unwrap() {
                 "worker-finished" if message.kind == FleetKind::Failed => FleetKind::Failed,
+                "worker-finished" if message.kind == FleetKind::Ended => FleetKind::Ended,
                 "worker-finished" => FleetKind::Finished,
                 "worker-escalated" => FleetKind::Escalated,
                 "catch-up" => FleetKind::CatchUp,
@@ -1714,6 +1757,12 @@ mod tests {
                 assert_eq!(got.cwd.as_deref(), cwd, "{name}");
                 assert_eq!(got.blocked_on, text(&want["blockedOn"]), "{name}");
                 assert_eq!(got.stopped, want["stopped"] == true, "{name}");
+                assert_eq!(got.ended, text(&want["ended"]), "{name}");
+                assert_eq!(
+                    got.running.map(|n| n as u64),
+                    want["running"].as_u64(),
+                    "{name}"
+                );
                 assert_eq!(got.failed, text(&want["failed"]), "{name}");
                 assert_eq!(got.crossed, text(&want["crossed"]), "{name}");
                 assert_eq!(got.needs_decision, want["needsDecision"] == true, "{name}");
