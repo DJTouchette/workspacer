@@ -12,10 +12,23 @@ import { esc } from './util.js';
 
 const safeUrl = (u) => (/^(https?:|mailto:)/i.test(String(u || '').trim()) ? String(u).trim() : null);
 const MAX_INLINE = 8192;
+/** Where a link to a file of the session's computer points: { path, line },
+ *  or null for anything else (an address, an anchor, another scheme). */
+export function localTarget(link) {
+  let path = String(link || '').trim().replace(/^<|>$/g, '');
+  if (/^file:\/\//i.test(path)) path = path.replace(/^file:\/\/(localhost)?/i, '');
+  else if (!path || path.startsWith('#') || (/^[a-z][a-z0-9+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path) && !/^[^:/\\]+\.\w+:\d+/.test(path))) return null;
+  try { path = decodeURIComponent(path); } catch { /* a bare % is a name's own */ }
+  const m = /^(.*?)(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(path);
+  return m && m[1] ? { path: m[1], line: Number(m[2] || m[3]) } : { path, line: 0 };
+}
+/** A picture or a file the agent names. They are words until the page draws
+ *  them (files.js): a phone that may not read them shows just the words. */
+const pictureHtml = (path, alt) => `<button class="pic" data-img="${esc(path)}" data-alt="${esc(alt)}" data-path="${esc(path)}"><span class="ph"><b>${esc(alt || path.split(/[\\/]/).pop())}</b><span class="why"></span></span></button>`;
 
 export function renderInline(text, depth = 0) {
   if (text.length > MAX_INLINE) return esc(text);
-  const re = /(\*\*([\s\S]+?)\*\*|__([^_\n]+?)__|(?<![\w*])\*([^*\n]+?)\*(?!\w)|(?<![\w_])_([^_\n]+?)_(?!\w)|~~([^~\n]+?)~~|`([^`]+)`|\[([^\]\n]{1,512})\]\(([^)\s]{1,2048})\)|(https?:\/\/[^\s<>()]{3,2048}[^\s<>().,;:!?'"]))/g;
+  const re = /(\*\*([\s\S]+?)\*\*|__([^_\n]+?)__|(?<![\w*])\*([^*\n]+?)\*(?!\w)|(?<![\w_])_([^_\n]+?)_(?!\w)|~~([^~\n]+?)~~|`([^`]+)`|!\[([^\]\n]{0,512})\]\((<[^>\n]{1,2048}>|[^)\s]{1,2048})(?:\s+[\"'][^)\n]*)?\)|\[([^\]\n]{1,512})\]\((<[^>\n]{1,2048}>|[^)\s]{1,2048})\)|(https?:\/\/[^\s<>()]{3,2048}[^\s<>().,;:!?'"]))/g;
   let out = '', last = 0, m;
   const inner = (s) => (depth < 4 ? renderInline(s, depth + 1) : esc(s));
   while ((m = re.exec(text))) {
@@ -26,15 +39,33 @@ export function renderInline(text, depth = 0) {
     else if (m[5] !== undefined) out += `<em>${inner(m[5])}</em>`;
     else if (m[6] !== undefined) out += `<del>${inner(m[6])}</del>`;
     else if (m[7] !== undefined) out += `<code>${esc(m[7])}</code>`;
-    else if (m[8] !== undefined) {
-      const url = safeUrl(m[9]);
-      out += url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${inner(m[8])}</a>` : inner(m[8]);
+    else if (m[9] !== undefined) {
+      // One on the web is a link: drawing it would tell its server you looked.
+      const url = safeUrl(m[9]), file = !url && localTarget(m[9]);
+      out += url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(m[8] || url)}</a>` : file ? pictureHtml(file.path, m[8]) : esc(m[8]);
+    } else if (m[10] !== undefined) {
+      const url = safeUrl(m[11]);
+      out += url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${inner(m[10])}</a>`
+        : localTarget(m[11]) ? `<button class="flink" data-path="${esc(m[11])}">${inner(m[10])}</button>` : inner(m[10]);
     } else {
-      out += `<a href="${esc(m[10])}" target="_blank" rel="noopener noreferrer">${esc(m[10])}</a>`;
+      out += `<a href="${esc(m[12])}" target="_blank" rel="noopener noreferrer">${esc(m[12])}</a>`;
     }
     last = re.lastIndex;
   }
   return out + esc(text.slice(last));
+}
+
+/** The pictures `text` names by their full path without drawing them itself
+ *  (native presentation.rs `image_paths`): shown under it, four at most. */
+export function namedPictures(text) {
+  const drawn = [...text.matchAll(/!\[[^\]\n]*\]\((<[^>\n]+>|[^)\s]+)/g)].map((m) => (localTarget(m[1]) || {}).path);
+  const found = new Set();
+  for (const word of text.split(/[\s`"'()[\]<>]+/)) {
+    const path = word.replace(/[,;.:]+$/, '');
+    if (/^(\/|[A-Za-z]:[\\/])(?!\/)/.test(path) && /\.(png|jpe?g|gif|webp|bmp)$/i.test(path) && !drawn.includes(path)) found.add(path);
+    if (found.size === 4) break;
+  }
+  return [...found].map((path) => pictureHtml(path, '')).join('');
 }
 
 // ── syntax highlighting ──────────────────────────────────────────────────

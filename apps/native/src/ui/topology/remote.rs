@@ -45,6 +45,11 @@ fn local_date(at: &str, format: &str) -> String {
         .unwrap_or_default()
 }
 
+/// What a phone depends on; closing the window ends it unless the app is kept
+/// running.
+const AWAKE: &str =
+    "Your phone can only reach Workspacer while it is running and this computer is awake.";
+
 impl Workspace {
     /// The newest successful read or change, whichever finished last.
     fn remote_state(&self) -> Option<Remote> {
@@ -286,6 +291,9 @@ impl Workspace {
                                 )),
                         ),
                 )
+            })
+            .when_some(self.keep_running_switch("remote-keep-running", cx), |d, keep| {
+                d.child(self.note(AWAKE, p.muted)).child(keep)
             })
     }
 

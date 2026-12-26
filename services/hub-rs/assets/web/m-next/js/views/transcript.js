@@ -4,13 +4,13 @@
 // files a turn changed, and "Took 1m 12s" under each finished turn.
 // In Simplified chat a turn's calls and the short notes between them are one
 // line, "Worked for 4 min", that opens to them (native turn_work.rs).
-import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName } from '../util.js';
-import { renderMarkdown, assistantBlocks } from '../markdown.js';
+import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName, providerName } from '../util.js';
+import { renderMarkdown, assistantBlocks, namedPictures } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
 import { placeTurns } from '../changes.js';
 import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
-import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou } from '../store.js';
+import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
 const READ = new Set(['read', 'read_file', 'view']);
@@ -175,7 +175,7 @@ function md(text) {
   let html = mdCache.get(text);
   if (html === undefined) {
     if (mdCache.size >= 800) mdCache.clear();
-    html = renderMarkdown(text);
+    html = renderMarkdown(text) + namedPictures(text);
     mdCache.set(text, html);
   }
   return html;
@@ -326,8 +326,28 @@ export function tickWorked(root) {
   }
 }
 
+/** The session a finished `spawn_agent` call started, from its receipt (native
+ *  presentation.rs `spawned_session_id`); '' when it names none. */
+export function spawnedId(tc) {
+  if (hubTool(tc.name).replace(/^.*[-_]spawn_agent$/, 'spawn_agent') !== 'spawn_agent' || tc.status !== 'complete' || !tc.output) return '';
+  const idOf = (v) => (v && typeof v === 'object' && typeof v.sessionId === 'string' && /^[^\s]{1,512}$/.test(v.sessionId) ? v.sessionId : '');
+  const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+  const value = parse(tc.output);
+  if (!value) {
+    // Cut to what the phone keeps, or under Codex's "Wall time" lines.
+    const m = /\\?"sessionId\\?"\s*:\s*\\?"([^"\\\s]{1,512})\\?"/.exec(tc.output);
+    return m ? m[1] : '';
+  }
+  if (value.isError === true) return '';
+  const blocks = Array.isArray(value) ? value : Array.isArray(value.content) ? value.content : [];
+  return idOf(value) || idOf(value.structuredContent) || blocks.map((b) => idOf(b && b.type === 'text' ? parse(b.text) : null)).find(Boolean) || '';
+}
 /** What a spawn call started: the provider's own subagent, or a session. */
 function spawnedBy(tc, s) {
+  // The receipt names it. The assistant's sessions have no parent, so nothing
+  // else tells which they are.
+  const id = spawnedId(tc);
+  if (id) return { child: null, spawned: sessions.get(id) || null };
   const i = tc.input || {};
   const target = String(i.description ?? i.label ?? i.title ?? '');
   const child = childrenOf(s).find((c) => c.toolUseId && c.toolUseId === tc.id) ||
@@ -338,7 +358,10 @@ function spawnedBy(tc, s) {
     : null;
   return { child, spawned };
 }
-function spawnNeedsYou(tc, s) {
+/** Whether a spawn's card stays in view when its turn's work is folded: what
+ *  it started needs you, or is a session the assistant started for you. */
+function spawnShows(tc, s) {
+  if (s.lookout === true && spawnedId(tc)) return true;
   const { child, spawned } = spawnedBy(tc, s);
   return child ? childStatus(child).tone === 'warning' : !!spawned && needsYou(spawned);
 }
@@ -367,6 +390,30 @@ function spawnHtml(tc, s) {
     (prompt ? `<div class="quote">${esc(prompt.length > 280 ? prompt.slice(0, 280).trimEnd() + '…' : prompt)}</div>` : '') + (no ? noteHtml(tc.decision) : '') + row + '</div>';
 }
 
+/** The board a finished `publish_board` call made (native
+ *  conversation/boards.rs), or null. */
+export function boardOf(tc) {
+  if (!/(^|[-_])publish_board$/.test(hubTool(tc.name)) || tc.status !== 'complete') return null;
+  let out = String(tc.output || '');
+  if (out.startsWith('Wall time:') && out.includes('\nOutput:\n')) out = out.slice(out.indexOf('\nOutput:\n') + 9);
+  const texts = [out];
+  try {
+    const v = JSON.parse(out);
+    for (const b of Array.isArray(v) ? v : (v && Array.isArray(v.content) && v.content) || []) if (b && typeof b.text === 'string') texts.push(b.text);
+  } catch { /* the reply as it is */ }
+  for (const text of texts) {
+    const lines = text.split('\n'), line = (key) => ((lines.find((l) => l.startsWith(key)) || '').slice(key.length)).trim();
+    if (!lines[0].startsWith('published') || !/^[0-9a-f]{32}$/i.test(line('id: '))) continue;
+    const version = Number((/^published version (\d+)/.exec(lines[0]) || [])[1]) || 1;
+    const summary = tc.input && typeof tc.input.summary === 'string' ? tc.input.summary.trim() : '';
+    return { title: line('title: ').slice(0, 180) || 'Board', summary: summary.slice(0, 400), version };
+  }
+  return null;
+}
+/** Its page is served to the computer alone, so the phone says where it is. */
+const boardHtml = (b) => `<div class="toolcard board"><div class="h">${ic('gallery-vertical-end', 's14 t-accent')}<b class="bt">${esc(b.title)}</b><span class="badge neutral">${b.version > 1 ? `Board · version ${b.version}` : 'Board'}</span></div>` +
+  `${b.summary ? `<div class="bs">${esc(b.summary)}</div>` : ''}<div class="muted small">Open it on your computer.</div></div>`;
+
 function filesHtml(edited, cwd, key) {
   let added = 0, removed = 0;
   for (const e of edited.values()) { added += e.added; removed += e.removed; }
@@ -389,6 +436,16 @@ function traceHtml(r) {
     `<div class="q">${esc(q.question)}</div><div class="a">↳ ${esc((r.answers && r.answers[i]) || '—')}</div>`).join('')}</div></div>`;
 }
 
+/** The message a provider switch sends its new agent (kernel TAKEOVER_LEAD). */
+const TAKEOVER_LEAD = 'You are taking over an in-progress session from another AI coding agent.';
+const isTakeover = (t) => String(t.content || '').startsWith(TAKEOVER_LEAD);
+/** The line between a session and the one that carries it on in another
+ *  provider: what it switched to. */
+export function switchHtml(s) {
+  const model = modelName(modelOf(s));
+  return `<div class="divider" role="separator"><span>${ic('replace', 's12')}Switched to ${esc(providerName(providerOf(s)))}${model ? ' · ' + esc(model) : ''}</span></div>`;
+}
+
 /** Render turns as one string. See transcriptBlocks. */
 export function transcriptHtml(turns, ctx) {
   return transcriptBlocks(turns, ctx).join('');
@@ -404,7 +461,8 @@ export function transcriptHtml(turns, ctx) {
  *  text, answer (the last thing said to it) }. `reactions` is what each message
  *  carries (reactions.js `byMessage`), `canReact` whether the reader may react
  *  to the agent's, and `picking` the message whose picker is open. `recorded`
- *  is what the engine recorded of each turn's changes (changes.js), or null. */
+ *  is what the engine recorded of each turn's changes (changes.js), or null.
+ *  `switched`: the session carries on another in a new provider. */
 export function transcriptBlocks(turns, ctx) {
   const { s, open, simple } = ctx;
   const reactions = (id) => (id && ctx.reactions && ctx.reactions.get(id)) || {};
@@ -499,6 +557,8 @@ export function transcriptBlocks(turns, ctx) {
     if (t.role === 'user') {
       flushGroup(i);
       groupStart = t.timestamp || 0; groupEnd = groupStart;
+      // What a provider switch told the new agent: the divider above says it.
+      if (ctx.switched && isTakeover(t)) { top = out.length; quiet = isQuiet(i + 1); continue; }
       const fleet = !t.command && parseFleetMessage(t.content);
       const link = !fleet && !t.command && parseLinkUpdate(t.content);
       if (ctx.asks && !fleet && !link) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
@@ -543,10 +603,12 @@ export function transcriptBlocks(turns, ctx) {
       if (isSpawn(tc)) {
         flushWork();
         const html = spawnHtml(tc, s);
-        folds.push({ at: out.length, shows: spawnNeedsYou(tc, s) ? html : denials([tc]) });
+        folds.push({ at: out.length, shows: spawnShows(tc, s) ? html : denials([tc]) });
         out.push(html);
         continue;
       }
+      const board = boardOf(tc);
+      if (board) { flushWork(); out.push(boardHtml(board)); continue; }
       work.push(tc);
     }
   }

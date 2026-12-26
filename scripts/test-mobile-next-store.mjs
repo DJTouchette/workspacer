@@ -360,6 +360,44 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   check('else what was asked for', S.accessOf({ settings: s.settings }) === 'plan');
 }
 
+// ── a queue and a pull request leave with the row that drops them ─────────
+{
+  const id = 'qq', row = (over) => ({ sessionId: id, sparse: true, cwd: '/w', status: 'active', mode: 'input', ...over });
+  let held = row({ queuedMessages: [{ id: 'q1', text: 'later' }], queuePaused: true, queueError: 'refused', pullRequest: { url: 'https://github.com/o/r/pull/1' } });
+  reply('sessions.snapshots', () => ({ rows: [held], same: [], hashes: {} }));
+  S.refresh(); await settle(300);
+  check('the row is read', !!S.sessions.get(id)?.pullRequest, JSON.stringify(S.sessions.get(id)));
+  const event = (data) => open_.frame({ op: 'event', event: { type: 'sessions.snapshot', data } });
+  event({ sessionId: id, sparse: true, mode: 'thinking' }); await settle(300);
+  let s = S.sessions.get(id);
+  check('a partial row keeps the queue and the pull request', s.queuePaused === true && s.queueError === 'refused' && !!s.pullRequest, JSON.stringify(s));
+  event({ sessionId: id, sparse: true, queuedMessages: [], queuePaused: false }); await settle(300);
+  s = S.sessions.get(id);
+  check('a row with the queue is all of it', s.queuedMessages.length === 0 && s.queuePaused === false && !('queueError' in s) && !!s.pullRequest);
+  held = row({});
+  S.refresh(); await settle(300);
+  check('a whole row without a pull request has none', !('pullRequest' in S.sessions.get(id)));
+}
+
+// ── what a switched session carries on ────────────────────────────────────
+{
+  S.sessions.set('n3', { sessionId: 'n3', provider: 'codex', continuesFrom: 'n2' });
+  S.sessions.set('n2', { sessionId: 'n2', provider: 'claude', continuesFrom: 'n1' });
+  check('the chain goes back to one the list lost', JSON.stringify(S.earlierIds(S.sessions.get('n3'))) === '["n1","n2"]');
+  S.sessions.set('n1', { sessionId: 'n1', continuesFrom: 'n3' });
+  check('a loop ends', JSON.stringify(S.earlierIds(S.sessions.get('n3'))) === '["n1","n2"]');
+  S.sessions.delete('n1');
+  reply('sessions.conversation', (p) => ({ seq: 9, first_seq: 1, window_first_seq: p.sessionId === 'n1' ? 5 : 1, items: [{ seq: 5, kind: 'user_message', text: 'in ' + p.sessionId }] }));
+  check('nothing to read for one that is its own', S.earlierOf({ sessionId: 'own' }) === null);
+  check('it is read when first asked for', S.earlierOf(S.sessions.get('n3')).loading === true);
+  await settle(200);
+  const got = S.earlierOf(S.sessions.get('n3'));
+  check('oldest first, and says what is left out', !got.loading && got.parts.map((p) => p.id + p.turns[0].content + p.cut).join() === 'n1in n1true,n2in n2false', JSON.stringify(got));
+  const n = callsOf('sessions.conversation').length;
+  S.earlierOf(S.sessions.get('n3'));
+  check('and only once', callsOf('sessions.conversation').length === n);
+}
+
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, chats read on open and reconnect, lineage nesting');
