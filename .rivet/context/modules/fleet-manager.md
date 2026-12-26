@@ -182,6 +182,9 @@ typed. It goes on both ways such a message arrives: `sessions.sendMessage`
 (`deliver_send`) and `launch.spawn` with `resumeSessionId` (the desktop app
 resumes a paused session that way), in `SpawnCoordinator::note_children`.
 
+Why a turn failed (`wakes::failure_reason`) is the row's `lastTurn`; the reply's
+`⚠️ Error:` line only speaks for a row without one.
+
 How a session ended (`child_finishes::ending`): `stopped by the user` when
 `sessions.signal` came from a client that is neither the hub nor an agent's
 credential, `its process ended: …` when the engine row has an `exitReason` (or, for a CLI

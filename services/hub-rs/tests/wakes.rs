@@ -570,6 +570,29 @@ async fn escalation_and_completion_are_distinct_batches() -> Result<()> {
 fn account_overage_alone_never_mislabels_a_success_as_failure() {
     let row = json!({"statusLine":{"overageOutOfCredits":true}});
     assert!(workspacer_hub::services::fleet::wakes::failure_reason(&row, "Tests pass").is_none());
+    // What the row records about the turn decides, whatever the reply says.
+    let turn = |outcome: &str, reason: Option<&str>, mode: &str| {
+        let row = json!({"mode":mode,"lastTurn":{"outcome":outcome,"reason":reason,"at":1}});
+        workspacer_hub::services::fleet::wakes::failure_reason(&row, "⚠️ Error: old words")
+    };
+    for (outcome, reason, says) in [
+        (
+            "failed",
+            Some("API Error: 529 — overloaded\nmore"),
+            "API Error: 529 - overloaded",
+        ),
+        ("limit", None, "it hit a usage limit"),
+        ("sign_in", Some("Not logged in"), "Not logged in"),
+    ] {
+        assert_eq!(turn(outcome, reason, "input").as_deref(), Some(says));
+    }
+    assert_eq!(turn("finished", None, "input"), None);
+    assert_eq!(turn("stopped", None, "input"), None);
+    // The end of a session is told as that, not as a failure as well.
+    assert_eq!(
+        turn("failed", Some("it was stopped by signal 9"), "stopped").as_deref(),
+        Some("old words")
+    );
     assert_eq!(
         workspacer_hub::services::fleet::wakes::failure_reason(
             &row,

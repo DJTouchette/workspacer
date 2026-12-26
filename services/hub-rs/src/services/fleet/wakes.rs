@@ -1264,13 +1264,25 @@ fn final_turn(result: Result<Value>) -> (Option<String>, String) {
     }
     (task, reply)
 }
+/// Why the last turn of `row` failed, when it did: what the row records about
+/// it (`lastTurn`), or for a row without that, what `reply` says.
 pub fn failure_reason(row: &Value, reply: &str) -> Option<String> {
-    let raw = reply
-        .trim_start_matches(crate::services::fleet::progress::js_space)
-        .strip_prefix("⚠️ Error: ")?
-        .split('\n')
-        .next()
-        .unwrap_or("");
+    use workspacer_kernel::turn::TurnEnd;
+    // Once the session is over, the record may be of that end (a process that
+    // died failed its turn), which is told as one.
+    let turn = TurnEnd::read(&row["lastTurn"]).filter(|_| !over(row));
+    let raw = match &turn {
+        Some(turn) if turn.outcome.errored() => {
+            let why = turn.why();
+            // "Error:" is the transcript's marker, "API Error:" the provider's.
+            why.strip_prefix("⚠️ Error: ").unwrap_or(why)
+        }
+        Some(_) => return None,
+        None => reply
+            .trim_start_matches(crate::services::fleet::progress::js_space)
+            .strip_prefix("⚠️ Error: ")?,
+    };
+    let raw = raw.split('\n').next().unwrap_or("");
     let flat = crate::services::fleet::progress::flatten_note(raw);
     let flattened = regex::Regex::new(r" [—–-]{1,2} ")
         .unwrap()
