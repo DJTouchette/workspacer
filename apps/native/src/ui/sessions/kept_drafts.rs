@@ -1,0 +1,215 @@
+//! Unsent text, kept on disk (see [`wks_native::sessions::kept_drafts`]):
+//! read when the window opens, written shortly after a change and on the way
+//! out.
+use super::*;
+use crate::ui::sessions::questions::{question_list, secret};
+use std::path::PathBuf;
+use std::time::Duration;
+use wks_native::sessions::kept_drafts::{self as disk, Drafts, Kept};
+use wks_native::sessions::question_card::QuestionSet;
+
+/// How long after a change it is written: a crash loses no more than this.
+const SETTLE: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+pub(in crate::ui) struct KeptDrafts {
+    /// This hub's file; `None` keeps nothing (a demo, no settings folder).
+    path: Option<PathBuf>,
+    /// As last read or written.
+    saved: Drafts,
+    /// Answers of cards that are not on screen now, given back when they are.
+    answers: Drafts,
+    /// The shown question card, and which of its answers are secret.
+    card: Option<(String, Vec<bool>)>,
+    /// A write is on its way.
+    waiting: bool,
+}
+
+/// A question card by its words: a card asked again after a restart has
+/// another id, and the same half-typed answer is still wanted.
+fn question_key(session: &str, set: &QuestionSet) -> String {
+    use sha2::{Digest, Sha256};
+    let mut words = Sha256::new();
+    for question in question_list(set) {
+        words.update(question.text());
+        words.update([0]);
+        for option in &question.options {
+            words.update(option.label.as_deref().unwrap_or_default());
+            words.update([1]);
+        }
+    }
+    disk::answers_key(session, &format!("card:{:x}", words.finalize()))
+}
+
+impl Workspace {
+    /// Read this hub's kept drafts, once its settings are known.
+    pub(in crate::ui) fn load_kept_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .settings_path
+            .as_deref()
+            .filter(|_| !self.demo)
+            .map(|settings| disk::path(settings, &self.project_scope));
+        if path == self.extras.kept.path {
+            return;
+        }
+        // Another hub's: they are written before they leave the window.
+        if self.extras.kept.path.is_some() {
+            self.save_kept_drafts(cx);
+            self.drafts.clear();
+        }
+        let saved = path.as_deref().map(disk::load).unwrap_or_default();
+        for (key, kept) in &saved {
+            if let Some(session) = disk::draft_session(key) {
+                self.drafts
+                    .entry(session.to_owned())
+                    .or_insert_with(|| kept.text.clone());
+            } else if key == disk::NEW_SESSION && self.prompt.read(cx).value().is_empty() {
+                let text = kept.text.clone();
+                self.prompt
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+        }
+        let answers = saved.iter().filter(|(key, _)| disk::is_answers(key));
+        self.extras.kept = KeptDrafts {
+            path,
+            answers: answers.map(|(k, v)| (k.clone(), v.clone())).collect(),
+            saved,
+            ..Default::default()
+        };
+        // Already on a session: its draft goes in the composer.
+        let shown = self.view.sessions.selected.clone();
+        if let Some(id) = shown
+            && self.composer.read(cx).value().is_empty()
+            && let Some(text) = self.drafts.get(id.as_str()).cloned()
+        {
+            self.composer
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+    }
+
+    /// Something typed changed, or was sent: write it shortly.
+    pub(in crate::ui) fn keep_drafts_soon(&mut self, cx: &mut Context<Self>) {
+        if self.extras.kept.path.is_none() || self.extras.kept.waiting {
+            return;
+        }
+        self.extras.kept.waiting = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.extras.kept.waiting = false;
+                this.save_kept_drafts(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Write what changed since the last write, now.
+    pub(in crate::ui) fn save_kept_drafts(&mut self, cx: &App) {
+        let Some(path) = self.extras.kept.path.clone() else {
+            return;
+        };
+        let now = self.unsent(cx);
+        if now == self.extras.kept.saved {
+            return;
+        }
+        match disk::save(&path, &self.extras.kept.saved, &now, timing::now_ms()) {
+            Ok(()) => self.extras.kept.saved = now,
+            Err(error) => eprintln!("Could not save unsent drafts: {error}"),
+        }
+    }
+
+    /// Everything typed and not sent.
+    fn unsent(&mut self, cx: &App) -> Drafts {
+        self.stash_answers(cx);
+        let mut now = self.extras.kept.answers.clone();
+        let shown = self.view.sessions.selected.as_ref().map(|id| id.as_str());
+        let others = self
+            .drafts
+            .iter()
+            .filter(|(id, _)| Some(id.as_str()) != shown);
+        now.extend(others.map(|(id, text)| (disk::draft_key(id), Kept::text(text))));
+        if let Some(id) = shown {
+            let text = Kept::text(self.composer.read(cx).value().as_ref());
+            now.insert(disk::draft_key(id), text);
+        }
+        let prompt = Kept::text(self.prompt.read(cx).value().as_ref());
+        now.insert(disk::NEW_SESSION.to_owned(), prompt);
+        now.retain(|_, kept| !kept.is_empty());
+        now
+    }
+
+    /// Put away the answers being written on the cards on screen; an answered
+    /// card's go.
+    pub(in crate::ui) fn stash_answers(&mut self, cx: &App) {
+        for (key, kept) in self.async_unsent(cx) {
+            self.extras.kept.put(key, kept);
+        }
+        let Some((key, secrets)) = self.extras.kept.card.clone() else {
+            return;
+        };
+        let mut kept = Kept::default();
+        if !self.extras.answers_sent {
+            for (ix, input) in self.extras.answers.iter().enumerate() {
+                // A secret is never written down.
+                let hidden = secrets.get(ix).copied().unwrap_or(true);
+                let typed = (!hidden).then(|| input.read(cx).value().to_string());
+                kept.typed.push(typed.unwrap_or_default());
+            }
+            let picks = self.extras.selected_options.iter();
+            kept.picks = picks.map(|p| p.iter().copied().collect()).collect();
+        }
+        self.extras.kept.put(key, kept);
+    }
+
+    /// The question card on screen is about to be replaced by `set` of
+    /// `session`: put its answers away, unless it is over. What was typed
+    /// for the new one before.
+    pub(in crate::ui) fn switch_question_card(
+        &mut self,
+        next: &View,
+        session: Option<&str>,
+        set: Option<&QuestionSet>,
+        cx: &App,
+    ) -> Kept {
+        self.stash_answers(cx);
+        let same_session = self.view.sessions.selected == next.sessions.selected;
+        let over = same_session && next.shell.connected;
+        if let Some((key, _)) = self.extras.kept.card.take()
+            && over
+        {
+            self.extras.kept.answers.remove(&key);
+        }
+        let Some((session, set)) = session.zip(set) else {
+            return Kept::default();
+        };
+        let key = question_key(session, set);
+        let kept = self.extras.kept.answers.get(&key).cloned();
+        let secrets = question_list(set).iter().map(secret).collect();
+        self.extras.kept.card = Some((key, secrets));
+        kept.unwrap_or_default()
+    }
+
+    /// A question that arrived in the transcript, as it was left.
+    pub(in crate::ui) fn kept_async(&self, card_key: &str) -> Option<&Kept> {
+        let (session, item) = card_key.split_once('\0')?;
+        let key = disk::answers_key(session, item);
+        self.extras.kept.answers.get(&key)
+    }
+
+    /// `session` was deleted for good: nothing typed for it is kept.
+    pub(in crate::ui) fn forget_kept_drafts(&mut self, session: &str) {
+        self.drafts.remove(session);
+        let kept = &mut self.extras.kept.answers;
+        kept.retain(|key, _| !disk::of_session(key, session));
+    }
+}
+
+impl KeptDrafts {
+    fn put(&mut self, key: String, kept: Kept) {
+        if kept.is_empty() {
+            self.answers.remove(&key);
+        } else {
+            self.answers.insert(key, kept);
+        }
+    }
+}

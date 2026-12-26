@@ -19,9 +19,19 @@ impl Workspace {
             && matches!(self.inspection(), Some(Ok(Inspection::Repository { .. })))
     }
 
+    /// The folder's repository has no commit yet: a worktree has nothing to
+    /// start from.
+    fn no_commits(&self) -> bool {
+        matches!(
+            self.inspection(),
+            Some(Ok(Inspection::Repository { unborn: true, .. }))
+        )
+    }
+
     /// This launch asks for an isolated worktree.
     pub(in crate::ui) fn worktree_requested(&self) -> bool {
         self.worktree_offered()
+            && !self.no_commits()
             && match &self.tickets.start {
                 Some(start) => start.worktree,
                 None => self
@@ -65,7 +75,11 @@ impl Workspace {
         }
         let p = self.palette();
         let on = self.worktree_requested();
-        let detail: SharedString = if on {
+        let no_commits = self.no_commits();
+        let busy = busy || no_commits;
+        let detail: SharedString = if no_commits {
+            "Needs a first commit".into()
+        } else if on {
             format!(
                 "The agent works on a branch of its own in a separate folder, starting from {}; the project folder stays as it is.",
                 self.worktree_base()

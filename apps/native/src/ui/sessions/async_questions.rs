@@ -10,6 +10,7 @@
 use super::*;
 use crate::ui::conversation::transcript;
 use std::rc::Rc;
+use wks_native::sessions::kept_drafts as disk;
 use wks_native::sessions::questions::{self as aq, AsyncQuestion, Reply};
 
 /// `(question, answer)` pairs, in question order.
@@ -130,6 +131,38 @@ impl Workspace {
         self.transcript_replies().get(item_id).cloned()
     }
 
+    /// What is written on each card, by its kept key: nothing for one that
+    /// was answered.
+    pub(in crate::ui) fn async_unsent(&self, cx: &App) -> Vec<(String, disk::Kept)> {
+        let ui = &self.async_questions;
+        let mut cards: HashMap<&str, disk::Kept> = HashMap::new();
+        for ((key, ix), (input, _)) in &ui.inputs {
+            let kept = cards.entry(key).or_default();
+            if kept.typed.len() <= *ix {
+                kept.typed.resize(ix + 1, String::new());
+            }
+            kept.typed[*ix] = input.read(cx).value().to_string();
+        }
+        for ((key, ix), pick) in &ui.picks {
+            let kept = cards.entry(key).or_default();
+            if kept.picks.len() <= *ix {
+                kept.picks.resize(ix + 1, Vec::new());
+            }
+            kept.picks[*ix] = vec![*pick];
+        }
+        cards
+            .into_iter()
+            .filter_map(|(key, kept)| {
+                let (session, item) = key.split_once('\0')?;
+                let kept = match self.async_answers(key, item) {
+                    Some(_) => disk::Kept::default(),
+                    None => kept,
+                };
+                Some((disk::answers_key(session, item), kept))
+            })
+            .collect()
+    }
+
     /// Drop the least recently drawn card's drafts (never `keep`'s); false
     /// when there is none to drop.
     fn evict_async_drafts(&mut self, keep: &str) -> bool {
@@ -161,20 +194,37 @@ impl Workspace {
         if let Some((input, _)) = self.async_questions.inputs.get(&slot) {
             return input.clone();
         }
+        if self.async_questions.inputs.len() >= MAX_INPUTS {
+            self.stash_answers(cx);
+        }
         while self.async_questions.inputs.len() >= MAX_INPUTS && self.evict_async_drafts(key) {}
+        let kept = self.kept_async(key);
+        let typed = kept.and_then(|k| k.typed.get(question)).cloned();
+        let pick = kept.and_then(|k| k.picks.get(question)?.first().copied());
+        if let Some(pick) = pick {
+            self.async_questions
+                .picks
+                .entry(slot.clone())
+                .or_insert(pick);
+        }
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if has_options {
-                "Or type a different answer"
-            } else {
-                "Type your answer"
-            })
+            InputState::new(window, cx)
+                .placeholder(if has_options {
+                    "Or type a different answer"
+                } else {
+                    "Type your answer"
+                })
+                .default_value(typed.unwrap_or_default())
         });
         let owner = key.to_owned();
         let subscription = cx.subscribe_in(
             &input,
             window,
             move |this, _, event: &gpui_component::input::InputEvent, _, cx| match event {
-                gpui_component::input::InputEvent::Change => cx.notify(),
+                gpui_component::input::InputEvent::Change => {
+                    this.keep_drafts_soon(cx);
+                    cx.notify()
+                }
                 gpui_component::input::InputEvent::PressEnter { secondary: false } => {
                     this.submit_async_answers(&owner, cx)
                 }
@@ -369,6 +419,9 @@ impl Workspace {
         }
         for (qix, question) in row.questions.iter().enumerate() {
             let slot = (key.clone(), qix);
+            // First: it brings back a choice kept for the card.
+            let input =
+                live.then(|| self.async_input(&key, qix, !question.options.is_empty(), window, cx));
             let typed = self
                 .async_questions
                 .inputs
@@ -377,8 +430,6 @@ impl Workspace {
             let picked = (!typed)
                 .then(|| self.async_questions.picks.get(&slot).copied())
                 .flatten();
-            let input =
-                live.then(|| self.async_input(&key, qix, !question.options.is_empty(), window, cx));
             let options = question.options.iter().enumerate().map(|(oix, option)| {
                 let chosen = picked == Some(oix);
                 let key = key.clone();
@@ -407,6 +458,7 @@ impl Workspace {
                     d.on_click(cx.listener(move |this, _, window, cx| {
                         let slot = (key.clone(), qix);
                         this.async_questions.picks.insert(slot.clone(), oix);
+                        this.keep_drafts_soon(cx);
                         if let Some((input, _)) = this.async_questions.inputs.get(&slot) {
                             let input = input.clone();
                             input.update(cx, |input, cx| input.set_value("", window, cx));

@@ -6,6 +6,7 @@
 use super::*;
 use gpui::{AnyElement, FontStyle, FontWeight, Keystroke, Pixels, TextRun, UnderlineStyle};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use wks_native::requests::LaunchRequest;
 use wks_native::sessions::terminal::{self as term, Status};
 
 /// Panel height as a share of the window, normal and enlarged.
@@ -789,6 +790,7 @@ impl Workspace {
     /// Hand each terminal its latest screen, follow the selected agent, and keep
     /// the remembered shells current.
     pub(in crate::ui) fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_setup_terminal(cx);
         if !self.terminal.loaded {
             self.terminal.loaded = true;
             if let Some(path) = &self.settings_path {
@@ -872,7 +874,7 @@ impl Workspace {
         let mut remembered = self.terminal.remembered.clone();
         for (agent, state) in &self.view.sessions.terminals {
             // A sign-in terminal lives only as long as its window.
-            if term::sign_in_profile(agent.as_str()).is_some() {
+            if term::one_off(agent.as_str()) {
                 continue;
             }
             match (&state.shell, state.status) {
@@ -1266,7 +1268,70 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = term::sign_in_key(profile);
+        self.open_one_off_terminal(
+            term::sign_in_key(profile),
+            format!("Sign in — {name}"),
+            window,
+            cx,
+        );
+    }
+
+    /// Open a window that installs `provider`'s CLI, or signs in to it, on
+    /// the hub's machine. Only ever from a click. Provider setup is checked
+    /// again when it ends.
+    pub(in crate::ui) fn open_setup_terminal(
+        &mut self,
+        step: term::SetupStep,
+        provider: &Provider,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = provider.label().to_owned();
+        let title = match step {
+            term::SetupStep::Install => format!("Install {name}"),
+            term::SetupStep::SignIn => format!("Sign in — {name}"),
+        };
+        let key = term::setup_key(step, provider.as_str());
+        self.extras.setup_terminal = Some(key.clone());
+        self.open_one_off_terminal(key, title, window, cx);
+    }
+
+    /// The provider setup terminal ended, or its window closed: read what is
+    /// installed again, and after a sign-in, whether it took.
+    pub(in crate::ui) fn settle_setup_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.extras.setup_terminal.clone() else {
+            return;
+        };
+        let open =
+            self.terminal_popped_out(&key) || self.extras.opening_terminal.as_ref() == Some(&key);
+        let state = self.view.sessions.terminals.get(key.as_str());
+        if open && state.is_none_or(|t| t.running()) {
+            return;
+        }
+        if !self.view.shell.connected || self.view.loading("setup") {
+            return;
+        }
+        self.extras.setup_terminal = None;
+        if let Some((step, provider)) = term::setup_step(&key) {
+            self.request(
+                LaunchRequest::Setup {
+                    provider: Provider::from(provider),
+                    check: step == term::SetupStep::SignIn,
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The window of a terminal that runs one command (see
+    /// [`term::one_off`]).
+    fn open_one_off_terminal(
+        &mut self,
+        key: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.terminal_popped_out(&key)
             && let Some((handle, _)) = self.terminal.popout.clone()
         {
@@ -1321,18 +1386,23 @@ impl Workspace {
         if focused {
             self.focus_editor(window, cx);
         }
-        let title = format!("Sign in — {name}");
+        self.extras.opening_terminal = Some(key.clone());
         let workspace = cx.entity();
         let main = window.window_handle();
         cx.defer(move |cx| {
             let opened = open_terminal_window(workspace.downgrade(), key.clone(), view, title, cx);
             let _ = main.update(cx, |_, _, cx| {
                 workspace.update(cx, |ws, cx| {
+                    ws.extras.opening_terminal = None;
                     match opened {
                         Ok(handle) => ws.terminal.popout = Some((handle, key)),
                         Err(error) => {
-                            ws.extras.profiles.sign_in_error =
-                                format!("Couldn’t open the sign-in window: {error}");
+                            if term::setup_step(&key).is_some() {
+                                ws.extras.notice = format!("Couldn’t open the window: {error}");
+                            } else {
+                                ws.extras.profiles.sign_in_error =
+                                    format!("Couldn’t open the sign-in window: {error}");
+                            }
                             ws.command(Command::Terminal(term::Command::Close { agent: key }), cx);
                         }
                     }
@@ -1346,7 +1416,7 @@ impl Workspace {
     /// A terminal that left its window: a sign-in one ends, an agent's shell
     /// stops streaming unless the panel shows it.
     fn release_popped_terminal(&mut self, agent: String, cx: &mut Context<Self>) {
-        if term::sign_in_profile(&agent).is_some() {
+        if term::one_off(&agent) {
             self.terminal.views.remove(&agent);
             self.command(Command::Terminal(term::Command::Close { agent }), cx);
         } else if !(self.terminal.open && self.terminal.agent.as_ref().is_some_and(|a| *a == agent))
@@ -1364,7 +1434,7 @@ impl Workspace {
             return;
         }
         self.terminal.popout = None;
-        if term::sign_in_profile(&agent).is_some() {
+        if term::one_off(&agent) {
             self.release_popped_terminal(agent, cx);
         } else if !(self.terminal.open && self.terminal.agent.as_ref().is_some_and(|a| *a == agent))
         {
@@ -1400,7 +1470,7 @@ impl Workspace {
         if let Some((handle, agent)) = self.terminal.popout.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             // Nothing shows a sign-in terminal but its window: end it too.
-            if term::sign_in_profile(&agent).is_some() {
+            if term::one_off(&agent) {
                 self.terminal.views.remove(&agent);
                 let _ = self
                     .controller
@@ -1437,7 +1507,7 @@ impl Render for TerminalWindow {
                 (
                     match t.status {
                         Status::Live => "Running",
-                        Status::Exited if term::sign_in_profile(&self.agent).is_some() => {
+                        Status::Exited if term::one_off(&self.agent) => {
                             "Finished — close this window"
                         }
                         Status::Exited => "Shell exited — dock it to start a new one",
@@ -1495,7 +1565,7 @@ impl Render for TerminalWindow {
                             .text_color(rgb(p.muted))
                             .child(status),
                     )
-                    .when(term::sign_in_profile(&self.agent).is_none(), |d| {
+                    .when(!term::one_off(&self.agent), |d| {
                         d.child(
                             div()
                                 .id("terminal-window-dock")

@@ -21,7 +21,8 @@ pub fn provider_cli_update_key(provider: &str) -> &'static str {
 #[derive(Clone, Debug)]
 pub enum Request {
     /// Whether a provider CLI is installed and ready on the hub's host
-    /// (`launch.providers` and `launch.providerReadiness`).
+    /// (`launch.providers` and `launch.providerReadiness`). The hub reads its
+    /// user's PATH again first, so a CLI installed since it started is found.
     Setup { provider: Provider, check: bool },
     /// Each provider CLI's binary for Settings → Providers: the hub's shared
     /// `agents.binaries.<provider>` override, what it resolves to on the hub's
@@ -85,7 +86,9 @@ impl Request {
     pub async fn run(&self, backend: &Backend) -> Result<Value> {
         match self {
             Self::Setup { provider, check } => {
-                let installed = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
+                let installed = backend
+                    .call(methods::LAUNCH_PROVIDERS, json!({"refresh": true}))
+                    .await?;
                 let readiness = backend
                     .call(
                         methods::LAUNCH_PROVIDER_READINESS,

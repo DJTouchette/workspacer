@@ -1,0 +1,1 @@
+- Changes says when a folder isn't a Git repository, with a button to start tracking it. The worktree switch is off, with the reason, in a repository that has no commits.

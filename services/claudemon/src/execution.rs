@@ -214,8 +214,7 @@ impl ExecutionEngineV1 for ClaudemonEngine {
                 .is_some_and(|adapter| adapter.honours_spawn_env())
                 .then(|| request.env.get("PATH").cloned())
                 .flatten()
-                .or_else(|| std::env::var("PATH").ok())
-                .unwrap_or_default();
+                .map_or_else(crate::search_path::current, Into::into);
             std::env::split_paths(&search).any(|dir| {
                 executable(&dir.join(bin))
                     || (cfg!(windows) && executable(&dir.join(format!("{bin}.exe"))))
