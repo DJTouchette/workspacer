@@ -86,6 +86,7 @@ mod progress;
 mod project_groups;
 mod project_memory;
 mod provider_parity;
+mod provider_switch;
 mod pty_elicitation;
 mod pty_ownership;
 mod quiescence;

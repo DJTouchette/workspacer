@@ -680,6 +680,48 @@ impl Queues {
         Ok(())
     }
 
+    /// `to` continues `from` in another provider: the messages wait for its
+    /// first turn, the one it was started with, and a pause stays. A hold or
+    /// a "continue at the reset" was about the earlier provider's limit and
+    /// ends. Callers hold both sessions' locks.
+    pub async fn hand_over(&self, from: &str, to: &str) -> Result<()> {
+        let _writer = self.writer.lock().await;
+        let before = self.state.lock().unwrap().clone();
+        let Some(mut queue) = before.get(from).cloned() else {
+            return Ok(());
+        };
+        queue.at_reset = None;
+        queue.released = None;
+        queue.continued = None;
+        // Anything queued on the new session already comes after.
+        if let Some(own) = before.get(to) {
+            queue.entries.extend(own.entries.iter().cloned());
+            queue.paused |= own.paused;
+        }
+        let turn = {
+            let mut state = self.state.lock().unwrap();
+            state.remove(from);
+            state.insert(to.to_owned(), queue);
+            let mut turns = self.turns.lock().unwrap();
+            let earlier = turns.remove(from);
+            turns.entry(to.to_owned()).or_insert_with(Turn::restored);
+            earlier
+        };
+        let written = match self.document(None) {
+            Ok(document) => self.write(document).await,
+            Err(error) => Err(error),
+        };
+        if written.is_err() {
+            *self.state.lock().unwrap() = before;
+            let mut turns = self.turns.lock().unwrap();
+            turns.remove(to);
+            if let Some(turn) = turn {
+                turns.insert(from.to_owned(), turn);
+            }
+        }
+        written
+    }
+
     // ---- mutations: callers hold `session_lock(id)` ----
 
     pub async fn add(&self, id: &str, text: &str) -> Result<String> {

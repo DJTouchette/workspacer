@@ -309,6 +309,19 @@ impl Links {
         })
     }
 
+    /// `to` continues `from`: the link, or the user's unlink, and what its
+    /// agent was told so far go along.
+    pub(crate) fn hand_over(&self, from: &str, to: &str) -> Result<()> {
+        if self.get(from).is_none() {
+            return Ok(());
+        }
+        self.update(false, |state| {
+            if let Some(link) = state.sessions.remove(from) {
+                state.sessions.insert(to.to_owned(), link);
+            }
+        })
+    }
+
     /// Keep newer details for every session linked to `pr`; the sessions
     /// whose row that changes. What their agents were told stays as it is.
     pub(crate) fn refresh(&self, pr: &PrRef, details: &PullRequest) -> Result<Vec<String>> {
