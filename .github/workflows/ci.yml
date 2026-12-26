@@ -131,8 +131,11 @@ jobs:
       - name: Build the agent shim
         run: cargo build --locked --bins --examples --manifest-path ../../crates/workspacer-shim/Cargo.toml
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.140
       - name: Test
-        run: cargo test --locked --no-fail-fast
+        run: cargo nextest run --locked
         env:
           WKS_SHIM_TEST_BIN: ${{ github.workspace }}/crates/workspacer-shim/target/debug/wks-shim
 
@@ -201,11 +204,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Rust backend format check
         run: cargo fmt -- --check
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.140
+      # Most tests wait on a process or a socket, so run more than one a core.
       - name: Test shared backend and standalone CLI
         env:
           # The runner has Chrome; without it the browser tests would skip.
           WORKSPACER_REQUIRE_CHROMIUM: "1"
-        run: cargo test --locked --no-fail-fast
+        run: cargo nextest run --locked --test-threads 8
 
       # The preceding owning tests already built this exact backend executable.
       # Keep the independent TUI unit job parallel; only this boundary probe
@@ -335,9 +342,12 @@ jobs:
           & (Join-Path $rgBin 'rg.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'ripgrep is not runnable' }
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.140
       - name: Shared Rust backend tests
         working-directory: services/hub-rs
-        run: cargo test --locked --no-fail-fast
+        run: cargo nextest run --locked --test-threads 6
       - name: Windows process and path contracts
         working-directory: tools/windows-contract-check
         run: cargo test --locked --no-fail-fast
@@ -371,9 +381,12 @@ jobs:
       - name: Unreaped process-group cleanup
         working-directory: services/claudemon
         run: cargo test --locked --no-fail-fast --lib -- child_group::tests pty_owned::macos_tests
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.140
       - name: Shared Rust services and standalone lifecycle
         working-directory: services/hub-rs
-        run: cargo test --locked --no-fail-fast
+        run: cargo nextest run --locked --test-threads 6
       - name: Repeat owned-process cleanup regressions
         if: ${{ !cancelled() }}
         working-directory: services/hub-rs

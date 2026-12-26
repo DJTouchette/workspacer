@@ -1566,6 +1566,8 @@ cargo run --locked --no-default-features --bin native-harness -- probe --token-f
 
 # GPUI's deterministic window/input harness plus all protocol tests.
 cargo test --locked --features ui-tests
+# The same tests in parallel, as CI runs them (needs cargo-nextest).
+cargo nextest run --locked --features ui-tests
 cargo clippy --locked --all-targets --features ui-tests -- -D warnings
 cargo fmt --check
 

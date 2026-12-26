@@ -611,6 +611,36 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_row_shows_what_a_session_is_waiting_for() {
+        let mut app = App::new("http://test".into());
+        let mut idle =
+            crate::session::SessionState::new("idle-id".into(), Some("/dev/idle".into()));
+        idle.mode = SessionMode::Input;
+        let mut blocked =
+            crate::session::SessionState::new("blocked-id".into(), Some("/dev/blocked".into()));
+        blocked.park_pending(
+            SessionMode::Approval,
+            crate::session::state::Pending::Approval {
+                tool: Some("Bash".into()),
+                summary: Some("rm -rf node_modules".into()),
+                raw: json!({}),
+            },
+        );
+        for session in [idle, blocked] {
+            app.order.push(session.session_id.clone());
+            app.sessions.insert(session.session_id.clone(), session);
+        }
+        let s = snapshot(&app, 100, 24);
+        assert!(s.contains("/dev/idle"), "idle row should name its cwd\n{s}");
+        // The request replaces the directory, which is why a blocked row stands out.
+        assert!(
+            s.contains("Bash: rm -rf node_modules"),
+            "request missing\n{s}"
+        );
+        assert!(!s.contains("/dev/blocked"), "cwd hides the request\n{s}");
+    }
+
+    #[test]
     fn empty_chat_shows_friendly_empty_state() {
         let app = build_chat_app(vec![]);
         let s = snapshot(&app, 80, 24);

@@ -1,5 +1,5 @@
 {
-  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used, and limit-aware routing (the routing service, its preferences, the spawn ceilings and their tests), which was removed. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason. Also the Fly deployment (deploy/fly and the hub's Fly machine-power driver, machine_power/fly.rs), replaced by server mode and a Railway profile.",
+  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used, and limit-aware routing (the routing service, its preferences, the spawn ceilings and their tests), which was removed. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason. Also the Fly deployment (deploy/fly and the hub's Fly machine-power driver, machine_power/fly.rs), replaced by server mode and a Railway profile. Also the hash list of the MCP catalog's inputs (mcp-effective-provenance.json), which only repeated what scripts/mcp-catalog.py --check rebuilds.",
   "pairs": {
     "services/hub/cmd/brain/agent_collaboration_skills.go": [
       "apps/desktop/src/main/services/agentSkillPlugins.test.ts"
@@ -282,6 +282,9 @@
     ],
     "services/hub/cmd/mcp/manager_context.go": [
       "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/migration_catalog_test.go": [
+      "services/hub-rs/assets/mcp-effective-provenance.json"
     ],
     "services/hub/cmd/mcp/notifywhen_test.go": [
       "services/hub-rs/tests/mcp/sse_preferences.rs"

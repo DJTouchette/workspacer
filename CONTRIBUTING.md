@@ -131,7 +131,9 @@ the commit hash to that file.
 
 ### Tests
 
-- `make test` runs the hub, claudemon, TUI, native and kernel suites.
+- `make test` runs the hub, claudemon, TUI, native and kernel suites. CI runs the
+  first two and native with [`cargo nextest run`](https://nexte.st), which runs
+  tests from all binaries at the same time and each in its own process.
 - Prefer testing behavior end-to-end where a change has a runtime surface, not
   just the happy path.
 - If you're changing a daemon or the hub bus, exercise the affected flow, not
@@ -201,12 +203,14 @@ headed `NEXT RELEASE (v0.150)` for something that had already shipped in
 
 ### CHANGELOG.md is the single source for release notes
 
-Everything derives from it and nothing else is hand-maintained:
+Write each unreleased note as a file in [`changelog.d/`](changelog.d/README.md),
+not in `CHANGELOG.md`: two open pull requests then never conflict over it.
+Everything else derives from the two:
 
 - the **GitHub release body**, cut at tag time by
   `scripts/changelog-section.mjs`;
-- the **nightly** release body, which is the `[Unreleased]` section — because
-  that is exactly what a nightly is.
+- the **nightly** release body, which is the `[Unreleased]` section with the
+  notes in `changelog.d/` — because that is exactly what a nightly is.
 
 Write entries by what a *user* notices, not by commit.
 `changelog-section.mjs` **exits nonzero when the tagged version has no
@@ -217,7 +221,8 @@ page.
 
 1. **Get `main` green**, including the format gates above — `make test`
    does not cover them.
-2. **Write the `[Unreleased]` section** in `CHANGELOG.md`, then promote it by
+2. **Fold the notes** with `node scripts/changelog-section.mjs --fold`, read the
+   `[Unreleased]` section of `CHANGELOG.md` through, then promote it by
    renaming the heading to `## [X.Y.Z] - YYYY-MM-DD`. Do **not** leave an
    empty `[Unreleased]` behind. Start the next one when the first entry exists, directly below
    the file's prose header.

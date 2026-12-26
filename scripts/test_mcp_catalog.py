@@ -38,7 +38,7 @@ class CatalogTests(unittest.TestCase):
         root=self.fixture()
         self.assertFalse((root/'services/hub').exists())
         outputs=catalog.build(root)
-        self.assertEqual(set(outputs),{'mcp-effective-tools.json','mcp-effective-help.json','mcp-effective-provenance.json','mcp-effective-wire.json'})
+        self.assertEqual(set(outputs),{'mcp-effective-tools.json','mcp-effective-help.json','mcp-effective-wire.json'})
         self.assertEqual(outputs,catalog.build())
 
     def test_pointer_false_zero_projection_cannot_be_reclassified_as_empty_value(self):

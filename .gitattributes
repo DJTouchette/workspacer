@@ -27,3 +27,6 @@
 /services/hub-rs/assets/web/m-next/app.bundle.* text eol=lf linguist-generated -diff
 # The library test compares these texts with the hash of what releases wrote.
 /services/hub-rs/tests/fixtures/plugin-starter-*.txt text eol=lf
+# Release notes are one file each in changelog.d/. Where two branches still add
+# lines here, keep both sides' lines rather than stopping the merge.
+/CHANGELOG.md merge=union

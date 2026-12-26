@@ -44,8 +44,11 @@ jobs:
       # Pull requests lint on Linux; main lints the Windows and macOS code too.
       - run: cargo clippy --locked --all-targets --features ui-tests -- -D warnings
         if: runner.os == 'Linux' || github.event_name != 'pull_request'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.140
       - name: Reducer, WebSocket and GPUI interaction tests
-        run: cargo test --locked --no-fail-fast --features ui-tests -- --test-threads=1
+        run: cargo nextest run --locked --features ui-tests
       - name: Windows GPUI crash diagnostics
         # Evidence only: the suite above already failed the job.
         if: failure() && runner.os == 'Windows'
