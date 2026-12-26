@@ -392,6 +392,8 @@ optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.cosmic-text]
 version = "0.14.0"
+# Workspacer patch: see `trim_shaped_words` in the Linux text system.
+features = ["shape-run-cache"]
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.filedescriptor]

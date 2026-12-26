@@ -60,6 +60,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   still has `maxAgents` loads; the value is ignored. The limit on scripts
   running at once stays.
 
+### Changed
+- Native app: the open file diffs under a finished turn, the Conversation history
+  page and an open subagent transcript draw only what is on screen, so a large
+  one no longer makes the whole window stutter while it is open. A reply that
+  follows hundreds of edits streams in more smoothly. On Linux, new text is laid
+  out about twice as fast, which shows most when resizing.
+
 ## [0.172.0] - 2026-12-25
 
 ### Added

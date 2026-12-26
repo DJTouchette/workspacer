@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) mod chrome;
 pub(super) mod design_system;
+pub(super) mod fixed_rows;
 pub(super) mod gauge;
 pub(super) mod link_menu;
 pub(super) mod markdown;
