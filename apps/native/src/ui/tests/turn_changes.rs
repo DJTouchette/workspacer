@@ -2,8 +2,8 @@
 //! files and their diffs (and the same card for a turn known only from its
 //! tool calls), and "Restore files to before this turn" (preview, the
 //! later-edits warning, a confirm bound to the preview, Undo through a
-//! preview, Undo withdrawn once the agent works again) for providers without
-//! a rewind of their own; when the list is read; the stalled notice.
+//! preview, Undo withdrawn once the agent works again), also from a Claude
+//! message; who shared the folder; when the list is read; the stalled notice.
 use super::*;
 use serde_json::json;
 use wks_native::sessions::checkpoints::RestoreTarget;
@@ -563,18 +563,23 @@ fn a_failed_restore_offers_the_undo_it_names(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn claude_stream_and_codex_keep_their_own_rewind_and_offer_no_restore(cx: &mut TestAppContext) {
-    for (provider, transport) in [("claude", "stream"), ("codex", "stream")] {
-        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+fn claude_and_codex_offer_the_restore_too(cx: &mut TestAppContext) {
+    for (provider, transport) in [("claude", "stream"), ("claude", "pty"), ("codex", "stream")] {
+        let (workspace, mut visual, mut commands, _updates) = fixture(cx);
         visual.simulate_resize(size(px(1200.), px(1600.)));
         show(&workspace, &mut visual, chat(provider, transport, "input"));
         answer(&workspace, &mut visual, list_request(), 1, list());
         tap(&mut visual, "turn-changes-badge-1");
+        sessions_requests(&mut commands);
+        tap(&mut visual, "turn-restore");
         assert!(
-            visual.debug_bounds("turn-changes-panel").is_some(),
-            "{provider}"
+            one_restore(
+                &sessions_requests(&mut commands),
+                &RestoreTarget::Turn(1),
+                None
+            ),
+            "{provider} {transport}"
         );
-        assert!(visual.debug_bounds("turn-restore").is_none(), "{provider}");
         // The badge closes its panel again.
         // (The test platform keeps a removed element's debug bounds, so the
         // state is checked, as the rewind panel's tests do.)
@@ -583,6 +588,216 @@ fn claude_stream_and_codex_keep_their_own_rewind_and_offer_no_restore(cx: &mut T
             assert_eq!(this.turn_changes.open, None, "{provider}")
         });
     }
+}
+
+/// [`chat`] on Claude, its messages named so they can be rewound to.
+fn named(steered: bool) -> View {
+    let mut view = chat("claude", "stream", "input");
+    let mut items = vec![
+        json!({"kind":"user_message","text":"Write it","timestamp":T1,"uuid":"u-1"}),
+        json!({"kind":"assistant_text","text":"Done.","timestamp":T1_END}),
+        json!({"kind":"user_message","text":"Again","timestamp":T2,"uuid":"u-2"}),
+        json!({"kind":"assistant_text","text":"Again done.","timestamp":T2_END}),
+    ];
+    if steered {
+        // Sent into the first turn, whose card then follows this message.
+        items.insert(
+            1,
+            json!({"kind":"user_message","text":"and this","timestamp":"2026-12-01T10:00:02Z","receipt_uuid":"r-1"}),
+        );
+    }
+    let items: Vec<Item> = serde_json::from_value(items.into()).unwrap();
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: items.len() as u64,
+        first_seq: 1,
+        items,
+    });
+    view
+}
+
+#[gpui::test]
+fn rewinding_a_claude_message_restores_its_recorded_turn(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, named(true));
+    answer(&workspace, &mut visual, list_request(), 1, list());
+    workspace.read_with(&visual, |this, _| {
+        let rows = &this.view.conversation.transcript.rows;
+        let turns: Vec<_> = rows.iter().map(|r| this.turn_of_message(r.key)).collect();
+        assert_eq!(turns[0], Some(1), "past the message steered into it");
+        assert_eq!(turns[3], Some(2));
+    });
+    sessions_requests(&mut commands);
+    let first = workspace.read_with(&visual, |this, _| {
+        this.view.conversation.transcript.rows[0].clone()
+    });
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_message_action(
+                first.key,
+                first.uuid.clone(),
+                session_tools::MessageActionKind::Rewind,
+                cx,
+            )
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        one_restore(
+            &sessions_requests(&mut commands),
+            &RestoreTarget::Turn(1),
+            None
+        ),
+        "the engine's snapshot, not Claude's own rewind"
+    );
+    // A hand edit made since is named, and what a shell command created goes.
+    answer(
+        &workspace,
+        &mut visual,
+        restore(RestoreTarget::Turn(1), None),
+        2,
+        json!({"applied":false,"restore":["a.txt"],"delete":["from-shell.txt"],"recreate":[],
+            "skipped":[],"outsideChanges":["a.txt"],"previewTree":TREE}),
+    );
+    assert!(visual.debug_bounds("message-action-panel").is_some());
+    assert!(visual.debug_bounds("turn-restore-outside").is_some());
+    tap(&mut visual, "turn-restore-confirm");
+    assert!(one_restore(
+        &sessions_requests(&mut commands),
+        &RestoreTarget::Turn(1),
+        Some(TREE)
+    ));
+    answer(
+        &workspace,
+        &mut visual,
+        restore(RestoreTarget::Turn(1), Some(TREE)),
+        3,
+        json!({"applied":true,"restore":["a.txt"],"delete":["from-shell.txt"],"recreate":[],
+            "skipped":[],"undo":UNDO}),
+    );
+    tap(&mut visual, "turn-restore-undo");
+    assert!(one_restore(
+        &sessions_requests(&mut commands),
+        &RestoreTarget::Undo(UNDO.into()),
+        None
+    ));
+}
+
+#[gpui::test]
+fn a_claude_message_with_no_recorded_turn_warns_about_claudes_own_rewind(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, named(false));
+    let mut only_second = list();
+    only_second["turns"].as_array_mut().unwrap().remove(0);
+    answer(&workspace, &mut visual, list_request(), 1, only_second);
+    sessions_requests(&mut commands);
+    let first = workspace.read_with(&visual, |this, _| {
+        this.view.conversation.transcript.rows[0].clone()
+    });
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_message_action(
+                first.key,
+                first.uuid.clone(),
+                session_tools::MessageActionKind::Rewind,
+                cx,
+            )
+        })
+    });
+    visual.run_until_parked();
+    let asked = sessions_requests(&mut commands);
+    let [preview @ SessionsRequest::RewindFiles { preview: true, .. }] = asked.as_slice() else {
+        panic!("{} requests", asked.len());
+    };
+    answer(
+        &workspace,
+        &mut visual,
+        preview.clone(),
+        2,
+        json!({"ok":true,"result":{"canRewind":true,"filesChanged":["/w/a.rs"],"insertions":0,"deletions":3}}),
+    );
+    assert!(visual.debug_bounds("rewind-files-limits").is_some());
+}
+
+#[gpui::test]
+fn a_shared_folder_is_said_on_the_card_and_before_a_restore(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, chat("claude", "stream", "input"));
+    let mut shared = list();
+    shared["turns"][0]["sharedWith"] = json!(["b", "gone"]);
+    answer(&workspace, &mut visual, list_request(), 1, shared);
+    tap(&mut visual, "turn-changes-badge-2");
+    assert!(
+        visual.debug_bounds("turn-changes-shared").is_none(),
+        "that turn was alone in the folder"
+    );
+    tap(&mut visual, "turn-changes-badge-1");
+    assert!(visual.debug_bounds("turn-changes-shared").is_some());
+    tap(&mut visual, "turn-restore");
+    answer(
+        &workspace,
+        &mut visual,
+        restore(RestoreTarget::Turn(1), None),
+        2,
+        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],"skipped":[],
+            "outsideChanges":[],"sharedWith":["b"],"previewTree":TREE}),
+    );
+    assert!(visual.debug_bounds("turn-restore-shared").is_some());
+    assert!(visual.debug_bounds("turn-restore-outside").is_none());
+}
+
+/// Opened just after its turn ended: this window never saw it end, and the
+/// first answer comes from before the engine recorded the turn.
+#[gpui::test]
+fn a_chat_opened_as_its_turn_is_recorded_reads_until_it_is(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, chat("claude", "stream", "input"));
+    let wait = |visual: &mut VisualTestContext| {
+        visual.executor().advance_clock(
+            crate::ui::sessions::turn_changes::REREAD_AFTER + std::time::Duration::from_millis(100),
+        );
+        visual.run_until_parked();
+    };
+    sessions_requests(&mut commands);
+    let mut early = list();
+    early["working"] = json!(true);
+    early["turns"].as_array_mut().unwrap().pop();
+    for number in 1..=3 {
+        answer(
+            &workspace,
+            &mut visual,
+            list_request(),
+            number,
+            early.clone(),
+        );
+        assert!(!reads_list(&sessions_requests(&mut commands)));
+        wait(&mut visual);
+        assert!(reads_list(&sessions_requests(&mut commands)), "{number}");
+    }
+    answer(&workspace, &mut visual, list_request(), 4, list());
+    assert!(visual.debug_bounds("turn-changes-badge-2").is_some());
+    wait(&mut visual);
+    assert!(
+        !reads_list(&sessions_requests(&mut commands)),
+        "recorded: no more reads"
+    );
+    // One that never settles is not asked about for ever.
+    let mut asked = 0;
+    for number in 5..40 {
+        answer(
+            &workspace,
+            &mut visual,
+            list_request(),
+            number,
+            early.clone(),
+        );
+        wait(&mut visual);
+        asked += usize::from(reads_list(&sessions_requests(&mut commands)));
+    }
+    assert!((5..20).contains(&asked), "{asked}");
 }
 
 #[gpui::test]

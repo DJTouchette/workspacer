@@ -12,7 +12,7 @@ use crate::session::state::{Plan, SessionState, Transport};
 use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
-use super::rows::{items_from_row, plan_from_row, ApiErrorMarking};
+use super::rows::{plan_from_row, ApiErrorMarking, RowReader};
 use super::tasks::TaskFold;
 use super::{ConversationDelta, ConversationStore};
 
@@ -348,11 +348,24 @@ pub(super) async fn tail_one(
         _ => ApiErrorMarking::Tailer,
     };
 
-    let (mut offset, mut partial, mut reset, mut task_fold) = match conv.logs.get(session_id) {
-        Some(l) if l.path == path => (l.offset, l.partial.clone(), false, l.tasks.clone()),
-        // New session, or claude switched transcript files (e.g. resume).
-        _ => (0, Vec::new(), true, TaskFold::default()),
-    };
+    let (mut offset, mut partial, mut reset, mut task_fold, mut rows) =
+        match conv.logs.get(session_id) {
+            Some(l) if l.path == path => (
+                l.offset,
+                l.partial.clone(),
+                false,
+                l.tasks.clone(),
+                l.rows.clone(),
+            ),
+            // New session, or claude switched transcript files (e.g. resume).
+            _ => (
+                0,
+                Vec::new(),
+                true,
+                TaskFold::default(),
+                RowReader::default(),
+            ),
+        };
 
     let len = tokio::fs::metadata(path).await?.len();
     if len < offset {
@@ -361,6 +374,7 @@ pub(super) async fn tail_one(
         partial.clear();
         reset = true;
         task_fold = TaskFold::default();
+        rows = RowReader::default();
     }
     if len == offset && !reset {
         return Ok(());
@@ -420,7 +434,7 @@ pub(super) async fn tail_one(
                     task_rows.push((at, session, events));
                 }
             }
-            items.extend(items_from_row(&value, marking));
+            items.extend(rows.items(&value, marking));
             // Task tools and TodoWrite feed the same last-write-wins plan, in
             // row order — whichever the agent used most recently wins.
             if task_fold.fold_row(&value) {
@@ -458,6 +472,7 @@ pub(super) async fn tail_one(
         entry.main_backlog = offset < len;
         entry.partial = new_partial;
         entry.tasks = task_fold;
+        entry.rows = rows;
         if items.is_empty() && !reset {
             // No conversation items, but a plan change must still surface
             // (e.g. a row that only confirmed a TaskCreate).
