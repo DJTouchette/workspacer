@@ -635,3 +635,12 @@ So a client must not wait for a live row after `lookout.open`: a Paused one
 opens as it is (native `sync_lookout`). Its folder (`agents.lookout` or
 `~/.workspacer/lookout`) is no project and no repository: do not offer it as a
 default project, and do not warn there about skipped turn checkpoints.
+
+## The hub's row lags the engine
+
+`sessions.snapshot` answers from the hub's projection, which follows the
+engine's updates a moment later. Whoever answers a call that changed a Session
+must bring its row up to date first (`Sessions::catch_up`, used when a message
+resumes one), or a client that reads it straight after finds the old state.
+Ask the engine, not the projection, when a decision depends on it
+(`Sessions::waiting_stopped`).
