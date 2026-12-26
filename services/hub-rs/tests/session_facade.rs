@@ -502,7 +502,11 @@ fn killed_credential_writer_releases_advisory_lock_without_age_stealing() {
     let path = dir.path().join("tokens.json");
     auth::mint(&path, auth::Scope::Operator, "before").unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "credential_lock_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_name!("credential_lock_child"),
+            "--nocapture",
+        ])
         .env("WKS_TEST_CREDENTIAL_LOCK_PATH", &path)
         .stdout(std::process::Stdio::null())
         .spawn()

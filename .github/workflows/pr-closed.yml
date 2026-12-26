@@ -1,0 +1,24 @@
+name: pr-closed
+
+# Merging or closing a pull request leaves its runs going, and on 2026-12-26
+# they held Macs for 165 minutes others waited for. Each job here enters the
+# concurrency group of one workflow, which cancels that workflow's run. Main
+# tests what was merged.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  stop:
+    strategy:
+      matrix:
+        workflow: [ci, native-client, release]
+    runs-on: ubuntu-latest
+    concurrency:
+      # github.ref names the base branch once a pull request is merged.
+      group: ${{ matrix.workflow }}-refs/pull/${{ github.event.pull_request.number }}/merge
+      cancel-in-progress: true
+    steps:
+      - run: 'true'

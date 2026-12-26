@@ -22,6 +22,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 /// 2.1.332) and left the MCP server waiting.
 #[tokio::test]
 async fn an_mcp_question_on_a_pty_session_is_answered_through_its_hook() {
+    let _engine = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(
         ServeConfig {

@@ -14,6 +14,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 
 #[tokio::test]
 async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
+    let _engine = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(
         ServeConfig {

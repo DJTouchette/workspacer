@@ -68,7 +68,7 @@ fn deliberately_absent_facade_still_launches_receives_first_message_and_reaps_pr
     let mut child = command
         .args([
             "--exact",
-            "deliberately_absent_facade_still_launches_receives_first_message_and_reaps_provider",
+            &exact_name!("deliberately_absent_facade_still_launches_receives_first_message_and_reaps_provider"),
             "--nocapture",
         ])
         .env_clear()

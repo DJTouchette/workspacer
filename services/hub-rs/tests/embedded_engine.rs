@@ -7,6 +7,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 
 #[tokio::test]
 async fn session_service_uses_owned_engine_without_a_go_process_or_loopback_client() {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(
         ServeConfig {

@@ -53,7 +53,7 @@ fn list_models_honours_the_configured_binary_live_and_ignores_the_caller() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "list_models_honours_the_configured_binary_live_and_ignores_the_caller",
+            &exact_name!("list_models_honours_the_configured_binary_live_and_ignores_the_caller"),
             "--nocapture",
         ])
         .scrub_host_authority()

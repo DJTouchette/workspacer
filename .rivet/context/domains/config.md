@@ -157,7 +157,7 @@ than synchronously writing YAML on every pointer movement.
 Generated defaults, keybinding presets, project identity and manager selections
 have distinct shared contracts. Run the relevant loaders rather than assuming
 one successful config-service test covers every mirror. From the repository
-root, `cargo test --manifest-path services/hub-rs/Cargo.toml --test config`
+root, `cargo test --manifest-path services/hub-rs/Cargo.toml --test all config::`
 exercises the Rust writer, and the library's
 `services::shell::config` tests cover write failure and concurrent-save seams.
 Source-changing work also needs generator drift/type checks and

@@ -66,7 +66,7 @@ From the repository root, with the `ws` package resolvable from this directory
 ```sh
 npm install --no-save --prefix plugins/examples/headroom ws
 node --test plugins/examples/headroom/adapter.test.mjs
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test plugin_manager
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test all plugin_manager::
 ```
 
 The tests use a fake proxy and bus. Authenticated Claude/Codex traffic remains a

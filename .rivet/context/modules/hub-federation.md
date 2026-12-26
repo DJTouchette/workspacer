@@ -30,7 +30,7 @@ Peer links/configuration now live in `services/hub-rs/src/federation.rs` and
 `src/federation/config.rs`; `src/client.rs` supplies transport and the runtime
 owns qualified-call admission. Shipping mobile assets live in
 `services/hub-rs/assets/web`. Desktop/TUI owners listed above remain active.
-Run the Rust `--test federation` target for current isolated peer behavior.
+Run the Rust `--test all federation::` tests for current isolated peer behavior.
 Go source names and the old federation harness below describe the historical
 implementation, not a current launch recipe.
 

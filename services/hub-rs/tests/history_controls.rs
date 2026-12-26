@@ -57,7 +57,7 @@ fn history_controls_reach_the_stream_cli_through_the_bus() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.process_group(0);
     let mut child = command
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", &exact_name!(TEST), "--nocapture"])
         .env_clear()
         .env(
             "PATH",

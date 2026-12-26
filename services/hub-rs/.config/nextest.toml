@@ -12,5 +12,5 @@ final-status-level = "slow"
 # slots each, so at most two run at once: with one to a slot, seven ran together
 # and a page took 6 s to load in place of 1 s.
 [[profile.default.overrides]]
-filter = 'binary(browser)'
+filter = 'binary(all) & test(/^browser::/)'
 threads-required = 4
