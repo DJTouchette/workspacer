@@ -838,8 +838,9 @@ pub(crate) fn fnv1a_from(state: u64, bytes: &[u8]) -> u64 {
 ///
 /// Bounded because the key space is sessions, not requests; the cap is a
 /// backstop against a long-lived daemon accumulating dead sessions' entries.
-static USAGE_CACHE: Lazy<Mutex<HashMap<String, Arc<Mutex<Option<Fold>>>>>> =
+static USAGE_CACHE: Lazy<Mutex<HashMap<String, FoldSlot>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+type FoldSlot = Arc<Mutex<Option<Fold>>>;
 const MAX_USAGE_CACHE: usize = 256;
 
 /// Where folds survive a restart (beside the daemon's database). Unset in
