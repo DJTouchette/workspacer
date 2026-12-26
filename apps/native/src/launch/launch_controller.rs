@@ -938,6 +938,7 @@ impl ControllerLoop {
             successor,
             brief,
             error,
+            switched: false,
         };
         self.view.shell.notice = receipt.summary();
         self.view.launch.handoff_receipt = Some(receipt);
@@ -1320,10 +1321,19 @@ impl ControllerLoop {
                         None,
                     );
                     if switch {
-                        self.view.shell.notice = format!(
-                            "Switched to {}: it picks up from a summary of the conversation",
-                            request.provider.label()
-                        );
+                        if let Some(receipt) = &mut self.view.launch.handoff_receipt {
+                            receipt.switched = true;
+                        }
+                        let name = request.provider.label();
+                        self.view.shell.notice = match &spawned.carry_over_error {
+                            None => format!(
+                                "Switched to {name}: it picks up from a summary of the conversation"
+                            ),
+                            Some(why) => format!(
+                                "Switched to {name}, but the queue, links and agents stay with \
+                                 the earlier session: {why}"
+                            ),
+                        };
                     }
                 }
                 self.fetch_fleet_fresh();

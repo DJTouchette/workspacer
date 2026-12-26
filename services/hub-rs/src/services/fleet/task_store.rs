@@ -473,28 +473,67 @@ impl TaskStore {
         if old.is_empty() || new.is_empty() || old == new {
             bail!("invalid task ownership transfer");
         }
+        self.transaction(|state| Self::take_over(state, old, new))
+    }
+    /// `new` continues `old` in another provider: the tasks it owns and the
+    /// work it was dispatched to do go along.
+    pub fn continue_as(&self, old: &str, new: &str) -> Result<()> {
+        let involved = |t: &Value| {
+            t["ownerSessionId"] == old
+                || t["attempts"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|a| a["sessionId"] == old))
+        };
+        let now = self.snapshot()?;
+        if !now.tasks.iter().any(involved)
+            && !now.requests.iter().any(|r| r["ownerSessionId"] == old)
+        {
+            return Ok(());
+        }
         self.transaction(|state| {
-            if state
-                .tasks
-                .iter()
-                .any(|t| t["ownerSessionId"] == old && t.get("dispatchReservation").is_some())
-            {
-                bail!("Manager adoption must wait for dispatch reservation to settle");
-            }
-            for t in &mut state.tasks {
-                if t["ownerSessionId"] == old {
-                    t["ownerSessionId"] = new.into();
-                    t["ownerLabel"] = new.into();
+            Self::take_over(state, old, new)?;
+            for task in &mut state.tasks {
+                let steps = task
+                    .get_mut("workflow")
+                    .and_then(|workflow| workflow.get_mut("steps"))
+                    .and_then(Value::as_array_mut);
+                for step in steps.into_iter().flatten() {
+                    if step["sessionId"] == old {
+                        step["sessionId"] = new.into();
+                    }
                 }
-            }
-            for r in &mut state.requests {
-                if r["ownerSessionId"] == old {
-                    r["ownerSessionId"] = new.into();
-                    r["revision"] = (revision(r) + 1).into();
+                let attempts = task["attempts"].as_array_mut();
+                for attempt in attempts.into_iter().flatten() {
+                    // A linked machine's session keeps its id there.
+                    if attempt["sessionId"] == old && attempt["executionTarget"] != "paired" {
+                        attempt["sessionId"] = new.into();
+                    }
                 }
             }
             Ok(())
         })
+    }
+    fn take_over(state: &mut History, old: &str, new: &str) -> Result<()> {
+        if state
+            .tasks
+            .iter()
+            .any(|t| t["ownerSessionId"] == old && t.get("dispatchReservation").is_some())
+        {
+            bail!("Manager adoption must wait for dispatch reservation to settle");
+        }
+        for t in &mut state.tasks {
+            if t["ownerSessionId"] == old {
+                t["ownerSessionId"] = new.into();
+                t["ownerLabel"] = new.into();
+            }
+        }
+        for r in &mut state.requests {
+            if r["ownerSessionId"] == old {
+                r["ownerSessionId"] = new.into();
+                r["revision"] = (revision(r) + 1).into();
+            }
+        }
+        Ok(())
     }
     pub fn validated(&self, session: &str, contract: &str, outcome: Option<Value>) -> Result<()> {
         if !["absent", "valid", "invalid", "escalated"].contains(&contract) {

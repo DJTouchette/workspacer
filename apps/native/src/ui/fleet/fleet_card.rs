@@ -714,12 +714,14 @@ impl Workspace {
         &self,
         key: &str,
         limit: UsageLimit,
+        own: bool,
         copy: String,
     ) -> Div {
         let p = self.palette();
         let tone = p.warning;
         let provider = self
             .selected_session()
+            .filter(|_| own)
             .map(|s| wks_native::launch::handoff::same(s).label().to_owned());
         let overline = match provider {
             Some(provider) => format!("{provider} · usage limit"),
