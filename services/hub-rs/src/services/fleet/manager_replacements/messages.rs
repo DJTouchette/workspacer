@@ -90,32 +90,10 @@ impl DeliveryResult {
 }
 /// The common manager-bound transport. A send to a manager an unfinished
 /// handoff still fences is held durably in the handoff journal.
-pub async fn send_engine(
-    engine: &claudemon::daemon::embedded::EmbeddedClient,
-    tracker: &Arc<MessageTracker>,
-    target: &str,
-    message: &str,
-    signatures: &[(String, String)],
-) -> Result<DeliveryResult> {
-    send_engine_with(
-        engine,
-        tracker,
-        target,
-        message,
-        signatures,
-        claudemon::session::Delivery::Steer,
-        claudemon::session::MessageSender::Agent,
-        None,
-        &[],
-    )
-    .await
-}
-/// [`send_engine`] with an explicit [`claudemon::session::Delivery`] and
-/// [`claudemon::session::MessageSender`]. The delivery applies only to an
+///
+/// The delivery applies only to an
 /// immediate send: a message the tracker HOLDS durably is replayed later as a
 /// plain steer, because by then the turn it was meant to cut into is gone.
-/// (`send_engine` itself names the sender `Agent`: its callers are fleet
-/// wakes, progress and workflow deliveries — never a person typing.)
 ///
 /// `images` are `files.upload` paths the caller already confined; the daemon
 /// loads them for the immediate send. A HELD message has no image channel to
