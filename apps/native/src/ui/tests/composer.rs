@@ -1035,7 +1035,7 @@ fn a_finished_plan_reads_as_a_plan_with_approve_and_keep_planning(cx: &mut TestA
 
 #[gpui::test]
 fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(800.)));
     let show = |visual: &mut VisualTestContext, status: serde_json::Value| {
         visual.update(|window, cx| {
@@ -1044,6 +1044,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
                 let mut view = state("a");
                 let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
                 session.provider = "claude".into();
+                session.cwd = "/project".into();
                 session.merge(&serde_json::json!({"statusLine": status}));
                 this.update_view(Arc::new(view), window, cx);
             })
@@ -1056,12 +1057,24 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
         serde_json::json!({"fiveHourPct": 100.0, "fiveHourResetsAt": reset}),
     );
     assert!(visual.debug_bounds("limit-card").is_some());
+    effects(&mut commands);
     click(&mut visual, "limit-handoff");
-    workspace.read_with(&visual, |this, _| assert_eq!(this.screen, Screen::Handoff));
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.show_screen(Screen::Conversation, window, cx)
-        })
+    // At once: the agent out of usage is not asked for anything first.
+    let sent = effects(&mut commands);
+    let [Command::Handoff(request)] = sent.as_slice() else {
+        panic!("one switch, got {} commands", sent.len());
+    };
+    assert!(request.switch);
+    assert_eq!(
+        request.brief,
+        wks_native::launch::handoff::Brief::Mechanical
+    );
+    assert_eq!(
+        request.successor.provider,
+        wks_native::kernel::Provider::Codex
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.screen, Screen::Conversation)
     });
     visual.run_until_parked();
     click(&mut visual, "limit-dismiss");
