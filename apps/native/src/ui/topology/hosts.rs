@@ -1,4 +1,4 @@
-//! The Hosts page: every host's resources, slots, gate and work queue, this
+//! The Hosts page: every machine's load, live agents and work queue, this
 //! hub first and then its federation peers (`docs/host-work-queue.md`). The
 //! owner cancels queued work here and tunes this hub's limits. The model,
 //! parsing and live overlay live in `wks_native::topology::hosts`.
@@ -8,28 +8,29 @@
 //! fallback for events a peer did not forward.
 use super::*;
 use crate::ui::fleet::jobs;
+use crate::ui::kit::sparkline::sparkline;
 use crate::ui::workspace::projects;
+use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::timing::now_ms;
 use wks_native::requests::ContextRequest;
 use wks_native::requests::TopologyRequest;
 use wks_native::requests::WorkspaceRequest;
 use wks_native::topology::hosts::{
-    self, Card, HostChoice, Item, QueueLimits, Resources, Snapshot, State, Support,
+    self, Card, HostChoice, Item, Level, Point, QueueLimits, Resources, Snapshot, State, Support,
 };
 use wks_native::topology::requests::HostAction;
 
 pub(in crate::ui) const HOSTS_DESCRIPTION: &str =
-    "What each machine has free, and the work waiting for it.";
+    "How busy each machine is, and the work waiting for it.";
 const UNSUPPORTED_TITLE: &str = "Not supported by this hub";
 const UNSUPPORTED: &str =
     "This hub predates the work queue. Update it to see host resources and queued work here.";
 const UNAVAILABLE_TITLE: &str = "Couldn’t load hosts";
 const UNAVAILABLE: &str = "The hub didn’t answer for its hosts. The request may have failed.";
 const POLL: std::time::Duration = std::time::Duration::from_secs(10);
-/// The gate's defaults (`queue.maxCpuPressure` / `maxMemoryPressure`), for
-/// peers whose limits this client cannot read.
-const DEFAULT_CPU_LIMIT: f64 = 60.;
-const DEFAULT_MEMORY_LIMIT: f64 = 25.;
+/// A machine whose newest reading is older than this says so.
+const STALE_MS: i64 = 90_000;
+const GRAPH: f32 = 44.;
 
 impl Workspace {
     /// Watch host and queue events, read now, and keep re-reading while
@@ -84,7 +85,10 @@ impl Workspace {
     /// `queue.targets` read, else the Hosts snapshot's. `None` when this hub
     /// has not answered one (older hubs), which hides the picker.
     pub(in crate::ui) fn launch_targets(&self) -> Option<hosts::Targets> {
+        // A re-read, running or failed, leaves the last answer: the picker
+        // neither blinks nor drops the chosen host.
         let read = self.view.topology.targets.ready().cloned();
+        let read = read.or_else(|| self.extras.targets_last.as_deref().cloned());
         read.or_else(|| self.host_snapshot().and_then(|s| s.targets.ok()))
     }
 
@@ -97,9 +101,20 @@ impl Workspace {
     ) {
         // A targets read for the form's local project preselects that
         // project's folder on the chosen peer, unless the user picked one.
+        if !next.shell.connected {
+            // The next connection may be to another hub.
+            self.extras.targets_last = None;
+            self.extras.targets_cwd = None;
+        }
         let state = &next.topology.targets;
         if state.request.is_some() && !state.loading && state.number > self.extras.targets_seen {
             self.extras.targets_seen = state.number;
+            if let (Some(TopologyRequest::QueueTargets { cwd, .. }), Some(answer), None) =
+                (&state.request, &state.value, &state.error)
+            {
+                self.extras.targets_cwd = cwd.clone();
+                self.extras.targets_last = Some(answer.clone());
+            }
             if state.error.is_none()
                 && !self.extras.launch_host_cwd_picked
                 && let HostChoice::Peer(peer) = &self.extras.launch_host
@@ -238,6 +253,15 @@ impl Workspace {
                         .debug_selector(|| "hosts-cancel-error".into()),
                 )
             });
+        if let Some(fleet) = hosts::fleet(&cards) {
+            let best = snapshot
+                .targets
+                .as_ref()
+                .ok()
+                .and_then(|t| t.best.as_ref())
+                .and_then(|best| cards.iter().find(|c| c.host == *best));
+            page = page.child(fleet_strip(&fleet, best, p));
+        }
         for (ix, card) in cards.iter().enumerate() {
             page = page.child(self.render_host_card(ix, card, limits.as_ref(), cx));
         }
@@ -247,7 +271,7 @@ impl Workspace {
                     .pt_1()
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child("No federation peers. Peers this hub connects to show here with their own queues."),
+                    .child("No other machines yet. Machines you link to this one show here with their load and queues."),
             );
         }
         page.child(self.render_project_links(cx))
@@ -262,30 +286,19 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let now = now_ms();
-        let gate_color = match card.resources.as_ref().and_then(|r| r.gate.as_ref()) {
+        let resources = card.resources.as_ref().filter(|_| !card.offline());
+        let state_color = match resources.and_then(|r| r.gate.as_ref()) {
             Some(g) if g.open => p.success,
             Some(_) => p.warning,
             None => p.muted,
         };
-        let offline = card.connected == Some(false);
-        let mut badges: Vec<(String, u32)> = Vec::new();
-        if !card.local {
-            match card.connected {
-                Some(true) => badges.push(("connected".into(), p.success)),
-                Some(false) => badges.push(("offline".into(), p.error)),
-                None => {}
-            }
-            match card.dispatch {
-                Some(true) => badges.push(("dispatch on".into(), p.accent)),
-                Some(false) => badges.push(("dispatch off".into(), p.muted)),
-                None => {}
-            }
-        }
-        let gate_label = card
-            .resources
-            .as_ref()
-            .map_or("No sample", Resources::gate_label);
-        let header = div()
+        let state = match resources {
+            Some(r) => r.state_label(),
+            None if card.offline() => "Offline",
+            None => "No reading yet",
+        };
+        let can_limit = self.view.shell.connected && limits.is_some();
+        let title = div()
             .flex()
             .items_center()
             .gap_2()
@@ -295,36 +308,68 @@ impl Workspace {
                     .size(px(8.))
                     .rounded_full()
                     .flex_shrink_0()
-                    .bg(rgb(if offline { p.muted } else { gate_color })),
+                    .bg(rgb(state_color)),
             )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(chrome::scale::BODY))
+                    .text_size(px(chrome::scale::HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if card.offline() { p.muted } else { p.text }))
                     .child(card.name.clone()),
             )
-            .children(badges.into_iter().map(|(text, color)| pill(text, color, p)))
-            .child(div().flex_1())
+            .children(badges(card).into_iter().map(|(ix_badge, text, why)| {
+                pill(text.to_owned(), p.muted, p)
+                    .id(SharedString::from(format!("host-badge-{ix}-{ix_badge}")))
+                    .debug_selector(move || format!("host-{ix_badge}-{ix}"))
+                    .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+            }))
             .child(
-                pill(gate_label.to_owned(), gate_color, p)
-                    .debug_selector(move || format!("host-gate-{ix}")),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(chrome::scale::META))
+                    .text_color(rgb(p.muted))
+                    .when(card.offline(), |d| {
+                        d.child("Its stats come back when it reconnects.")
+                    }),
+            )
+            .child(
+                pill(state.to_owned(), state_color, p)
+                    .debug_selector(move || format!("host-state-{ix}")),
             )
             .when(card.local, |d| {
                 d.child(
-                    self.quiet_button(
-                        "host-limits",
-                        "Limits",
-                        IconName::Settings2,
-                        self.view.shell.connected && limits.is_some(),
-                    )
-                    .debug_selector(|| "host-limits".into())
-                    .when(self.view.shell.connected && limits.is_some(), |d| {
-                        d.on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_limits(window, cx)),
-                        )
-                    }),
+                    self.quiet_button("host-limits", "Limits", IconName::Settings2, can_limit)
+                        .debug_selector(|| "host-limits".into())
+                        // Its padding is for the pointer: the title row
+                        // stays as tall, and as wide, as a peer's.
+                        .my(px(-8.))
+                        .mr(px(-8.))
+                        .when(can_limit, |d| {
+                            d.on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_limits(window, cx)),
+                            )
+                        }),
+                )
+            });
+        let machine = resources.map(Resources::machine_line).unwrap_or_default();
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(title)
+            .when(!machine.is_empty(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("host-machine-{ix}"))
+                        // Under the name, past the dot.
+                        .pl(px(16.))
+                        .text_size(px(chrome::scale::META))
+                        .text_color(rgb(p.muted))
+                        .child(machine),
                 )
             });
         let mut body = chrome::card(p)
@@ -334,123 +379,70 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(header);
-        match &card.resources {
+        match resources {
             Some(r) => {
-                let limit = |key: &str, default: f64| {
-                    if card.local {
-                        limits.and_then(|l| l.get(key)).unwrap_or(default)
-                    } else {
-                        default
-                    }
-                };
+                let limits = limits.filter(|_| card.local);
                 body = body
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_4()
-                            .child(meter(
-                                "CPU",
-                                r.cpu_pressure,
-                                limit("maxCpuPressure", DEFAULT_CPU_LIMIT),
-                                format!(
-                                    "{} · PSI {}",
-                                    hosts::pct(r.cpu_pct),
-                                    hosts::psi(r.cpu_pressure)
-                                ),
-                                p,
-                            ))
-                            .child(meter(
-                                "Memory",
-                                r.memory_pressure,
-                                limit("maxMemoryPressure", DEFAULT_MEMORY_LIMIT),
-                                format!(
-                                    "PSI {} · {}",
-                                    hosts::psi(r.memory_pressure),
-                                    r.memory_free()
-                                ),
-                                p,
-                            ))
-                            .child(meter(
-                                "IO",
-                                r.io_pressure,
-                                100.,
-                                format!("PSI {}", hosts::psi(r.io_pressure)),
-                                p,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("host-facts-{ix}"))
-                            .text_size(px(chrome::scale::CAPTION))
-                            .text_color(rgb(p.muted))
-                            .child(
-                                [
-                                    r.agent_line(),
-                                    r.shell_line(),
-                                    r.queued_line(),
-                                    format!("disk {}", r.disk_free()),
-                                    r.sampled_at
-                                        .map(|at| {
-                                            format!(
-                                                "sampled {}",
-                                                wks_native::fleet::jobs::since(at, now)
-                                            )
-                                        })
-                                        .unwrap_or_default(),
-                                ]
-                                .into_iter()
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                            ),
-                    )
-                    .children(r.gate_reasons().iter().map(|reason| {
-                        chrome::notice_line(reason.clone(), chrome::Tone::Warning, p)
-                    }));
+                    .children((r.holding() && !r.gate_reasons().is_empty()).then(|| {
+                        let why: Vec<String> = r
+                            .gate_reasons()
+                            .iter()
+                            .map(|r| hosts::readable(r))
+                            .collect();
+                        chrome::notice_line(
+                            format!("New work waits here: {}.", why.join(", ")),
+                            chrome::Tone::Warning,
+                            p,
+                        )
+                        .debug_selector(move || format!("host-holding-{ix}"))
+                    }))
+                    .child(stat_tiles(ix, r, &card.history, limits, p))
+                    .child(facts(ix, r, now, p));
             }
+            None if card.offline() => {}
             None => {
                 body = body.child(
                     div()
-                        .text_size(px(chrome::scale::CAPTION))
+                        .pl(px(16.))
+                        .text_size(px(chrome::scale::META))
                         .text_color(rgb(p.muted))
-                        .child(if offline {
-                            "Offline: no recent resource sample."
-                        } else {
-                            "No resource sample yet."
-                        }),
+                        .child("It has not reported its load."),
                 );
             }
         }
         if card.local && self.extras.limits_open {
             body = body.child(self.render_limits(limits, cx));
         }
-        if !card.error.is_empty() {
+        // An offline machine cannot list its queue; that is not news.
+        if !card.error.is_empty() && !card.offline() {
             body = body.child(chrome::notice_line(
-                card.error.clone(),
+                format!("Its queue could not be read: {}", card.error),
                 chrome::Tone::Error,
                 p,
             ));
         }
-        let queue = if card.items.is_empty() {
+        if card.items.is_empty() {
+            return body;
+        }
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(p.control_radius))
+            .border_1()
+            .border_color(rgb(p.border))
+            .overflow_hidden();
+        for (row, item) in card.items.iter().enumerate() {
+            list = list.child(self.render_queue_row(ix, row, &card.host, item, now, cx));
+        }
+        body.child(
             div()
-                .text_size(px(chrome::scale::CAPTION))
-                .text_color(rgb(p.muted))
-                .child("Nothing queued.")
-        } else {
-            let mut list = div()
+                .pt_1()
                 .flex()
                 .flex_col()
-                .rounded(px(p.control_radius))
-                .border_1()
-                .border_color(rgb(p.border))
-                .overflow_hidden();
-            for (row, item) in card.items.iter().enumerate() {
-                list = list.child(self.render_queue_row(ix, row, &card.host, item, now, cx));
-            }
-            list
-        };
-        body.child(jobs::group_label("Queue", p.muted)).child(queue)
+                .gap_2()
+                .child(jobs::group_label("Queue", p.muted))
+                .child(list),
+        )
     }
 
     fn render_queue_row(
@@ -477,7 +469,6 @@ impl Workspace {
             .items_center()
             .gap_3()
             .min_w_0()
-            .child(pill(item.state.label().to_owned(), color, p))
             .child(
                 div()
                     .flex_1()
@@ -531,6 +522,7 @@ impl Workspace {
                         )
                     }),
             )
+            .child(pill(item.state.label().to_owned(), color, p))
             .when(item.cancellable(), |d| {
                 d.child(
                     self.quiet_button(
@@ -603,7 +595,7 @@ impl Workspace {
         let p = self.palette();
         let busy = self.extras.limits_sent;
         let mut grid = div().flex().flex_wrap().gap_3();
-        for (ix, ((key, label, unit), input)) in hosts::LIMITS
+        for (ix, ((key, label, unit, _), input)) in hosts::LIMITS
             .iter()
             .zip(&self.extras.limit_inputs)
             .enumerate()
@@ -643,7 +635,23 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_3()
-            .child(projects::section_label("Queue limits", p))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(projects::section_label("When new work waits", p))
+                    .child(
+                        div()
+                            .text_size(px(chrome::scale::META))
+                            .text_color(rgb(p.muted))
+                            .child(
+                                "Agents and scripts sent here wait while the machine is past any of \
+                                 these, and scripts also while that many run. Work already running \
+                                 is never stopped.",
+                            ),
+                    ),
+            )
             .child(grid)
             .when(!self.extras.limits_error.is_empty(), |d| {
                 d.child(
@@ -680,52 +688,418 @@ impl Workspace {
     }
 }
 
-/// A labelled pressure meter: the fill is the share of the gate's limit
-/// in use, toned like the context gauge (amber from 70%, red from 90%).
-/// Unknown stays an empty, muted track, never a zero reading.
-fn meter(label: &'static str, value: Option<f64>, limit: f64, text: String, p: Palette) -> Div {
-    let share = value.map(|v| (v / limit.max(0.1) * 100.).clamp(0., 100.));
-    let color = super::gauge::gauge_color(share, p);
-    let fill = match share {
-        Some(s) if s > 0. => (s.max(2.) / 100.) as f32,
-        _ => 0.,
+/// What a card's badges say, and the longer reason behind each.
+fn badges(card: &Card) -> Vec<(&'static str, &'static str, &'static str)> {
+    if card.local {
+        return vec![(
+            "local",
+            "This machine",
+            "The machine this app's hub runs on",
+        )];
+    }
+    let mut badges = Vec::new();
+    if card.connected == Some(true) {
+        badges.push(("link", "Connected", "This hub is linked to it now"));
+    }
+    // A machine that is away takes nothing either way.
+    match card.dispatch.filter(|_| !card.offline()) {
+        Some(true) => badges.push((
+            "dispatch",
+            "Dispatch on",
+            "Agents and jobs here may send work to it",
+        )),
+        Some(false) => badges.push((
+            "dispatch",
+            "Dispatch off",
+            "Work is not sent to it. Turn dispatch on for this machine to allow it",
+        )),
+        None => {}
+    }
+    badges
+}
+
+fn level_color(level: Level, p: Palette) -> u32 {
+    match level {
+        Level::Normal => p.accent,
+        Level::High => p.warning,
+        Level::Over => p.error,
+    }
+}
+
+/// CPU, memory and disk, side by side while there is room.
+fn stat_tiles(
+    ix: usize,
+    r: &Resources,
+    history: &[Point],
+    limits: Option<&QueueLimits>,
+    p: Palette,
+) -> Div {
+    let graph = |read: fn(&Point) -> Option<f64>| -> Vec<(i64, Option<f64>)> {
+        history
+            .iter()
+            .map(|point| (point.at, read(point)))
+            .collect()
     };
+    let (cpu, memory) = (graph(|p| p.cpu), graph(|p| p.memory));
+    let (cpu_past, memory_past) = (past(&cpu), past(&memory));
+    let plot = |readings, level| {
+        sparkline(
+            readings,
+            hosts::HISTORY_MS,
+            hosts::HISTORY_GAP_MS,
+            GRAPH,
+            level_color(level, p),
+            p,
+        )
+        .into_any_element()
+    };
+    let (cpu_level, memory_level, disk_level) = (
+        r.cpu_level(limits),
+        r.memory_level(limits),
+        r.disk_level(limits),
+    );
     div()
-        .w(px(200.))
+        .flex()
+        .flex_wrap()
+        .gap_3()
+        .child(stat_tile(
+            Stat {
+                key: "cpu",
+                card: ix,
+                label: "CPU",
+                value: r.cpu_pct,
+                line: r.cpu_line(),
+                level: cpu_level,
+                tooltip: cpu_past,
+            },
+            plot(cpu, cpu_level),
+            p,
+        ))
+        .child(stat_tile(
+            Stat {
+                key: "memory",
+                card: ix,
+                label: "Memory",
+                value: r.memory_pct(),
+                line: r.memory_line(),
+                level: memory_level,
+                tooltip: memory_past,
+            },
+            plot(memory, memory_level),
+            p,
+        ))
+        .child(stat_tile(
+            Stat {
+                key: "disk",
+                card: ix,
+                label: "Disk",
+                value: r.disk_pct(),
+                line: r.disk_line(),
+                level: disk_level,
+                tooltip: match r.disk_path.as_str() {
+                    "" => "The disk the hub keeps its state on".into(),
+                    path => format!("The disk that holds {path}"),
+                },
+            },
+            meter(r.disk_pct(), level_color(disk_level, p), p).into_any_element(),
+            p,
+        ))
+}
+
+/// `"Last ten minutes: 9% to 78%, 24% on average"`.
+fn past(readings: &[(i64, Option<f64>)]) -> String {
+    let known: Vec<f64> = readings.iter().filter_map(|(_, value)| *value).collect();
+    if known.is_empty() {
+        return "No readings from the last ten minutes yet".into();
+    }
+    let low = known.iter().copied().fold(f64::MAX, f64::min);
+    let high = known.iter().copied().fold(0., f64::max);
+    format!(
+        "Last ten minutes: {} to {}, {} on average",
+        hosts::pct(Some(low)),
+        hosts::pct(Some(high)),
+        hosts::pct(Some(known.iter().sum::<f64>() / known.len() as f64)),
+    )
+}
+
+struct Stat {
+    key: &'static str,
+    card: usize,
+    label: &'static str,
+    /// Percent in use; `None` is unknown.
+    value: Option<f64>,
+    line: String,
+    level: Level,
+    tooltip: String,
+}
+
+/// One metric: its name, how much is in use, the amounts behind that, and
+/// its last ten minutes. The words stay in text colors; only the graph and
+/// the flag beside the name take the state's.
+fn stat_tile(stat: Stat, graph: gpui::AnyElement, p: Palette) -> Stateful<Div> {
+    let Stat { key, card, .. } = stat;
+    let flag = match stat.level {
+        Level::Normal => None,
+        Level::High => Some("High"),
+        Level::Over => Some("Over limit"),
+    };
+    let color = level_color(stat.level, p);
+    let tooltip = SharedString::from(stat.tooltip);
+    div()
+        .id(SharedString::from(format!("host-{key}-{card}")))
+        .debug_selector(move || format!("host-{key}-{card}"))
+        .flex_1()
+        .min_w(px(180.))
+        .p_3()
+        .rounded(px(p.control_radius))
+        .bg(chrome::tonal(p, alpha::FAINT))
         .flex()
         .flex_col()
-        .gap_1()
         .child(
             div()
                 .flex()
+                .items_center()
                 .justify_between()
-                .text_size(px(chrome::scale::CAPTION))
+                .gap_2()
+                .text_size(px(chrome::scale::META))
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.muted))
-                        .child(label),
+                        .child(stat.label),
                 )
-                .child(
-                    div()
-                        .text_color(rgb(if value.is_some() { p.text } else { p.muted }))
-                        .child(text),
-                ),
+                .when_some(flag, |d, flag| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("host-{key}-flag-{card}"))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(color))
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(px(icon_size::XS))
+                                    .text_color(rgb(color)),
+                            )
+                            .child(flag),
+                    )
+                }),
         )
+        .child(number(
+            stat.value
+                .map(|v| (v.round() as i64).to_string())
+                .unwrap_or_else(|| hosts::UNKNOWN.into()),
+            stat.value.map(|_| "%".to_owned()),
+            p,
+        ))
         .child(
             div()
-                .w_full()
-                .h(px(4.))
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child(stat.line),
+        )
+        .child(div().flex_1().min_h(px(10.)))
+        .child(graph)
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+}
+
+/// A stat's figure and its quieter unit, on one line of one size: the
+/// layout aligns boxes, not baselines.
+fn number(value: String, unit: Option<String>, p: Palette) -> Div {
+    let known = value != hosts::UNKNOWN;
+    let gap = if unit.as_deref() == Some("%") { 1. } else { 5. };
+    div()
+        .flex()
+        .gap(px(gap))
+        .text_size(px(chrome::scale::TITLE))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if known { p.text } else { p.muted }))
+                .child(value),
+        )
+        .children(unit.map(|unit| div().text_color(rgb(p.muted)).child(unit)))
+}
+
+/// The share of a whole in use. Unknown stays an empty track.
+fn meter(value: Option<f64>, color: u32, p: Palette) -> Div {
+    let fill = match value {
+        Some(v) if v > 0. => (v.clamp(2., 100.) / 100.) as f32,
+        _ => 0.,
+    };
+    div()
+        .w_full()
+        .h(px(6.))
+        .rounded_full()
+        .bg(rgb(p.border))
+        .child(
+            div()
+                .h_full()
                 .rounded_full()
-                .bg(rgb(p.border))
+                .bg(rgb(color))
+                .w(gpui::relative(fill)),
+        )
+}
+
+/// Under the tiles: who works here, what waits, and Linux's stall shares.
+fn facts(ix: usize, r: &Resources, now: i64, p: Palette) -> Div {
+    let item = |icon: Option<Icon>, text: String| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .children(icon.map(|icon| icon.size(px(icon_size::SM)).text_color(rgb(p.muted))))
+            .child(text)
+    };
+    let stale = r.sampled_at.filter(|at| now - at > STALE_MS);
+    div()
+        .debug_selector(move || format!("host-facts-{ix}"))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_4()
+        .gap_y_1()
+        .text_size(px(chrome::scale::META))
+        .text_color(rgb(p.muted))
+        .child(
+            item(Some(Icon::new(IconName::Bot)), r.agents_line())
+                .text_color(rgb(p.text))
+                .debug_selector(move || format!("host-agents-{ix}")),
+        )
+        .child(item(
+            Some(Icon::empty().path("lucide/hourglass.svg")),
+            r.queued_line(),
+        ))
+        .children(
+            r.scripts_line()
+                .map(|line| item(Some(Icon::new(IconName::SquareTerminal)), line)),
+        )
+        .children(stale.map(|at| {
+            item(
+                None,
+                format!("Last reading {}", wks_native::fleet::jobs::since(at, now)),
+            )
+            .text_color(rgb(p.warning))
+        }))
+        .child(div().flex_1())
+        .children(r.pressure_line().map(|line| {
+            div()
+                .id(("host-pressure", ix))
+                .debug_selector(move || format!("host-pressure-{ix}"))
+                .text_size(px(chrome::scale::CAPTION))
+                .child(format!("Pressure: {line}"))
+                .tooltip(|window, cx| {
+                    Tooltip::new(
+                        "How much of the last 10 seconds some task spent waiting for each (Linux PSI)",
+                    )
+                    .build(window, cx)
+                })
+        }))
+}
+
+/// Every reachable machine added up, and where the next piece of work would
+/// go. Shown from two machines on.
+fn fleet_strip(fleet: &hosts::Fleet, best: Option<&Card>, p: Palette) -> Div {
+    let unknown = || hosts::UNKNOWN.to_owned();
+    let whole = |v: f64| (v.round() as i64).to_string();
+    let away = fleet.machines - fleet.online;
+    let memory = hosts::megabytes(fleet.memory_free_mb);
+    let (free, free_unit) = match memory.split_once(' ') {
+        Some((n, unit)) => (n.to_owned(), Some(unit.to_owned())),
+        None => (memory, None),
+    };
+    let stats = [
+        (
+            "Machines online",
+            fleet.online.to_string(),
+            None,
+            match (fleet.holding, away) {
+                (0, 0) => "all accepting work".into(),
+                (0, away) => format!("{away} offline"),
+                (holding, 0) => format!("{holding} holding work"),
+                (holding, away) => format!("{holding} holding work · {away} offline"),
+            },
+        ),
+        (
+            "Cores idle",
+            fleet.idle_cores.map(whole).unwrap_or_else(unknown),
+            None,
+            fleet
+                .cores
+                .map_or("not measured".into(), |n| format!("of {n}")),
+        ),
+        (
+            "Memory free",
+            free,
+            free_unit,
+            fleet.memory_mb.map_or("not measured".into(), |mb| {
+                format!("of {}", hosts::megabytes(Some(mb)))
+            }),
+        ),
+        (
+            "Agents working",
+            fleet.working.map(|n| n.to_string()).unwrap_or_else(unknown),
+            None,
+            fleet
+                .agents
+                .map_or("not counted".into(), |n| format!("of {n} live")),
+        ),
+    ];
+    chrome::card(p)
+        .debug_selector(|| "hosts-fleet".into())
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_4()
+                .children(stats.into_iter().map(|(label, value, unit, line)| {
+                    div()
+                        .flex_1()
+                        .min_w(px(120.))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(chrome::scale::META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.muted))
+                                .child(label),
+                        )
+                        .child(number(value, unit, p))
+                        .child(
+                            div()
+                                .text_size(px(chrome::scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(line),
+                        )
+                })),
+        )
+        .children(best.map(|best| {
+            div()
+                .debug_selector(|| "hosts-best".into())
+                .pt_3()
+                .border_t_1()
+                .border_color(rgb(p.border))
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(chrome::scale::META))
+                .text_color(rgb(p.muted))
+                .child("Most room for new work:")
                 .child(
                     div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(color))
-                        .w(gpui::relative(fill)),
-                ),
-        )
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .child(best.name.clone()),
+                )
+        }))
 }
 
 fn state_color(state: &State, p: Palette) -> u32 {

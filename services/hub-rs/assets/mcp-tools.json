@@ -1056,6 +1056,24 @@
       "name": "list_dispatch_targets"
     },
     {
+      "description": "See every machine linked to this one before deciding where work goes: CPU, memory, disk and pressure now, live agents, whether it can take an agent and why, whether it is too busy for more (busy), and which one the hub would pick. Pass cwd to learn that project's folder on each machine, then give the row's hub and cwd to spawn_agent. No setting limits agents per machine: judge by its load.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "description": "a project folder on this machine; each row then carries the same project's folder there",
+            "type": "string"
+          },
+          "provider": {
+            "description": "the provider you mean to start (claude, codex, ...); a machine without it cannot take the agent",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_hosts"
+    },
+    {
       "description": "List files and directories at a host path (gitignore-aware), for an editor-style file tree.",
       "inputSchema": {
         "additionalProperties": false,
@@ -1368,7 +1386,7 @@
       "name": "notify_when"
     },
     {
-      "description": "Offer the user a web page: the app shows the URL and opens it in their own browser when they accept. http(s) only; the app has no built-in browser pane and never opens files.",
+      "description": "Offer the user a web page: the app shows the URL, and the user opens it in the app or in their own browser. http(s) only, never a file. It is for the user to look at; to open or test a page yourself, use browser_open.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1385,7 +1403,7 @@
       "name": "open_browser"
     },
     {
-      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board, plugin or built-in browser panes; an unknown type shows the user a notice and does nothing.",
+      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board or plugin panes, and a web page goes through open_browser; an unknown type shows the user a notice and does nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2601,7 +2619,7 @@
             ]
           },
           "hub": {
-            "description": "the peer hub to spawn on (a hub name from list_agents rows); omit for this machine",
+            "description": "the peer hub to spawn on (hub on a list_hosts or list_agents row); omit for this machine",
             "type": "string"
           },
           "label": {
@@ -2912,6 +2930,256 @@
         "type": "object"
       },
       "name": "write_file"
+    },
+    {
+      "name": "browser_open",
+      "description": "Open a page in your session's own browser. Use it to see and test the web UI you build instead of assuming it works: open it, read it with browser_snapshot, use it with browser_act, look with browser_screenshot, check browser_logs. localhost opens at once; any other site waits for the user to allow it. Pass one of url, go or tab.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "go": {
+            "description": "history, or reload after you changed the code",
+            "enum": [
+              "back",
+              "forward",
+              "reload"
+            ],
+            "type": "string"
+          },
+          "newTab": {
+            "description": "open url in a new tab",
+            "type": "boolean"
+          },
+          "tab": {
+            "description": "switch to this open tab",
+            "type": "string"
+          },
+          "url": {
+            "description": "http(s) URL",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_snapshot",
+      "description": "Read the page as text: roles, names and values, with a ref such as e12 on each element. Take one before browser_act, and again when the page has changed. Cheaper and more exact than a screenshot.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_act",
+      "description": "Use the page as a person would. ref comes from the latest browser_snapshot. The answer is where the browser is now; take a snapshot to see what changed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "click, doubleClick, hover: ref. type: ref, text. press: key. select: ref, value. scroll: ref (into view) or y. wait: text or ms. resize: width, height",
+            "enum": [
+              "click",
+              "doubleClick",
+              "hover",
+              "type",
+              "press",
+              "select",
+              "scroll",
+              "wait",
+              "resize"
+            ],
+            "type": "string"
+          },
+          "clear": {
+            "description": "type: replace what is in the field",
+            "type": "boolean"
+          },
+          "height": {
+            "description": "resize: in pixels",
+            "maximum": 4000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "key": {
+            "description": "e.g. Enter, Escape, Control+a",
+            "type": "string"
+          },
+          "ms": {
+            "description": "wait: how long",
+            "maximum": 30000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ref": {
+            "description": "the element, e.g. e12",
+            "type": "string"
+          },
+          "submit": {
+            "description": "type: press Enter afterwards",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "type: what to type. wait: text that should appear",
+            "type": "string"
+          },
+          "value": {
+            "description": "the option to select",
+            "type": "string"
+          },
+          "width": {
+            "description": "resize: in pixels, e.g. 390 for a phone",
+            "maximum": 4000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "y": {
+            "description": "scroll: pixels down, negative for up",
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "number"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_screenshot",
+      "description": "Look at the page: layout, colours, anything a snapshot cannot tell.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fullPage": {
+            "description": "the whole page, not only what is in view",
+            "type": "boolean"
+          },
+          "ref": {
+            "description": "only this element",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_logs",
+      "description": "The page's console messages or network requests so far. Read them when something does not work, and before you call UI work done.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clear": {
+            "description": "forget them after this answer",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "which",
+            "enum": [
+              "console",
+              "network"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_evaluate",
+      "description": "Run JavaScript in the page and get its value as JSON, for what the other browser tools cannot tell.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expression": {
+            "description": "an expression; a promise is awaited",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expression"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "browser_close",
+      "description": "Close one tab, or your whole browser with its cookies and storage. It also closes with your session.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "tab": {
+            "description": "only this tab",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory_note",
+      "description": "Save one fact to this project's memory, shared by every agent the user runs in it, whichever provider. To correct or update a saved note, pass its id as supersedes. Never save a password, token or key.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "a short slug naming the topic (at most 60 characters)",
+            "type": "string"
+          },
+          "supersedes": {
+            "description": "the id of the note this one replaces",
+            "type": "string"
+          },
+          "text": {
+            "description": "one or two sentences, with the reason if known (at most 600 characters)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory_recall",
+      "description": "Search this project's memory by words. Returns the matching notes, best first, with their ids.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "words a note about it would hold",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory_forget",
+      "description": "Remove a note from this project's memory that is wrong or no longer true.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the note's id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
     }
   ],
   "triage": [
@@ -3102,7 +3370,7 @@
       "name": "list_snapshots"
     },
     {
-      "description": "Offer the user a web page: the app shows the URL and opens it in their own browser when they accept. http(s) only; the app has no built-in browser pane and never opens files.",
+      "description": "Offer the user a web page: the app shows the URL, and the user opens it in the app or in their own browser. http(s) only, never a file.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3119,7 +3387,7 @@
       "name": "open_browser"
     },
     {
-      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board, plugin or built-in browser panes; an unknown type shows the user a notice and does nothing.",
+      "description": "Show one of the app's views to the user by type: settings, analytics (usage), sessions (recent sessions), review (a project's changes), inspector (the selected session's details), terminal (the selected agent's shell) or overview (the conversation). The app has no library, editor, board or plugin panes, and a web page goes through open_browser; an unknown type shows the user a notice and does nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

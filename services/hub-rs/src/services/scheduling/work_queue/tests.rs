@@ -16,9 +16,8 @@ fn item(id: &str, kind: &str, priority: i64, enqueued_at: i64, state: &str) -> I
         ..Default::default()
     }
 }
-fn config(agents: u64, shell: u64) -> QueueConfig {
+fn config(shell: u64) -> QueueConfig {
     QueueConfig {
-        max_agents: agents,
         max_shell: shell,
         ..Default::default()
     }
@@ -32,39 +31,48 @@ fn order_is_priority_then_fifo() {
         item("high", "shell", 5, 99, QUEUED),
         item("negative", "shell", -1, 1, QUEUED),
     ];
-    let plan = model::plan(&items, &config(4, 10), &[]);
+    let plan = model::plan(&items, &config(10), &[], true);
     assert_eq!(plan.start, ["high", "early-low", "late-low", "negative"]);
     assert!(plan.waits.is_empty());
 }
 
 #[test]
-fn per_kind_slots_hold_back_only_their_own_kind() {
+fn agents_have_no_limit_but_start_one_at_a_time() {
+    let mut items: Vec<Item> = (0..50)
+        .map(|n| item(&format!("run-{n}"), "spawn", 0, n, RUNNING))
+        .collect();
+    items.push(item("next", "spawn", 0, 60, QUEUED));
+    items.push(item("first", "spawn", 1, 61, QUEUED));
+    let plan = model::plan(&items, &config(2), &[], true);
+    assert_eq!(plan.start, ["first"], "fifty running agents hold back none");
+    let wait = "agents start one at a time; measuring the last one's load";
+    assert_eq!(plan.waits, [("next".to_owned(), wait.to_owned())].into());
+    let plan = model::plan(&items, &config(2), &[], false);
+    assert!(plan.start.is_empty());
+    assert_eq!(plan.waits.len(), 2);
+}
+
+#[test]
+fn scripts_and_agents_hold_back_only_their_own_kind() {
     let items = vec![
         item("running-shell", "shell", 0, 1, RUNNING),
         item("shell-head", "shell", 9, 2, QUEUED),
         item("agent", "spawn", 0, 3, QUEUED),
-        item("agent-2", "spawn", 0, 4, QUEUED),
     ];
-    let plan = model::plan(&items, &config(1, 1), &[]);
+    let plan = model::plan(&items, &config(1), &[], true);
     assert_eq!(plan.start, ["agent"]);
     assert_eq!(
-        plan.waits,
-        [
-            (
-                "agent-2".to_owned(),
-                "no free agent slot (1/1 running)".to_owned()
-            ),
-            (
-                "shell-head".to_owned(),
-                "no free shell slot (1/1 running)".to_owned()
-            ),
-        ]
-        .into()
+        plan.waits["shell-head"],
+        "1 running, the limit for scripts (queue.maxShell)"
     );
-    // Zero slots pauses a kind.
-    let plan = model::plan(&items, &config(0, 5), &[]);
+    // An unmeasured agent never delays a script; zero pauses scripts.
+    let plan = model::plan(&items, &config(5), &[], false);
     assert_eq!(plan.start, ["shell-head"]);
-    assert_eq!(plan.waits.len(), 2);
+    assert!(
+        !model::plan(&items, &config(0), &[], true)
+            .start
+            .contains(&"shell-head".into())
+    );
 }
 
 #[test]
@@ -77,7 +85,7 @@ fn a_closed_gate_holds_everything_with_its_reasons() {
         "memory pressure 34.0 >= 25.0".to_owned(),
         "free disk 1 MB < 2048 MB".into(),
     ];
-    let Plan { start, waits } = model::plan(&items, &config(4, 2), &gate);
+    let Plan { start, waits } = model::plan(&items, &config(2), &gate, true);
     assert!(start.is_empty());
     assert_eq!(
         waits["a"],
@@ -183,13 +191,17 @@ fn config_patches_are_strict_and_section_reads_are_tolerant() {
         json!({"maxShell":-1}),
         json!({"maxCpuPressure":101}),
         json!({"maxShel":1}),
+        json!({"maxAgents":4}),
         json!({"maxShell":"2"}),
         json!([1]),
     ] {
         assert!(QueueConfig::validate_patch(&bad).is_err(), "{bad}");
     }
-    let read = QueueConfig::from_section(&json!({"maxAgents":2,"maxShell":"x","minFreeDiskMb":-5}));
-    assert_eq!(read.max_agents, 2);
+    let read = QueueConfig::from_section(
+        &json!({"maxAgents":2,"maxCpuUsage":70,"maxShell":"x","minFreeDiskMb":-5}),
+    );
+    // `maxAgents` from an older config file is ignored, not an error.
+    assert_eq!(read.max_cpu_usage, 70.0);
     assert_eq!(read.max_shell, 2, "invalid value falls back to the default");
     assert_eq!(read.min_free_disk_mb, 2048);
     assert_eq!(
@@ -198,7 +210,7 @@ fn config_patches_are_strict_and_section_reads_are_tolerant() {
     );
     assert_eq!(
         QueueConfig::default().wire(),
-        json!({"maxAgents":4,"maxShell":2,"maxCpuPressure":60.0,"maxMemoryPressure":25.0,"minAvailableMemoryMb":1024,"minFreeDiskMb":2048})
+        json!({"maxShell":2,"maxCpuUsage":90.0,"maxCpuPressure":60.0,"maxMemoryPressure":25.0,"minAvailableMemoryMb":1024,"minFreeDiskMb":2048})
     );
 }
 
@@ -462,7 +474,7 @@ async fn submit_stamps_identity_and_cancel_honours_the_submitter() {
 }
 
 #[tokio::test]
-async fn resources_report_slots_and_the_gate_from_the_latest_sample() {
+async fn resources_report_the_machine_and_the_gate_from_the_latest_sample() {
     let directory = tempfile::tempdir().unwrap();
     let hub = crate::Hub::start(Options::default()).unwrap();
     hub.ready().await.unwrap();
@@ -477,7 +489,9 @@ async fn resources_report_slots_and_the_gate_from_the_latest_sample() {
     .unwrap();
     let open = queue.resources();
     assert_eq!(open["queue"]["gate"], json!({"open":true,"reasons":[]}));
-    assert_eq!(open["queue"]["agentSlots"], 4);
+    assert!(open["queue"].get("agentSlots").is_none());
+    assert!(open["sessions"].is_null(), "not counted yet is unknown");
+    assert!(open.get("history").is_none());
     assert!(
         open["cpu"]["pressureAvg10"].is_null(),
         "unsampled is unknown"

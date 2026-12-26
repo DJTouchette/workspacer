@@ -24,6 +24,11 @@ pub struct Plan {
     /// servers selected (`agents.ignoreExternalMcp`): `.mcp.json`, project
     /// and user servers are skipped; the facade and library picks still load.
     pub strict_mcp: bool,
+    /// Launch with the project's shared notes in place of the Provider's own
+    /// memory (`agents.sharedMemory`): Claude and Codex, not in a terminal.
+    /// `session_facade` does it, and leaves out the Lookout, which has its own
+    /// notes, and an `isolated` launch.
+    pub shared_memory: bool,
     /// Runs in a checkout of somebody else's code (see [`isolate`]): library
     /// servers come from the user's own library only.
     pub isolated: bool,
@@ -460,6 +465,20 @@ pub fn resolve(
         if !effort.is_empty() {
             request["effort"] = json!(effort);
         }
+        // Only where someone types: a manager, the assistant and the agents
+        // other agents start are mostly driven by messages, so their
+        // suggestions would cost and never be read.
+        if provider == "claude"
+            && crate::services::shell::config::prompt_suggestions(config)
+            && !manager
+            && !fleet_parent
+            && lineage.assistant.is_none()
+            && text(params, "parentSessionId").is_empty()
+        {
+            // The engine drops it for a CLI that does not have it.
+            unpin(&mut extras, "--prompt-suggestions", true);
+            extras.extend(["--prompt-suggestions".into(), "true".into()]);
+        }
         if !extras.is_empty() {
             request["extra_args"] = json!(extras);
         }
@@ -617,6 +636,10 @@ pub fn resolve(
         }
     }
     let strict_mcp = provider == "claude" && config["agents"]["ignoreExternalMcp"] == true;
+    let shared_memory = config["agents"]["sharedMemory"] == true
+        && matches!(provider.as_str(), "claude" | "codex")
+        && managed
+        && request["transport"] != "pty";
     Ok(Plan {
         provider,
         session_id: session_id.into(),
@@ -630,6 +653,7 @@ pub fn resolve(
         full_access: skip,
         mcp_item_ids,
         strict_mcp,
+        shared_memory,
         isolated: false,
     })
 }
@@ -730,21 +754,9 @@ pub fn lookout_doctrine(name: &str) -> String {
     LOOKOUT_DOCTRINE.trim().replace("{name}", name)
 }
 
-/// The hub's Lookout session: an internal launch role set by the launch
-/// operation itself (`SpawnCoordinator::spawn_lookout`, or a resume of a
-/// session launched with it), never by a wire spawn key. It runs with the
-/// Lookout doctrine as its instructions, Provider-native memory off where
-/// the Provider CLI allows it (the hub's Lookout notes are the one memory),
-/// and a `lookout` row key clients use to recognise it. `name` is the
-/// assistant's display name, which the doctrine calls it.
-pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
-    // Only a managed stream launch carries the memory switches below (a
-    // PTY launch would bring the Provider's own memory back).
-    if plan.endpoint != "/sessions/spawn-managed" || plan.request["transport"] == "pty" {
-        bail!(
-            "the assistant runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
-        );
-    }
+/// Turn the Provider's own memory off for a managed stream launch: nothing it
+/// kept is read, and it keeps nothing. Its files stay where they are.
+pub fn provider_memory_off(plan: &mut Plan) {
     match plan.provider.as_str() {
         "claude" => {
             if !plan.request["env"].is_object() {
@@ -761,6 +773,24 @@ pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
         }
         _ => {}
     }
+}
+
+/// The hub's Lookout session: an internal launch role set by the launch
+/// operation itself (`SpawnCoordinator::spawn_lookout`, or a resume of a
+/// session launched with it), never by a wire spawn key. It runs with the
+/// Lookout doctrine as its instructions, Provider-native memory off where
+/// the Provider CLI allows it (the hub's Lookout notes are the one memory),
+/// and a `lookout` row key clients use to recognise it. `name` is the
+/// assistant's display name, which the doctrine calls it.
+pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
+    // Only a managed stream launch carries the memory switches below (a
+    // PTY launch would bring the Provider's own memory back).
+    if plan.endpoint != "/sessions/spawn-managed" || plan.request["transport"] == "pty" {
+        bail!(
+            "the assistant runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
+        );
+    }
+    provider_memory_off(plan);
     plan.metadata["lookout"] = json!(true);
     plan.metadata["isWakeTarget"] = json!(false);
     plan.require_contract(&lookout_doctrine(name))
@@ -973,8 +1003,8 @@ mod continues_from_tests {
 
 #[cfg(test)]
 mod codex_experimental_tests {
-    use super::resolve;
-    use serde_json::json;
+    use super::{Assistant, Lineage, resolve};
+    use serde_json::{Value, json};
 
     #[test]
     fn codex_experimental_api_is_opt_in_and_codex_only() {
@@ -1039,6 +1069,44 @@ mod codex_experimental_tests {
         assert_eq!(plan.request["effort"], "xhigh");
         assert_eq!(plan.request["resume"], "prev-1");
         assert_eq!(plan.metadata["settings"]["permissionMode"], "auto");
+    }
+
+    #[test]
+    fn suggestions_are_asked_for_only_where_the_user_types() {
+        let root = tempfile::tempdir().unwrap();
+        let asks = |mut params: Value, config: Value, lineage: Lineage| {
+            params["cwd"] = json!(root.path());
+            let plan = resolve(&params, &config, None, root.path(), "new-1", lineage).unwrap();
+            let args = plan.request["extra_args"].as_array().cloned();
+            args.unwrap_or_default()
+                .windows(2)
+                .any(|pair| pair == [json!("--prompt-suggestions"), json!("true")])
+        };
+        let on = || json!({"sessions": {"promptSuggestions": true}});
+        let own = || json!({"provider": "claude"});
+        assert!(asks(own(), on(), Lineage::default()));
+        assert!(
+            !asks(own(), json!({}), Lineage::default()),
+            "off by default"
+        );
+        let odd = json!({"sessions": {"promptSuggestions": "yes"}});
+        assert!(!asks(own(), odd, Lineage::default()));
+        // A resume of the user's own session keeps them.
+        let resumed = json!({"provider": "claude", "resumeSessionId": "old-1"});
+        assert!(asks(resumed, on(), Lineage::default()));
+        for driven in [
+            json!({"provider": "codex"}),
+            json!({"provider": "claude", "transport": "pty"}),
+            json!({"provider": "claude", "manager": true}),
+            json!({"provider": "claude", "parentSessionId": "boss"}),
+        ] {
+            assert!(!asks(driven.clone(), on(), Lineage::default()), "{driven}");
+        }
+        let assistant = Lineage {
+            assistant: Some(Assistant::Own),
+            ..Default::default()
+        };
+        assert!(!asks(own(), on(), assistant));
     }
 
     #[test]

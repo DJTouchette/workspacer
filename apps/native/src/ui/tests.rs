@@ -18,6 +18,7 @@ use wks_native::{
 mod archiving;
 mod background_tasks;
 mod branch_review;
+mod browser;
 mod bus_requests;
 mod chat;
 mod child_agents;
@@ -50,6 +51,7 @@ mod preferences;
 mod prewarm;
 mod project_groups;
 mod project_registry;
+mod prompt_suggestions;
 mod pull_requests;
 mod question_sets;
 mod quoting;

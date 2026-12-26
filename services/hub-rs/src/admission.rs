@@ -53,13 +53,28 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
-    // A ticket proposal is its session's, which only a credential names: a
+    // A ticket proposal, the built-in browser an agent drives, and what a
+    // session may do with the project memory, are its session's, which only a
+    // credential names: a
     // session's own token is stamped here whatever its params say, and only
     // the hub's own connections (a facade that checked the token itself) may
     // name another's.
     if matches!(
         method,
-        "tickets.propose" | "tickets.ownProposals" | "tickets.withdrawProposal"
+        "tickets.propose"
+            | "tickets.ownProposals"
+            | "tickets.withdrawProposal"
+            | "browser.open"
+            | "browser.snapshot"
+            | "browser.act"
+            | "browser.screenshot"
+            | "browser.logs"
+            | "browser.evaluate"
+            | "browser.close"
+            | "memory.note"
+            | "memory.recall"
+            | "memory.forget"
+            | "memory.list"
     ) {
         if params.is_null() {
             params = json!({});
@@ -312,6 +327,13 @@ mod tests {
             "tickets.propose",
             "tickets.ownProposals",
             "tickets.withdrawProposal",
+            "browser.open",
+            "browser.evaluate",
+            "browser.close",
+            "memory.note",
+            "memory.recall",
+            "memory.forget",
+            "memory.list",
         ] {
             for facade in [false, true] {
                 let own = named("session:worker", facade);

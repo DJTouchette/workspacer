@@ -3,11 +3,13 @@
 pub(crate) mod access;
 pub use access::UntokenedAccess;
 mod agent_rows;
+mod browser;
 mod config_save;
 pub(crate) mod conversation;
 mod fleet;
 mod gate;
 mod help;
+mod hosts;
 mod layouts;
 mod legacy_sse;
 mod manager_context;
@@ -66,12 +68,21 @@ struct Identity {
     scope: Scope,
     session_id: String,
     ephemeral: Option<access::Lease>,
+    /// Launched with the shared project memory: its catalog has those tools.
+    memory: bool,
 }
 #[derive(Clone)]
 struct Adapter {
     upstream: Option<Arc<crate::provider_relay::UpstreamCaller>>,
     hub: Handle,
     plugins: Arc<plugin_catalog::Catalog>,
+}
+/// What a tool answers with.
+enum Answer {
+    /// The bus's JSON, sent as its text.
+    Value(Value),
+    /// Content the tool wrote itself: prose, or a picture.
+    Blocks(Vec<Content>),
 }
 #[derive(Clone)]
 struct Gate {
@@ -81,6 +92,12 @@ struct Gate {
     access: Arc<access::Policy>,
 }
 impl Identity {
+    /// Whether this caller's catalog has the built-in tool `name`: the memory
+    /// tools are only for a session launched with that memory, and cost the
+    /// others nothing.
+    fn offers(&self, name: &str) -> bool {
+        self.memory || !method(name).is_some_and(|method| method.starts_with("memory."))
+    }
     async fn connection(
         &self,
         hub: &Handle,
@@ -113,6 +130,7 @@ impl Gate {
                 scope: lease.scope(),
                 session_id: String::new(),
                 ephemeral: Some(lease),
+                memory: false,
             });
         };
         if token.is_empty() {
@@ -124,6 +142,7 @@ impl Gate {
                 scope: Scope::Operator,
                 session_id: String::new(),
                 ephemeral: None,
+                memory: false,
             });
         }
         if let Some(lease) = self.access.static_credential(&token) {
@@ -132,6 +151,7 @@ impl Gate {
                 scope: lease.scope(),
                 session_id: String::new(),
                 ephemeral: Some(lease),
+                memory: false,
             });
         }
         if let Some(record) = self
@@ -149,6 +169,9 @@ impl Gate {
                     .trim()
                     .into(),
                 ephemeral: None,
+                memory: record
+                    .metadata
+                    .contains_key(crate::services::workspace::memory::RECORD_KEY),
             });
         }
         None
@@ -191,6 +214,7 @@ fn method(name: &str) -> Option<&'static str> {
         "list_resumable_sessions" => "sessions.forDirectory",
         "set_approval_gate" => "sessions.gate",
         "list_dispatch_targets" => "fleet.dispatchTargets",
+        "list_hosts" => "queue.targets",
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
@@ -244,6 +268,9 @@ fn method(name: &str) -> Option<&'static str> {
         "remove_skill" => "lookout.skillRemove",
         "write_job" => "lookout.jobWrite",
         "remove_own_job" => "lookout.jobRemove",
+        "memory_note" => "memory.note",
+        "memory_recall" => "memory.recall",
+        "memory_forget" => "memory.forget",
         "set_model" => "sessions.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",
@@ -252,6 +279,7 @@ fn method(name: &str) -> Option<&'static str> {
         "propose_job" => "jobs.propose",
         "run_job" => "jobs.run",
         "remove_job" => "jobs.remove",
+        name if browser::handles(name) => return browser::method(name),
         name if pull_request::handles(name) => return pull_request::method(name),
         name if references::handles(name) => return references::method(name),
         name if tickets::handles(name) => return tickets::method(name),
@@ -391,6 +419,7 @@ impl ServerHandler for Adapter {
             .get(identity.scope.name())
             .into_iter()
             .flatten()
+            .filter(|tool| identity.offers(&tool.name))
             .filter(|tool| {
                 tool.name.as_ref() == "help"
                     || ui::topic(&tool.name).is_some()
@@ -440,7 +469,8 @@ impl ServerHandler for Adapter {
         let identity = identity(&context)?;
         let allowed = catalogs()
             .get(identity.scope.name())
-            .is_some_and(|tools| tools.iter().any(|tool| tool.name == request.name));
+            .is_some_and(|tools| tools.iter().any(|tool| tool.name == request.name))
+            && identity.offers(&request.name);
         let resolved = method(&request.name)
             .filter(|_| allowed)
             .map(|method| (method.to_owned(), false))
@@ -524,7 +554,8 @@ impl ServerHandler for Adapter {
         let lookout = method.starts_with("lookout.");
         // An agent's message never reads as the user's own (the Lookout's
         // "Since you last looked" goes only on the user's).
-        let stamped = progress || lookout || request.name == "send_message";
+        let stamped =
+            progress || lookout || request.name == "send_message" || method.starts_with("memory.");
         if stamped {
             params
                 .as_object_mut()
@@ -692,6 +723,11 @@ impl ServerHandler for Adapter {
                     }
                 }
             };
+            if browser::handles(&request.name) {
+                return browser::call(&client, &request.name, params, &identity.session_id)
+                    .await
+                    .map(Answer::Blocks);
+            }
             let value = if request.name == "set_approval_gate" {
                 gate::call(&client, params.clone()).await?
             } else if request.name == "project_status" {
@@ -706,6 +742,8 @@ impl ServerHandler for Adapter {
                     .await?
             } else if tickets::handles(&request.name) {
                 tickets::call(&client, &request.name, params.clone(), &identity.session_id).await?
+            } else if request.name == "list_hosts" {
+                hosts::call(&client, params.clone()).await?
             } else if respawning {
                 respawn::call(&client, params.clone(), &identity.session_id).await?
             } else if dispatching {
@@ -770,18 +808,26 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            Ok::<_, anyhow::Error>(conversation::reduce(value, last_message, text_only, newest))
+            Ok::<_, anyhow::Error>(Answer::Value(conversation::reduce(
+                value,
+                last_message,
+                text_only,
+                newest,
+            )))
         }
         .await;
         let result = match result {
-            Ok(value) if dispatching && value["ok"] == false => {
+            Ok(Answer::Blocks(blocks)) => CallToolResult::success(blocks),
+            Ok(Answer::Value(value)) if dispatching && value["ok"] == false => {
                 CallToolResult::error(vec![Content::text(value.to_string())])
             }
-            Ok(value) => CallToolResult::success(vec![Content::text(if value.is_null() {
-                "ok".into()
-            } else {
-                value.to_string()
-            })]),
+            Ok(Answer::Value(value)) => {
+                CallToolResult::success(vec![Content::text(if value.is_null() {
+                    "ok".into()
+                } else {
+                    value.to_string()
+                })])
+            }
             Err(error) => CallToolResult::error(vec![Content::text(error.to_string())]),
         };
         Ok(result.into())

@@ -53,6 +53,10 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // Configured ACP agents: each entry's command is argv[0] of an agent
         // process, its args the argv and its env that process's environment.
         root.remove("acp");
+        // The built-in browser: browser.path is argv[0] of a process the hub
+        // starts, and record/keepRecordingsDays decide what the user can see
+        // afterwards of what an agent did there. The agent does not.
+        root.remove("browser");
         for (section, key) in [
             ("agents", "binaries"),
             ("claude", "profiles"),
@@ -390,6 +394,13 @@ fn normalize_lookout_name(
 /// default off). Anything but `true` is off.
 pub fn prewarm_resume(config: &Value) -> bool {
     config["sessions"]["prewarmResume"] == true
+}
+
+/// Whether Claude suggests the next prompt after a turn in the sessions the
+/// user starts (`sessions.promptSuggestions`, default off: each one is a paid
+/// request). Anything but `true` is off.
+pub fn prompt_suggestions(config: &Value) -> bool {
+    config["sessions"]["promptSuggestions"] == true
 }
 
 /// Whether the hub writes running lineage summaries with the summary model
@@ -1018,7 +1029,18 @@ impl ConfigLock {
     }
 }
 impl Drop for ConfigLock {
+    /// On Windows a file that a scanner has open for a moment cannot be
+    /// removed, and a lock left behind refuses every save until it is stale.
     fn drop(&mut self) {
+        let retries = if cfg!(windows) { 20 } else { 0 };
+        for _ in 0..retries {
+            match fs::remove_file(&self.path) {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => return,
+            }
+        }
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -1448,5 +1470,25 @@ mod windows_replace_tests {
         atomic_bytes(&path, b"new").unwrap();
         reading.join().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_released_lock_is_gone_though_somebody_has_it_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let guard = ConfigLock::take(&path).unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(dir.path().join("config.yaml.lock"))
+            .unwrap();
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(reader);
+        });
+        drop(guard);
+        reading.join().unwrap();
+        assert!(!dir.path().join("config.yaml.lock").exists());
     }
 }

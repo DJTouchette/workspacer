@@ -12,6 +12,7 @@
 //! data-flow order. Then [`install`] lets each context register its handlers
 //! against those services. No install publishes a service for a later one.
 pub mod accounts;
+pub mod browser;
 pub mod fleet;
 pub mod launch;
 #[cfg(test)]
@@ -108,6 +109,8 @@ pub struct Services {
     /// The issue tracker, which the session service watches too.
     pub(crate) tickets: Option<Arc<workspace::tickets::Service>>,
     pub(crate) ticket_proposals: Option<Arc<workspace::tickets::proposals::Proposals>>,
+    /// The project notes agents share (Launch gives them to a session).
+    pub(crate) memory: Option<Arc<workspace::memory::Memory>>,
 
     // Sessions
     pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
@@ -115,6 +118,9 @@ pub struct Services {
     pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
     pub(crate) roster: sessions::roster::Sources,
     pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
+
+    // Browser
+    pub(crate) browsers: Option<Arc<browser::Browsers>>,
 
     // Scheduling
     pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
@@ -169,9 +175,20 @@ impl Services {
             .map(|directory| fleet::open_lineage(directory))
             .transpose()?;
 
+        // Workspace: the notes agents keep about a project, which a launch
+        // opens with.
+        let memory = match (&host.data_dir, &host.scoped_tokens, &config) {
+            (Some(directory), Some(tokens), Some(config)) => Some(workspace::open_memory(
+                directory,
+                tokens.clone(),
+                config.clone(),
+            )),
+            _ => None,
+        };
+
         // Launch: the lifecycle journal and its MCP launch preparation.
         let (lifecycle, launch_preparation) =
-            launch::open_lifecycle(&host, &handle, endpoints.mcp_address)?;
+            launch::open_lifecycle(&host, &handle, endpoints.mcp_address, memory.clone())?;
 
         // Snapshot enrichment, applied in this order: Launch's lifecycle,
         // then Fleet's replacement facts.
@@ -402,6 +419,15 @@ impl Services {
             )
         });
 
+        // Browser: the sessions' rows say whose browsers may stay open.
+        let browsers = browser::open(
+            &host,
+            handle.clone(),
+            &endpoints,
+            session_snapshots.clone(),
+            config.clone(),
+        );
+
         // Scheduling: the work queue, then jobs, which submit through it.
         let work_queue = scheduling::work_queue::open(
             &host,
@@ -435,11 +461,13 @@ impl Services {
             pull_requests,
             tickets,
             ticket_proposals,
+            memory,
             confirmed_controls,
             view_sets,
             terminals,
             roster,
             live_streams,
+            browsers,
             work_queue,
             jobs,
         })
@@ -492,6 +520,7 @@ pub(crate) async fn install(
     services: &Services,
 ) -> anyhow::Result<Running> {
     shell::install(registrar, services);
+    browser::install(registrar, services);
     accounts::install(registrar, services);
     let analytics_watcher = usage::install(registrar, services)?;
     let (file_watches, filewatch_task, library_watcher) = workspace::install(registrar, services);

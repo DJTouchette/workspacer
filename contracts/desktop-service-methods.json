@@ -14,7 +14,18 @@
     "tickets.rejectProposal",
     "tickets.resolveProposal",
     "remote.setTicketApprovals",
-    "ui.downloadProjectIcon"
+    "ui.downloadProjectIcon",
+    "browser.list",
+    "browser.navigate",
+    "browser.watch",
+    "browser.unwatch",
+    "browser.input",
+    "browser.decideSite",
+    "browser.forgetSite",
+    "browser.end",
+    "browser.recordings",
+    "browser.recording",
+    "browser.deleteRecordings"
   ],
   "assetMethods": [
     "ui.asset"

@@ -134,6 +134,10 @@ const FULL: &[&str] = &[
     "tickets.ownProposals",
     "tickets.proposalStatus",
     "tickets.withdrawProposal",
+    "memory.note",
+    "memory.recall",
+    "memory.forget",
+    "memory.list",
     "pr.reply",
     "pr.comment",
     "pr.resolve",
@@ -175,7 +179,9 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
         // answers itself.
         allowed.extend(
             crate::auth::owner_methods()
-                .filter(|method| !method.starts_with("remote."))
+                // Its frames do not cross the relay, so neither does the
+                // built-in browser.
+                .filter(|method| !method.starts_with("remote.") && !method.starts_with("browser."))
                 .map(str::to_string),
         );
     }

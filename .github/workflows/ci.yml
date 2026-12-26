@@ -239,6 +239,9 @@ jobs:
       - name: Rust backend format check
         run: cargo fmt -- --check
       - name: Test shared backend and standalone CLI
+        env:
+          # The runner has Chrome; without it the browser tests would skip.
+          WORKSPACER_REQUIRE_CHROMIUM: "1"
         run: cargo test --locked --no-fail-fast
 
       # The preceding owning tests already built this exact backend executable.

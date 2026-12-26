@@ -2787,6 +2787,196 @@
           }
         }
       }
+    },
+    "browser_open": {
+      "type": "browserOpenIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "go": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "newTab": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "tab": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "url": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "browser_snapshot": {
+      "type": "browserSnapshotIn",
+      "rule": {
+        "kind": "object",
+        "fields": {}
+      }
+    },
+    "browser_act": {
+      "type": "browserActIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "action": {
+            "kind": "string"
+          },
+          "clear": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "height": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "key": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "ms": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "ref": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "submit": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "text": {
+            "kind": "string"
+          },
+          "value": {
+            "kind": "string"
+          },
+          "width": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "y": {
+            "kind": "number",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "browser_screenshot": {
+      "type": "browserScreenshotIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "fullPage": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "ref": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "browser_logs": {
+      "type": "browserLogsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "clear": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "kind": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "browser_evaluate": {
+      "type": "browserEvaluateIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "expression": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "browser_close": {
+      "type": "browserCloseIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "tab": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "memory_note": {
+      "type": "memoryNoteIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "key": {
+            "kind": "string"
+          },
+          "supersedes": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "text": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "memory_recall": {
+      "type": "memoryRecallIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "query": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "memory_forget": {
+      "type": "memoryForgetIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "id": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "list_hosts": {
+      "type": "listHostsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "cwd": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "provider": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
     }
   }
 }

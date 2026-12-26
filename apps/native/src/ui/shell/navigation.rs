@@ -439,6 +439,13 @@ impl Workspace {
             if !self.demo && self.skills_readable() && !self.view.fleet.skills.is_loading() {
                 self.request(wks_native::requests::FleetRequest::Skills, cx);
             }
+            self.extras.note_confirm_forget = None;
+            if !self.demo
+                && self.notes_readable()
+                && !self.view.workspace.project_memory.is_loading()
+            {
+                self.request(wks_native::requests::WorkspaceRequest::ProjectMemory, cx);
+            }
         }
         if screen == Screen::Settings {
             self.load_terminal_shell(cx);
@@ -904,6 +911,9 @@ impl Workspace {
                 cx.listener(|this, _: &ToggleTerminal, window, cx| {
                     this.toggle_terminal(window, cx)
                 }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
             )
     }
 

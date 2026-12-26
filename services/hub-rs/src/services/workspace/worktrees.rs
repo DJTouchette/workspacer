@@ -96,6 +96,14 @@ pub async fn info(cwd: &Path) -> Value {
         Err(_) => json!({"isRepo":false,"directory":"accessible","gitStatus":"unknown"}),
     }
 }
+/// The Git directory every worktree of `cwd`'s repository shares.
+pub(super) async fn common_dir(cwd: &Path) -> Result<String> {
+    git_text(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await
+}
 async fn linked(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     let root = PathBuf::from(git_text(cwd, &["rev-parse", "--show-toplevel"]).await?);
     let marker = std::fs::symlink_metadata(root.join(".git"))?;
@@ -107,10 +115,7 @@ async fn linked(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     }
     let (own, common) = tokio::try_join!(
         git_text(cwd, &["rev-parse", "--absolute-git-dir"]),
-        git_text(
-            cwd,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
+        common_dir(cwd)
     )?;
     let own = std::fs::canonicalize(own)?;
     let common = std::fs::canonicalize(common)?;

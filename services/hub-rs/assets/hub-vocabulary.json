@@ -251,7 +251,29 @@
     "tickets.resolveProposal",
     "federation.peerConfig",
     "federation.addPeer",
-    "federation.removePeer"
+    "federation.removePeer",
+    "browser.open",
+    "browser.snapshot",
+    "browser.act",
+    "browser.screenshot",
+    "browser.logs",
+    "browser.evaluate",
+    "browser.close",
+    "browser.list",
+    "browser.navigate",
+    "browser.watch",
+    "browser.unwatch",
+    "browser.input",
+    "browser.decideSite",
+    "browser.forgetSite",
+    "browser.end",
+    "browser.recordings",
+    "browser.recording",
+    "browser.deleteRecordings",
+    "memory.note",
+    "memory.recall",
+    "memory.forget",
+    "memory.list"
   ],
   "routes": [
     {
@@ -1324,7 +1346,7 @@
       "Pattern": "hosts.resources",
       "Disposition": "guarded-by-capability",
       "Method": "hosts.resources",
-      "Reason": "the same object hosts.resources returns: this host's name, CPU, memory and IO pressure, available memory, free space on the hub state disk, work-queue slot usage and the admission gate's reasons. Guarding it by that method discloses exactly what the call plane already does. Only the hub publishes it (every 15 s and when the gate opens or closes; the topic has no provider publisher), so a forged sample cannot steer a client's placement view",
+      "Reason": "the same object hosts.resources returns: this host's name, CPU, memory and IO pressure, available memory, free space on the hub state disk, its processor, operating system, uptime and session counts, how much work is queued and the admission gate's reasons. Guarding it by that method discloses exactly what the call plane already does. Only the hub publishes it (every 15 s and when the gate opens or closes; the topic has no provider publisher), so a forged sample cannot steer a client's placement view",
       "Publisher": ""
     },
     {
@@ -1577,6 +1599,27 @@
       "Disposition": "guarded-by-capability",
       "Method": "launch.spawn",
       "Reason": "what a launch still in progress is doing: the new session's id, the stage (setup) and the worktree setup command now running, exactly as the owner configured it for the project. A command line can carry what the owner put in it, so only a caller that may itself start sessions receives it. Only the hub publishes it (refused to non-trusted publishers by the publish-ownership half of this registry)",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "browser.changed",
+      "Disposition": "host-only",
+      "Method": "",
+      "Reason": "a built-in browser's tabs, addresses, what its agent just did and which sites wait for the user. Only the server owner's own connections receive it: auth::Identity::may_consume refuses every browser.* topic to any other credential, an agent's operator token included. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry)",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "browser.frame.*",
+      "Disposition": "host-only",
+      "Method": "",
+      "Reason": "live pictures of the page in a built-in browser, which may show anything the user is signed in to there. Only the server owner's own connections receive it: auth::Identity::may_consume refuses every browser.* topic to any other credential, an agent's operator token included. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry)",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "browser.recordingsChanged",
+      "Disposition": "host-only",
+      "Method": "",
+      "Reason": "a refetch signal with an empty payload. Only the server owner's own connections receive it: auth::Identity::may_consume refuses every browser.* topic to any other credential, an agent's operator token included. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry)",
       "Publisher": ""
     }
   ],

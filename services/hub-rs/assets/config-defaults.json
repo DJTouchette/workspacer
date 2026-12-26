@@ -66,7 +66,10 @@
         "url": "http://localhost:8080"
       }
     ],
-    "hibernateAfter": 300
+    "hibernateAfter": 300,
+    "path": "",
+    "record": true,
+    "keepRecordingsDays": 7
   },
   "panes": {
     "defaultWidth": 800,
@@ -275,8 +278,8 @@
     }
   ],
   "queue": {
-    "maxAgents": 4,
     "maxShell": 2,
+    "maxCpuUsage": 90,
     "maxCpuPressure": 60,
     "maxMemoryPressure": 25,
     "minAvailableMemoryMb": 1024,

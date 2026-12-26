@@ -306,6 +306,11 @@ impl App {
 
     #[track_caller]
     fn open(&mut self, session: &str) {
+        // A linked machine's rows come after this machine's, and only a
+        // listed session can be selected.
+        self.until("its row", |this| {
+            this.view.sessions.roster.iter().any(|s| s.id == session)
+        });
         self.workspace.read_with(&self.visual, |this, _| {
             let select = Command::Select(session.into());
             this.controller.command(select).unwrap();

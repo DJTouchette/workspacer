@@ -121,11 +121,15 @@ pub fn hub_settings(config: &Value) -> Value {
             "worktreeRoot": config["agents"]["worktreeRoot"].as_str().map(str::trim).unwrap_or(""),
         },
         "fleetFullAccess": config["agents"]["fleetFullAccess"] == true,
+        // Off unless exactly true, like the hub's spawn plan.
+        "sharedMemory": config["agents"]["sharedMemory"] == true,
         "managerProvider": manager,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
         // Off unless exactly true, like the hub's `prewarm_resume`.
         "prewarmResume": config["sessions"]["prewarmResume"] == true,
+        // Likewise, like the hub's `prompt_suggestions`.
+        "promptSuggestions": config["sessions"]["promptSuggestions"] == true,
         // On unless it is exactly false, like the hub's `lookout_summaries`.
         "lookoutSummaries": config["agents"]["lookout"]["summaries"] != false,
         // Null until someone has chosen: each device then keeps its own.
@@ -141,6 +145,12 @@ pub fn hub_settings(config: &Value) -> Value {
         "pullRequestAutoLink": config["pullRequests"]["autoLink"] != false,
         "pullRequestNotifyAgent": config["pullRequests"]["notifyAgent"] != false,
         "ticketNotifyAgent": config["tickets"]["notifyAgent"] != false,
+        "browserPath": config["browser"]["path"].as_str().map(str::trim).unwrap_or(""),
+        // On unless exactly false.
+        "browserRecord": config["browser"]["record"] != false,
+        "browserKeepDays": config["browser"]["keepRecordingsDays"]
+            .as_u64()
+            .map_or(7, |days| days.clamp(1, 90)),
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -158,6 +168,9 @@ pub fn hub_settings(config: &Value) -> Value {
     })
 }
 
+/// How long recordings may be kept, as Settings offers it.
+pub const BROWSER_KEEP_DAYS: [u64; 4] = [1, 7, 30, 90];
+
 /// The assistant's folder when `agents.lookout.cwd` is empty, as Settings
 /// shows it.
 pub const DEFAULT_LOOKOUT_FOLDER: &str = "~/.workspacer/lookout";
@@ -173,12 +186,18 @@ pub struct HubSettings {
     pub keep_warm: KeepWarm,
     pub artifact_cleanup: ArtifactCleanup,
     pub fleet_full_access: bool,
+    /// `agents.sharedMemory`: new Claude and Codex sessions share a project's
+    /// notes instead of each keeping its own memory.
+    pub shared_memory: bool,
     pub manager_provider: Provider,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
     /// `sessions.prewarmResume`: opening a paused Claude session starts its
     /// CLI ahead of the message that resumes it.
     pub prewarm_resume: bool,
+    /// `sessions.promptSuggestions`: Claude suggests the next prompt after a
+    /// turn, in the sessions the user starts.
+    pub prompt_suggestions: bool,
     /// `agents.lookout.summaries`: the hub keeps running lineage summaries
     /// with the summary model.
     pub lookout_summaries: bool,
@@ -198,6 +217,12 @@ pub struct HubSettings {
     /// `tickets.notifyAgent`: tell the agent what others change on the
     /// tickets attached to its session.
     pub ticket_notify_agent: bool,
+    /// `browser.path`: the Chromium the hub runs ("": the one it finds).
+    pub browser_path: String,
+    /// `browser.record`: what agents do in the browser is recorded.
+    pub browser_record: bool,
+    /// `browser.keepRecordingsDays`: 1 to 90.
+    pub browser_keep_days: u64,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -289,15 +314,20 @@ mod tests {
                 },
                 "artifactCleanup": {"enabled": true, "minAgeHours": 1.0, "worktreeRoot": ""},
                 "fleetFullAccess": false,
+                "sharedMemory": false,
                 "managerProvider": "claude",
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "prewarmResume": false,
+                "promptSuggestions": false,
                 "lookoutSummaries": true,
                 "simpleChat": null,
                 "pullRequestAutoLink": true,
                 "pullRequestNotifyAgent": true,
                 "ticketNotifyAgent": true,
+                "browserPath": "",
+                "browserRecord": true,
+                "browserKeepDays": 7,
                 "lookoutCwd": "",
                 "lookoutFreshAfterIdleHours": 8,
                 "diagnose": {"provider": "", "claudeModel": ""},
@@ -368,6 +398,11 @@ mod tests {
         assert_eq!(set["pullRequestAutoLink"], true);
         assert_eq!(set["pullRequestNotifyAgent"], false);
         assert_eq!(set["ticketNotifyAgent"], false);
+        let browser = hub_settings(&json!({"browser": {
+            "path": " /opt/chromium ", "record": false, "keepRecordingsDays": 900}}));
+        assert_eq!(browser["browserPath"], "/opt/chromium");
+        assert_eq!(browser["browserRecord"], false);
+        assert_eq!(browser["browserKeepDays"], 90);
         // Pre-warm is off unless exactly true.
         assert_eq!(set["prewarmResume"], false);
         for (value, on) in [
@@ -379,6 +414,14 @@ mod tests {
             assert_eq!(read["prewarmResume"], on);
             assert_eq!(
                 <HubSettings as crate::requests::Reply>::parse(&read).map(|s| s.prewarm_resume),
+                Some(on)
+            );
+        }
+        for (value, on) in [(json!(true), true), (json!("true"), false)] {
+            let read = hub_settings(&json!({"agents": {"sharedMemory": value}}));
+            assert_eq!(read["sharedMemory"], on);
+            assert_eq!(
+                <HubSettings as crate::requests::Reply>::parse(&read).map(|s| s.shared_memory),
                 Some(on)
             );
         }

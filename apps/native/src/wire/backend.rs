@@ -40,6 +40,9 @@ const CREATE_ANSWER_WITHIN: Duration = Duration::from_secs(425);
 /// `pr.draft`: the model may be asked to write it (90 s).
 const DRAFT_ANSWER_WITHIN: Duration = Duration::from_secs(95);
 
+/// How long the Hosts page waits for one peer's graphs.
+const PEER_HISTORY_WITHIN: Duration = Duration::from_secs(3);
+
 fn answer_within(method: &str) -> Duration {
     match method {
         methods::GIT_COMMIT => COMMIT_ANSWER_WITHIN,
@@ -301,9 +304,38 @@ impl Backend {
     }
     // ---- host work queue (docs/host-work-queue.md) ----------------------
 
-    /// This hub's resource sample, slots and gate (`hosts.resources`).
+    /// This hub's resource sample, gate and last ten minutes
+    /// (`hosts.resources`).
     pub async fn host_resources(&self) -> Result<Value> {
-        self.call(methods::HOSTS_RESOURCES, json!({})).await
+        self.call(methods::HOSTS_RESOURCES, json!({"history": true}))
+            .await
+    }
+    /// The same from each connected peer in a `queue.targets` answer, asked
+    /// together. One that fails or takes too long is left out: the page
+    /// still has its sample, and loses only its graph.
+    async fn peer_resources(&self, targets: &Value) -> Value {
+        let peers = targets["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["local"] != true && t["connected"] == true)
+            .filter_map(|t| t["host"].as_str())
+            .filter(|name| crate::topology::federation::peer_name(name));
+        let reads = peers.map(|peer| async move {
+            let method = format!("hub:{peer}/{}", methods::HOSTS_RESOURCES);
+            let read = tokio::time::timeout(
+                PEER_HISTORY_WITHIN,
+                self.call(&method, json!({"history": true})),
+            );
+            Some((peer.to_owned(), read.await.ok()?.ok()?))
+        });
+        Value::Object(
+            futures_util::future::join_all(reads)
+                .await
+                .into_iter()
+                .flatten()
+                .collect(),
+        )
     }
     /// This hub's queue, and each peer's when `include_peers` (`queue.list`).
     pub async fn queue_list(&self, include_peers: bool) -> Result<Value> {
@@ -386,10 +418,17 @@ impl Backend {
     /// method's result or `{"error": "..."}`, so one failing (or missing on
     /// an older hub) does not hide the rest. See `hosts::Snapshot`.
     pub async fn hosts_snapshot(&self) -> Value {
-        let (resources, list, targets, config) = tokio::join!(
+        let (resources, list, (targets, peers), config) = tokio::join!(
             self.host_resources(),
             self.queue_list(true),
-            self.queue_targets(None, None),
+            async {
+                let targets = self.queue_targets(None, None).await;
+                let peers = match &targets {
+                    Ok(targets) => self.peer_resources(targets).await,
+                    Err(_) => json!({}),
+                };
+                (targets, peers)
+            },
             self.queue_config(),
         );
         let part = |result: Result<Value>| {
@@ -400,6 +439,7 @@ impl Backend {
             "list": part(list),
             "targets": part(targets),
             "config": part(config),
+            "peers": peers,
         })
     }
     /// Serializes one complete project transaction (fresh `config.get`,
@@ -775,6 +815,7 @@ async fn forward_embedded(
     shared: EmbeddedClient,
     sender: async_channel::Sender<Event>,
 ) {
+    use super::bus::LateFrames;
     use tokio::sync::broadcast::error::RecvError;
     use workspacer_hub::{Status, client::EVENTS_MISSED};
     let mut status = handle.status();
@@ -782,10 +823,17 @@ async fn forward_embedded(
     let stopped = |status: &mut tokio::sync::watch::Receiver<Status>| {
         !matches!(*status.borrow_and_update(), Status::Ready { .. })
     };
+    let mut late = LateFrames::default();
     loop {
+        if let Some(frame) = late.due(sender.len())
+            && sender.send(frame).await.is_err()
+        {
+            return;
+        }
         // `None`: this connection is over.
         let event = tokio::select! {
             _ = sender.closed() => return,
+            _ = tokio::time::sleep(LateFrames::RETRY), if late.waiting() => continue,
             changed = status.changed() => {
                 if changed.is_err() || stopped(&mut status) {
                     let _ = sender
@@ -809,6 +857,9 @@ async fn forward_embedded(
             },
         };
         if let Some(event) = event {
+            let Some(event) = late.pass(event, sender.len()) else {
+                continue;
+            };
             if sender.send(event).await.is_err() {
                 return;
             }

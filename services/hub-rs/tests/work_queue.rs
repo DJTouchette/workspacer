@@ -6,7 +6,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 
 /// A gate this machine always passes, whatever its memory and disk.
 fn open_gate(extra: Value) -> Value {
-    let mut config = json!({"maxCpuPressure":100,"maxMemoryPressure":100,"minAvailableMemoryMb":0,"minFreeDiskMb":0});
+    let mut config = json!({"maxCpuUsage":100,"maxCpuPressure":100,"maxMemoryPressure":100,"minAvailableMemoryMb":0,"minFreeDiskMb":0});
     for (key, value) in extra.as_object().unwrap() {
         config[key] = value.clone();
     }
@@ -115,7 +115,7 @@ async fn shell_items_run_to_completion_with_exit_code_and_output_tail() {
 }
 
 #[tokio::test]
-async fn shell_slots_hold_the_second_item_until_the_first_exits() {
+async fn the_script_limit_holds_the_second_item_until_the_first_exits() {
     let directory = tempfile::tempdir().unwrap();
     let hub = start(&directory.path().join("queue.json"));
     hub.ready().await.unwrap();
@@ -148,7 +148,10 @@ async fn shell_slots_hold_the_second_item_until_the_first_exits() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let waiting = item(&client, &second["item"]["id"]).await;
     assert_eq!(waiting["state"], "queued");
-    assert_eq!(waiting["waitReason"], "no free shell slot (1/1 running)");
+    assert_eq!(
+        waiting["waitReason"],
+        "1 running, the limit for scripts (queue.maxShell)"
+    );
     let resources = client.call("hosts.resources", json!({})).await.unwrap();
     assert_eq!(resources["queue"]["shellRunning"], 1);
     assert_eq!(resources["queue"]["queued"], 1);
@@ -174,7 +177,7 @@ async fn queued_items_cancel_and_stay_cancelled() {
     let hub = start(&directory.path().join("queue.json"));
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
-    // No shell slots: everything waits.
+    // No scripts allowed: everything waits.
     client
         .call("queue.setConfig", open_gate(json!({"maxShell":0})))
         .await
@@ -551,7 +554,8 @@ async fn shell_work_lands_on_a_host_token_peer_and_runs_there() {
 async fn any_places_on_the_best_eligible_host_and_explains_it() {
     let hubs = two_hubs().await;
     let owner = &hubs.owner;
-    // This machine's gate is open: a tie with the peers goes local.
+    // Every gate is open. Which of the three wins depends on this machine's
+    // load at each hub's own sample, so only placement's unit tests pin that.
     owner
         .call("queue.setConfig", open_gate(json!({})))
         .await
@@ -563,7 +567,12 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
     let rows = targets["targets"].as_array().unwrap();
     let hosts: Vec<_> = rows.iter().map(|t| t["host"].as_str().unwrap()).collect();
     assert_eq!(hosts, ["local", "box", "ops", "quiet"]);
-    assert_eq!(targets["best"], "local");
+    assert!(hosts[..3].contains(&targets["best"].as_str().unwrap()));
+    assert!(
+        rows[..3]
+            .iter()
+            .all(|row| { row["eligible"] == true && row["reasons"][0] == "accepting work" })
+    );
     assert_eq!(rows[3]["eligible"], false);
     assert!(
         rows[3]["reasons"]
@@ -572,6 +581,22 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
             .contains(&json!("dispatch is not enabled for this peer"))
     );
     assert!(rows[1]["resources"]["queue"]["shellSlots"].is_u64());
+    // A peer's stats and its recent history read like this host's own.
+    let stats = owner
+        .call("hub:box/hosts.resources", json!({"history":true}))
+        .await
+        .unwrap();
+    assert!(stats["memory"]["availableMb"].is_u64(), "{stats}");
+    assert!(stats["system"]["os"].is_string(), "{stats}");
+    let history = &stats["history"];
+    let points = history["memoryPct"].as_array().unwrap();
+    assert!(!points.is_empty() && points.iter().all(serde_json::Value::is_number));
+    assert_eq!(history["cpuPct"].as_array().unwrap().len(), points.len());
+    let plain = owner
+        .call("hub:box/hosts.resources", json!({}))
+        .await
+        .unwrap();
+    assert!(plain.get("history").is_none());
     // A cwd only this machine has keeps local eligible; peers do not
     // advertise it, and that does not fail placement.
     let directory = tempfile::tempdir().unwrap();
@@ -598,7 +623,10 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
         .unwrap();
     assert_eq!(targets["best"], "box");
     let local_reasons = targets["targets"][0]["reasons"].to_string();
-    assert!(local_reasons.contains("gate closed"), "{local_reasons}");
+    assert!(
+        local_reasons.contains("not accepting work: free disk"),
+        "{local_reasons}"
+    );
     let mut anywhere = shell("echo placed");
     anywhere["host"] = json!("any");
     let landed = owner.call("queue.submit", anywhere).await.unwrap();

@@ -5,12 +5,13 @@ use crate::services::{
     launch::agent_lifecycle::{LaunchPreparation, Operation},
     launch::spawn_plan::Plan,
     platform::atomic_json,
+    workspace::memory::{self, Memory},
 };
 use anyhow::{Result, bail};
 use base64::Engine;
 use rand::RngCore;
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// The Workspacer session a process runs in, for a `workspacer` command an
 /// agent starts. Names nothing secret; see [`SessionFacade::identify`].
@@ -40,6 +41,9 @@ pub struct SessionFacade {
     /// Additional trusted launch contract. Built-in skill pointers and manager
     /// doctrine are composed per session, never inferred from permission grants.
     pub instructions: String,
+    /// The projects' shared notes, for launches that take them
+    /// ([`Plan::shared_memory`]).
+    pub memory: Option<Arc<Memory>>,
 }
 impl SessionFacade {
     async fn ready(&self) -> Result<()> {
@@ -148,7 +152,28 @@ impl SessionFacade {
         env[ACCESS_FILE_ENV] = json!(tokens.to_string_lossy());
         Ok(())
     }
-    fn mint(&self, plan: &Plan, generation: &str, token: &str) -> Result<()> {
+    /// The project and opening notes this launch takes, if it takes the shared
+    /// memory. When they cannot be had it keeps its Provider's own.
+    async fn shared_memory(&self, plan: &Plan, cwd: &std::path::Path) -> Option<(String, String)> {
+        if !plan.shared_memory || plan.isolated || plan.metadata["lookout"] == true {
+            return None;
+        }
+        let memory = self.memory.as_ref()?;
+        match memory.opening(cwd).await {
+            Ok(opening) => Some(opening),
+            Err(error) => {
+                tracing::warn!(session = %plan.session_id, %error, "launching without the shared project memory");
+                None
+            }
+        }
+    }
+    fn mint(
+        &self,
+        plan: &Plan,
+        project: Option<&str>,
+        generation: &str,
+        token: &str,
+    ) -> Result<()> {
         let label = format!("session:{}", plan.session_id);
         auth::update_records(&self.tokens, |records| {
             records.retain(|r| r.label != label);
@@ -165,6 +190,17 @@ impl SessionFacade {
             record.metadata.insert("plugins".into(), json!(["*"]));
             if plan.metadata["isWakeTarget"] == true {
                 record.metadata.insert("role".into(), json!("manager"));
+            }
+            // What `memory.*` lets this session touch, and why its MCP
+            // catalog has the memory tools.
+            if let Some(project) = project {
+                let access = memory::Access {
+                    project: project.to_owned(),
+                    provider: plan.provider.clone(),
+                };
+                record
+                    .metadata
+                    .insert(memory::RECORD_KEY.into(), serde_json::to_value(access)?);
             }
             records.push(record);
             Ok(())
@@ -222,6 +258,12 @@ impl LaunchPreparation for SessionFacade {
             if enabled {
                 self.identify(plan)?;
             }
+            // Its tools come with the facade, so not without it.
+            let (project, notes) = match enabled {
+                true => self.shared_memory(plan, &cwd).await,
+                false => None,
+            }
+            .unzip();
             // Claude reads its MCP servers from a per-session file.
             let mut allowed = vec![];
             let config = if plan.provider == "claude" {
@@ -276,9 +318,9 @@ impl LaunchPreparation for SessionFacade {
                     let written = config
                         .as_ref()
                         .map(|(path, document)| scope.spawn(|| atomic_json(path, document, true)));
-                    let minted = token
-                        .as_deref()
-                        .map_or(Ok(()), |token| self.mint(prepared, generation, token));
+                    let minted = token.as_deref().map_or(Ok(()), |token| {
+                        self.mint(prepared, project.as_deref(), generation, token)
+                    });
                     let panicked = || anyhow::anyhow!("launch preparation panicked");
                     (
                         launch.map(|work| work.join().map_err(|_| panicked())),
@@ -298,6 +340,27 @@ impl LaunchPreparation for SessionFacade {
                     instructions.push_str("\n\n");
                 }
                 instructions.push_str(&self.instructions);
+            }
+            if let Some(notes) = notes {
+                if !instructions.is_empty() {
+                    instructions.push_str("\n\n");
+                }
+                instructions.push_str(&notes);
+                crate::services::launch::spawn_plan::provider_memory_off(plan);
+                // Claude is allowed the whole facade; Codex would stop at
+                // the first note and ask the user.
+                if plan.provider == "codex"
+                    && let Some(extras) = plan.request["extra_args"].as_array_mut()
+                {
+                    for tool in memory::TOOLS {
+                        extras.extend([
+                            json!("-c"),
+                            json!(format!(
+                                "mcp_servers.workspacer.tools.{tool}.approval_mode=\"approve\""
+                            )),
+                        ]);
+                    }
+                }
             }
             if plan.provider == "claude" {
                 let key = if plan.endpoint == "/sessions/spawn" {

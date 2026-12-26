@@ -25,6 +25,7 @@ pub(super) mod session_tools;
 pub(super) mod shared_sidebar;
 pub(super) mod sidebar;
 pub(super) mod slash;
+pub(super) mod suggestions;
 pub(super) mod terminal;
 pub(super) mod titles;
 pub(super) mod triage;

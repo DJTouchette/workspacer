@@ -778,7 +778,24 @@ impl Workspace {
             cx.entity().downgrade(),
             move |this: &mut Self, bounds, _| {
                 let base = bounds.size.width - extra;
-                let changed = (this.title_base_width - base).abs() > gpui::px(0.01);
+                let mut changed = (this.title_base_width - base).abs() > gpui::px(0.01);
+                // Beside its actions, a capsule as wide as its column (less
+                // the padding and its border) has squeezed the title. That
+                // counts once for each width of the column.
+                let column = this.header_bounds.size.width;
+                let whole =
+                    extra <= gpui::px(0.) || bounds.size.width < column - px(40.) - gpui::px(3.);
+                let (rest, at) = this.title_rest_width;
+                if (whole || at != column) && ((rest - base).abs() > gpui::px(0.01) || at != column)
+                {
+                    this.title_rest_width = (base, column);
+                    changed = true;
+                }
+                let fixed = (base - this.title_text_width).max(gpui::px(0.));
+                if whole && (this.title_fixed_width - fixed).abs() > gpui::px(0.01) {
+                    this.title_fixed_width = fixed;
+                    changed = true;
+                }
                 if changed {
                     this.title_base_width = base;
                 }
@@ -1075,7 +1092,15 @@ impl Workspace {
                         this.title_reveal.tap(std::time::Instant::now());
                         cx.notify();
                     }))
-                    .child(title.to_owned()),
+                    .child(title.to_owned())
+                    .child(measure(
+                        cx.entity().downgrade(),
+                        |this: &mut Self, bounds, _| {
+                            let changed = this.title_text_width != bounds.size.width;
+                            this.title_text_width = bounds.size.width;
+                            changed
+                        },
+                    )),
             )
             .when_some(session.filter(|_| !narrow), |d, session| {
                 // The model chip is the model/effort control: it opens Change
@@ -1172,6 +1197,28 @@ impl Workspace {
                     .unwrap_or_default(),
             )
             .children(session.and_then(|session| self.render_tasks_chip(session, cx)))
+            .children(session.and_then(|session| self.render_browser_chip(session, cx)))
+    }
+
+    /// The room beside a title squeezed to nothing for what the capsule
+    /// reveals; `None` before it was measured.
+    pub(in crate::ui) fn title_tools_room(&self) -> Option<gpui::Pixels> {
+        let column = self.header_bounds.size.width;
+        // The column's padding and the border, then the divider and gaps.
+        (column > gpui::px(0.) && self.title_fixed_width > gpui::px(0.))
+            .then(|| column - px(40.) - gpui::px(2.) - self.title_fixed_width - px(17.))
+    }
+
+    pub(in crate::ui) fn title_tools_that_fit(&self) -> usize {
+        self.title_tools_room().map_or(TITLE_TOOLS, |room| {
+            let gauge = self.selected_session().and_then(Gauge::of);
+            let figures = if gauge.is_some() && self.title_carries_context() {
+                gauge::FIGURES
+            } else {
+                0.
+            };
+            ((unzoom(room) - figures + 2.) / TITLE_TOOL).max(0.) as usize
+        })
     }
 
     /// The session's tools: revealed in the title capsule, or stacked in the
@@ -1196,13 +1243,21 @@ impl Workspace {
                 label
             }
         };
+        // A capsule too narrow for every tool leaves some to the command
+        // palette and their keys, rather than drawing past its edge. Each
+        // number below is how many others are kept first.
+        let fits = if floating {
+            TITLE_TOOLS
+        } else {
+            self.title_tools_that_fit()
+        };
         div()
             .flex()
             .when(floating, |d| d.flex_col())
             .items_center()
             .gap(px(2.))
             .flex_shrink_0()
-            .child(
+            .children((fits > 0).then(|| {
                 self.icon_button("open-changes", here("Changes"), IconName::Replace, local)
                     .debug_selector(|| "open-changes".into())
                     .when(local, |d| {
@@ -1212,9 +1267,9 @@ impl Workspace {
                             }
                             this.open_feature(Screen::Changes, window, cx)
                         }))
-                    }),
-            )
-            .child(
+                    })
+            }))
+            .children((fits > 1).then(|| {
                 self.icon_button(
                     "open-editor",
                     here("Files and editor (Ctrl+Shift+E)"),
@@ -1228,9 +1283,9 @@ impl Workspace {
                             this.open_selected_editor(window, cx)
                         }
                     }))
-                }),
-            )
-            .child(
+                })
+            }))
+            .children((fits > 2).then(|| {
                 self.icon_button(
                     "open-terminal",
                     if self.terminal.open {
@@ -1251,9 +1306,32 @@ impl Workspace {
                             this.toggle_terminal(window, cx)
                         }
                     }))
-                }),
-            )
-            .child(
+                })
+            }))
+            .children((fits > 6).then(|| {
+                self.icon_button(
+                    "open-browser",
+                    if self.browser_showing() {
+                        "Hide browser (Ctrl+Shift+B)"
+                    } else {
+                        here("Browser (Ctrl+Shift+B)")
+                    },
+                    IconName::Globe,
+                    local || self.browser_showing(),
+                )
+                .debug_selector(|| "open-browser".into())
+                .when(self.browser_showing(), |d| {
+                    d.text_color(rgb(self.palette().accent))
+                })
+                .when(local || self.browser_showing(), |d| {
+                    d.on_click(cx.listener(move |this, event, window, cx| {
+                        if floating || this.title_action_allowed(event) {
+                            this.toggle_browser(window, cx)
+                        }
+                    }))
+                })
+            }))
+            .children((fits > 3).then(|| {
                 self.icon_button(
                     "open-history",
                     "Conversation history",
@@ -1268,9 +1346,9 @@ impl Workspace {
                         }
                         this.open_feature(Screen::History, window, cx)
                     }))
-                }),
-            )
-            .child(
+                })
+            }))
+            .children((fits > 4).then(|| {
                 self.icon_button("open-session", "Session details", IconName::Info, selected)
                     .debug_selector(|| "open-session".into())
                     .when(selected, |d| {
@@ -1280,9 +1358,9 @@ impl Workspace {
                             }
                             this.open_feature(Screen::Session, window, cx)
                         }))
-                    }),
-            )
-            .child(
+                    })
+            }))
+            .children((fits > 5).then(|| {
                 self.icon_button(
                     "open-model",
                     "Change model or effort",
@@ -1297,9 +1375,9 @@ impl Workspace {
                         }
                         this.open_feature(Screen::Model, window, cx)
                     }))
-                }),
-            )
-            .child(self.handoff_action(floating, cx))
+                })
+            }))
+            .children((fits > 7).then(|| self.handoff_action(floating, cx)))
     }
 
     /// "Continue with…": the other provider's successor (see `handoff.rs`).
@@ -1673,6 +1751,9 @@ pub(in crate::ui) fn page_drag_strip() -> Option<Div> {
 
 /// The title capsule's corner radius (half its 40px height); the notice
 /// island under it keeps the same curve.
+/// The tools the title capsule reveals, and what each takes with its gap.
+pub(in crate::ui) const TITLE_TOOLS: usize = 8;
+pub(in crate::ui) const TITLE_TOOL: f32 = control::HEIGHT_SM + 2.;
 pub(in crate::ui) const ISLAND_RADIUS: f32 = 20.;
 /// Shown while older retained messages are left out of the transcript.
 const OMITTED_NOTICE: &str =

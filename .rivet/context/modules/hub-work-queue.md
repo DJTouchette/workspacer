@@ -14,10 +14,11 @@ related_paths:
   - "services/hub-rs/src/services/scheduling/host_resources.rs"
   - "services/hub-rs/src/services/scheduling/jobs.rs"
   - "services/hub-rs/src/federation.rs"
+  - "services/hub-rs/src/mcp/hosts.rs"
   - "services/hub-rs/tests/work_queue.rs"
   - "contracts/host-trusted-config-cases.json"
 owner: Damien Touchette
-last_reviewed: 2026-11-04
+last_reviewed: 2026-12-25
 ---
 
 # Hub work queue
@@ -35,7 +36,7 @@ change it first. This note is the map for changing the code.
   `queue.list {includePeers}`, `projectLinks.matrix`) run async, the rest
   run blocking off the async workers.
 - `model.rs`: pure rules — submit parsing, priority-then-FIFO order, per-kind
-  slot admission (`plan`), restart recovery, retention, listing order.
+  admission (`plan`), restart recovery, retention, listing order.
 - `placement.rs`: pure, deterministic scoring for `queue.targets` and
   `host: "any"` (`evaluate` → rows with `eligible`, `score`, `reasons`, plus
   `best`). Unit-tested there; keep I/O out of it.
@@ -43,7 +44,8 @@ change it first. This note is the map for changing the code.
   `cancel_routed`, `list_with_peers`, `place`/`targets` (per-peer reads run
   concurrently), the peer `hosts.resources` cache, and `job_item_active` for
   the job scheduler's overlap rule.
-- `host_resources.rs`: the 5 s sampler and the resource gate. Windows CPU usage
+- `host_resources.rs`: the 5 s sampler, its ten-minute history and the
+  resource gate. Windows CPU usage
   comes from `GetSystemTimes`, never sysinfo: its first PDH query took 0.2 s on
   an idle CI runner and 30 s on a loaded one, and cannot be interrupted.
 - Runtime wiring (`runtime.rs`): the queue installs **before** jobs (jobs get
@@ -72,7 +74,24 @@ change it first. This note is the map for changing the code.
   fixture `contracts/host-trusted-config-cases.json`). Only `queue.setConfig`
   (owner) writes it.
 
-## Slot lifetime
+## Admission: load, not a count
+
+Nothing limits how many agents a host runs (`queue.maxAgents` is gone; an old
+config file that has it still loads). The gate decides, and because it reads
+averages it lags: `plan` starts one agent per pass and `SPAWN_SETTLE` (10 s,
+PSI's window) must pass before the next, or a long queue would all start before
+the first one shows. Do not remove that pacing as redundant. `queue.maxShell`
+stays: it bounds owner scripts, not agents.
+
+PSI exists only on Linux, so `queue.maxCpuUsage` (one-minute mean, 90%) is the
+only CPU check on macOS and Windows; 100 turns it off, which is what tests that
+need an always-open gate set.
+
+`sessions {live, working}` in `hosts.resources` counts every session on the
+host: read whole at start and every 60 s, kept current from
+`sessions.snapshot`. It is reported, never scored.
+
+## When an item is finished
 
 Shell: process start to exit (timeout kills). Spawn: from `launch.spawn`
 until the agent is idle after working, waits on a person, ends or stops
@@ -80,6 +99,11 @@ until the agent is idle after working, waits on a person, ends or stops
 re-check as backstop). Every stored change bumps `updatedAt`.
 
 ## Placement and federation
+
+Placement ranks by `Room::headroom` (free cores held down by free memory, minus
+queued items, in whole cores so noise does not move work between equal hosts).
+Agents get the same observation through the MCP tool `list_hosts`
+(`src/mcp/hosts.rs`), which only reshapes `queue.targets`.
 
 `FORWARD_TOPICS` includes `hosts.*` and `queue.*`; the queue's run loop caches
 forwarded peer `hosts.resources` by the configured peer name (`event.hub`).

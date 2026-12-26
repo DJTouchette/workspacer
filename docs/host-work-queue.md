@@ -7,11 +7,14 @@ Change it here first if the contract has to move.
 ## Goals
 
 - A host runs agent prompts and shell scripts through a **queue** that admits
-  work only when it has a free **slot** and the **resource gate** passes.
+  work while the **resource gate** passes. No setting says how many agents a
+  machine may run: its measured load decides.
 - A submitter (a scheduled job, a prompt typed in a client, an agent) picks the
   **host**: this machine, a named federation peer, or `any` (best fit).
-- Clients show every host's resources, slots, and queue, and let the owner
-  cancel queued work and tune the limits.
+- Agents see every connected machine's load (the `list_hosts` tool) and
+  decide where work goes.
+- Clients show every host's resources and queue, and let the owner cancel
+  queued work and tune the limits.
 
 Non-goals for this iteration: bin-packing, preemption, moving running work,
 automatic retry of work whose outcome is unknown, Electron desktop UI.
@@ -44,16 +47,40 @@ Elsewhere those fields are `null`, which means unknown, not zero.
 {
   "host": "local-hub-name",
   "sampledAt": 1762300000000,
-  "cpu":    { "cores": 8, "load1": 1.2, "usagePct": 23.5, "pressureAvg10": 3.1 },
-  "memory": { "totalMb": 31800, "availableMb": 12000, "pressureAvg10": 0.0 },
+  "cpu":    { "model": "AMD Ryzen 7 7840U", "cores": 8, "load1": 1.2, "usagePct": 23.5, "usageAvgPct": 19.8, "pressureAvg10": 3.1 },
+  "memory": { "totalMb": 31800, "availableMb": 12000, "swapTotalMb": 8192, "swapFreeMb": 8000, "pressureAvg10": 0.0 },
   "io":     { "pressureAvg10": 0.4 },
   "disk":   { "path": "/home/me/.config/workspacer-hub", "freeMb": 80000, "totalMb": 500000 },
+  "system": { "os": "Arch Linux", "arch": "x86_64", "uptimeSec": 86400 },
+  "sessions": { "live": 5, "working": 2 },
   "queue":  {
-    "agentSlots": 4, "agentsRunning": 1,
+    "agentsRunning": 1,
     "shellSlots": 2, "shellRunning": 0,
     "queued": 3,
     "gate": { "open": true, "reasons": [] }
   }
+}
+```
+
+- `usagePct` is the last 5 s; `usageAvgPct` is the mean of the last minute,
+  `null` until 30 s have been sampled.
+- `cpu.model` is `null` on Windows. `load1` is `null` there too.
+- `sessions` counts every live session on the host, however it was started,
+  and those mid-turn. `null` until counted, or on a hub without an engine.
+  `queue.agentsRunning` counts only the queue's own running items.
+- Older hubs send `queue.agentSlots`, and none of `usageAvgPct`, `model`,
+  `swap*`, `system`, `sessions` or `history`. Clients ignore the first and
+  read the rest as unknown.
+
+`hosts.resources { "history": true }` adds the last ten minutes, one column per
+metric, oldest first, all the same length (at most 120), `null` where a reading
+is unknown. The event never carries it:
+
+```json
+"history": {
+  "everyMs": 5000,
+  "cpuPct": [null, 12.5], "memoryPct": [61.0, 61.2],
+  "cpuPressure": [0.0, 0.3], "memoryPressure": [0.0, 0.0], "ioPressure": [0.1, 0.0]
 }
 ```
 
@@ -65,12 +92,16 @@ Any reason closes the gate. Unknown metrics never close it.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `queue.maxAgents` | 4 | Concurrent queue-started agents holding a slot |
-| `queue.maxShell` | 2 | Concurrent shell items |
+| `queue.maxShell` | 2 | Concurrent shell items (0 pauses them) |
+| `queue.maxCpuUsage` | 90 | One-minute mean CPU use (%); at or above closes the gate. 100 turns this off. The only CPU check on macOS and Windows, which have no PSI |
 | `queue.maxCpuPressure` | 60 | PSI cpu some avg10 (%); at or above closes the gate |
 | `queue.maxMemoryPressure` | 25 | PSI memory some avg10 (%) |
 | `queue.minAvailableMemoryMb` | 1024 | |
 | `queue.minFreeDiskMb` | 2048 | Free space on the hub state disk |
+
+There is no agent limit. `queue.maxAgents` was removed: a config file that
+still has it is read without complaint and the value ignored, and
+`queue.setConfig` refuses it as an unknown setting.
 
 ## Queue items
 
@@ -88,7 +119,7 @@ Any reason closes the gate. Unknown metrics never close it.
   "sessionId": "set once a spawn item started",
   "exitCode": null,
   "detail": "last line of output, refusal, or error (≤ 2000 bytes)",
-  "waitReason": "why it is still queued: no free slot / gate reasons"
+  "waitReason": "why it is still queued: gate reasons, script limit, or the last agent is still being measured"
 }
 ```
 
@@ -107,17 +138,19 @@ and drops `permissionMode` — the mapping inline jobs apply for
 host credential, may set it.
 
 Ordering is by higher `priority` first, then FIFO by `enqueuedAt`. A head item
-that cannot start because of a kind-specific slot does not block the other
-kind.
+that cannot start for a reason of its own kind does not block the other kind.
 
-Slot lifetime:
+Agents start **one at a time**, at least 10 s apart (the window PSI averages
+over), so each one's load reaches the gate before the next is admitted. That
+is a pace, not a cap: on a machine with room, a long queue keeps starting.
+
+When an item is finished:
 - **shell**: from process start to exit (timeout kills it; the default
   `timeoutSec` is 3600, capped at 86400).
 - **spawn**: from `launch.spawn` until the agent first becomes idle after its
   prompt (turn finished or waiting for input), or ends, or is stopped. The
   item is then `done` (`failed` if the spawn or prompt delivery failed, or the
-  session ended with an error). An agent waiting for the user does not hold a
-  slot.
+  session ended with an error).
 
 On hub start, items persisted as `running` become `unknown` with detail
 `"hub restarted while running"`. Queued items survive restarts.
@@ -167,7 +200,7 @@ Identity (hub implementation notes):
 | `queue.list` | authenticated | `{ "includePeers"?: bool }` → `{ "host": "...", "items": [...], "peers": [{ "peer": "name", "ok": bool, "error"?: "...", "items": [...] }] }`. Peer fan-out uses a 10 s per-peer budget; a failed peer costs only its rows. |
 | `queue.submit` | spawn: as `launch.spawn`; shell: owner (or host-credential peer) | `{ "host"?: "" \| "local" \| "<peer>" \| "any", "kind", "label"?, "priority"?, "spawn"? \| "shell"?, "source"? }` → `{ "host": "<where it landed>", "item": {...} }`. `host` in the result is this hub's name for a local landing and the **configured peer name** for a remote one. |
 | `queue.cancel` | owner, or the submitter's own peer credential for `source.kind == "remote"`; `host: "<peer>"` is owner only | `{ "id", "host"? }` → `{ "ok": true, "item": {...} }`. Only `queued` items can be cancelled; a running item is refused with a clear error. `host: "<peer>"` forwards to `hub:<peer>/queue.cancel`. |
-| `queue.config` | authenticated | `{}` → `{ "maxAgents": 4, ... }` (effective values) |
+| `queue.config` | authenticated | `{}` → `{ "maxShell": 2, ... }` (effective values) |
 | `queue.setConfig` | owner | partial object of the keys above → effective config |
 | `queue.targets` | authenticated | `{ "kind"?: "spawn" \| "shell", "provider"?, "cwd"? }` → `{ "targets": [ { "host": "local" \| "<peer>", "local": bool, "connected": bool, "dispatch": bool, "resources": {...} \| null, "providers": [{ "provider", "found", "authenticated" }], "cwds": ["/abs/..."], "eligible": bool, "score": number, "reasons": ["..."] } ], "best": "local" \| "<peer>" \| null }` |
 
@@ -207,13 +240,20 @@ Placement scoring (deterministic and explainable through `reasons`):
     lacking it are merely ineligible, and placement fails only when no host
     at all is eligible (the error lists each host's reasons).
   - Unknown resources (peer read failed) keep an otherwise eligible peer
-    eligible but rank it like a closed gate with no free slots.
-- Among eligible hosts: gate open beats closed. Then more free slots of the
-  item's kind, then lower `queued`, then lower memory pressure, then local
-  beats remote on a tie (then peer name, ascending).
-- `score` folds those tiers into one number (`1 + 10⁶·gateOpen +
-  10⁴·min(free, 99) + 100·(99 − min(queued, 99)) + 0.99·(100 − memPressure)`,
+    eligible but rank it last.
+- Among eligible hosts, in order: accepting work (gate open and, for shell,
+  below the script limit) beats not accepting; more **headroom**; lower
+  `queued`; lower memory pressure; local beats remote (then peer name,
+  ascending).
+- **Headroom** is free cores (`cores` x idle share, from `usageAvgPct`, else
+  `usagePct`), held down to free memory at 2 GiB per core, minus `queued`,
+  rounded to whole cores. An unmeasured metric never counts as free. The
+  number of agents running plays no part.
+- `score` folds those tiers into one number (`1 + 10⁷·accepting +
+  10⁴·headroom + 100·(99 − min(queued, 99)) + 0.99·(100 − memPressure)`,
   2 decimals); ineligible hosts score 0.
+- `reasons` states the numbers: `accepting work`, `5.2 cores free`,
+  `11.7 GB memory free`, `0 queued`, `memory pressure 0.4`.
 
 A forward to a peer that fails before it is sent says `was not sent`; a
 definite refusal by the peer says `peer <name> refused …`; a timeout or a
@@ -362,13 +402,23 @@ Hub implementation notes:
   submit while an older remote item still runs.
 - A submission whose outcome is unknown is an `error` row, not retried.
 
+## Agents: `list_hosts`
+
+The MCP tool `list_hosts { cwd?, provider? }` is `queue.targets` for
+agents: one row per machine (this one and every configured peer) with its
+load, live sessions, whether it can take an agent and why, whether it is
+over its limits (`busy`: its gate is closed; it still can), and, with `cwd`,
+the matching folder there. `suggested` is placement's `best`. The agent then
+passes the row's `hub` and `cwd` to `spawn_agent`. It only informs: nothing
+is reserved, and the destination checks authority itself.
+
 ## Clients
 
 Native (`apps/native`):
-- **Hosts view**: one card per host (local and peers) with CPU, memory and IO
-  pressure, available memory, free disk, slot usage, gate state and reasons,
-  and that host's queue (cancel for queued items). Owner can edit the local
-  limits.
+- **Hosts view**: one card per host (local and peers) with CPU, memory and
+  disk gauges, ten-minute graphs, pressure, live sessions, gate state and
+  reasons, and that host's queue (cancel for queued items). Owner can edit the
+  local limits.
 - **Launch**: a host picker (This machine / each dispatch-enabled peer /
   Best fit) and, for non-local or "queue" launches, submission through
   `queue.submit` with `kind: "spawn"`. The cwd choices come from the selected

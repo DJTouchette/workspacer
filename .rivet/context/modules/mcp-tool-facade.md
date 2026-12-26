@@ -4,6 +4,7 @@ tags: [hub, mcp, agents, authentication, plugins]
 related_paths:
   - "services/hub-rs/src/mcp.rs"
   - "services/hub-rs/src/mcp/ui.rs"
+  - "services/hub-rs/src/mcp/browser.rs"
   - "services/hub-rs/assets/mcp-tools.json"
   - "services/hub-rs/assets/mcp-help.json"
   - "services/hub-rs/src/services/launch/session_facade.rs"
@@ -25,7 +26,7 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 118
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 129
 operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
@@ -37,6 +38,10 @@ unless `cwd` is given, and links the result as the agent's (`source:
 (detached HEAD, default branch, nothing ahead) come back before anything is
 pushed.
 
+`list_hosts` (`mcp/hosts.rs`, operator) reshapes `queue.targets` for an
+agent choosing where to spawn: its rows' `hub` and `cwd` are `spawn_agent`'s
+arguments, and an unknown reading is left out rather than sent as null.
+
 The ticket tools (`mcp/tickets.rs`, operator) change nothing: `get_ticket`
 calls `tickets.get` for `key`, or for the only ticket in the calling
 session's `sessions.references`, and `search_tickets` calls `tickets.search`.
@@ -46,13 +51,29 @@ proposal (`tickets.propose`) that only the server's owner can approve
 (`tickets.approveProposal`, no tool), and `ticket_proposals` lists the
 session's own. `admission::sanitize` takes the session from the token.
 
+The browser tools (`mcp/browser.rs`, operator) drive the calling session's own
+built-in browser (`docs/architecture/browser.md`): `browser_open`,
+`browser_snapshot`, `browser_act`, `browser_screenshot`, `browser_logs`,
+`browser_evaluate` and `browser_close`. `callerSessionId` comes from the
+credential, and a client that is no session is refused. They answer short text
+rather than the bus's JSON, with the notice about external information before
+anything a page wrote (its title too). `browser_screenshot` answers an MCP image
+block and a caption: `call_tool` sends a tool's own content blocks
+(`Answer::Blocks`) as they are, and every other tool's JSON as text. A picture
+over 5 MB of base64 is refused with what to do instead, since a block that
+the model's API rejects would end the agent's turn.
+
+The memory tools (`memory_note`, `memory_recall`, `memory_forget`) are listed
+only for a session whose credential carries the
+[project memory](project-memory.md) (`Identity.memory`, `offers()` in `mcp.rs`).
+
 `open_guide` and `open_plugin` were removed: the panes they opened do not
 exist in the native app. `mcp/ui.rs` maps the remaining UI tools to bus topics
 (`focus_agent`, `open_pane`/`open_browser`, `open_spawn_dialog`,
 `run_ui_action`) and forwards only each tool's documented keys. The
 descriptions of `open_pane`, `open_browser`, `run_ui_action` and `notify`
-describe native behaviour: `open_browser` offers an `http(s)` page that the
-person opens in their own browser; `open_pane` names the views the app has;
+describe native behaviour: `open_browser` offers the person an `http(s)` page,
+which they open in the app or in their own browser (`browser_open` is the agent's own); `open_pane` names the views the app has;
 unknown pane types and action ids show a notice and do nothing. What the
 native window does with each request is in `apps/native/src/shell/ui_requests.rs`.
 

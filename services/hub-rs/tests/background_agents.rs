@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const FAILED: i32 = 1;
@@ -245,6 +246,10 @@ fn agents_run_from_the_command_line_without_an_app() {
         cli(&["logs", "first", "--json"]).is(0).out.lines().count(),
         4
     );
+    // Sent while another message is answered, it waits for its own answer.
+    cli(&["send", "first", "slow", "one"]).is(0);
+    let second = cli(&["send", "first", "--wait", "slow", "two"]).is(0);
+    assert!(second.out.ends_with("echo: slow two\n"), "{}", second.out);
     cli(&["logs", "nobody"]).is(FAILED).says("no agent called");
     cli(&["approve", "first"]).is(FAILED).says("not waiting");
 
@@ -356,6 +361,19 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["send", "boss", "--wait", "cli workspacer shutdown --force"])
         .is(0)
         .says("not available inside an agent's session");
+
+    // The hub tells an agent when one it started has finished, which is a turn
+    // of its own: closing now would rightly say that it is still at work.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !cli(&["logs", "boss"])
+        .is(0)
+        .out
+        .contains("echo: [fleet] Worker finished")
+    {
+        assert!(Instant::now() < deadline, "boss never heard that kid ended");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    cli(&["wait", "boss"]).is(0);
 
     // Closing pauses, and the user's next message resumes.
     cli(&["shutdown"]).is(0).says("stopped");

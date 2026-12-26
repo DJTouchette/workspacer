@@ -35,6 +35,13 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
+    /// Whether any image drawn comes from this tile (Workspacer patch).
+    pub(crate) fn shows_tile(&self, tile: &AtlasTile) -> bool {
+        self.polychrome_sprites
+            .iter()
+            .any(|sprite| sprite.tile == *tile)
+    }
+
     pub fn clear(&mut self) {
         self.paint_operations.clear();
         self.primitive_bounds.clear();

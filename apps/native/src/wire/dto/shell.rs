@@ -88,6 +88,8 @@ impl Reply for HubSettings {
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
             prewarm_resume: reply["prewarmResume"] == true,
+            prompt_suggestions: reply["promptSuggestions"] == true,
+            shared_memory: reply["sharedMemory"] == true,
             lookout_summaries: reply["lookoutSummaries"] == true,
             simple_chat: reply["simpleChat"].as_bool(),
             lookout_cwd: text(&reply["lookoutCwd"]),
@@ -97,6 +99,9 @@ impl Reply for HubSettings {
             pull_request_auto_link: reply["pullRequestAutoLink"] == true,
             pull_request_notify_agent: reply["pullRequestNotifyAgent"] == true,
             ticket_notify_agent: reply["ticketNotifyAgent"] == true,
+            browser_path: text(&reply["browserPath"]),
+            browser_record: reply["browserRecord"] == true,
+            browser_keep_days: reply["browserKeepDays"].as_u64().unwrap_or(7),
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

@@ -232,7 +232,10 @@ impl SettingsSection {
             ),
             group("REFERENCE", None, &["design-system"]),
         ];
-        const CHAT: &[SettingsGroup] = &[group("DISPLAY", DEVICE, &["simple-chat", "clock"])];
+        const CHAT: &[SettingsGroup] = &[
+            group("DISPLAY", DEVICE, &["simple-chat", "clock"]),
+            group("COMPOSER", HUB, &["prompt-suggestions"]),
+        ];
         const KEYBOARD: &[SettingsGroup] = &[
             group("INPUT", DEVICE, &["send-key", "vim"]),
             group("REFERENCE", None, &["shortcuts"]),
@@ -260,6 +263,11 @@ impl SettingsSection {
                 &["jira-tickets", "ticket-updates"],
             ),
             group("CODE REVIEW", HUB_OWNER, &["pull-requests"]),
+            group(
+                "BROWSER",
+                HUB_OWNER,
+                &["browser-recording", "browser-path", "browser-sites"],
+            ),
         ];
         const REMOTE: &[SettingsGroup] = &[
             group("SHARING", None, &["tailscale"]),
@@ -937,6 +945,33 @@ impl Workspace {
             self.render_pull_request_settings(cx),
         ));
         entries.push(Entry::new(
+            S::Integrations,
+            "browser-recording",
+            "Record agent runs",
+            "Keep what agents do in the built-in browser, to play back from the browser pane. Recordings stay on the hub's machine.",
+            "browser recording replay video agent run keep days delete chromium",
+            Layout::Block,
+            self.render_browser_recording(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "browser-path",
+            "Chromium",
+            "The browser the hub runs, without a window. Leave blank to use the one it finds.",
+            "browser chromium chrome brave edge path binary program install",
+            Layout::Block,
+            self.render_browser_path(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "browser-sites",
+            "Sites",
+            "Sites you always allow in the built-in browser. Pages on this machine need no answer.",
+            "browser sites allowed blocked permission always allow remove",
+            Layout::Block,
+            self.render_browser_sites(cx),
+        ));
+        entries.push(Entry::new(
             S::Remote,
             "tailscale",
             "Tailscale HTTPS",
@@ -1012,6 +1047,15 @@ impl Workspace {
             "pre-warm prewarm preload resume paused claude cli start faster first message boot",
             Layout::Row,
             self.render_prewarm_resume(cx),
+        ));
+        entries.push(Entry::new(
+            S::Chat,
+            "prompt-suggestions",
+            "Suggest the next prompt",
+            "After a turn, Claude suggests what you might send next, in the empty composer: Tab uses it, typing dismisses it, and it is never sent by itself. Each one is a short extra request on the session's own model and counts toward your usage. For Claude sessions you start; applies to sessions started or resumed after you change it.",
+            "prompt suggestions suggested next follow-up autocomplete ghost text tab composer claude predict",
+            Layout::Row,
+            self.render_prompt_suggestions(cx),
         ));
         entries.push(Entry::new(
             S::Background,
@@ -1150,6 +1194,10 @@ impl Workspace {
                         "With Send messages with Enter: send / new line in the composer",
                     ),
                     ("Ctrl/Cmd L", "Focus the editor"),
+                    (
+                        "Ctrl/Cmd Shift B",
+                        "Show or hide the browser (g b in Normal mode)",
+                    ),
                     (
                         "Ctrl/Cmd + / − / 0",
                         "Larger / smaller / default interface size",
@@ -1585,6 +1633,30 @@ impl Workspace {
         ))
     }
 
+    /// The memory agents share, and the notes in it.
+    fn project_memory_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
+        vec![
+            Entry::new(
+                SettingsSection::Providers,
+                "shared-memory",
+                "Share project notes between agents",
+                "New Claude and Codex sessions save what they learn about a project where the next one finds it, whichever provider it runs on. While this is on, those sessions do not use Claude's or Codex's own memory; what is already in it stays there. Not in terminals.",
+                "memory memories notes remember shared provider claude codex project learn",
+                Layout::Row,
+                self.render_shared_memory(cx),
+            ),
+            Entry::new(
+                SettingsSection::Providers,
+                "project-notes",
+                "Saved notes",
+                "What agents have saved about each project. New sessions there start with the newest. A note that looks like it holds a password or key is refused.",
+                "memory memories notes remember shared delete forget project",
+                Layout::Block,
+                self.render_project_notes(cx),
+            ),
+        ]
+    }
+
     fn external_mcp_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.external_mcp_parts(cx);
         Entry::new(
@@ -1719,6 +1791,7 @@ impl Workspace {
         entries.push(self.child_access_entry(cx));
         entries.push(self.job_access_entry(cx));
         entries.push(self.external_mcp_entry(cx));
+        entries.extend(self.project_memory_entries(cx));
         entries.extend(self.fleet_access_entry(cx));
         entries.push(Entry::new(
             S::Providers,
@@ -2009,6 +2082,11 @@ impl Workspace {
                                 self.render_diagnose_provider(cx),
                             ),
                         ],
+                    ))
+                    .child(self.settings_group(
+                        "PROJECT MEMORY",
+                        Some("Hub settings"),
+                        self.project_memory_entries(cx),
                     ))
                     .child(self.settings_group(
                         "ASSISTANT & AUTOMATION",

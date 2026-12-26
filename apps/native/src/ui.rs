@@ -1,6 +1,7 @@
 //! The Workspace window. Views are grouped by bounded context (`sessions/`,
 //! `conversation/`, `launch/`, `fleet/`, `usage/`, `workspace/`, `topology/`,
 //! `shell/`); `kit/` holds the shared widgets and design tokens.
+mod browser;
 mod conversation;
 mod fleet;
 mod kit;
@@ -146,6 +147,13 @@ bundled_icons!(
     "lucide/paperclip.svg",
     "lucide/hourglass.svg",
     "lucide/shield-check.svg",
+    "lucide/rotate-cw.svg",
+    "lucide/play.svg",
+    "lucide/pause.svg",
+    "lucide/monitor-smartphone.svg",
+    "lucide/trash-2.svg",
+    "lucide/mouse-pointer-2.svg",
+    "lucide/ellipsis.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -480,6 +488,7 @@ actions!(
         ViewerSave,
         OpenEditor,
         ToggleTerminal,
+        ToggleBrowser,
         SwitchSession,
         SearchEnter,
         Quit
@@ -657,6 +666,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("cmd-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("g t", ToggleTerminal, Some("VimNormal")),
+        KeyBinding::new("ctrl-shift-b", ToggleBrowser, Some("Workspace")),
+        KeyBinding::new("cmd-shift-b", ToggleBrowser, Some("Workspace")),
+        KeyBinding::new("g b", ToggleBrowser, Some("VimNormal")),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-shift-q", Quit, None),
     ]);
@@ -725,6 +737,7 @@ pub struct Workspace {
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
+    browser: browser::BrowserUi,
     /// Everything but the docked terminal, as a view of its own; see
     /// [`MainView`].
     main: Entity<MainView>,
@@ -838,6 +851,14 @@ pub struct Workspace {
     /// The title capsule's measured width inside its border, without what
     /// its actions add: its notice island wraps inside it.
     title_base_width: gpui::Pixels,
+    /// The same when last drawn with all the room it wants, and how wide its
+    /// column was then.
+    title_rest_width: (gpui::Pixels, gpui::Pixels),
+    /// The title's words as last laid out, and what the resting capsule
+    /// holds besides them. Together with the column they say how many tools
+    /// and figures there is room for.
+    title_text_width: gpui::Pixels,
+    title_fixed_width: gpui::Pixels,
     /// The title island's drawn width last frame (notices included), so its
     /// centring nudge never carries it under the caption buttons.
     title_island_width: gpui::Pixels,
@@ -976,7 +997,7 @@ impl Workspace {
         let composer = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(1, 4)
-                .placeholder("Ask anything, or describe a task…")
+                .placeholder(sessions::suggestions::COMPOSER_PLACEHOLDER)
         });
         let project_query = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search projects or paste a folder path")
@@ -1020,6 +1041,7 @@ impl Workspace {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
                         this.follow_sent_draft(cx);
+                        this.dismiss_suggestion_on_typing(cx);
                         // Typing into a paused session's composer that
                         // stayed focused through the pause asks too.
                         this.prewarm_on_typing(window, cx);
@@ -1216,6 +1238,9 @@ impl Workspace {
                 } else if this.terminal_keystroke(&event.keystroke, window, cx) {
                     // A focused terminal takes keys ahead of every binding.
                     cx.stop_propagation();
+                } else if this.browser_keystroke(&event.keystroke, window, cx) {
+                    // So does a focused page.
+                    cx.stop_propagation();
                 }
             });
         }));
@@ -1230,6 +1255,7 @@ impl Workspace {
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
             this.close_terminal_popout(cx);
+            this.close_browser_popout(cx);
             if let Some(path) = &this.settings_path
                 && let Err(error) = this.settings.save(path)
             {
@@ -1261,6 +1287,7 @@ impl Workspace {
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
+            browser: Default::default(),
             remote: Default::default(),
             linked,
             chat: transcript::ChatUi::default(),
@@ -1326,6 +1353,9 @@ impl Workspace {
             composer_layer_height: Default::default(),
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
+            title_rest_width: Default::default(),
+            title_text_width: Default::default(),
+            title_fixed_width: Default::default(),
             title_island_width: Default::default(),
             title_reveal: island::TitleReveal::new(cx),
             island_motion: Default::default(),
@@ -2142,6 +2172,7 @@ impl Workspace {
         self.ensure_project_icons(cx);
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
+        self.sync_browser(window, cx);
         self.sync_review(window, cx);
         self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
@@ -2421,8 +2452,9 @@ impl Workspace {
         self.submit(Submit::Now, window, cx);
     }
 
-    /// Tab with a draft while the agent works puts it on the hub's queue;
-    /// otherwise Tab keeps its usual job in the composer.
+    /// Tab in the empty composer takes the suggested prompt. With a draft
+    /// while the agent works it puts the draft on the hub's queue; otherwise
+    /// Tab keeps its usual job in the composer.
     fn queue_message(&mut self, _: &QueueMessage, window: &mut Window, cx: &mut Context<Self>) {
         // An open IME composition keeps its Tab, as it keeps its Enter.
         let composing = self
@@ -2431,6 +2463,9 @@ impl Workspace {
                 gpui::EntityInputHandler::marked_text_range(input, window, cx)
             })
             .is_some_and(|range| !range.is_empty());
+        if !composing && self.accept_suggestion(window, cx) {
+            return;
+        }
         if composing || !self.composer_busy() || self.composer.read(cx).value().trim().is_empty() {
             cx.propagate();
             return;
@@ -2717,6 +2752,7 @@ impl Workspace {
         self.new_session = true;
         self.screen = Screen::Conversation;
         self.load_projects(cx);
+        self.watch_launch_targets(cx);
         if self.projects.picker_open {
             self.project_query
                 .update(cx, |input, cx| input.focus(window, cx));
@@ -3007,6 +3043,7 @@ impl Workspace {
         self.track_orientation(window);
         self.settle_peek(window, cx);
         self.fit_composer_rows(window, cx);
+        self.sync_suggestion(window, cx);
         self.settle_model_menu();
         let portrait = self.portrait(window);
         // A tall window's conversation is about as wide as the window (the
@@ -3050,9 +3087,11 @@ impl Workspace {
                     .into_any_element(),
             }
         };
+        let content = self.render_browser_in_place(window, cx).unwrap_or(content);
         let docked = [
             self.render_docked_viewer(window, cx),
             self.render_docked_tasks(window, cx),
+            self.render_docked_browser(window, cx),
         ]
         .into_iter()
         .flatten();
@@ -3088,13 +3127,15 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_browser(window, cx);
         let terminal = self.render_terminal_overlay(window, cx);
+        let browser = self.render_browser_overlay(cx);
         let main = gpui::AnyView::from(self.main.clone());
-        // Reused only while the docked terminal is what redraws, and nothing
+        // Reused only while the docked terminal or browser is what redraws, and nothing
         // else drawn here (the modal viewer) is a view whose changes the
         // content may show. Otherwise it is rebuilt with every redraw of the
         // workspace, as it always was.
-        let main = if terminal.is_some() && !self.viewer_modal(window) {
+        let main = if (terminal.is_some() || browser.is_some()) && !self.viewer_modal(window) {
             main.cached(gpui::StyleRefinement::default().size_full())
         } else {
             main
@@ -3110,6 +3151,7 @@ impl Render for Workspace {
             ))
             .child(main)
             .children(terminal)
+            .children(browser)
     }
 }
 

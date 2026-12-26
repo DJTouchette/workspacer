@@ -125,6 +125,13 @@ pub(in crate::ui) struct Extras {
     pub launch_host_cwd_picked: bool,
     /// The newest `queue-targets` read already applied to the form.
     pub targets_seen: u64,
+    /// The local folder the shown `queue.targets` answer resolved.
+    pub targets_cwd: Option<String>,
+    /// The last good answer on this connection: a failed re-read must not
+    /// hide the picker, which would turn a peer launch into a local one.
+    pub targets_last: Option<std::sync::Arc<wks_native::topology::hosts::Targets>>,
+    /// Re-reads the hosts while the New Agent form is open.
+    pub targets_poll: Option<Task<()>>,
     /// "Link & use" on the form: the `link-action` number before it was
     /// sent, the peer and its folder, selected once the link is saved.
     pub link_use: Option<(u64, String, String)>,
@@ -138,6 +145,10 @@ pub(in crate::ui) struct Extras {
     pub job_confirm_remove: Option<String>,
     /// The skill whose Delete was clicked once; the second click deletes it.
     pub skill_confirm_remove: Option<String>,
+    /// The project whose notes Settings shows.
+    pub notes_open: Option<String>,
+    /// The note whose Delete was clicked once; the second click deletes it.
+    pub note_confirm_forget: Option<String>,
     /// The Jobs page shows every job's runs instead of the jobs.
     pub job_runs_tab: bool,
     /// The run history shows failed runs only.
@@ -344,6 +355,8 @@ pub(in crate::ui) struct Extras {
     /// The paused session opened to resume, or whose composer took focus:
     /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
     pub prewarm_asked: Option<String>,
+    /// Claude's suggested next prompts ([`Workspace::sync_suggestion`]).
+    pub suggestions: crate::ui::sessions::suggestions::Suggestions,
     /// The session last told to the controller as the one to keep warm.
     pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
@@ -386,6 +399,23 @@ impl Extras {
                 this.refresh_pr_lookup(cx);
             }
         });
+        // A pressed button that goes away takes the focus with it, and without
+        // any the window hears no shortcut. What was given the focus just
+        // before it is drawn gets a moment to appear.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
         let (alert_clicks, clicked) = async_channel::unbounded::<AlertTarget>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
             while let Ok(target) = clicked.recv().await {
@@ -446,12 +476,17 @@ impl Extras {
             launch_host_cwd: String::new(),
             launch_host_cwd_picked: false,
             targets_seen: 0,
+            targets_cwd: None,
+            targets_last: None,
+            targets_poll: None,
             link_use: None,
             link_choose: None,
             queue_sent: false,
             queue_receipt: 0,
             job_confirm_remove: None,
             skill_confirm_remove: None,
+            notes_open: None,
+            note_confirm_forget: None,
             job_runs_tab: false,
             job_failed_only: false,
             job_run_open: None,
@@ -573,6 +608,7 @@ impl Extras {
             resumed: Default::default(),
             rename_sent: None,
             prewarm_asked: None,
+            suggestions: Default::default(),
             prewarm_sent: None,
             archive_inflight: Default::default(),
             archive_receipt: 0,
@@ -591,6 +627,8 @@ impl Extras {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum AlertTarget {
     Session(String),
+    /// The browser pane on this session, or the user's own.
+    Browser(String),
     Jobs,
 }
 
@@ -1006,6 +1044,7 @@ impl Workspace {
                 self.adopt_simple_chat(next, cx);
                 self.sync_jira_settings(window, cx);
                 self.sync_assistant_folder(window, cx);
+                self.sync_browser_path(window, cx);
                 if matches!(
                     state.request,
                     wks_native::requests::ShellRequest::HubSettings { set: Some(change) }
@@ -1160,6 +1199,7 @@ impl Workspace {
     ) {
         match target {
             AlertTarget::Session(id) => self.open_alerted_session(id, window, cx),
+            AlertTarget::Browser(id) => self.open_alerted_browser(id, window, cx),
             AlertTarget::Jobs => {
                 window.activate_window();
                 if self.requested_session.is_none() {

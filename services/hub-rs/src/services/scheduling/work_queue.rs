@@ -1,6 +1,7 @@
-//! The host work queue: agent prompts and shell scripts admitted only when a
-//! slot of their kind is free and the resource gate (`host_resources`) is
-//! open. Contract: `docs/host-work-queue.md`.
+//! The host work queue: agent prompts and shell scripts admitted while the
+//! resource gate (`host_resources`) is open. No setting says how many agents a
+//! machine may run; its measured load does. Contract:
+//! `docs/host-work-queue.md`.
 //!
 //! The queue is a durable 0600 JSON file next to `jobs.json`, rewritten
 //! atomically on every state change. On start, items persisted as `running`
@@ -57,6 +58,11 @@ use workspacer_kernel::{events, methods};
 
 const PUBLISH_EVERY: Duration = Duration::from_secs(15);
 const RECHECK_EVERY: Duration = Duration::from_secs(60);
+/// How long after starting an agent the queue starts the next: the window PSI
+/// averages over, so the gate has seen the last one's load.
+const SPAWN_SETTLE: Duration = Duration::from_secs(10);
+/// Budget for counting this host's sessions.
+const SESSIONS_BUDGET: Duration = Duration::from_secs(5);
 
 /// The exact owner check `jobs.*` uses (jobs.rs `Service::call`).
 pub fn is_owner(caller: &Caller) -> bool {
@@ -124,6 +130,8 @@ struct State {
     /// Running shell/spawn items that a task is executing in this process.
     active: BTreeSet<String>,
     gate_open: Option<bool>,
+    /// When the queue last started an agent (`SPAWN_SETTLE`).
+    spawned_at: Option<Instant>,
 }
 
 /// What the queue learns about its hub beyond the file and the monitor.
@@ -152,6 +160,9 @@ pub struct WorkQueue {
     federation: OnceLock<Routes>,
     /// The latest `hosts.resources` each peer published, with when it arrived.
     peer_resources: Mutex<BTreeMap<String, (Instant, Value)>>,
+    /// This host's live sessions and whether each is working, however they
+    /// were started. `None` until the sessions were read once.
+    live_sessions: Mutex<Option<BTreeMap<String, bool>>>,
     /// The owner's saved project links (`project-links.json` beside the
     /// queue file).
     links: project_links::Links,
@@ -205,12 +216,14 @@ impl WorkQueue {
                 watches: BTreeMap::new(),
                 active: BTreeSet::new(),
                 gate_open: None,
+                spawned_at: None,
             }),
             wake: tokio::sync::Notify::new(),
             host_fingerprint: wiring.host_fingerprint,
             execution: wiring.execution,
             federation: OnceLock::new(),
             peer_resources: Mutex::new(BTreeMap::new()),
+            live_sessions: Mutex::new(None),
             links,
         });
         if recovered {
@@ -253,7 +266,8 @@ impl WorkQueue {
         let items: Vec<Value> = self.snapshot().iter().map(Item::wire).collect();
         json!({"host": self.host(), "items": items, "peers": []})
     }
-    /// The `hosts.resources` object: the latest sample, slot usage and gate.
+    /// The `hosts.resources` object: the latest sample, the machine it was
+    /// taken on, its live sessions, the queue and the gate.
     pub fn resources(&self) -> Value {
         let config = self.limits.get();
         let sample = self.monitor.latest();
@@ -269,8 +283,17 @@ impl WorkQueue {
         let mut value = sample.wire();
         value["host"] = json!(self.host());
         value["sampledAt"] = json!(sample.sampled_at);
+        let machine = self.monitor.machine();
+        value["cpu"]["model"] = json!(machine.cpu_model);
+        value["system"] = json!({
+            "os": machine.os,
+            "arch": machine.arch,
+            "uptimeSec": sample.uptime_sec,
+        });
+        value["sessions"] = json!(self.live_sessions.lock().unwrap().as_ref().map(|live| {
+            json!({"live": live.len(), "working": live.values().filter(|w| **w).count()})
+        }));
         value["queue"] = json!({
-            "agentSlots": config.max_agents,
             "agentsRunning": count("spawn", RUNNING),
             "shellSlots": config.max_shell,
             "shellRunning": count("shell", RUNNING),
@@ -278,6 +301,17 @@ impl WorkQueue {
             "gate": {"open": reasons.is_empty(), "reasons": reasons},
         });
         value
+    }
+    /// `hosts.resources { history? }`: with `history`, the recent samples too.
+    /// The published event never carries them.
+    fn resources_call(&self, params: &Value) -> Result<Value> {
+        let mut value = self.resources();
+        match &params["history"] {
+            Value::Null | Value::Bool(false) => {}
+            Value::Bool(true) => value["history"] = self.monitor.history(),
+            _ => bail!("history must be a boolean"),
+        }
+        Ok(value)
     }
 
     /// Enqueue an item on this host. Checks the caller's authority for the
@@ -511,7 +545,10 @@ impl WorkQueue {
         let config = self.limits.get();
         let gate = host_resources::gate_reasons(&self.monitor.latest(), &config.thresholds());
         let mut state = self.state.lock().unwrap();
-        let plan = model::plan(&state.items, &config, &gate);
+        let settled = state
+            .spawned_at
+            .is_none_or(|at| at.elapsed() >= SPAWN_SETTLE);
+        let plan = model::plan(&state.items, &config, &gate, settled);
         let mut changed = Vec::new();
         let at = now();
         for item in state.items.iter_mut().filter(|i| i.state == QUEUED) {
@@ -552,11 +589,40 @@ impl WorkQueue {
             }
             return Vec::new();
         }
+        if changed
+            .iter()
+            .any(|i| i.state == RUNNING && i.kind == "spawn")
+        {
+            state.spawned_at = Some(Instant::now());
+        }
         drop(state);
         for item in &changed {
             self.changed(item);
         }
         changed.into_iter().filter(|i| i.state == RUNNING).collect()
+    }
+    /// Read this host's sessions whole, for the live count. A hub without
+    /// sessions (no engine) leaves it unknown.
+    async fn count_sessions(&self, client: &Client) {
+        let read =
+            client.call_with_timeout(methods::SESSIONS_SNAPSHOTS, json!({}), SESSIONS_BUDGET);
+        if let Ok(Value::Array(rows)) = read.await {
+            *self.live_sessions.lock().unwrap() =
+                Some(rows.iter().filter_map(live_session).collect());
+        }
+    }
+    /// Keep the live count current from one session's row.
+    fn note_session(&self, row: &Value) {
+        let view = crate::services::sessions::row::SessionRow::new(row);
+        if view.id_str().is_empty() || view.is_remote() {
+            return;
+        }
+        if let Some(live) = self.live_sessions.lock().unwrap().as_mut() {
+            match live_session(row) {
+                Some((id, working)) => live.insert(id, working),
+                None => live.remove(view.id_str()),
+            };
+        }
     }
     /// A watched session's snapshot row.
     fn observe(&self, row: &Value) {
@@ -696,6 +762,7 @@ impl WorkQueue {
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         }
         recheck.tick().await;
+        self.count_sessions(&client).await;
         loop {
             tokio::select! {
                 _ = sample.tick() => {
@@ -709,10 +776,15 @@ impl WorkQueue {
                     }
                 }
                 _ = publish.tick() => {
+                    // The engine may answer only some time after the hub is up.
+                    if self.live_sessions.lock().unwrap().is_none() {
+                        self.count_sessions(&client).await;
+                    }
                     self.publish_resources();
                     continue;
                 }
                 _ = recheck.tick() => {
+                    self.count_sessions(&client).await;
                     self.recheck(&client).await;
                     continue;
                 }
@@ -725,12 +797,14 @@ impl WorkQueue {
                                 if let Some(value) = event.data {
                                     self.note_peer_resources(&event.hub, value);
                                 }
-                            } else if event.topic == "sessions.snapshot" && let Some(row) = event.data {
+                            } else if event.topic == "sessions.snapshot" && event.hub.is_empty() && let Some(row) = event.data {
+                                self.note_session(&row);
                                 let queue = self.clone();
                                 tokio::task::spawn_blocking(move || queue.observe(&row)).await?;
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            self.count_sessions(&client).await;
                             self.recheck(&client).await;
                         }
                         Err(_) => bail!("work queue lost its bus connection"),
@@ -746,6 +820,17 @@ impl WorkQueue {
             }
         }
     }
+}
+
+/// This host's session in `row` and whether it is working; `None` when it is
+/// over or belongs to another machine.
+fn live_session(row: &Value) -> Option<(String, bool)> {
+    let view = crate::services::sessions::row::SessionRow::new(row);
+    if view.id_str().is_empty() || view.is_remote() || view.ended() {
+        return None;
+    }
+    let working = spawn_watch::classify(row, false) == Signal::Working;
+    Some((view.id_str().to_owned(), working))
 }
 
 fn now() -> i64 {
@@ -987,14 +1072,17 @@ pub(crate) fn install(
     tokio::spawn(queue.run())
 }
 
-/// Registers `hosts.resources`: this host's resource sample with the work
-/// queue's slot usage and admission gate. A host's resources are Topology's
+/// Registers `hosts.resources`: this host's resource sample with its session
+/// count, the work queue and its admission gate. A host's resources are Topology's
 /// (`services::topology::install` calls this); the queue keeps the sampler
 /// because its admission gate reads it.
 pub(crate) fn install_host_resources(registrar: &mut crate::Registrar, queue: Arc<WorkQueue>) {
-    route(registrar, methods::HOSTS_RESOURCES, &queue, |q, _, _| {
-        blocking(move || Ok(q.resources()))
-    });
+    route(
+        registrar,
+        methods::HOSTS_RESOURCES,
+        &queue,
+        |q, _, params| blocking(move || q.resources_call(&params)),
+    );
 }
 
 /// Registers `projectLinks.*` over the link store the work queue opens

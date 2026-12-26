@@ -143,22 +143,7 @@ pub(super) fn tail(items: &[Value], budget: usize) -> (String, bool) {
 /// Mask credential-shaped strings. Deliberately narrow: well-known token
 /// prefixes and PEM private keys, never ordinary prose or code.
 pub(crate) fn redact(text: &str) -> String {
-    static KEYS: OnceLock<regex::Regex> = OnceLock::new();
-    static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
-    let keys = KEYS.get_or_init(|| {
-        regex::Regex::new(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
-        )
-        .unwrap()
-    });
-    let tokens = TOKENS.get_or_init(|| {
-        regex::Regex::new(
-            r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36})",
-        )
-        .unwrap()
-    });
-    let text = keys.replace_all(text, "[redacted private key]");
-    tokens.replace_all(&text, "[redacted]").into_owned()
+    crate::services::platform::secrets::mask(text)
 }
 
 /// The model's instructions and its bounded, redacted material.
