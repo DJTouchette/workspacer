@@ -1,6 +1,7 @@
 //! What the hub knows of its browsers: each one's tabs, questions, watchers
 //! and who is driving. Plain state behind one lock; nothing here waits or
 //! talks to Chromium.
+use super::snapshot::Called;
 use super::{cdp::Cdp, chromium::Process, recordings, sites};
 use serde_json::{Value, json};
 use std::{
@@ -62,6 +63,13 @@ pub(super) struct Ask {
     pub at: i64,
 }
 
+/// An agent's yes to a dialog its action brings up.
+#[derive(Clone, Debug)]
+pub(super) struct Accept {
+    /// What to write in a prompt.
+    pub text: String,
+}
+
 /// A page load Chromium holds until the user answers.
 #[derive(Clone, Debug)]
 pub(super) struct Held {
@@ -98,7 +106,7 @@ pub(super) struct Tab {
     /// The load the user began, whose redirects are theirs too.
     pub users_load: String,
     /// Elements an agent may name: those of the snapshots of this page.
-    pub refs: BTreeSet<u64>,
+    pub refs: BTreeMap<u64, Called>,
     /// Scripts' requests that have no answer yet, and when they began.
     pub requests: BTreeMap<String, Instant>,
     pub console: Log,
@@ -126,7 +134,7 @@ impl Tab {
             held: None,
             blocked: None,
             users_load: String::new(),
-            refs: BTreeSet::new(),
+            refs: BTreeMap::new(),
             requests: BTreeMap::new(),
             console: Log::default(),
             network: Log::default(),
@@ -213,6 +221,8 @@ pub(super) struct Browser {
     pub missing: u32,
     /// The state clients were last told.
     pub told: Value,
+    /// What the action under way answers to a dialog; none: no.
+    pub accepts: Option<Accept>,
     /// One agent action at a time.
     pub turn: Arc<tokio::sync::Mutex<()>>,
 }
