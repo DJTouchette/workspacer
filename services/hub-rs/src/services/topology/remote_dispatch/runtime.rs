@@ -33,7 +33,7 @@ impl Delivery for NativeDelivery {
             };
             Ok((self.lookup)(&target)
                 .filter(|row| {
-                    !crate::services::sessions::row::SessionRow::new(row).status_ended()
+                    !crate::services::sessions::row::SessionRow::new(row).over()
                         && row.get("hub").is_none_or(|hub| hub.is_null() || hub == "")
                 })
                 .map(|_| target))
@@ -161,14 +161,11 @@ fn install_origin(
     };
     let delivery = if let Some(delivery) = options.remote_dispatch_delivery.clone() {
         delivery
-    } else if let Some(engine) = options.engine.clone() {
+    } else if let Some(fleet) = &services.fleet_delivery {
         Arc::new(NativeDelivery {
             lookup: services.local_lookup(),
             replacements: services.replacements.clone(),
-            send: crate::services::fleet::progress::engine_delivery(
-                services.message_tracker.clone(),
-                engine,
-            ),
+            send: fleet.messages(),
             workflow: services.workflow_runtime.clone(),
         })
     } else {
