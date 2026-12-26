@@ -1,7 +1,7 @@
 //! Server message timestamps and observed turn durations; never infer a finish
 //! from the timestamp on the first streamed assistant fragment.
 use crate::{conversation::transcript::Transcript, sessions::session::Session};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -22,6 +22,47 @@ pub fn parse_timestamp(value: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|t| t.timestamp_millis())
+}
+
+/// The day a time falls on in `zone`.
+pub fn day_in(zone: &impl TimeZone, at: i64) -> Option<NaiveDate> {
+    DateTime::<Utc>::from_timestamp_millis(at).map(|t| t.with_timezone(zone).date_naive())
+}
+
+/// The reader's own day a time falls on.
+pub fn local_day(at: i64) -> Option<NaiveDate> {
+    day_in(&Local, at)
+}
+
+/// When the day after `now`'s begins in `zone` (ms). A day may be 23 or 25
+/// hours long, and one that starts by skipping midnight starts at 1:00.
+pub fn next_midnight(zone: &impl TimeZone, now: i64) -> Option<i64> {
+    let next = day_in(zone, now)?.succ_opt()?;
+    (0..=1)
+        .filter_map(|hour| next.and_hms_opt(hour, 0, 0))
+        .find_map(|start| zone.from_local_datetime(&start).earliest())
+        .map(|t| t.timestamp_millis())
+}
+
+/// A day as people name it: `"Today"`, `"Yesterday"`, `"Monday"` for the rest
+/// of the last week, then `"Mon, Oct 14"` (with the year once it differs).
+pub fn day_name(day: NaiveDate, today: NaiveDate) -> String {
+    use chrono::Datelike;
+    match today.signed_duration_since(day).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => day.format("%A").to_string(),
+        _ if day.year() == today.year() => day.format("%a, %b %-d").to_string(),
+        _ => day.format("%a, %b %-d, %Y").to_string(),
+    }
+}
+
+/// [`day_name`] of the local day a time falls on.
+pub fn day_label(at: i64, now: i64) -> String {
+    match (local_day(at), local_day(now)) {
+        (Some(day), Some(today)) => day_name(day, today),
+        _ => String::new(),
+    }
 }
 
 pub fn timestamp_label(timestamp: Option<i64>, now: i64, twelve_hour: bool) -> String {

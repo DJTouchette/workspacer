@@ -9,7 +9,9 @@ import {
 } from '../store.js';
 import { markSeen } from '../sidebar.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
-import { transcriptBlocks, askText, sentHtml, switchHtml, tickWorked } from './transcript.js';
+import { chatRows, isNewLine, transcriptBlocks, askText, sentHtml, switchHtml, tickWorked } from './transcript.js';
+import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js';
+import { markRead, readUpTo } from '../readmark.js';
 import { mountTurnNav } from './turnnav.js';
 import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
@@ -34,6 +36,13 @@ const workingSince = new Map();   // sessionId -> first seen working (for "Worki
 // store holds them, then a page at a time from the hub.
 const WINDOW = 60;
 const STEP = 40;
+// Pages read to find where the unseen messages start; past them the line goes
+// over the oldest message held.
+const PAGES_TO_LINE = 5;
+// Away for less than this was a glance elsewhere: a line read to the end stays.
+const GLANCE_MS = 5 * 60000;
+// A connection that dropped for no longer than this missed nothing.
+const BLIP_MS = 30000;
 
 export function mount(root, ctx, sessionId) {
   root.innerHTML = `<div class="screen chat">
@@ -305,6 +314,7 @@ export function mount(root, ctx, sessionId) {
       list.push({ text, at: Date.now(), steers, had });
       pendingSends.set(sessionId, list);
       clearSent(raw, went);
+      justSent = true;
       nav.letGo();
       pin.pin();
     }
@@ -341,23 +351,99 @@ export function mount(root, ctx, sessionId) {
 
   // When this page saw the session start working, for a turn's running time;
   // 0 when it was already at it.
-  let since = 0, rested = false;
+  let workingFrom = 0, rested = false;
   const recorded = followTurns(sessionId, () => renderTranscript());
   const pics = pictures(scroll, sessionId, () => pin.after());
   // The message whose reactions are being picked from.
   let picking = '';
   let drawnShown = shown, drawnFirst = 0;
+
+  // ── where a day and the unseen messages start (lines.js) ───────────────
+  const read = startReading();
+  // `heard`: the hub's mark as last taken in. `since`: a message from before
+  // it was not watched arriving. `land`: go to the unseen line when it shows.
+  let heard = null, front = false, left = 0, since = 0, connected = false, land = false, justSent = false;
+  let pages = 0, marked = '', today = 0;
+  /** Follow what has been seen of the chat, and keep the hub's mark of it. */
+  function readOn(rows, s) {
+    const now = Date.now(), was = front;
+    if (!bus.connected || !convOf(sessionId).loaded) { connected = connected && bus.connected; return; }
+    if (!connected) { connected = true; since = Math.max(since, now - BLIP_MS); }
+    front = document.visibilityState === 'visible';
+    if (front && !was) since = now;
+    if (was && !front) left = now;
+    const latest = (kind) => rows.reduce((at, r) => (!kind || r.kind === kind ? Math.max(at, r.at) : at), 0);
+    const newest = latest(), message = latest('message'), hub = readUpTo(sessionId);
+    if (!read.opened) {
+      // The hub's mark is read before this page moves it.
+      if (!front || hub === undefined || !rows.length) return;
+      read.open(hub, newest, message);
+      heard = hub; land = true;
+    } else {
+      if (hub !== undefined && hub !== heard) { heard = hub; if (hub) read.elsewhere(hub); }
+      const late = message > read.seen && message < since;
+      if (justSent) { read.sent(newest); land = false; } else if (front && (!was || late)) {
+        read.look(newest, message, false, false);
+        if (read.back(newest, !late && now - left < GLANCE_MS) && pin.pinned) land = true;
+      } else read.look(newest, message, front && pin.pinned, front);
+    }
+    justSent = false;
+    const mark = message + (isWorking(s) ? '+' : '');
+    if (front && read.seen >= message && mark !== marked) {
+      marked = mark;
+      markRead(sessionId, newest).catch(() => { if (marked === mark) marked = ''; });
+    }
+  }
+  /** The lines over the session's own turns. */
+  function linesFor(rows, st, before) {
+    let unseen = read.unseen, some = false;
+    if (unseen && st.hasOlder && !reaches(rows, unseen[0])) {
+      if (pages < PAGES_TO_LINE) {
+        if (!st.loadingOlder) { pages++; setTimeout(() => loadOlder(sessionId)); }
+        unseen = null;
+      }
+      some = true;
+    }
+    const lines = chatLines(rows, { before, unseen, today });
+    // Some are older than what is held, so they are not all counted.
+    if (some) for (const l of lines.values()) if (l.unseen) l.unseen = 'some';
+    return lines;
+  }
+  /** Go to the unseen line, once, unless it is on the screen already. */
+  function goToNew(ix) {
+    if (!land || !read.unseen) { land = false; return; }
+    if (!pin.pinned) { land = false; return; }
+    const el = ix >= 0 && tx.children[ix - hiddenBlocks + lead];
+    if (!el) return;   // an older page is on its way
+    land = false;
+    const top = el.offsetTop - parseFloat(getComputedStyle(scroll).paddingTop);
+    if (top < scroll.scrollTop) { scroll.scrollTop = top; pin.sync(); }
+  }
   function renderTranscript() {
     const s = sessions.get(sessionId);
     if (!s) return;
-    if (!isWorking(s)) { since = 0; rested = !isBlocked(s); }
-    else if (rested) { since = Date.now(); rested = false; }
+    if (!isWorking(s)) { workingFrom = 0; rested = !isBlocked(s); }
+    else if (rested) { workingFrom = Date.now(); rested = false; }
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
     const asks = [];
-    const blocks = transcriptBlocks(turns, { s, asks, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), partial: st.hasOlder, since,
-      reactions: byMessage(st.reactions), picking, switched: !!s.continuesFrom,
+    const shape = { working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), switched: !!s.continuesFrom };
+    const rows = chatRows(turns, shape);
+    today = dayOf(Date.now());
+    readOn(rows, s);
+    // Its first message is in view: what came before the switch goes above it.
+    const before = st.loaded && !st.hasOlder && !st.loadingOlder ? earlierOf(s) : null;
+    let day = st.hasOlder || (s.continuesFrom && !(before && before.parts.length)) ? 'unread' : undefined;
+    const partLines = before ? before.parts.map((part, i) => {
+      const partRows = chatRows(part.turns, { simple: simpleChat(), switched: i > 0 });
+      const lines = chatLines(partRows, { before: part.cut && day === undefined ? 'unread' : day, today });
+      const last = partRows.reduce((at, r) => (r.kind === 'quiet' || !r.at ? at : Math.max(at, dayOf(r.at))), typeof day === 'number' ? day : 0);
+      day = last || day;
+      return lines;
+    }) : [];
+    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, partial: st.hasOlder, since: workingFrom,
+      reactions: byMessage(st.reactions), picking,
       canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react') });
     // Sent messages wait here until the transcript acknowledges them.
     const pend = (pendingSends.get(sessionId) || []).filter((p) => {
@@ -374,15 +460,13 @@ export function mount(root, ctx, sessionId) {
         : `<div class="empty">${ic('message-square-plus', 's20 muted')}<b>No messages yet</b><p>${isLive(s) ? 'Say what you want done.' : 'This session has no conversation to show.'}</p></div>`);
     }
     if (st.error && !turns.length) blocks.push(`<div class="empty"><p class="t-error">${esc(st.error)}</p></div>`);
-    // Its first message is in view: what came before the switch goes above it.
-    const before = st.loaded && !st.hasOlder && !st.loadingOlder ? earlierOf(s) : null;
     if (before) {
       const above = [];
       if (before.error) above.push(`<div class="empty"><p class="t-error">Could not load the earlier part: ${esc(before.error)}</p></div>`);
       before.parts.forEach((part, i) => {
         if (part.cut) above.push('<div class="partcut muted">Older messages of this part are in its History</div>');
         const said = [], from = above.length;
-        above.push(...transcriptBlocks(part.turns, { s: part.s, asks: said, open, editedByKey, working: false, simple: simpleChat(), partial: part.cut, switched: i > 0 }));
+        above.push(...transcriptBlocks(part.turns, { s: part.s, asks: said, open, editedByKey, working: false, simple: simpleChat(), partial: part.cut, switched: i > 0, lines: partLines[i], today }));
         for (const a of said) a.block += from;
         above.asks = [...(above.asks || []), ...said];
         above.push(switchHtml(i + 1 < before.parts.length ? before.parts[i + 1].s : s));
@@ -391,6 +475,9 @@ export function mount(root, ctx, sessionId) {
       asks.unshift(...(above.asks || []));
       blocks.unshift(...above);
     }
+    // Going there, its line has to be drawn, with a few blocks above it.
+    const fresh = blocks.findIndex(isNewLine);
+    if (land && fresh >= 0) shown = Math.max(shown, blocks.length - fresh + STEP);
     if (growOnLoad && !st.loadingOlder) { growOnLoad = false; shown += STEP; }
     hiddenBlocks = Math.max(0, blocks.length - shown);
     const visible = blocks.slice(hiddenBlocks);
@@ -417,6 +504,7 @@ export function mount(root, ctx, sessionId) {
       // of one long turn joins it: what is below you did not change.
       scroll.scrollTop = scroll.scrollHeight - below;
     }
+    goToNew(fresh);
     nav.update(asks);
     // A short transcript cannot be scrolled toward its top: fill the screen.
     if ((hiddenBlocks || st.hasOlder) && scroll.scrollHeight <= scroll.clientHeight * 1.5) setTimeout(backfill);
@@ -445,8 +533,10 @@ export function mount(root, ctx, sessionId) {
     if (hiddenBlocks) { shown += STEP; renderTranscript(); }
     else if (loadOlder(sessionId)) growOnLoad = true;
   }
-  let settle = 0;
+  let settle = 0, atEnd = true;
   scroll.addEventListener('scroll', () => {
+    // Scrolled back to the end: what came meanwhile is seen now.
+    if (pin.pinned !== atEnd) { atEnd = pin.pinned; if (atEnd) setTimeout(renderTranscript); }
     clearTimeout(settle);
     // Moving content under an iOS momentum fling stops the fling: wait for the
     // scroll to settle, unless the top is about to come into view.
@@ -736,13 +826,14 @@ export function mount(root, ctx, sessionId) {
   renderAtts();
   render();
   pin.pin();
-  const tick = setInterval(() => { if (document.visibilityState === 'visible') { renderDock(); tickWorked(tx); markSeen(sessionId); } }, 1000);
+  const tick = setInterval(() => { if (document.visibilityState === 'visible') { renderDock(); tickWorked(tx); markSeen(sessionId); if (dayOf(Date.now()) !== today) renderTranscript(); } }, 1000);
+  document.addEventListener('visibilitychange', renderTranscript);
   return {
     update(ids) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { clearInterval(tick); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); ro.disconnect(); watchConversation(''); },
+    destroy() { clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

@@ -752,6 +752,12 @@ impl Fixture {
                 }
                 self.unseen()
             }
+            methods::SESSION_READ_GET => {
+                json!({"sessionId": params["sessionId"], "at": null})
+            }
+            methods::SESSION_READ_MARK => {
+                json!({"sessionId": params["sessionId"], "at": params["at"]})
+            }
             methods::SESSION_TRIAGE_GET => self.triage.clone(),
             methods::LOOKOUT_STATUS => self.lookout_status(),
             methods::LOOKOUT_OPEN => {

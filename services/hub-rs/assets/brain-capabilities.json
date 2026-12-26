@@ -95,6 +95,8 @@
     "sessionOpen.cleanup",
     "sessionOpen.get",
     "sessionOpen.snoozeCleanup",
+    "sessionRead.get",
+    "sessionRead.mark",
     "sessionSeen.get",
     "sessionSeen.mark",
     "sessionTriage.done",

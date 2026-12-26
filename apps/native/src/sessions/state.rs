@@ -67,6 +67,10 @@ pub struct SessionsState {
     /// version seen). `None` until a read succeeds, and for hubs that predate
     /// them (then no session reads as finished-unseen).
     unseen: Option<Arc<UnseenSet>>,
+    /// Up to when a client had looked at each session's chat (ms), as this
+    /// connection has heard: read for a chat as it opens, then followed.
+    /// `None`: the hub has no mark for it.
+    read: Arc<BTreeMap<SessionId, Option<i64>>>,
     /// The hub's shared pins and Later/Done marks (`sessionTriage.get`,
     /// newest version seen). `None` until a read succeeds, and for hubs that
     /// predate it (then nothing is pinned, Later or Done).
@@ -133,6 +137,10 @@ pub struct SessionsState {
     pub unseen_read: Slot<Done, SessionsRequest>,
     /// `sessionSeen.mark`.
     pub mark_seen: Slot<Done, SessionsRequest>,
+    /// `sessionRead.get` (the mark itself is [`Self::read_up_to`]).
+    pub read_mark: Slot<Done, SessionsRequest>,
+    /// `sessionRead.mark`.
+    pub mark_read: Slot<Done, SessionsRequest>,
     /// `sidebar.settings`.
     pub sidebar_read: Slot<Done, SessionsRequest>,
     /// `sidebar.set`.
@@ -228,6 +236,8 @@ crate::typed_slots!(SessionsState {
     "sidebar-set" => sidebar_set,
     "sidebar-clear" => sidebar_clear,
     "session-seen" => mark_seen,
+    "session-read" => read_mark,
+    "session-read-mark" => mark_read,
     "session-triage" => triage_read,
     "session-triage-set" => triage_change,
     "session-tidy" => tidy,
@@ -450,6 +460,8 @@ impl SessionsState {
     /// whatever its version.
     pub fn resync_sets(&mut self) {
         self.synced = Synced::default();
+        // What moved while the connection was down was not heard.
+        self.read = Default::default();
     }
 
     /// Adopt a `sessionArchive` document (a reply or a change event) unless
@@ -483,6 +495,26 @@ impl SessionsState {
         let adopted = self.adopt_unseen(set, !self.synced.unseen);
         self.synced.unseen |= adopted;
         adopted
+    }
+
+    /// Up to when a client had looked at `session`'s chat (ms): `None` until
+    /// this connection has heard, `Some(None)` when none ever has.
+    pub fn read_up_to(&self, session: &str) -> Option<Option<i64>> {
+        self.read.get(session).copied()
+    }
+
+    /// Adopt one session's `sessionRead` mark (a reply or a change event).
+    /// Marks only move forward, so a reply that lands late takes none back.
+    pub fn adopt_read(&mut self, mark: &Value) -> bool {
+        let Some(session) = mark["sessionId"].as_str().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        let at = mark["at"].as_i64();
+        if self.read.get(session).is_some_and(|held| *held >= at) {
+            return false;
+        }
+        Arc::make_mut(&mut self.read).insert(session.into(), at);
+        true
     }
 
     /// [`Self::adopt_archive_document`] for a `sessionTriage` document.

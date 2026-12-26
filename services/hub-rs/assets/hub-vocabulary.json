@@ -133,6 +133,8 @@
     "sessionOpen.cleanup",
     "sessionOpen.get",
     "sessionOpen.snoozeCleanup",
+    "sessionRead.get",
+    "sessionRead.mark",
     "sessionSeen.get",
     "sessionSeen.mark",
     "sessionTriage.done",
@@ -1141,6 +1143,8 @@
       "sessionOpen.get",
       "sessionOpen.snoozeCleanup",
       "sessionOpen.cleanup",
+      "sessionRead.get",
+      "sessionRead.mark",
       "sessionSeen.get",
       "sessionSeen.mark",
       "sidebar.clear",
@@ -1205,6 +1209,7 @@
       "fleet.reportProgress",
       "sessionArchive.get",
       "sessionOpen.get",
+      "sessionRead.get",
       "sessionSeen.get",
       "sidebar.get",
       "sidebar.settings",
@@ -1501,6 +1506,13 @@
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "the hub's whole open-session document: session ids and the millisecond each was opened (docs/session-roster.md). Its read (sessionOpen.get) is in the view tier and the ids are the same ones sessions.snapshot already discloses, so receiving it reveals nothing new. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge another client's Paused sessions.",
+      "Publisher": ""
+    },
+    {
+      "Pattern": "sessionRead.changed",
+      "Disposition": "open-by-decision",
+      "Method": "",
+      "Reason": "one session id and the millisecond up to which a client has looked at its chat. Its read (sessionRead.get) is in the view tier, the id is what sessions.snapshot already discloses, and the time says only when the user last had that chat on screen. The topic is hub-published only (refused to non-trusted publishers by the publish-ownership half of this registry), so no client can forge another client's marks",
       "Publisher": ""
     },
     {
