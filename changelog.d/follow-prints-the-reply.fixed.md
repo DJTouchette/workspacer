@@ -1,0 +1,1 @@
+- `workspacer run --follow` and `--wait` no longer end without the reply when the agent finishes a moment before its last words reach the transcript.

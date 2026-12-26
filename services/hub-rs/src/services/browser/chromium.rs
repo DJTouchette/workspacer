@@ -325,7 +325,7 @@ impl Drop for Process {
         // and would write its profile again. Nothing has waited for the child
         // yet, so its group is still its own, even if it is dead.
         #[cfg(unix)]
-        let _ = claudemon::child_group::signal(self.child.id() as i32, libc::SIGKILL);
+        kill_group(self.child.id() as i32);
         #[cfg(windows)]
         let _ = self.job.terminate();
         let _ = self.child.kill();
@@ -343,6 +343,24 @@ impl Drop for Process {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Kill everything in the group of a child nobody has waited for yet.
+#[cfg(unix)]
+fn kill_group(group: i32) {
+    let _ = claudemon::child_group::signal(group, libc::SIGKILL);
+    // XNU can finish a fork that was under way when its parent was killed, and
+    // that child missed the signal. The group is only gone once a signal finds
+    // nobody in it: XNU does not count zombies. Linux restarts such a fork, and
+    // does count them, so there once is enough and all there is to do.
+    #[cfg(target_os = "macos")]
+    {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        // SAFETY: plain signal; the unreaped child keeps the group its own.
+        while unsafe { libc::kill(-group, libc::SIGKILL) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
