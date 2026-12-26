@@ -1252,6 +1252,14 @@ be expanded, and attachment controls share the composer action row.
     replaced picture's texture is freed (`examples/browser_frames.rs` measures
     it). A local web link's menu and an agent's offered page have **Open
     here**.
+- **Boards.** A page an agent publishes gets a card in the chat, also in
+  Simplified chat; **Open** shows it in your own browser pane (or the system browser
+  when the hub has no Chromium). It wears the theme on screen; reload an open
+  page after changing it. **Settings → Integrations → Boards** sets font, width and
+  spacing, shows a sample, and opens your stylesheet and rules files; the
+  palette's **Boards** lists every page, to rename, keep or delete. Boards nobody
+  opens or updates expire after 30 days, or as set there. See
+  [`docs/architecture/boards.md`](../../docs/architecture/boards.md).
 - **Provider setup** is available in Settings, the welcome state and the launch form.
   It reports installed CLIs and allows an explicit connection check (which may use
   provider allowance). Sign-in stays with each CLI. A setup detour preserves a
@@ -1775,7 +1783,7 @@ typed and left for the person to run. Control characters other than line ends
 are dropped, so a request cannot put an escape sequence into the shell behind
 the command that was shown. **Copy request** still copies the whole request.
 
-Native has no plugin renderer, guide pane, library, board, Ask or context
+Native has no plugin renderer, guide pane, library, brief board, Ask or context
 pane, and no in-app browser or editor pane a request can open. Requests for
 those show an explicit unsupported notice; guide requests offer a link to
 this document. The hub's MCP catalog no longer has `open_guide` or

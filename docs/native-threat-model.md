@@ -186,6 +186,38 @@ resolves to a link-local address asks the user rather than being refused. An
 agent with a shell can reach the network without this browser; the question
 protects what the browser does, not what the agent could do elsewhere.
 
+## Boards
+
+Agents publish HTML pages that the hub serves
+(`services/hub-rs/src/services/boards/`; design and wire contract in
+[`architecture/boards.md`](architecture/boards.md)). The content is not
+trusted: an agent wrote it, and may have copied it from anywhere.
+
+- **What a page can do.** Every board is sent with a `default-src 'none'`
+  policy and a `sandbox` without `allow-same-origin`. Its script runs in an
+  opaque origin: it cannot load or fetch anything from the network, use
+  storage, send a form or read another board. It can still send out what is on
+  its own page, without a click: by going to an address or opening a tab, and by
+  WebRTC, name lookups and preconnects, which its policy does not stop. The
+  built-in browser asks the user before it goes to another site, but not for an
+  address on this machine; the system browser never asks.
+- **Who can reach it.** The hub serves boards on a loopback port of their
+  own, never the bus's and never a remote one. An address holds a random
+  128-bit id, which is the access: any process on this machine that learns an
+  id can read that page. The list that can keep, rename and delete is behind a
+  separate random key that only the server owner's `boards.open` answers. It has no
+  script, and no `sandbox`, since its forms must work. The small picture of
+  each board in it is the board in a frame (`?preview`), sandboxed, with
+  nothing from the network and only the design's own script, named by a nonce:
+  the page's scripts do not run there.
+- **Who can publish.** `admission::sanitize` stamps the session from its
+  token. Any of the user's own agents can list, read and replace
+  boards, those of other projects too; none can delete, rename or keep one, change the design, or edit the user's
+  stylesheet through the bus. A linked machine and a plugin can do none
+  of this.
+- **Files.** `path` reads a file as the hub's user, which the agent's own
+  shell can do already. Only pictures and text under the size limits are kept.
+
 ## Links and files in chat
 
 `apps/native/src/conversation/links.rs` classifies every link from Markdown, HTML cards,
