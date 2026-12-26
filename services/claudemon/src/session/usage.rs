@@ -7,7 +7,7 @@
 //! cost and a point-in-time view of context fullness.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, TryLockError};
 
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -173,7 +173,26 @@ impl Usage {
 /// session's own signals (see [`Usage::resolve_window`]). This is what every
 /// snapshot should use — `usage_for_path` alone can only guess the window.
 pub fn usage_for_session(state: &super::state::SessionState) -> Usage {
-    let mut u = usage_for_path(state.transcript_path.as_deref());
+    describe(usage_for_path(state.transcript_path.as_deref()), state)
+}
+
+/// [`usage_for_session`], unless answering means reading more than `budget`
+/// bytes of transcript (or waiting for someone who is reading it): then
+/// `None`. What it does read is taken off `budget`, so one budget bounds a
+/// whole list of sessions.
+pub fn usage_for_session_within(
+    state: &super::state::SessionState,
+    budget: &mut u64,
+) -> Option<Usage> {
+    let usage = match state.transcript_path.as_deref() {
+        Some(path) => fold_path(path, Some(budget))?,
+        None => Usage::default(),
+    };
+    Some(describe(usage, state))
+}
+
+/// `u`, folded from `state`'s transcript, with what only the session knows.
+fn describe(mut u: Usage, state: &super::state::SessionState) -> Usage {
     u.context_limit = super::windows::resolve_window_for_selection_with_requested_spelling(
         u.model.as_deref(),
         state.requested_selection.as_ref(),
@@ -248,26 +267,6 @@ pub(super) fn cache_write_ttl_split(usage: &Value) -> Option<(u64, u64)> {
     ))
 }
 
-/// USD cost of a turn's cache writes, weighted by the TTL split.
-///
-/// THE NO-SPLIT FALLBACK, stated rather than assumed: when a turn reports writes
-/// but no `cache_creation` block, we cannot tell which lifetime was bought, and
-/// we price the whole amount at the 1-hour rate. Defaulting to the cheaper 5m
-/// rate is the exact bug this function exists to fix. It reads as a lower bill
-/// than the account will see, and a cost readout that is too low is worse than
-/// one that is too high. The same rule covers writes the split does not account
-/// for (`cache_creation_input_tokens` larger than the two TTL fields sum to).
-fn cache_write_cost_usd(input_rate: f64, usage: &Value) -> f64 {
-    let total = usage_u64(usage, "cache_creation_input_tokens");
-    let rate_5m = input_rate * CACHE_WRITE_5M_MULTIPLIER;
-    let rate_1h = input_rate * CACHE_WRITE_1H_MULTIPLIER;
-    let Some((m5, m1h)) = cache_write_ttl_split(usage) else {
-        return total as f64 * rate_1h;
-    };
-    let unattributed = total.saturating_sub(m5.saturating_add(m1h));
-    m5 as f64 * rate_5m + m1h as f64 * rate_1h + unattributed as f64 * rate_1h
-}
-
 /// The fresh / cache-write / cache-read split of one turn's prompt, or `None`
 /// when the turn reports no cache fields at all.
 ///
@@ -288,22 +287,104 @@ fn cache_split_of(usage: &Value) -> Option<CacheSplit> {
     })
 }
 
-/// USD cost of one turn. Cache writes bill per TTL (see
-/// [`cache_write_cost_usd`]), reads 0.1×.
+/// Billable tokens that share one set of rates.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct BilledTokens {
+    /// `None` for turns that never named a model (priced at the defaults).
+    model: Option<String>,
+    /// The turns' prompts were over [`super::pricing::LONG_PROMPT_TOKENS`],
+    /// which some models charge more for.
+    long_prompt: bool,
+    input: u64,
+    cache_write_5m: u64,
+    /// Every write not reported as a 5-minute one.
+    ///
+    /// THE NO-SPLIT FALLBACK, stated rather than assumed: when a turn reports
+    /// writes but no `cache_creation` block, we cannot tell which lifetime was
+    /// bought, and the whole amount counts as 1-hour. Defaulting to the
+    /// cheaper 5m rate reads as a lower bill than the account will see, and a
+    /// cost readout that is too low is worse than one that is too high. The
+    /// same rule covers writes the split does not account for
+    /// (`cache_creation_input_tokens` larger than the two TTL fields sum to).
+    cache_write_1h: u64,
+    cache_read: u64,
+    output: u64,
+}
+
+impl BilledTokens {
+    /// USD at today's rates. Cache writes bill per TTL, reads 0.1× input
+    /// unless the model has its own rate.
+    fn cost_usd(&self) -> f64 {
+        let prompt = if self.long_prompt {
+            super::pricing::LONG_PROMPT_TOKENS + 1
+        } else {
+            0
+        };
+        let r = rates_for(self.model.as_deref(), prompt);
+        let dollars = self.input as f64 * r.input
+            + self.cache_write_5m as f64 * r.input * CACHE_WRITE_5M_MULTIPLIER
+            + self.cache_write_1h as f64 * r.input * CACHE_WRITE_1H_MULTIPLIER
+            + self.cache_read as f64 * r.cached_input.unwrap_or(r.input * CACHE_READ_MULTIPLIER)
+            + self.output as f64 * r.output;
+        dollars / 1_000_000.0
+    }
+}
+
+/// What a session has been billed for, in tokens. Prices are applied when the
+/// cost is read, so a new price never means reading a transcript again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Ledger(Vec<BilledTokens>);
+
+impl Ledger {
+    fn add(&mut self, model: Option<&str>, usage: &Value) {
+        let long_prompt = context_tokens_of(usage) > super::pricing::LONG_PROMPT_TOKENS;
+        let at = self
+            .0
+            .iter()
+            .position(|b| b.model.as_deref() == model && b.long_prompt == long_prompt)
+            .unwrap_or_else(|| {
+                self.0.push(BilledTokens {
+                    model: model.map(str::to_owned),
+                    long_prompt,
+                    ..Default::default()
+                });
+                self.0.len() - 1
+            });
+        let billed = &mut self.0[at];
+        let written = usage_u64(usage, "cache_creation_input_tokens");
+        let (m5, m1h) = cache_write_ttl_split(usage).unwrap_or((0, 0));
+        let unattributed = written.saturating_sub(m5.saturating_add(m1h));
+        for (total, tokens) in [
+            (&mut billed.input, usage_u64(usage, "input_tokens")),
+            (&mut billed.cache_write_5m, m5),
+            (&mut billed.cache_write_1h, m1h.saturating_add(unattributed)),
+            (
+                &mut billed.cache_read,
+                usage_u64(usage, "cache_read_input_tokens"),
+            ),
+            (&mut billed.output, usage_u64(usage, "output_tokens")),
+        ] {
+            *total = total.saturating_add(tokens);
+        }
+    }
+
+    fn cost_usd(&self) -> f64 {
+        self.0.iter().map(BilledTokens::cost_usd).sum()
+    }
+}
+
+/// USD cost of one turn, through the same ledger a session's cost is read from.
+#[cfg(test)]
 fn turn_cost_usd(model: Option<&str>, usage: &Value) -> f64 {
-    let r = rates_for(model, context_tokens_of(usage));
-    let n = |k: &str| usage_u64(usage, k) as f64;
-    let dollars = n("input_tokens") * r.input
-        + cache_write_cost_usd(r.input, usage)
-        + n("cache_read_input_tokens") * r.cached_input.unwrap_or(r.input * CACHE_READ_MULTIPLIER)
-        + n("output_tokens") * r.output;
-    dollars / 1_000_000.0
+    let mut ledger = Ledger::default();
+    ledger.add(model, usage);
+    ledger.cost_usd()
 }
 
 /// USD to send `tokens` of prompt again: `cold` with the cache expired (the
 /// whole prefix re-written at the cache-write rate for `ttl_seconds`), `warm`
 /// with it still alive (read at the cache-read rate). Same rates and
-/// multipliers as [`turn_cost_usd`], so a cold-resume estimate can never
+/// multipliers as [`BilledTokens::cost_usd`], so a cold-resume estimate can never
 /// disagree with the cost the turn is later billed at.
 pub fn claude_resend_costs(model: Option<&str>, tokens: u64, ttl_seconds: u64) -> (f64, f64) {
     let r = rates_for(model, tokens);
@@ -396,7 +477,16 @@ pub fn from_transcript(tx: &Transcript) -> Option<Usage> {
     // is smaller (e.g. after auto-compaction). Track the high-water mark, matching
     // the TS reference's `session.peakContext`.
     let mut peak_context: u64 = 0;
-    let any = fold_transcript(tx, &mut usage, &mut seen, &mut peak_context, false);
+    let mut billed = Ledger::default();
+    let any = fold_transcript(
+        tx,
+        &mut usage,
+        &mut billed,
+        &mut seen,
+        &mut peak_context,
+        false,
+    );
+    usage.cost_usd = billed.cost_usd();
     any.then_some(usage)
 }
 
@@ -406,6 +496,7 @@ pub fn from_transcript(tx: &Transcript) -> Option<Usage> {
 #[derive(Debug, Clone, Default)]
 pub(super) struct TranscriptFold {
     usage: Usage,
+    billed: Ledger,
     seen: HashSet<String>,
     peak_context: u64,
     any: bool,
@@ -416,18 +507,21 @@ impl TranscriptFold {
         self.any |= fold_transcript(
             tx,
             &mut self.usage,
+            &mut self.billed,
             &mut self.seen,
             &mut self.peak_context,
             false,
         );
     }
 
-    pub(super) fn usage(&self) -> Option<&Usage> {
-        self.any.then_some(&self.usage)
+    /// USD at today's rates, once a turn has reported any usage.
+    pub(super) fn cost_usd(&self) -> Option<f64> {
+        self.any.then(|| self.billed.cost_usd())
     }
 }
 
-/// Fold one transcript's assistant turns into `usage`, deduping cost by message
+/// Fold one transcript's assistant turns into `usage`, and what they bill into
+/// `billed` (`usage.cost_usd` is the caller's to set), deduping cost by message
 /// id via the caller-owned `seen` set and tracking the caller-owned
 /// `peak_context` high-water mark. Returns whether any assistant usage block was
 /// found. Splitting this out lets [`usage_for_path`] share ONE `seen` set across
@@ -448,6 +542,7 @@ impl TranscriptFold {
 fn fold_transcript(
     tx: &Transcript,
     usage: &mut Usage,
+    billed: &mut Ledger,
     seen: &mut HashSet<String>,
     peak_context: &mut u64,
     force_sidechain: bool,
@@ -518,7 +613,7 @@ fn fold_transcript(
         if !id.is_empty() && !seen.insert(id.to_string()) {
             continue;
         }
-        usage.cost_usd += turn_cost_usd(row_model.or(usage.model.as_deref()), u);
+        billed.add(row_model.or(usage.model.as_deref()), u);
         // The three prompt tiers, kept apart instead of only summed into
         // `context_tokens`. Folded here (after the dedup `continue`) so a
         // replayed message cannot double-count them.
@@ -555,32 +650,37 @@ struct FileCursor {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Fold {
     version: u32,
-    /// Rates the cost was folded under; see [`super::pricing::fingerprint`].
-    pricing: u64,
+    /// The prompt length [`Ledger`] was split at. Prices are not part of the
+    /// fold; where a longer prompt starts to cost more is.
+    long_prompt_tokens: u64,
     key: String,
     files: Vec<FileCursor>,
+    /// `cost_usd` stays zero in here: [`Fold::usage`] prices `billed`.
     usage: Usage,
+    billed: Ledger,
     peak_context: u64,
     last_request: Option<super::prompt_cache::RequestObservation>,
     seen: HashSet<String>,
 }
 
 /// Bump when the fold's meaning changes, so persisted folds are rebuilt.
-const FOLD_VERSION: u32 = 1;
+/// 2: tokens per model instead of a priced total.
+const FOLD_VERSION: u32 = 2;
 const TAIL_BYTES: u64 = 64;
 
 impl Fold {
-    fn new(key: &str, pricing: u64) -> Self {
+    fn new(key: &str) -> Self {
         Self {
             version: FOLD_VERSION,
-            pricing,
+            long_prompt_tokens: super::pricing::LONG_PROMPT_TOKENS,
             key: key.to_owned(),
             ..Default::default()
         }
     }
 
-    fn valid(&self, pricing: u64) -> bool {
-        self.version == FOLD_VERSION && self.pricing == pricing
+    fn valid(&self) -> bool {
+        self.version == FOLD_VERSION
+            && self.long_prompt_tokens == super::pricing::LONG_PROMPT_TOKENS
     }
 
     fn current(&self, inputs: &[FileStamp]) -> bool {
@@ -596,8 +696,8 @@ impl Fold {
     /// folding everything again: same main transcript, every file folded so
     /// far still present and only grown, and the bytes before each cursor
     /// unchanged. New sub-agent files are fine; they fold from their start.
-    fn extends_to(&self, inputs: &[FileStamp], pricing: u64) -> bool {
-        if !self.valid(pricing) {
+    fn extends_to(&self, inputs: &[FileStamp]) -> bool {
+        if !self.valid() {
             return false;
         }
         if let (Some(first), Some((main, _, _))) = (self.files.first(), inputs.first()) {
@@ -612,6 +712,17 @@ impl Fold {
                 && read_range(&f.path, f.offset.saturating_sub(TAIL_BYTES), f.offset)
                     .is_some_and(|tail| tail == f.tail)
         })
+    }
+
+    /// How many bytes [`Fold::advance`] would read.
+    fn unread(&self, inputs: &[FileStamp]) -> u64 {
+        inputs
+            .iter()
+            .map(|(path, len, _)| {
+                let folded = self.files.iter().find(|f| f.path == *path);
+                len.saturating_sub(folded.map_or(0, |f| f.offset))
+            })
+            .sum()
     }
 
     /// Fold every file's unread complete lines, main transcript first.
@@ -651,6 +762,7 @@ impl Fold {
                     fold_transcript(
                         &tx,
                         &mut self.usage,
+                        &mut self.billed,
                         &mut self.seen,
                         &mut self.peak_context,
                         ix > 0,
@@ -678,6 +790,7 @@ impl Fold {
 
     fn usage(&self) -> Usage {
         let mut usage = self.usage.clone();
+        usage.cost_usd = self.billed.cost_usd();
         usage.peak_context = self.peak_context;
         usage.last_request = self.last_request.clone();
         // The window table can change between builds; re-resolve rather than
@@ -719,9 +832,14 @@ pub(crate) fn fnv1a_from(state: u64, bytes: &[u8]) -> u64 {
 /// re-parsed tens of megabytes of transcript; with it, an unchanged session is
 /// a `stat` per file and a growing one reads only its new lines.
 ///
+/// Each session's fold has its own lock, held while it is folded: a second ask
+/// for the same session waits for that answer instead of reading the
+/// transcript again, and asks for other sessions are not held up.
+///
 /// Bounded because the key space is sessions, not requests; the cap is a
 /// backstop against a long-lived daemon accumulating dead sessions' entries.
-static USAGE_CACHE: Lazy<Mutex<HashMap<String, Fold>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static USAGE_CACHE: Lazy<Mutex<HashMap<String, Arc<Mutex<Option<Fold>>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 const MAX_USAGE_CACHE: usize = 256;
 
 /// Where folds survive a restart (beside the daemon's database). Unset in
@@ -733,37 +851,55 @@ static USAGE_DIR: once_cell::sync::OnceCell<std::path::PathBuf> = once_cell::syn
 static PERSISTED: Lazy<Mutex<HashMap<String, std::time::Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 const PERSIST_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
-/// Folds for transcripts untouched this long are dropped from disk.
+/// Folds not written for this long are dropped from disk, unless their session
+/// is still loaded.
 const PERSIST_RETENTION: std::time::Duration = std::time::Duration::from_secs(60 * 60 * 24 * 30);
 
 /// Persist usage folds under `dir`, so a restart does not re-read every
 /// transcript from its first line. Call once, at daemon start.
 pub fn persist_usage_under(dir: std::path::PathBuf) {
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = USAGE_DIR.set(dir);
     }
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let stale = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age > PERSIST_RETENTION);
-            if stale {
-                let _ = std::fs::remove_file(entry.path());
-            }
+}
+
+/// Drop saved folds past [`PERSIST_RETENTION`]. `loaded` are the transcripts of
+/// the sessions still listed: theirs stay however old, or every quiet session
+/// would be read from its first line again once a month.
+pub fn sweep_persisted_usage<'a>(loaded: impl Iterator<Item = &'a str>) {
+    if let Some(dir) = USAGE_DIR.get() {
+        sweep_folds(dir, loaded, PERSIST_RETENTION);
+    }
+}
+
+fn sweep_folds<'a>(
+    dir: &std::path::Path,
+    loaded: impl Iterator<Item = &'a str>,
+    retention: std::time::Duration,
+) {
+    let keep: HashSet<std::ffi::OsString> = loaded.map(|key| fold_name(key).into()).collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > retention);
+        if stale && !keep.contains(&entry.file_name()) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
-    let _ = USAGE_DIR.set(dir);
+}
+
+fn fold_name(key: &str) -> String {
+    format!("{:016x}.json", fnv1a(key.as_bytes()))
 }
 
 fn fold_file(key: &str) -> Option<std::path::PathBuf> {
-    Some(
-        USAGE_DIR
-            .get()?
-            .join(format!("{:016x}.json", fnv1a(key.as_bytes()))),
-    )
+    Some(USAGE_DIR.get()?.join(fold_name(key)))
 }
 
 fn load_fold(key: &str) -> Option<Fold> {
@@ -855,13 +991,17 @@ fn usage_inputs(path: &str) -> Vec<FileStamp> {
 /// TS `recomputeSession`, which folds these with `forceSidechain=true`).
 ///
 /// The fold is incremental: appended lines are folded onto the saved state,
-/// and only a rewritten, shrunk or vanished file, or a pricing change, folds
-/// everything again.
+/// and only a rewritten, shrunk or vanished file folds everything again. Prices
+/// are applied to the folded tokens on each read.
 pub fn usage_for_path(transcript_path: Option<&str>) -> Usage {
-    let Some(path) = transcript_path else {
-        return Usage::default();
-    };
+    transcript_path
+        .and_then(|path| fold_path(path, None))
+        .unwrap_or_default()
+}
 
+/// The fold behind [`usage_for_path`]. `None` only with a `budget`: see
+/// [`usage_for_session_within`].
+fn fold_path(path: &str, budget: Option<&mut u64>) -> Option<Usage> {
     // A confinement refusal is otherwise invisible here: the session just
     // reports zero cost and zero tokens forever. Name the path, so someone
     // staring at a session that bills nothing has a thread to pull.
@@ -870,39 +1010,50 @@ pub fn usage_for_path(transcript_path: Option<&str>) -> Usage {
             transcript = %path,
             "transcript is outside every known transcript root — this session's usage will read as zero"
         );
-        return Usage::default();
+        return Some(Usage::default());
     }
 
-    let inputs = usage_inputs(path);
-    if inputs.is_empty() {
-        return Usage::default();
-    }
-    let pricing = super::pricing::fingerprint();
-    // Taken out of the memo while folding, so other sessions' reads are not
-    // serialized behind this one's file I/O.
-    let cached = USAGE_CACHE
-        .lock()
-        .ok()
-        .and_then(|mut cache| cache.remove(path));
-    let from_disk = cached.is_none();
-    let mut fold = cached.or_else(|| load_fold(path)).unwrap_or_default();
-    let usage = if fold.valid(pricing) && fold.current(&inputs) {
-        fold.usage()
-    } else {
-        if !fold.extends_to(&inputs, pricing) {
-            fold = Fold::new(path, pricing);
-        }
-        fold.advance(&inputs);
-        store_fold(&fold, from_disk);
-        fold.usage()
-    };
-    if let Ok(mut cache) = USAGE_CACHE.lock() {
+    let slot = {
+        let mut cache = USAGE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
         if cache.len() >= MAX_USAGE_CACHE && !cache.contains_key(path) {
             cache.clear();
         }
-        cache.insert(path.to_string(), fold);
+        cache.entry(path.to_owned()).or_default().clone()
+    };
+    let mut slot = match (slot.try_lock(), &budget) {
+        (Ok(held), _) => held,
+        (Err(TryLockError::Poisoned(p)), _) => p.into_inner(),
+        (Err(TryLockError::WouldBlock), Some(_)) => return None,
+        (Err(TryLockError::WouldBlock), None) => slot.lock().unwrap_or_else(|p| p.into_inner()),
+    };
+    // Stamped under the lock: whoever held it may have folded lines an
+    // earlier look would not have seen yet.
+    let inputs = usage_inputs(path);
+    if inputs.is_empty() {
+        return Some(Usage::default());
     }
-    usage
+    // Taken out while folding, so a panic part way leaves nothing half folded.
+    let cached = slot.take();
+    let from_disk = cached.is_none();
+    let mut fold = cached.or_else(|| load_fold(path)).unwrap_or_default();
+    if !(fold.valid() && fold.current(&inputs)) {
+        if !fold.extends_to(&inputs) {
+            fold = Fold::new(path);
+        }
+        if let Some(budget) = budget {
+            let unread = fold.unread(&inputs);
+            if unread > *budget {
+                *slot = Some(fold);
+                return None;
+            }
+            *budget -= unread;
+        }
+        fold.advance(&inputs);
+        store_fold(&fold, from_disk);
+    }
+    let usage = fold.usage();
+    *slot = Some(fold);
+    Some(usage)
 }
 
 #[cfg(test)]
@@ -1995,7 +2146,7 @@ mod tests {
     /// The whole fold, from scratch, with no memo or saved state involved.
     fn folded_from_scratch(path: &std::path::Path) -> Usage {
         let key = path.to_str().unwrap();
-        let mut fold = Fold::new(key, super::super::pricing::fingerprint());
+        let mut fold = Fold::new(key);
         fold.advance(&usage_inputs(key));
         fold.usage()
     }
@@ -2089,15 +2240,116 @@ mod tests {
         assert!(resumed.cost_usd > first.cost_usd);
         assert!((resumed.cost_usd - folded_from_scratch(&path).cost_usd).abs() < 1e-12);
 
-        // A saved fold under other rates is not trusted.
+        // One that counted differently is not trusted.
         let mut stale: Fold = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-        stale.pricing ^= 1;
-        stale.usage.cost_usd = 12345.0;
+        stale.long_prompt_tokens ^= 1;
+        stale.billed.0[0].input *= 2;
         std::fs::write(&saved, serde_json::to_vec(&stale).unwrap()).unwrap();
         forget(&path);
         assert!((usage_for_path(Some(p)).cost_usd - resumed.cost_usd).abs() < 1e-12);
         let _ = std::fs::remove_file(&saved);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A price change used to throw away every saved fold, so the first start
+    /// after an update read every transcript again. A saved fold holds tokens
+    /// and no dollars, and is priced on the way out.
+    #[test]
+    fn a_saved_fold_is_priced_when_it_is_read() {
+        let path = temp_transcript("priced-on-read");
+        let p = path.to_str().unwrap();
+        persist_usage_under(std::env::temp_dir().join("claudemon-usage-test-folds"));
+        let saved = fold_file(p).unwrap();
+        std::fs::write(&path, format!("{}\n", jsonl_row("m1", 500))).unwrap();
+        forget(&path);
+        let _ = std::fs::remove_file(&saved);
+        let first = usage_for_path(Some(p));
+
+        let mut on_disk: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        assert!(
+            on_disk.get("pricing").is_none(),
+            "a saved fold does not depend on the price table"
+        );
+        assert_eq!(
+            on_disk["usage"]["cost_usd"], 0.0,
+            "nor holds a priced total"
+        );
+        // The same tokens under a model that costs something else are the same
+        // saved fold under another price table: the transcript is not read
+        // again, and the new price is what shows.
+        on_disk["billed"][0]["model"] = "claude-opus-4-1-20250805".into();
+        std::fs::write(&saved, on_disk.to_string()).unwrap();
+        forget(&path);
+        let mut budget = 0;
+        let repriced = fold_path(p, Some(&mut budget)).expect("nothing to read");
+        assert!(first.cost_usd > 0.0);
+        assert_ne!(repriced.cost_usd, first.cost_usd);
+        let _ = std::fs::remove_file(&saved);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The one model whose price depends on the prompt: long and short prompts
+    /// are counted apart, so the ledger bills what turn-by-turn pricing would.
+    #[test]
+    fn long_and_short_prompts_are_billed_apart() {
+        let over = super::super::pricing::LONG_PROMPT_TOKENS + 1;
+        let t = tx(vec![
+            assistant_msg("m1", "claude-haiku-5-5", 1_000, 0, 0, 1_000),
+            assistant_msg("m2", "claude-haiku-5-5", over, 0, 0, 1_000),
+            assistant_msg("m3", "claude-haiku-5-5", 1_000, 0, 0, 1_000),
+        ]);
+        let short = (1_000.0 * 0.10 + 1_000.0 * 0.50) / 1e6;
+        let long = (over as f64 * 0.50 + 1_000.0 * 2.50) / 1e6;
+        let cost = from_transcript(&t).unwrap().cost_usd;
+        assert!((cost - (2.0 * short + long)).abs() < 1e-12, "{cost}");
+    }
+
+    /// Two asks for one session read its transcript once: the second waits for
+    /// the first one's fold (or, on a budget, does not wait at all).
+    #[test]
+    fn a_second_ask_waits_for_the_fold_in_progress() {
+        let path = temp_transcript("in-progress");
+        let p = path.to_str().unwrap().to_owned();
+        std::fs::write(&path, format!("{}\n", jsonl_row("m1", 500))).unwrap();
+        let slot = Arc::new(Mutex::new(None));
+        USAGE_CACHE.lock().unwrap().insert(p.clone(), slot.clone());
+        let mut folding = slot.lock().unwrap();
+        assert!(fold_path(&p, Some(&mut u64::MAX.clone())).is_none());
+        let second = std::thread::spawn({
+            let p = p.clone();
+            move || usage_for_path(Some(&p))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!second.is_finished());
+        let mut fold = Fold::new(&p);
+        fold.advance(&usage_inputs(&p));
+        fold.billed.0[0].output = 1_000_000_000; // recognisably the first one's
+        let expected = fold.usage().cost_usd;
+        *folding = Some(fold);
+        drop(folding);
+        assert_eq!(second.join().unwrap().cost_usd, expected);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn old_folds_of_loaded_sessions_are_kept() {
+        let dir = std::env::temp_dir().join(format!("claudemon-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for key in ["/t/loaded.jsonl", "/t/gone.jsonl"] {
+            std::fs::write(dir.join(fold_name(key)), "{}").unwrap();
+        }
+        let left = || std::fs::read_dir(&dir).unwrap().count();
+        sweep_folds(&dir, std::iter::empty(), PERSIST_RETENTION);
+        assert_eq!(left(), 2, "recent folds stay whoever they belong to");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sweep_folds(
+            &dir,
+            ["/t/loaded.jsonl"].into_iter(),
+            std::time::Duration::from_millis(1),
+        );
+        assert_eq!(left(), 1);
+        assert!(dir.join(fold_name("/t/loaded.jsonl")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

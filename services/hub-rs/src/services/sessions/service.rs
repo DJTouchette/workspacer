@@ -13,6 +13,7 @@ mod sidebar_fill;
 mod ticket_decisions;
 mod ticket_watch;
 mod titles;
+mod usage_fill;
 mod watch;
 use crate::services::sessions::row::{SessionRow, SessionRows};
 use crate::services::sessions::{
@@ -75,6 +76,8 @@ struct Sessions {
     references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
     /// Sidebar sessions claudemon evicted from memory (see `sidebar_fill`).
     evicted: Arc<sidebar_fill::Evicted>,
+    /// Sessions whose usage is still to be read (see `usage_fill`).
+    usage_pending: usage_fill::Pending,
 }
 
 pub(crate) async fn install(
@@ -109,6 +112,7 @@ pub(crate) async fn install(
         announced: Default::default(),
         idle_resumes: Default::default(),
         evicted: Default::default(),
+        usage_pending: Default::default(),
         pull_requests: services.pull_requests.clone(),
         ticket_proposals: services.ticket_proposals.clone(),
         references: services.session_references(),
@@ -397,16 +401,13 @@ impl Sessions {
         };
         let _mutation = self.mutations.lock().await;
         step("locked");
-        let raw = if publish {
-            self.request(
-                "GET",
-                "/sessions?include_archived=true&include_empty=true".into(),
-                None,
-            )
-            .await?
+        // Never held back to read transcripts: see `usage_fill`.
+        let path = if publish {
+            "/sessions?ready_usage=true&include_archived=true&include_empty=true"
         } else {
-            self.engine.request(Command::Sessions).await?
+            "/sessions?ready_usage=true"
         };
+        let raw = self.request("GET", path.into(), None).await?;
         step("inventory");
         let mut known: std::collections::BTreeSet<String> = self
             .rows
@@ -435,7 +436,7 @@ impl Sessions {
                     continue;
                 }
                 if self.dismissals.allows(id, &self.generation(id)) {
-                    let row = snapshots::compat(row.clone());
+                    let row = self.project(row.clone());
                     self.confirmed.observe(&row);
                     rows.insert(id.into(), self.confirmed.enrich(row));
                 }
@@ -679,9 +680,14 @@ impl Sessions {
         let first_fill = self.first_fill();
         tokio::pin!(first_fill);
         let mut filling = true;
+        let (usage_done, mut usage_read) = tokio::sync::mpsc::unbounded_channel();
+        let read_usage = self.read_pending_usage(usage_done);
+        tokio::pin!(read_usage);
         loop {
             tokio::select! {
                 () = &mut first_fill, if filling => filling = false,
+                () = &mut read_usage => {}
+                Some(id) = usage_read.recv() => self.usage_read(&id).await?,
                 _ = sidebar_fill.tick(), if !filling && self.roster.open.is_some() => self.fill_evicted().await,
                 _ = lifecycle_retry.tick(), if self.lifecycle.is_some() || self.history.is_some() => {
                     if let Some(lifecycle) = &self.lifecycle
@@ -843,7 +849,7 @@ impl Sessions {
     /// Re-read one session's projection. False means the refresh fell back to
     /// a full reseed, which already covers every other pending session.
     async fn refresh(&self, id: String, deferred: &mut DeferredHistory) -> Result<bool> {
-        let path = format!("/sessions/{}", segment(&id)?);
+        let path = format!("/sessions/{}?ready_usage=true", segment(&id)?);
         let row = match self.request("GET", path, None).await {
             Ok(row) => row,
             Err(error) => {
@@ -862,7 +868,7 @@ impl Sessions {
         if !self.dismissals.allows(&id, &self.generation(&id)) {
             return Ok(true);
         }
-        let row = snapshots::compat(row);
+        let row = self.project(row);
         self.confirmed.observe(&row);
         let row = self.confirmed.enrich(row);
         self.rows.write().unwrap().insert(id.into(), row.clone());
@@ -1349,6 +1355,7 @@ mod projection_tests {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         });
         let http = reqwest::Client::new();
         for (id, event) in [("worker", "SessionStart"), ("worker", "UserPromptSubmit")] {
@@ -1477,6 +1484,7 @@ mod projection_tests {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         });
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
@@ -1593,6 +1601,7 @@ mod projection_tests {
                 announced: Default::default(),
                 idle_resumes: Default::default(),
                 evicted: Arc::new(evicted),
+                usage_pending: Default::default(),
             }))
         };
         let ids = |rows: &Value| -> std::collections::BTreeSet<String> {
@@ -1758,6 +1767,7 @@ mod projection_tests {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         });
         let now = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)?;
@@ -1948,6 +1958,7 @@ mod projection_tests {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         });
         service
             .evicted
@@ -2049,6 +2060,7 @@ mod projection_tests {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         });
         let pr = |number: u64| -> PullRequest {
             serde_json::from_value(json!({

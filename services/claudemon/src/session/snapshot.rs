@@ -132,6 +132,11 @@ pub struct SessionSnapshot<'a> {
     /// and `state_only` rows never carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<&'a Usage>,
+    /// `true` when `ready_usage` was asked for and this session's transcript
+    /// still has to be read: `usage` and what derives from it are not known
+    /// yet, and `GET /sessions/:id` reads it. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_pending: bool,
     /// Stopped and idle past the archive window. REST list/get rows only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
@@ -183,6 +188,7 @@ impl<'a> SessionSnapshot<'a> {
             resolved_context_window: usage.and_then(|u| u.context_limit),
             prompt_cache: usage.and_then(|u| super::prompt_cache::derive(state, u)),
             usage: None,
+            usage_pending: false,
             archived: None,
         }
     }
@@ -190,6 +196,12 @@ impl<'a> SessionSnapshot<'a> {
     /// Also publish the usage fold as `usage`.
     pub fn with_usage(mut self, usage: &'a Usage) -> Self {
         self.usage = Some(usage);
+        self
+    }
+
+    /// Say that the usage fold is still to be read.
+    pub fn with_usage_pending(mut self) -> Self {
+        self.usage_pending = true;
         self
     }
 
