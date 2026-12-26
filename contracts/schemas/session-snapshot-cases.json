@@ -804,6 +804,187 @@
       "surface": "state_only"
     },
     {
+      "body": "{\"active_hooks\":[{\"event\":\"Stop\",\"id\":\"h\",\"name\":\"Stop\",\"started_at\":7}],\"archived\":false,\"background_task_list\":[{\"ambient\":true,\"command\":\"npm run dev > dev.log\",\"description\":\"Run the dev server\",\"hasOutput\":true,\"id\":\"task-1\",\"lastToolName\":\"Bash\",\"redirectFile\":\"dev.log\",\"startedAt\":1790000010000,\"status\":\"running\",\"summary\":\"listening on :3000\",\"taskType\":\"local_bash\",\"toolUseId\":\"toolu_1\"},{\"endedAt\":1790000080000,\"error\":\"partial\",\"hasOutput\":false,\"id\":\"task-2\",\"ownedBySubagent\":true,\"startedAt\":1790000020000,\"status\":\"completed\",\"subagentId\":\"task-2\",\"subagentType\":\"explorer\",\"taskType\":\"local_agent\",\"usage\":{\"durationMs\":60000,\"toolUses\":9,\"totalTokens\":5000},\"workflowName\":\"review\"}],\"background_tasks\":2,\"compacting\":true,\"compaction_count\":2,\"config_root\":\"/home/u/.claude/accounts/work\",\"cwd\":\"/work/project\",\"execution_engine\":{\"api_version\":1,\"generation\":7,\"id\":\"claudemon-v1\",\"implementation_version\":\"1\",\"readiness\":\"ready\"},\"fast_mode\":\"off\",\"fast_mode_disabled_reason\":\"free\",\"last_compact_at\":1790000030,\"last_event\":\"PostToolUse\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"},{\"error\":\"ENOENT\",\"name\":\"broken\",\"status\":\"failed\"}],\"message_receipts\":[{\"at\":5,\"state\":\"started\",\"uuid\":\"u1\"}],\"mode\":\"responding\",\"pending\":null,\"permission_mode\":\"acceptEdits\",\"provider\":\"claude\",\"requested_model\":\"opus[1m]\",\"requested_selection\":{\"context_window\":1000000,\"model\":\"opus\"},\"session_id\":\"claude_rich\",\"slash_commands\":[{\"description\":\"Compact context\",\"insert\":\"/compact\",\"kind\":\"command\",\"name\":\"compact\"},{\"insert\":\"/plugin:skill\",\"kind\":\"skill\",\"name\":\"plugin:skill\"}],\"started_at\":\"2026-09-21T14:13:20Z\",\"status_line\":{\"cached_input_tokens\":300000,\"capabilities\":{\"agents\":4,\"api_key_source\":\"none\",\"fast_mode\":true,\"inventory\":{\"claude_code_version\":\"2.1.237\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"}],\"skills\":[{\"bytes\":1200,\"description\":\"Review code\",\"est_tokens\":300,\"name\":\"review\",\"path\":\"/skills/review\",\"source\":\"project\"}],\"slash_commands\":[\"compact\"],\"tools\":[\"Bash\",\"Read\"]},\"mcp_servers\":2,\"memory_files\":2,\"output_style\":\"default\",\"plugins\":1,\"skills\":3},\"context_health\":{\"epoch\":\"1788888888888888901\",\"observed_at\":\"2026-09-21T10:00:00Z\",\"provider\":\"claude\",\"used_pct\":12.5,\"used_tokens\":125000,\"window_source\":\"runtime\",\"window_tokens\":1000000},\"context_used_pct\":12.5,\"context_window_size\":1000000,\"cost_usd\":4.25,\"effort\":\"high\",\"five_hour_pct\":41.0,\"five_hour_resets_at\":1790003600,\"five_hour_window_minutes\":300,\"model_display\":\"Opus\",\"monthly_pct\":3.5,\"monthly_resets_at\":1791000000,\"monthly_window_minutes\":43200,\"overage_out_of_credits\":false,\"rate_limit_warning\":\"approaching 5h limit\",\"received_at\":\"2026-09-21T10:00:05Z\",\"seven_day_pct\":12.0,\"seven_day_resets_at\":1790086400,\"seven_day_window_minutes\":10080,\"total_input_tokens\":400000,\"total_output_tokens\":12000},\"tool_calls\":42,\"transcript_path\":\"/home/u/.claude/projects/p/claude_rich.jsonl\",\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage_pending\":true,\"user_prompts\":5}",
+      "name": "claude_rich_usage_pending",
+      "published": {
+        "active_hooks": [
+          {
+            "event": "Stop",
+            "id": "h",
+            "name": "Stop",
+            "started_at": 7
+          }
+        ],
+        "archived": false,
+        "background_task_list": [
+          {
+            "ambient": true,
+            "command": "npm run dev > dev.log",
+            "description": "Run the dev server",
+            "hasOutput": true,
+            "id": "task-1",
+            "lastToolName": "Bash",
+            "redirectFile": "dev.log",
+            "startedAt": 1790000010000,
+            "status": "running",
+            "summary": "listening on :3000",
+            "taskType": "local_bash",
+            "toolUseId": "toolu_1"
+          },
+          {
+            "endedAt": 1790000080000,
+            "error": "partial",
+            "hasOutput": false,
+            "id": "task-2",
+            "ownedBySubagent": true,
+            "startedAt": 1790000020000,
+            "status": "completed",
+            "subagentId": "task-2",
+            "subagentType": "explorer",
+            "taskType": "local_agent",
+            "usage": {
+              "durationMs": 60000,
+              "toolUses": 9,
+              "totalTokens": 5000
+            },
+            "workflowName": "review"
+          }
+        ],
+        "background_tasks": 2,
+        "compacting": true,
+        "compaction_count": 2,
+        "config_root": "/home/u/.claude/accounts/work",
+        "cwd": "/work/project",
+        "execution_engine": {
+          "api_version": 1,
+          "generation": 7,
+          "id": "claudemon-v1",
+          "implementation_version": "1",
+          "readiness": "ready"
+        },
+        "fast_mode": "off",
+        "fast_mode_disabled_reason": "free",
+        "last_compact_at": 1790000030,
+        "last_event": "PostToolUse",
+        "mcp_servers": [
+          {
+            "name": "rivet",
+            "status": "connected"
+          },
+          {
+            "error": "ENOENT",
+            "name": "broken",
+            "status": "failed"
+          }
+        ],
+        "message_receipts": [
+          {
+            "at": 5,
+            "state": "started",
+            "uuid": "u1"
+          }
+        ],
+        "mode": "responding",
+        "pending": null,
+        "permission_mode": "acceptEdits",
+        "provider": "claude",
+        "requested_model": "opus[1m]",
+        "requested_selection": {
+          "context_window": 1000000,
+          "model": "opus"
+        },
+        "session_id": "claude_rich",
+        "slash_commands": [
+          {
+            "description": "Compact context",
+            "insert": "/compact",
+            "kind": "command",
+            "name": "compact"
+          },
+          {
+            "insert": "/plugin:skill",
+            "kind": "skill",
+            "name": "plugin:skill"
+          }
+        ],
+        "started_at": "2026-09-21T14:13:20Z",
+        "status_line": {
+          "cached_input_tokens": 300000,
+          "capabilities": {
+            "agents": 4,
+            "api_key_source": "none",
+            "fast_mode": true,
+            "inventory": {
+              "claude_code_version": "2.1.237",
+              "mcp_servers": [
+                {
+                  "name": "rivet",
+                  "status": "connected"
+                }
+              ],
+              "skills": [
+                {
+                  "bytes": 1200,
+                  "description": "Review code",
+                  "est_tokens": 300,
+                  "name": "review",
+                  "path": "/skills/review",
+                  "source": "project"
+                }
+              ],
+              "slash_commands": [
+                "compact"
+              ],
+              "tools": [
+                "Bash",
+                "Read"
+              ]
+            },
+            "mcp_servers": 2,
+            "memory_files": 2,
+            "output_style": "default",
+            "plugins": 1,
+            "skills": 3
+          },
+          "context_health": {
+            "epoch": "1788888888888888901",
+            "observed_at": "2026-09-21T10:00:00Z",
+            "provider": "claude",
+            "used_pct": 12.5,
+            "used_tokens": 125000,
+            "window_source": "runtime",
+            "window_tokens": 1000000
+          },
+          "context_used_pct": 12.5,
+          "context_window_size": 1000000,
+          "cost_usd": 4.25,
+          "effort": "high",
+          "five_hour_pct": 41.0,
+          "five_hour_resets_at": 1790003600,
+          "five_hour_window_minutes": 300,
+          "model_display": "Opus",
+          "monthly_pct": 3.5,
+          "monthly_resets_at": 1791000000,
+          "monthly_window_minutes": 43200,
+          "overage_out_of_credits": false,
+          "rate_limit_warning": "approaching 5h limit",
+          "received_at": "2026-09-21T10:00:05Z",
+          "seven_day_pct": 12.0,
+          "seven_day_resets_at": 1790086400,
+          "seven_day_window_minutes": 10080,
+          "total_input_tokens": 400000,
+          "total_output_tokens": 12000
+        },
+        "tool_calls": 42,
+        "transcript_path": "/home/u/.claude/projects/p/claude_rich.jsonl",
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage_pending": true,
+        "user_prompts": 5
+      },
+      "surface": "usage_pending"
+    },
+    {
       "body": "{\"event\":\"PostToolUse\",\"session_id\":\"claude_rich\",\"state\":{\"active_hooks\":[{\"event\":\"Stop\",\"id\":\"h\",\"name\":\"Stop\",\"started_at\":7}],\"background_task_list\":[{\"ambient\":true,\"command\":\"npm run dev > dev.log\",\"description\":\"Run the dev server\",\"hasOutput\":true,\"id\":\"task-1\",\"lastToolName\":\"Bash\",\"redirectFile\":\"dev.log\",\"startedAt\":1790000010000,\"status\":\"running\",\"summary\":\"listening on :3000\",\"taskType\":\"local_bash\",\"toolUseId\":\"toolu_1\"},{\"endedAt\":1790000080000,\"error\":\"partial\",\"hasOutput\":false,\"id\":\"task-2\",\"ownedBySubagent\":true,\"startedAt\":1790000020000,\"status\":\"completed\",\"subagentId\":\"task-2\",\"subagentType\":\"explorer\",\"taskType\":\"local_agent\",\"usage\":{\"durationMs\":60000,\"toolUses\":9,\"totalTokens\":5000},\"workflowName\":\"review\"}],\"background_tasks\":2,\"compacting\":true,\"compaction_count\":2,\"config_root\":\"/home/u/.claude/accounts/work\",\"cwd\":\"/work/project\",\"execution_engine\":{\"api_version\":1,\"generation\":7,\"id\":\"claudemon-v1\",\"implementation_version\":\"1\",\"readiness\":\"ready\"},\"fast_mode\":\"off\",\"fast_mode_disabled_reason\":\"free\",\"last_compact_at\":1790000030,\"last_event\":\"PostToolUse\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"},{\"error\":\"ENOENT\",\"name\":\"broken\",\"status\":\"failed\"}],\"message_receipts\":[{\"at\":5,\"state\":\"started\",\"uuid\":\"u1\"}],\"mode\":\"responding\",\"pending\":null,\"permission_mode\":\"acceptEdits\",\"prompt_cache\":{\"cold_cost_usd\":1.25,\"context_tokens\":125000,\"estimated\":false,\"expires_at\":1790003680000,\"last_request_at\":1790000080000,\"model\":\"claude-opus-4-5\",\"ttl_seconds\":3600,\"warm_cost_usd\":0.0625},\"provider\":\"claude\",\"requested_model\":\"opus[1m]\",\"requested_selection\":{\"context_window\":1000000,\"model\":\"opus\"},\"resolved_context_window\":1000000,\"session_id\":\"claude_rich\",\"slash_commands\":[{\"description\":\"Compact context\",\"insert\":\"/compact\",\"kind\":\"command\",\"name\":\"compact\"},{\"insert\":\"/plugin:skill\",\"kind\":\"skill\",\"name\":\"plugin:skill\"}],\"started_at\":\"2026-09-21T14:13:20Z\",\"status_line\":{\"cached_input_tokens\":300000,\"capabilities\":{\"agents\":4,\"api_key_source\":\"none\",\"fast_mode\":true,\"inventory\":{\"claude_code_version\":\"2.1.237\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"}],\"skills\":[{\"bytes\":1200,\"description\":\"Review code\",\"est_tokens\":300,\"name\":\"review\",\"path\":\"/skills/review\",\"source\":\"project\"}],\"slash_commands\":[\"compact\"],\"tools\":[\"Bash\",\"Read\"]},\"mcp_servers\":2,\"memory_files\":2,\"output_style\":\"default\",\"plugins\":1,\"skills\":3},\"context_health\":{\"epoch\":\"1788888888888888901\",\"observed_at\":\"2026-09-21T10:00:00Z\",\"provider\":\"claude\",\"used_pct\":12.5,\"used_tokens\":125000,\"window_source\":\"runtime\",\"window_tokens\":1000000},\"context_used_pct\":12.5,\"context_window_size\":1000000,\"cost_usd\":4.25,\"effort\":\"high\",\"five_hour_pct\":41.0,\"five_hour_resets_at\":1790003600,\"five_hour_window_minutes\":300,\"model_display\":\"Opus\",\"monthly_pct\":3.5,\"monthly_resets_at\":1791000000,\"monthly_window_minutes\":43200,\"overage_out_of_credits\":false,\"rate_limit_warning\":\"approaching 5h limit\",\"received_at\":\"2026-09-21T10:00:05Z\",\"seven_day_pct\":12.0,\"seven_day_resets_at\":1790086400,\"seven_day_window_minutes\":10080,\"total_input_tokens\":400000,\"total_output_tokens\":12000},\"tool_calls\":42,\"transcript_path\":\"/home/u/.claude/projects/p/claude_rich.jsonl\",\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"user_prompts\":5}}",
       "name": "claude_rich_update",
       "published": {

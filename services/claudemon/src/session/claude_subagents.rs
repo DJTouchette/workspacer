@@ -630,7 +630,7 @@ impl RowFold {
     fn summary(&self) -> RowSummary {
         RowSummary {
             tokens: self.usage_reported.then_some(self.tokens),
-            cost_usd: self.cost.usage().map(|usage| usage.cost_usd),
+            cost_usd: self.cost.cost_usd(),
             tool_calls: self.tools.len() as u64,
             ..self.summary.clone()
         }

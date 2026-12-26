@@ -340,7 +340,7 @@ impl Sessions {
         let inventory = match self
             .request(
                 "GET",
-                "/sessions?include_archived=true&include_empty=true".into(),
+                "/sessions?state_only=true&include_archived=true&include_empty=true".into(),
                 None,
             )
             .await
