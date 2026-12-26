@@ -60,6 +60,17 @@ pub enum Request {
     MarkSeen {
         session: String,
     },
+    /// Up to when any client has looked at this session's chat
+    /// (`sessionRead.get`), read before this one marks its own.
+    Read {
+        session: String,
+    },
+    /// This session's chat is on screen and seen up to `at` ms
+    /// (`sessionRead.mark`).
+    MarkRead {
+        session: String,
+        at: i64,
+    },
     /// What every client shares about its sidebar (`sidebar.settings`): the
     /// view, the first tidy's answer and the cleared children.
     Sidebar,
@@ -357,6 +368,8 @@ impl Policy for Request {
         match self {
             Self::ForgetSession { session }
             | Self::MarkSeen { session }
+            | Self::Read { session }
+            | Self::MarkRead { session, .. }
             | Self::SetArchive { session, .. }
             | Self::EndSession { session }
             | Self::RewindFiles { session, .. }
@@ -404,6 +417,8 @@ impl Policy for Request {
             Self::OpenSessions => "session-open",
             Self::Unseen => "session-unseen",
             Self::MarkSeen { .. } => "session-seen",
+            Self::Read { .. } => "session-read",
+            Self::MarkRead { .. } => "session-read-mark",
             Self::Sidebar => "sidebar-settings",
             Self::SetSidebar { .. } => "sidebar-set",
             Self::ClearChildren { .. } => "sidebar-clear",
@@ -457,6 +472,9 @@ impl Policy for Request {
             // Hubs before shared finished-turn marks do not list these.
             Self::Unseen => Some(methods::SESSION_SEEN_GET),
             Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
+            // Nor these, before shared reading marks.
+            Self::Read { .. } => Some(methods::SESSION_READ_GET),
+            Self::MarkRead { .. } => Some(methods::SESSION_READ_MARK),
             Self::Sidebar => Some(methods::SIDEBAR_SETTINGS),
             Self::SetSidebar { .. } => Some(methods::SIDEBAR_SET),
             Self::ClearChildren { .. } => Some(methods::SIDEBAR_CLEAR),
@@ -489,6 +507,7 @@ impl Policy for Request {
             Self::SetArchive { .. }
                 | Self::EndSession { .. }
                 | Self::MarkSeen { .. }
+                | Self::MarkRead { .. }
                 | Self::SetSidebar { .. }
                 | Self::ClearChildren { .. }
                 | Self::ChangeTriage { .. }
@@ -557,6 +576,19 @@ impl Request {
                     .call(methods::SESSION_SEEN_MARK, json!({"sessionId": session}))
                     .await?,
             ),
+            Self::Read { session } => {
+                backend
+                    .call(methods::SESSION_READ_GET, json!({"sessionId": session}))
+                    .await
+            }
+            Self::MarkRead { session, at } => {
+                backend
+                    .call(
+                        methods::SESSION_READ_MARK,
+                        json!({"sessionId": session, "at": at}),
+                    )
+                    .await
+            }
             Self::Sidebar => {
                 sidebar_document(backend.call(methods::SIDEBAR_SETTINGS, json!({})).await?)
             }
@@ -970,6 +1002,9 @@ pub fn apply(
         }
         Request::Unseen | Request::MarkSeen { .. } => {
             state.adopt_unseen_document(reply);
+        }
+        Request::Read { .. } | Request::MarkRead { .. } => {
+            state.adopt_read(reply);
         }
         Request::Sidebar | Request::SetSidebar { .. } | Request::ClearChildren { .. } => {
             state.adopt_sidebar_document(reply);

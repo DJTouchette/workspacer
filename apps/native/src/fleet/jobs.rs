@@ -529,25 +529,6 @@ pub fn until(at: i64, now: i64) -> String {
     }
 }
 
-/// The local day a run falls on, as the run history groups it: `"Today"`,
-/// `"Yesterday"`, then `"Mon, Oct 14"` (with the year once it differs).
-pub fn day_label(at: i64, now: i64) -> String {
-    let local = |ms| DateTime::<Utc>::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
-    let (Some(at), Some(now)) = (local(at), local(now)) else {
-        return String::new();
-    };
-    let (day, today) = (at.date_naive(), now.date_naive());
-    if day == today {
-        "Today".into()
-    } else if today.pred_opt() == Some(day) {
-        "Yesterday".into()
-    } else if day.format("%Y").to_string() == today.format("%Y").to_string() {
-        day.format("%a, %b %-d").to_string()
-    } else {
-        day.format("%a, %b %-d, %Y").to_string()
-    }
-}
-
 /// A run's local time of day: `"07:00"`, or `"7:00 AM"` on a 12-hour clock.
 pub fn clock(at: i64, twelve_hour: bool) -> String {
     DateTime::<Utc>::from_timestamp_millis(at)
@@ -880,12 +861,6 @@ mod tests {
         assert_eq!(runs[2].spawned(), None);
 
         let now = Utc::now().timestamp_millis();
-        let day = 24 * 60 * 60 * 1000;
-        assert_eq!(day_label(now, now), "Today");
-        assert_eq!(day_label(now - day, now), "Yesterday");
-        let older = day_label(now - 3 * day, now);
-        assert!(!older.is_empty() && older != "Yesterday", "{older}");
-        assert!(day_label(now - 400 * day, now).contains(','));
         assert_eq!(clock(now, false).len(), 5);
         assert!(clock(now, true).ends_with('M'));
     }

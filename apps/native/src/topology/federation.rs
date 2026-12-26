@@ -163,6 +163,18 @@ pub struct Routed {
 /// addressed to a peer that names a key, and a method a peer's session cannot
 /// take (see [`remote_method`]; resuming it is the one launch it can).
 pub fn route(method: &str, mut params: Value) -> Result<Routed> {
+    // Where the reader is in a chat is kept by the hub they are connected to,
+    // under the key it goes by here: it never goes to the session's machine.
+    if matches!(
+        method,
+        methods::SESSION_READ_GET | methods::SESSION_READ_MARK
+    ) {
+        return Ok(Routed {
+            method: method.to_owned(),
+            params,
+            host: None,
+        });
+    }
     let mut hosts = BTreeSet::new();
     let mut local = false;
     if let Some(object) = params.as_object() {

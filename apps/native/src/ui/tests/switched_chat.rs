@@ -95,6 +95,12 @@ fn redraw(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
+/// Where the conversation's first message starts at the top of the reading
+/// area: under the header, and under the line naming its day.
+fn first_message_line(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) -> Pixels {
+    top_line(workspace, visual) + px(tokens::chat::MARKER_HEIGHT)
+}
+
 /// The top of the reading area, under the header.
 fn top_line(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) -> Pixels {
     workspace.read_with(visual, |this, _| {
@@ -139,7 +145,7 @@ fn scrolling_up_through_guessed_heights_never_jumps(cx: &mut TestAppContext) {
         let view = uneven();
         let count = count(&view);
         show(&workspace, &mut visual, &view);
-        let line = top_line(&workspace, &mut visual);
+        let line = first_message_line(&workspace, &mut visual);
         let mut before = after(&workspace, &mut visual, count, |visual| wheel(visual, step));
         let mut compared = 0;
         let mut steps = 0;
@@ -290,7 +296,7 @@ fn jumping_lands_on_the_message(cx: &mut TestAppContext) {
     own.truncate(30);
     view.conversation.transcript = folded(own);
     show(&workspace, &mut visual, &view);
-    let line = top_line(&workspace, &mut visual);
+    let line = first_message_line(&workspace, &mut visual);
     let jump = |visual: &mut VisualTestContext, item_ix| {
         visual.update(|_, cx| {
             workspace.update(cx, |this, cx| {

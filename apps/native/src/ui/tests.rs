@@ -22,6 +22,7 @@ mod branch_review;
 mod browser;
 mod bus_requests;
 mod chat;
+mod chat_lines;
 mod child_agents;
 mod cli_releases;
 mod cold_cache;
@@ -148,22 +149,23 @@ fn project_read(command: &Command) -> bool {
     )
 }
 
-/// The turn checkpoint list a selected session reads on its own (when it
-/// is selected, the connection comes up, or its turn ends); it changes
-/// nothing.
-fn checkpoints_read(command: &Command) -> bool {
+/// What a selected session's chat asks on its own: its turn checkpoint list
+/// (when it is selected, the connection comes up, or its turn ends), which
+/// changes nothing, and how far it has been read. `chat_lines` tests that.
+fn passive(command: &Command) -> bool {
     use wks_native::requests::{ContextRequest, SessionsRequest};
     matches!(
         command,
         Command::Request(ContextRequest::Sessions(
             SessionsRequest::Checkpoints { .. }
+                | SessionsRequest::Read { .. }
+                | SessionsRequest::MarkRead { .. }
         ))
     )
 }
 
-/// `try_recv` on the command channel, past the checkpoint list reads
-/// (`checkpoints_read`): every selection and connection makes one, and
-/// they change nothing.
+/// `try_recv` on the command channel, past what an open chat asks on its own
+/// ([`passive`]).
 trait TryEffect {
     fn try_effect(&mut self) -> Result<Command, tokio::sync::mpsc::error::TryRecvError>;
 }
@@ -172,7 +174,7 @@ impl TryEffect for tokio::sync::mpsc::Receiver<Command> {
     fn try_effect(&mut self) -> Result<Command, tokio::sync::mpsc::error::TryRecvError> {
         loop {
             let command = self.try_recv()?;
-            if !checkpoints_read(&command) {
+            if !passive(&command) {
                 return Ok(command);
             }
         }
@@ -419,7 +421,7 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 /// The commands sent, without the terminal resizes painting produces and
-/// the checkpoint list reads (`checkpoints_read`).
+/// what the chat asks on its own ([`passive`]).
 fn effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
     std::iter::from_fn(|| commands.try_effect().ok())
         .filter(|c| {

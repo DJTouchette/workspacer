@@ -98,6 +98,7 @@ mod services;
 mod session_archive;
 mod session_facade;
 mod session_open;
+mod session_read;
 mod session_seen;
 mod session_triage;
 mod shutdown;

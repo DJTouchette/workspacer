@@ -1,0 +1,154 @@
+{
+  "about": "Where a chat draws its day and unseen lines, for native (conversation/chat_lines.rs) and /m-next (js/lines.js). Times are UTC, read by a New York clock. A row is [kind, time, joined?]; a step says what `line` ([from, until]) is after it.",
+  "lines": [
+    {"name": "a chat all from today has no day line", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-10T04:00:00Z"], ["message", "2026-06-10T18:00:00Z"]],
+     "lines": {}},
+    {"name": "one minute before midnight is yesterday", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-10T03:59:00Z"], ["message", "2026-06-10T04:00:00Z"]],
+     "lines": {"0": "Yesterday", "1": "Today"}},
+    {"name": "a chat all from another day says which", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-08T15:00:00Z"], ["message", "2026-06-08T15:01:00Z"]],
+     "lines": {"0": "Monday"}},
+    {"name": "weekdays for the last week, then the date, then the year", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2025-12-31T15:00:00Z"], ["mine", "2026-06-03T15:00:00Z"], ["mine", "2026-06-04T15:00:00Z"], ["mine", "2026-06-09T15:00:00Z"]],
+     "lines": {"0": "Wed, Dec 31, 2025", "1": "Wed, Jun 3", "2": "Thursday", "3": "Yesterday"}},
+    {"name": "once midnight passes, today is yesterday", "now": "2026-06-11T04:00:00Z",
+     "rows": [["mine", "2026-06-10T04:00:00Z"], ["message", "2026-06-10T18:00:00Z"]],
+     "lines": {"0": "Yesterday"}},
+    {"name": "days are told apart by the reader's clock, not UTC", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-10T01:00:00Z"], ["message", "2026-06-10T03:00:00Z"]],
+     "lines": {"0": "Yesterday"}},
+    {"name": "clocks go forward: a 23-hour day is one day", "now": "2026-03-09T03:59:00Z",
+     "rows": [["mine", "2026-03-08T04:59:00Z"], ["message", "2026-03-08T05:00:00Z"], ["message", "2026-03-08T07:30:00Z"]],
+     "lines": {"0": "Yesterday", "1": "Today"}},
+    {"name": "the midnight after clocks go forward", "now": "2026-03-09T04:00:00Z",
+     "rows": [["mine", "2026-03-08T05:00:00Z"], ["message", "2026-03-09T03:59:00Z"], ["message", "2026-03-09T04:00:00Z"]],
+     "lines": {"0": "Yesterday", "2": "Today"}},
+    {"name": "clocks go back: the hour that comes twice is one day", "now": "2026-11-02T04:59:00Z",
+     "rows": [["mine", "2026-11-01T03:59:00Z"], ["message", "2026-11-01T05:30:00Z"], ["message", "2026-11-01T06:30:00Z"], ["message", "2026-11-02T04:30:00Z"]],
+     "lines": {"0": "Yesterday", "1": "Today"}},
+    {"name": "a message without a time starts no day", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-09T15:00:00Z"], ["message", null], ["mine", null], ["message", "2026-06-10T15:00:00Z"]],
+     "lines": {"0": "Yesterday", "3": "Today"}},
+    {"name": "no times, no lines", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", null], ["message", null]],
+     "lines": {}},
+    {"name": "a clock that ran back starts no day again", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-09T15:00:00Z"], ["mine", "2026-06-10T15:00:00Z"], ["message", "2026-06-09T23:00:00Z"], ["message", "2026-06-10T15:01:00Z"]],
+     "lines": {"0": "Yesterday", "1": "Today"}},
+    {"name": "older messages not read yet may be from the same day", "now": "2026-06-10T19:00:00Z", "before": "unread",
+     "rows": [["mine", "2026-06-09T15:00:00Z"], ["mine", "2026-06-10T15:00:00Z"]],
+     "lines": {"1": "Today"}},
+    {"name": "an earlier part of the chat ended the day before", "now": "2026-06-10T19:00:00Z", "before": "2026-06-09T15:00:00Z",
+     "rows": [["mine", "2026-06-10T15:00:00Z"]],
+     "lines": {"0": "Today"}},
+    {"name": "an earlier part of the chat ended that same day", "now": "2026-06-10T19:00:00Z", "before": "2026-06-10T14:00:00Z",
+     "rows": [["mine", "2026-06-10T15:00:00Z"]],
+     "lines": {}},
+    {"name": "the line goes over the work of that day that led to the message", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-10T03:50:00Z"], ["quiet", "2026-06-10T03:55:00Z"], ["quiet", "2026-06-10T04:05:00Z"], ["message", "2026-06-10T04:06:00Z"]],
+     "lines": {"0": "Yesterday", "2": "Today"}},
+    {"name": "but never inside work drawn as one", "now": "2026-06-10T19:00:00Z",
+     "rows": [["mine", "2026-06-10T03:50:00Z"], ["quiet", "2026-06-10T03:55:00Z"], ["quiet", "2026-06-10T04:05:00Z", "joined"], ["message", "2026-06-10T04:06:00Z"]],
+     "lines": {"0": "Yesterday", "3": "Today"}},
+    {"name": "unseen messages are counted, not the work between them", "now": "2026-06-10T19:00:00Z", "from": "2026-06-10T15:00:00Z",
+     "rows": [["mine", "2026-06-10T15:00:00Z"], ["quiet", "2026-06-10T15:01:00Z"], ["quiet", "2026-06-10T15:02:00Z", "joined"], ["message", "2026-06-10T15:03:00Z"], ["quiet", "2026-06-10T15:04:00Z"], ["message", "2026-06-10T15:05:00Z"]],
+     "lines": {"1": "2 new"}},
+    {"name": "your own messages are never unseen", "now": "2026-06-10T19:00:00Z", "from": "2026-06-10T15:00:00Z",
+     "rows": [["message", "2026-06-10T15:00:00Z"], ["mine", "2026-06-10T15:01:00Z"], ["message", "2026-06-10T15:02:00Z"], ["mine", "2026-06-10T15:03:00Z"]],
+     "lines": {"2": "1 new"}},
+    {"name": "only yours came: no line", "now": "2026-06-10T19:00:00Z", "from": "2026-06-10T15:00:00Z",
+     "rows": [["message", "2026-06-10T15:00:00Z"], ["mine", "2026-06-10T15:01:00Z"]],
+     "lines": {}},
+    {"name": "only work came: no line", "now": "2026-06-10T19:00:00Z", "from": "2026-06-10T15:00:00Z",
+     "rows": [["message", "2026-06-10T15:00:00Z"], ["quiet", "2026-06-10T15:01:00Z"]],
+     "lines": {}},
+    {"name": "work already seen stays over the line", "now": "2026-06-10T19:00:00Z", "from": "2026-06-10T15:02:00Z",
+     "rows": [["mine", "2026-06-10T15:00:00Z"], ["quiet", "2026-06-10T15:01:00Z"], ["quiet", "2026-06-10T15:03:00Z"], ["message", "2026-06-10T15:04:00Z"]],
+     "lines": {"2": "1 new"}},
+    {"name": "what came while they watched is not counted", "now": "2026-06-10T19:00:00Z", "until": "2026-06-10T15:02:00Z", "from": "2026-06-10T15:00:00Z",
+     "rows": [["message", "2026-06-10T15:01:00Z"], ["message", "2026-06-10T15:02:00Z"], ["message", "2026-06-10T15:03:00Z"]],
+     "lines": {"0": "2 new"}},
+    {"name": "a message with no time leaves the count out", "now": "2026-06-10T19:00:00Z", "from": "2026-06-10T15:00:00Z",
+     "rows": [["message", "2026-06-10T15:01:00Z"], ["message", null], ["message", "2026-06-10T15:03:00Z"]],
+     "lines": {"0": "New"}},
+    {"name": "both at one place are one line", "now": "2026-06-10T19:00:00Z", "from": "2026-06-09T15:01:00Z",
+     "rows": [["mine", "2026-06-09T15:00:00Z"], ["message", "2026-06-09T15:01:00Z"], ["quiet", "2026-06-10T14:00:00Z"], ["message", "2026-06-10T15:01:00Z"], ["message", "2026-06-10T15:02:00Z"]],
+     "lines": {"0": "Yesterday", "2": "Today · 2 new"}},
+    {"name": "both, at different places", "now": "2026-06-10T19:00:00Z", "from": "2026-06-09T15:01:00Z",
+     "rows": [["message", "2026-06-09T15:01:00Z"], ["message", "2026-06-09T16:01:00Z"], ["message", "2026-06-10T15:01:00Z"]],
+     "lines": {"0": "Yesterday", "1": "2 new", "2": "Today"}}
+  ],
+  "reading": [
+    {"name": "watching live draws no line", "steps": [
+      {"do": "open", "hub": 10, "newest": 10, "line": null},
+      {"do": "look", "newest": 12, "watching": true, "front": true, "line": null},
+      {"do": "look", "newest": 15, "watching": true, "front": true, "line": null}
+    ]},
+    {"name": "a chat no client ever opened has nothing marked new", "steps": [
+      {"do": "open", "hub": null, "newest": 50, "line": null},
+      {"do": "look", "newest": 50, "watching": false, "front": true, "line": null},
+      {"do": "look", "newest": 60, "watching": false, "front": true, "line": [50, null]}
+    ]},
+    {"name": "opening to unseen messages draws the line, and it stays", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "look", "newest": 30, "watching": false, "front": true, "line": [10, null]},
+      {"do": "look", "newest": 30, "watching": true, "front": true, "line": [10, 30]},
+      {"do": "look", "newest": 40, "watching": true, "front": true, "line": [10, 30]},
+      {"do": "look", "newest": 40, "watching": false, "front": true, "line": [10, 30]}
+    ]},
+    {"name": "more messages before the end is reached join the count", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "look", "newest": 40, "watching": false, "front": true, "line": [10, null]},
+      {"do": "look", "newest": 40, "watching": true, "front": true, "line": [10, 40]}
+    ]},
+    {"name": "scrolled up, the next message starts a line, and later ones do not move it", "steps": [
+      {"do": "open", "hub": 10, "newest": 10, "line": null},
+      {"do": "look", "newest": 10, "watching": false, "front": true, "line": null},
+      {"do": "look", "newest": 11, "watching": false, "front": true, "line": [10, null]},
+      {"do": "look", "newest": 20, "watching": false, "front": true, "line": [10, null]}
+    ]},
+    {"name": "a call is not a message", "steps": [
+      {"do": "open", "hub": 10, "newest": 10, "line": null},
+      {"do": "look", "newest": 20, "message": 10, "watching": false, "front": false, "line": null}
+    ]},
+    {"name": "read to the end, then something new: the line moves to it", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "look", "newest": 30, "watching": true, "front": true, "line": [10, 30]},
+      {"do": "look", "newest": 35, "watching": false, "front": false, "line": [30, null]},
+      {"do": "back", "newest": 35, "shows": true, "line": [30, null]},
+      {"do": "back", "newest": 35, "shows": false, "line": [30, null]}
+    ]},
+    {"name": "sending takes the line away", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "sent", "newest": 30, "line": null},
+      {"do": "look", "newest": 31, "message": 30, "watching": true, "front": true, "line": null}
+    ]},
+    {"name": "back later with nothing new, a line read to its end goes", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "look", "newest": 30, "watching": true, "front": true, "line": [10, 30]},
+      {"do": "back", "newest": 30, "glance": true, "shows": false, "line": [10, 30]},
+      {"do": "back", "newest": 30, "glance": false, "shows": false, "line": null}
+    ]},
+    {"name": "back later, a line not read to its end stays", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "back", "newest": 30, "glance": false, "shows": false, "line": [10, null]}
+    ]},
+    {"name": "read on another client while this one is in the background", "steps": [
+      {"do": "open", "hub": 10, "newest": 10, "line": null},
+      {"do": "look", "newest": 20, "watching": false, "front": false, "line": [10, null]},
+      {"do": "elsewhere", "at": 20, "line": [20, null]},
+      {"do": "look", "newest": 25, "watching": false, "front": false, "line": [20, null]}
+    ]},
+    {"name": "another client reading on does not move a line being read under", "steps": [
+      {"do": "open", "hub": 10, "newest": 30, "line": [10, null]},
+      {"do": "elsewhere", "at": 40, "line": [10, null]},
+      {"do": "look", "newest": 41, "watching": false, "front": true, "line": [10, null]}
+    ]},
+    {"name": "nothing is unseen before the chat is opened", "steps": [
+      {"do": "look", "newest": 20, "watching": false, "front": false, "line": null},
+      {"do": "back", "newest": 20, "shows": false, "line": null}
+    ]}
+  ]
+}

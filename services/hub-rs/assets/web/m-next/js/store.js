@@ -9,6 +9,7 @@
 import { bus, call, can, isOperator, on as onBus, setFirstReads } from './bus.js';
 import { basename, hash, errText, userWords } from './util.js';
 import { rowOf, sidebarRead } from './sidebar.js';
+import { takeRead } from './readmark.js';
 
 const listeners = new Set();
 export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -1294,7 +1295,7 @@ export function applyItems(st, items, s) {
       if (streaming && last && !last.notice && it.notice !== true && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
-        if (at) last.timestamp = at;
+        if (at) { last.begunAt = last.begunAt || last.timestamp; last.timestamp = at; }
       } else {
         const same = told('assistant', text, at, messageId);
         if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }) });
@@ -1534,6 +1535,9 @@ onBus('event', (ev) => {
   } else if (t === 'sessionOpen.changed' && !peer) {
     openEventSinceRead = true;
     if (applyOpen(ev.data, false)) changed();
+  } else if (t === 'sessionRead.changed' && !peer) {
+    const id = takeRead(ev.data);
+    if (id) changed(id);
   } else if (t === 'sessionTriage.changed' && !peer) {
     if (applyTriage(ev.data, false)) changed();
   } else if (t === 'lookout.changed' && !peer) {
