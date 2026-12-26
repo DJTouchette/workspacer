@@ -96,6 +96,7 @@
     "resolved_context_window": { "type": "integer", "minimum": 0 },
     "prompt_cache": { "$ref": "#/$defs/promptCache" },
     "usage": { "$ref": "#/$defs/usage" },
+    "usage_pending": { "const": true, "description": "Only with ?ready_usage=true: the transcript is still to be read, so usage, resolved_context_window and prompt_cache are not known yet." },
     "archived": { "type": "boolean" }
   },
   "$defs": {

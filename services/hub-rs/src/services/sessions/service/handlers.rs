@@ -1973,6 +1973,7 @@ mod tests {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         })
     }
 

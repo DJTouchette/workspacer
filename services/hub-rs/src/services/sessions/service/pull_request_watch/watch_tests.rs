@@ -98,6 +98,7 @@ impl Rig {
             announced: Default::default(),
             idle_resumes: Default::default(),
             evicted: Default::default(),
+            usage_pending: Default::default(),
         });
         Ok(Self {
             sessions,

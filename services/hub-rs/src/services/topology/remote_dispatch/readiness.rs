@@ -34,7 +34,11 @@ impl Native {
     async fn sessions(&self) -> Result<Value> {
         tokio::time::timeout(
             Duration::from_secs(5),
-            self.engine.request(EngineCommand::Sessions),
+            self.engine.request(EngineCommand::Request {
+                method: "GET".into(),
+                path: "/sessions?state_only=true".into(),
+                payload: None,
+            }),
         )
         .await
         .map_err(|_| anyhow!("execution host session inventory timed out"))?

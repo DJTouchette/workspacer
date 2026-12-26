@@ -52,6 +52,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
+- The session list no longer waits for usage totals. On the first start after an
+  update that changed prices, or after a month, every transcript was read before
+  the list showed: seconds with a lot of history. The list now shows at once and
+  each session's cost and context fill in behind it. Updates that only change
+  prices no longer re-read transcripts at all. This update still does once, in
+  the background, because the saved totals are kept in a new form.
 - A message sent the moment the assistant, or any new session, opens is no longer
   refused because its CLI is still starting.
 - Showing the title's tools in a narrow chat no longer keeps the window redrawing

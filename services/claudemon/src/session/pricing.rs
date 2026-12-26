@@ -130,7 +130,10 @@ const HAIKU_5_5: &str = "claude-haiku-5-5";
 /// The one model priced by prompt length: a request whose whole prompt (cache
 /// reads and writes included) is over this many tokens costs this many times
 /// more, in every column.
-const LONG_PROMPT: (u64, f64) = (100_000, 5.0);
+const LONG_PROMPT: (u64, f64) = (LONG_PROMPT_TOKENS, 5.0);
+/// Where a prompt becomes a long one. Usage folds count tokens on either side
+/// of it apart, so changing it makes them read every transcript again.
+pub const LONG_PROMPT_TOKENS: u64 = 100_000;
 
 /// Whether `prefix` names `model`. Claude ids match in GitHub Copilot's
 /// dotted spelling too (`claude-opus-5.6`); a GPT row prices its own
@@ -293,15 +296,8 @@ fn rates_for_in(
     best
 }
 
-/// The user's explicit window override for a model, if they wrote one.
-///
-/// This is rank 2 of the window hierarchy (see
-/// [`super::windows::resolve_window`]) — above the `[1m]` marker, because a
-/// person who writes `context_limit` into ~/.workspacer/model-rates.json means
-/// it, and below only the window the provider itself reported for the session.
 /// Identity of every rate that can price a turn: the built-ins and the user's
-/// overrides. A cost folded under one fingerprint and persisted (see
-/// `usage::usage_for_path`) is stale under any other, so it is refolded.
+/// overrides. A child agent's cached cost under one is stale under any other.
 pub fn fingerprint() -> u64 {
     with_overrides(|_, print| print)
 }
@@ -317,6 +313,12 @@ fn fingerprint_of(user: &HashMap<String, ModelRates>) -> u64 {
     super::usage::fnv1a_from(*BUILTIN_STATE, format!("{user:?}").as_bytes())
 }
 
+/// The user's explicit window override for a model, if they wrote one.
+///
+/// This is rank 2 of the window hierarchy (see
+/// [`super::windows::resolve_window`]) — above the `[1m]` marker, because a
+/// person who writes `context_limit` into ~/.workspacer/model-rates.json means
+/// it, and below only the window the provider itself reported for the session.
 pub fn override_window_for(model: &str) -> Option<u64> {
     rates_for(model).and_then(|r| r.context_limit)
 }
@@ -348,8 +350,7 @@ mod tests {
 
     #[test]
     fn fingerprint_hashes_the_builtins_once_without_changing_its_value() {
-        // Persisted usage folds carry this value; the cached built-in half
-        // must reproduce the whole-string hash exactly or every fold refolds.
+        // The cached built-in half must reproduce the whole-string hash.
         let mut user = HashMap::new();
         user.insert("gpt-9".to_string(), rates(1.0, 2.0, Some(0.1)));
         user.insert("claude-x".to_string(), rates(3.0, 4.0, None));
