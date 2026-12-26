@@ -349,6 +349,9 @@
   }
   /** The row's badge as [class, label]: Paused/Ended/Starting, else the live state. */
   function rowBadge(s) {
+    // Its last turn did not finish, and nothing newer runs.
+    const left = { failed: 'failed', sign_in: 'failed', limit: 'limit', interrupted: 'interrupted' }[(s.lastTurn || {}).outcome];
+    if (left && (isStopped(s) || s.ambientState === 'idle')) return [left === 'failed' ? 'error' : 'waiting', left];
     if (isStopped(s)) {
       return has(openDoc, 'open', s.sessionId) && !has(openDoc, 'ended', s.sessionId) ? ['paused', 'paused'] : ['ended', 'ended'];
     }

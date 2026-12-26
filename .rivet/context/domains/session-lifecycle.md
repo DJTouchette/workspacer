@@ -663,3 +663,21 @@ from the live inputs, so a draft that was sent, or a deleted session's, is gone
 because it is no longer in the set; no send path has to clear the file. A
 blocking question card is keyed by its words, not its id, because a card asked
 again after a restart has another id. Secret answers are never in the set.
+
+## How a turn ended is the engine's to say
+
+A `working → idle` change says a turn is over, not that it went well. The
+engine records how (`session/state/turn.rs`): a stop the user asked for wins
+over the process going away, that over a reported error, and that over
+finished. `last_turn` is absent while a turn runs and reaches SQLite as
+`interrupted` meanwhile, so a crash or a kill leaves the truth behind. Read the
+kernel's `TurnEnd` for any new "it finished" (alerts, push, waits, the queue)
+rather than the mode change.
+
+- Claude ends an interrupted turn with `terminal_reason: aborted_streaming`,
+  or `aborted_tools` when a tool was running, both with `is_error: true`.
+- A PTY Claude's failed turn fires the `StopFailure` hook and never `Stop`.
+- A usage window past its `resets_at` is empty whatever its last percentage
+  says: nothing reads an idle Session's account again (kernel `usage`).
+- The message queue's hold is derived from `lastTurn`, never stored; only its
+  release (`released`) and "continue at the reset" (`atReset`) are.

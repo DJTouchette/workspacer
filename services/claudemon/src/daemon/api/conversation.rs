@@ -1155,6 +1155,7 @@ mod tests {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         }]);
         let (status, body) = request(
             state.clone(),
@@ -1216,6 +1217,7 @@ mod tests {
                 provider: None,
                 transport: Some("stream".into()),
                 conversation_on_record: false,
+                last_turn: None,
             }
         };
         let ids = [
@@ -1270,6 +1272,7 @@ mod tests {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         }]);
     }
 
@@ -1530,6 +1533,7 @@ mod tests {
             provider: Some("claude".into()),
             transport: Some("stream".into()),
             conversation_on_record: false,
+            last_turn: None,
         }]);
         let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
@@ -1569,6 +1573,7 @@ mod tests {
             provider: Some("claude".into()),
             transport: Some("stream".into()),
             conversation_on_record: false,
+            last_turn: None,
         }]);
         let (_, body) = request(state, get(&format!("/sessions/{id}/conversation"))).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();

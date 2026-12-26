@@ -168,6 +168,7 @@ mod tests {
             provider: None,
             transport: None,
             conversation_on_record: false,
+            last_turn: None,
         }]);
         assert_eq!(state.store.get("s1").unwrap().mode, SessionMode::Stopped);
     }

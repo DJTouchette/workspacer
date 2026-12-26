@@ -311,6 +311,12 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::queue_resume,
     );
+    route(
+        registrar,
+        methods::SESSIONS_CONTINUE_AT_RESET,
+        service,
+        Sessions::continue_at_reset,
+    );
 }
 
 /// The session id a method names, as one safe URL path segment.

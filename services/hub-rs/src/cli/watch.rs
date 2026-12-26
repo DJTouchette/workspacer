@@ -10,6 +10,7 @@ use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
 };
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 use workspacer_kernel::{events, methods};
 
 /// How long a hub that dropped the connection is tried again for.
@@ -72,6 +73,23 @@ impl State {
             Self::Paused => "paused",
             Self::Ended => "ended",
             Self::Failed => "failed",
+        }
+    }
+    /// How the session's last turn ended, where that is what it is at.
+    pub fn left(self, row: &Value) -> Option<TurnEnd> {
+        matches!(self, Self::Idle | Self::Paused | Self::Ended)
+            .then(|| TurnEnd::read(&row["lastTurn"]))
+            .flatten()
+    }
+    /// [`Self::words`], with a turn that did not finish named as the lists
+    /// name it.
+    pub fn says(self, row: &Value) -> &'static str {
+        match self.left(row).map(|turn| turn.outcome) {
+            Some(TurnOutcome::Failed | TurnOutcome::SignIn) => "failed",
+            Some(TurnOutcome::Limit) => "limit",
+            Some(TurnOutcome::Interrupted) => "interrupted",
+            Some(TurnOutcome::Stopped) if self == Self::Idle => "stopped",
+            _ => self.words(),
         }
     }
     pub fn needs_you(self) -> bool {
@@ -218,7 +236,8 @@ pub(super) fn last_reply(read: Value) -> Option<String> {
 }
 
 /// Whether the last message in `items` has been dealt with: `Some(Err)` when
-/// the turn ended in an error.
+/// the turn ended in an error. A tool's result is not an answer: a turn cut
+/// short ends on one too.
 fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
     let after = items
         .iter()
@@ -235,10 +254,39 @@ fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
             Some("assistant_text" | "tool_result")
         )
     })?;
+    if last["kind"] == "tool_result" {
+        return None;
+    }
     Some(match transcript::error(last) {
         Some(why) => Err(why.to_owned()),
         None => Ok(()),
     })
+}
+
+/// When the last message in `items` was sent (epoch ms).
+fn sent_at(items: &[Value]) -> Option<i64> {
+    let message = items.iter().rev().find(|item| {
+        matches!(
+            item["kind"].as_str(),
+            Some("user_message" | "slash_command")
+        )
+    })?;
+    chrono::DateTime::parse_from_rfc3339(message["timestamp"].as_str()?)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+/// When the engine says the last turn ended.
+fn turn_at(row: &Value) -> i64 {
+    row["lastTurn"]["at"].as_i64().unwrap_or(i64::MIN)
+}
+
+/// How the turn waited for ended, by the engine's own record of it.
+fn verdict(turn: &TurnEnd) -> Outcome {
+    match turn.outcome {
+        TurnOutcome::Finished => Outcome::Finished,
+        _ => Outcome::Failed(turn.why().to_owned()),
+    }
 }
 
 /// Whether `text` is among the messages in `items`.
@@ -373,10 +421,10 @@ impl Turn {
             return Ok(None);
         }
         let read = watch.conversation(&self.id, self.since).await?;
-        let items = read["items"].as_array().map_or(&[][..], Vec::as_slice);
+        let all = read["items"].as_array().map_or(&[][..], Vec::as_slice);
         let items = match &self.message {
-            Some(message) => turn_of(items, &row, message),
-            None => items,
+            Some(message) => turn_of(all, &row, message),
+            None => all,
         };
         self.reply = last_reply(json!({"seq":read["seq"],"items":items}));
         let interrupted = row["messageReceipts"]
@@ -389,9 +437,21 @@ impl Turn {
         // only its receipt tells whose reply that is.
         let ours = self.message.as_ref();
         let waiting = state == State::Idle && ours.is_some_and(|(_, uuid)| outstanding(&row, uuid));
-        let answer = answered(items)
-            .filter(|_| !waiting && ours.is_none_or(|(text, _)| reached(items, text)));
+        let reached = ours.is_none_or(|(text, _)| reached(items, text));
+        // The engine's own word on the last turn, when that is this one: no
+        // other message had a turn since, and it ended after ours was sent.
+        let last = items.last() == all.last() && !waiting;
+        let begun = self.worked && reached
+            || sent_at(items).is_some_and(|sent| reached && turn_at(&row) >= sent);
+        if last
+            && begun
+            && let Some(turn) = TurnEnd::read(&row["lastTurn"])
+        {
+            return Ok(Some(verdict(&turn)));
+        }
+        let answer = answered(items).filter(|_| !waiting && reached);
         match (state, answer) {
+            (_, Some(Err(why))) => Ok(Some(Outcome::Failed(why))),
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
                 "it was interrupted before it finished".into(),
             ))),
@@ -400,7 +460,6 @@ impl Turn {
                 "it was stopped before it finished".into(),
             ))),
             (_, Some(Ok(()))) => Ok(Some(Outcome::Finished)),
-            (_, Some(Err(why))) => Ok(Some(Outcome::Failed(why))),
             (State::Ended, None) => Ok(Some(Outcome::Failed("it ended without a reply".into()))),
             // Idle with nothing to show: a turn that said nothing, or one
             // that has not begun.
@@ -543,7 +602,40 @@ mod tests {
             Some(Err("API error".into()))
         );
         // An earlier failure the agent got past.
-        assert_eq!(answered(&[user, error, reply]), Some(Ok(())));
+        assert_eq!(
+            answered(&[user.clone(), error, reply.clone()]),
+            Some(Ok(()))
+        );
+        // Stopped with a tool just run: nobody was answered.
+        let tool = json!({"kind":"tool_result","content":"ok"});
+        assert_eq!(answered(&[user, reply, tool]), None);
+    }
+    #[test]
+    fn a_turn_that_did_not_finish_is_named_and_fails_the_wait() {
+        let row = |mode: &str, outcome: &str| json!({"sessionId":"a","mode":mode,"lastTurn":{"outcome":outcome,"at":5}});
+        for (outcome, idle, over, ok) in [
+            ("finished", "idle", "ended", true),
+            ("failed", "failed", "failed", false),
+            ("sign_in", "failed", "failed", false),
+            ("limit", "limit", "limit", false),
+            ("stopped", "stopped", "ended", false),
+            ("interrupted", "interrupted", "interrupted", false),
+        ] {
+            for (mode, word) in [("input", idle), ("stopped", over)] {
+                let row = row(mode, outcome);
+                let state = State::of(&row, &Value::Null);
+                assert_eq!(state.says(&row), word, "{mode} {outcome}");
+            }
+            let turn = TurnEnd::read(&row("input", outcome)["lastTurn"]).unwrap();
+            assert_eq!(verdict(&turn).code() == 0, ok, "{outcome}");
+        }
+        let working = row("responding", "failed");
+        assert_eq!(State::of(&working, &Value::Null).says(&working), "working");
+        let turn = TurnEnd::read(&json!({"outcome":"failed","reason":"API Error: 529","at":5}));
+        match verdict(&turn.unwrap()) {
+            Outcome::Failed(why) => assert_eq!(why, "API Error: 529"),
+            other => panic!("{other:?}"),
+        }
     }
     #[test]
     fn several_agents_report_the_most_serious_code() {
