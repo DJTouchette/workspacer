@@ -848,6 +848,7 @@ export let usage = null;
 export let jobs = null;
 /** Why the last read of the jobs failed, or ''. */
 export let jobsError = '';
+let jobsTimer = null;
 export const nodeState = { pending: new Set(), sleeping: new Set(), errors: new Map() };
 
 export async function loadConfig() {
@@ -952,9 +953,19 @@ export async function loadUsage(force) {
   try { usage = await call('usage.report', {}); } catch { /* keep the last reading */ }
   changed();
 }
+/** Whether this phone may see and run jobs: Full control, or the computer's
+ *  own browser. Unknown before the hello, so not offered then. */
+export const seesJobs = () => bus.scope.name === 'operator' && can('jobs.list');
+/** Each job's runs, newest first, read when it is opened. */
+export const jobRuns = new Map();
+export async function loadJobRuns(id) {
+  try { const r = await call('jobs.history', { id }); jobRuns.set(id, Array.isArray(r && r.runs) ? r.runs : []); }
+  catch (e) { jobRuns.set(id, { error: errText(e) }); }
+  changed();
+}
 export async function loadJobs() {
   jobsError = '';
-  if (!can('jobs.list')) { jobs = null; return; }
+  if (!seesJobs()) { jobs = null; return; }
   try { const r = await call('jobs.list', {}); jobs = Array.isArray(r && r.jobs) ? r.jobs : []; }
   catch (e) { jobs = null; jobsError = errText(e); }
   changed();
@@ -1483,6 +1494,10 @@ onBus('event', (ev) => {
   } else if (t === 'sessionArchive.changed' && !peer) {
     archiveEventSinceRead = true;
     if (applyArchive(ev.data, false)) changed();
+  } else if (t === 'jobs.changed' && !peer) {
+    // A signal without fields; a run starting and ending says it twice.
+    clearTimeout(jobsTimer);
+    if (seesJobs()) jobsTimer = setTimeout(() => { loadJobs(); for (const id of jobRuns.keys()) loadJobRuns(id); }, 300);
   } else if (t.indexOf('workflow.') === 0) {
     changed();
   }
