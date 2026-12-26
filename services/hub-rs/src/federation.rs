@@ -2,7 +2,7 @@
 //! the destination additionally enforces the configured peer credential.
 use crate::{
     Handle,
-    client::{Client, DisconnectReason},
+    client::{Client, DisconnectReason, EVENTS_MISSED},
     protocol::{CALL_BUDGET, Event, forwarded_timeout, matches},
     socket::Patience,
 };
@@ -15,10 +15,12 @@ use std::{
     time::Duration,
 };
 use tokio::task::JoinSet;
-use workspacer_kernel::methods;
+use workspacer_kernel::{events, methods};
 
 /// The session feed, hub-to-hub dispatch results, workflows and the host
 /// work queue. `agent.dispatch.*` keeps its name: older peers publish it.
+/// Not `sessions.conversation.*`: a hub leaves those out of a link's
+/// `sessions.*`, and [`forward_event`] drops what an older one still sends.
 pub const FORWARD_TOPICS: [&str; 5] = [
     "sessions.*",
     "agent.dispatch.*",
@@ -26,6 +28,11 @@ pub const FORWARD_TOPICS: [&str; 5] = [
     "hosts.*",
     "queue.*",
 ];
+
+/// At least this long between two times a link tells the clients to read its
+/// peer again. Each reads that peer's whole list, so a link that keeps falling
+/// behind must not be kept behind by its own repair.
+const RESYNC_GAP: Duration = Duration::from_secs(5);
 
 pub mod config;
 pub mod parts;
@@ -490,6 +497,9 @@ pub fn forwarding_budget(method: &str) -> Duration {
 
 fn forward_event(peer: &str, mut event: Event) -> Option<Event> {
     if !event.hub.is_empty()
+        || event
+            .topic
+            .starts_with(events::SESSIONS_CONVERSATION_PREFIX)
         || !FORWARD_TOPICS
             .iter()
             .any(|pattern| matches(pattern, &event.topic))
@@ -499,6 +509,11 @@ fn forward_event(peer: &str, mut event: Event) -> Option<Event> {
     event.hub = peer.into();
     event.id.clear();
     Some(event)
+}
+
+fn next_resync(last: Option<tokio::time::Instant>) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    last.map_or(now, |last| now.max(last + RESYNC_GAP))
 }
 
 /// `lastSeen` is when the peer last sent anything, not when we last looked.
@@ -644,18 +659,26 @@ async fn run_link(hub: Handle, link: Arc<Link>, patience: Patience) {
             return;
         }
         let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
+        // When to say that events were lost, here or at the peer, and when
+        // that was last said.
+        let mut resync: Option<tokio::time::Instant> = None;
+        let mut resynced: Option<tokio::time::Instant> = None;
         let reason = loop {
             tokio::select! {
                 biased;
                 reason=client.disconnected_reason()=>break reason,
+                // Reseed fleet consumers on the existing socket. Closing it
+                // here could discard a queued 4001 and turn repair into an
+                // unintended wake through a new network handshake.
+                _=tokio::time::sleep_until(resync.unwrap_or_else(tokio::time::Instant::now)), if resync.is_some()=>{
+                    resync=None;
+                    resynced=Some(tokio::time::Instant::now());
+                    if hub.publish_wait(Event::new("hub.peer.connected","federation",json!({"peer":link.peer.name,"resync":true}))).await.is_err(){client.close();return;}
+                },
                 event=events.recv()=>match event {
+                    Ok(event) if event.topic==EVENTS_MISSED=>{resync.get_or_insert_with(||next_resync(resynced));},
                     Ok(event)=>if let Some(event)=forward_event(&link.peer.name,event)&& hub.publish_wait(event).await.is_err(){client.close();return;},
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
-                        // Reseed fleet consumers on the existing socket. Closing
-                        // it here could discard a queued4001 and turn repair into
-                        // an unintended wake through a new network handshake.
-                        if hub.publish_wait(Event::new("hub.peer.connected","federation",json!({"peer":link.peer.name,"resync":true}))).await.is_err(){client.close();return;}
-                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{resync.get_or_insert_with(||next_resync(resynced));},
                     Err(tokio::sync::broadcast::error::RecvError::Closed)=>break client.disconnect_reason().unwrap_or(DisconnectReason::TransportLost),
                 },
                 _=heartbeat.tick()=>note_heard(&mut link.state.lock().unwrap()),
@@ -760,6 +783,8 @@ mod tests {
             );
         }
         for topic in [
+            "sessions.conversation.a",
+            EVENTS_MISSED,
             "hub.peer.connected",
             "jobs.changed",
             "notifications.posted",

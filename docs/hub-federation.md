@@ -363,7 +363,7 @@ capabilities that cannot act on its machine are hidden rather than failing.
 
 ## Known limitation: a peer's remote nodes are invisible
 
-Federation forwards only `sessions.*`, `agent.dispatch.*`, `workflow.*` and (for the host work
+Federation forwards only `sessions.*` (without `sessions.conversation.*`), `agent.dispatch.*`, `workflow.*` and (for the host work
 queue, `docs/host-work-queue.md`) `hosts.*` and `queue.*` (`FORWARD_TOPICS` in
 `services/hub-rs/src/federation.rs`), and no
 client issues a qualified `hub:<peer>/nodes.list` call to a peer hub. A remote

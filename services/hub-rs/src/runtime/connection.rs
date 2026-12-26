@@ -19,9 +19,10 @@ pub struct Connection {
 /// was dropped because this connection's event queue was full.
 pub(super) const MISSED: &str = "";
 
-/// Told to an in-process [`crate::client::Client`] in place of the events its
-/// connection had no room for, after every older one that did fit: whatever it
-/// follows by events must be read again. Never sent over a socket.
+/// Told to an in-process [`crate::client::Client`] and to a linked hub
+/// (`/bus?peer=1`) in place of the events its connection had no room for, after
+/// every older one that did fit: whatever it follows by events must be read
+/// again. Other sockets are not told. A linked hub from before this ignores it.
 pub const EVENTS_MISSED: &str = "events.missed";
 
 /// Room for one command, once the hub's queue has some. Waiting keeps its
@@ -94,6 +95,10 @@ impl Connection {
     pub(crate) async fn recv_outgoing(&mut self) -> Option<Outgoing> {
         self.next(false).await
     }
+    /// `recv_outgoing`, saying where events were dropped ([`EVENTS_MISSED`]).
+    pub(crate) async fn recv_outgoing_or_missed(&mut self) -> Option<Outgoing> {
+        self.next(true).await
+    }
     /// `recv`, saying where events were dropped ([`EVENTS_MISSED`]).
     pub(crate) async fn recv_or_missed(&mut self) -> Option<Frame> {
         self.next(true).await.map(Outgoing::into_frame)
@@ -102,8 +107,13 @@ impl Connection {
         if *self.closed.borrow() {
             return None;
         }
-        if let Some(frame) = self.desync_frames.pop_front() {
-            return Some(frame);
+        if !self.desync_frames.is_empty() {
+            // An answer goes ahead of a drained backlog as it does of a queued
+            // one: on a slow link the backlog can outlast a call's budget.
+            if let Ok(frame) = self.reliable.try_recv() {
+                return Some(Outgoing::Frame(Box::new(frame)));
+            }
+            return self.desync_frames.pop_front();
         }
         tokio::select! {
             biased;

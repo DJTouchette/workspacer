@@ -209,9 +209,10 @@ async fn bus(
     }
     let wire = wire::Wire::asked(&query.z, &query.rows);
     let first = first_frames(&query.first);
+    let linked_hub = query.peer == "1";
     ws.max_message_size(64 << 20)
         .max_frame_size(64 << 20)
-        .on_upgrade(move |socket| connected(socket, connection, wire, first))
+        .on_upgrade(move |socket| connected(socket, connection, wire, first, linked_hub))
         .into_response()
 }
 
@@ -246,6 +247,7 @@ async fn connected(
     mut connection: Connection,
     mut wire: wire::Wire,
     first: Option<Vec<Frame>>,
+    linked_hub: bool,
 ) {
     connection.mark_network_transport();
     let inbound = connection.inbound();
@@ -290,9 +292,16 @@ async fn connected(
     };
     let write = async {
         loop {
+            let next = async {
+                if linked_hub {
+                    connection.recv_outgoing_or_missed().await
+                } else {
+                    connection.recv_outgoing().await
+                }
+            };
             let outgoing = tokio::select! {
                 Some(frame) = refusals.recv() => frame,
-                frame = connection.recv_outgoing() => match frame { Some(f) => f, None => break },
+                frame = next => match frame { Some(f) => f, None => break },
             };
             let Some(message) = wire.encode(outgoing).await else {
                 break;

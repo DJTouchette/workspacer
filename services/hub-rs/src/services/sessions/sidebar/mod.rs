@@ -19,6 +19,14 @@
 //! keeps it live for [`WANTED_FOR`]. Following the feed costs a small fold
 //! per row either way, and is what lifts a cleared child's mark when it works
 //! again.
+//!
+//! The feed can miss an event, so fleets are also read whole ([`Read`]): each
+//! [`RESEED`] while a client reads the list, and when the hub says events were
+//! lost. With nobody reading it, that waits until somebody does, or until a
+//! `sidebar.clear` names one of that machine's children: a linked machine that
+//! sleeps when idle is not woken for a list no one looks at. A linked machine
+//! sends only the rows that changed since the last read, without the detail no
+//! row of this list shows.
 mod document;
 mod row;
 mod shared;
@@ -26,7 +34,7 @@ mod shared;
 use super::{ViewSets, session_archive, session_open, session_seen, session_triage};
 use crate::{
     Handle, Registrar,
-    client::Client,
+    client::{Client, EVENTS_MISSED},
     protocol::Event,
     services::{Services, sessions::fleet_hooks::LookoutObserver, shell::config::Config},
 };
@@ -40,7 +48,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use workspacer_kernel::model_name::{claude_parts, split_window};
 use workspacer_kernel::sidebar::menu::Item;
 use workspacer_kernel::sidebar::{
@@ -54,7 +62,8 @@ pub(crate) use shared::Shared;
 const WANTED_FOR: Duration = Duration::from_secs(5 * 60);
 /// Changes this close together go out as one.
 const SETTLE: Duration = Duration::from_millis(120);
-/// The whole feed is read again this often, for whatever an event missed.
+/// While the list is wanted, every fleet is read again this often, for
+/// whatever an event missed.
 const RESEED: Duration = Duration::from_secs(60);
 /// The clock alone changes the list (a Later comes due) this often at most.
 const CLOCK: Duration = Duration::from_secs(15);
@@ -77,12 +86,77 @@ const TOPICS: [&str; 7] = [
     "hub.peer.*",
 ];
 
+/// This hub's own name in [`Fleet::reads`].
+const OWN: &str = "";
+
+/// What is known of one machine's whole fleet: this hub's, or a linked one's.
+#[derive(Default)]
+struct Read {
+    /// It may hold what the feed did not say.
+    due: bool,
+    /// A read is on its way.
+    running: bool,
+    /// Read it once even while nobody looks at the list.
+    asked: bool,
+    /// When it last answered.
+    at: Option<Instant>,
+    /// Session id -> the hash its hub gave the row held. A row an event
+    /// changed has none, so the next read sends it: a later event that put it
+    /// back may be the one that was lost.
+    known: BTreeMap<String, String>,
+    /// Rows events brought while a read was on its way: its answer may be
+    /// older than they are.
+    since: Vec<Value>,
+}
+
+/// One `sessions.snapshots` answer.
+#[derive(Default)]
+struct Listed {
+    rows: Vec<Value>,
+    /// Rows still as `known` said, not sent again.
+    same: BTreeSet<String>,
+    hashes: BTreeMap<String, String>,
+}
+
+impl Listed {
+    fn parse(reply: Value) -> Option<Self> {
+        match reply {
+            // Every row: this hub's own, or a peer from before `known`.
+            Value::Array(rows) => Some(Self {
+                rows,
+                ..Self::default()
+            }),
+            Value::Object(mut reply) => {
+                let mut take = |key: &str| reply.remove(key);
+                Some(Self {
+                    rows: serde_json::from_value(take("rows")?).ok()?,
+                    same: serde_json::from_value(take("same")?).ok()?,
+                    hashes: serde_json::from_value(take("hashes")?).ok()?,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `id` on `host`, as the list keys it.
+fn session_key(host: Option<&str>, id: &str) -> String {
+    match host {
+        Some(host) => format!("hub:{host}/{id}"),
+        None => id.to_owned(),
+    }
+}
+
 /// The sessions followed, in the hub's order.
 #[derive(Default)]
 struct Fleet {
     sessions: Vec<Session>,
     index: BTreeMap<String, usize>,
     hosts: BTreeMap<String, bool>,
+    /// The links may have changed since `hosts` was read.
+    hosts_due: bool,
+    /// By machine: [`OWN`], and every linked one.
+    reads: BTreeMap<String, Read>,
     /// The newest version each Claude alias was seen running as.
     aliases: BTreeMap<&'static str, Vec<u64>>,
 }
@@ -90,10 +164,7 @@ struct Fleet {
 impl Fleet {
     fn fold(&mut self, host: Option<&str>, row: &Value) -> Option<&Session> {
         let id = session_seen::row_id(row)?;
-        let key = match host {
-            Some(host) => format!("hub:{host}/{id}"),
-            None => id.to_owned(),
-        };
+        let key = session_key(host, id);
         let at = match self.index.get(&key) {
             Some(at) => *at,
             None if self.sessions.len() >= MAX_SESSIONS => return None,
@@ -113,15 +184,91 @@ impl Fleet {
         Some(&self.sessions[at])
     }
 
-    /// `host`'s whole fleet: what it no longer lists is gone.
-    fn replace(&mut self, host: Option<&str>, rows: &[Value]) {
-        let mut listed = BTreeSet::new();
-        for row in rows {
+    /// `host`'s whole fleet: what it no longer lists is gone, unless events
+    /// brought it `since` it was asked.
+    fn replace(&mut self, host: Option<&str>, listed: &Listed, since: &[Value]) {
+        let mut kept: BTreeSet<_> = listed.same.iter().map(|id| session_key(host, id)).collect();
+        for row in listed.rows.iter().chain(since) {
             if let Some(session) = self.fold(host, row) {
-                listed.insert(session.key.clone());
+                kept.insert(session.key.clone());
             }
         }
-        self.retain(|session| session.host.as_deref() != host || listed.contains(&session.key));
+        self.retain(|session| session.host.as_deref() != host || kept.contains(&session.key));
+    }
+
+    /// `host`'s answer, or none. Says whether it changed anything here.
+    fn answered(&mut self, host: &str, listed: Option<Listed>) -> bool {
+        // Unlinked while it answered: not listed any more.
+        let Some(read) = self.reads.get_mut(host) else {
+            return false;
+        };
+        read.running = false;
+        let since = std::mem::take(&mut read.since);
+        let Some(mut listed) = listed else {
+            // The rows last seen stay, as in every client. Not due at once
+            // again: the next round, or the next look, asks again.
+            read.at = None;
+            return false;
+        };
+        read.at = Some(Instant::now());
+        let mut known = std::mem::take(&mut read.known);
+        known.retain(|id, _| listed.same.contains(id));
+        known.append(&mut listed.hashes);
+        for id in since.iter().filter_map(session_seen::row_id) {
+            known.remove(id);
+        }
+        let host = Some(host).filter(|host| *host != OWN);
+        self.replace(host, &listed, &since);
+        // Only what is held can be told to be the same.
+        known.retain(|id, _| self.index.contains_key(&session_key(host, id)));
+        if let Some(read) = self.reads.get_mut(host.unwrap_or(OWN)) {
+            read.known = known;
+        }
+        true
+    }
+
+    /// The machines linked now.
+    fn linked(&mut self, hosts: BTreeMap<String, bool>) {
+        // An unlinked machine is gone, not unreachable.
+        self.retain(|s| s.host.as_ref().is_none_or(|host| hosts.contains_key(host)));
+        self.reads
+            .retain(|name, _| name == OWN || hosts.contains_key(name));
+        for name in hosts.keys() {
+            self.reads.entry(name.clone()).or_insert_with(|| Read {
+                due: true,
+                ..Read::default()
+            });
+        }
+        self.hosts = hosts;
+    }
+
+    /// Read again whatever is not being read now and last answered `ago`.
+    fn older_due(&mut self, ago: Duration) {
+        for read in self.reads.values_mut() {
+            read.due |= !read.running && read.at.is_none_or(|at| at.elapsed() >= ago);
+        }
+    }
+
+    /// Events were lost: any fleet may have moved unseen, one being read now
+    /// too.
+    fn all_due(&mut self) {
+        self.hosts_due = true;
+        self.reads.values_mut().for_each(|read| read.due = true);
+    }
+
+    /// The reads to start now, each with the hashes it names.
+    fn start(&mut self, wanted: bool) -> Vec<(String, BTreeMap<String, String>)> {
+        let hosts = &self.hosts;
+        self.reads
+            .iter_mut()
+            .filter(|(name, read)| {
+                read.due && !read.running && (wanted || read.asked) && reachable(hosts, name)
+            })
+            .map(|(name, read)| {
+                (read.due, read.asked, read.running) = (false, false, true);
+                (name.clone(), read.known.clone())
+            })
+            .collect()
     }
 
     fn retain(&mut self, keep: impl FnMut(&Session) -> bool) {
@@ -135,10 +282,26 @@ impl Fleet {
     }
 }
 
-/// A hub's whole fleet, or nothing when it does not answer.
-async fn fleet_rows(client: &Client, method: &str) -> Option<Vec<Value>> {
-    match tokio::time::timeout(READ, client.call(method, json!({}))).await {
-        Ok(Ok(Value::Array(rows))) => Some(rows),
+fn reachable(hosts: &BTreeMap<String, bool>, name: &str) -> bool {
+    name == OWN || hosts.get(name) == Some(&true)
+}
+
+/// A machine's whole fleet, or nothing when it does not answer. A linked one
+/// sends slim rows, and only those that are not as `known` says.
+async fn fleet_rows(
+    client: &Client,
+    name: &str,
+    known: BTreeMap<String, String>,
+) -> Option<Listed> {
+    let list = methods::SESSIONS_SNAPSHOTS;
+    let (method, params) = if name == OWN {
+        (list.to_owned(), json!({}))
+    } else {
+        let params = json!({"view": "fleet", "known": known});
+        (format!("hub:{name}/{list}"), params)
+    };
+    match tokio::time::timeout(READ, client.call(&method, params)).await {
+        Ok(Ok(reply)) => Listed::parse(reply),
         _ => None,
     }
 }
@@ -158,6 +321,12 @@ struct Published {
     wanted_until: Option<Instant>,
 }
 
+impl Published {
+    fn wanted(&self) -> bool {
+        self.wanted_until.is_some_and(|at| at >= Instant::now())
+    }
+}
+
 pub(crate) struct Sidebar {
     shared: Arc<Shared>,
     archive: Arc<session_archive::SessionArchive>,
@@ -170,6 +339,10 @@ pub(crate) struct Sidebar {
     fleet: Mutex<Fleet>,
     published: Mutex<Published>,
     ready: watch::Sender<bool>,
+    /// A read became due, or asked for, outside the loop that starts them.
+    kick: Arc<Notify>,
+    /// Told whenever a read ends.
+    ended: watch::Sender<()>,
 }
 
 /// `sidebar.get` parameters.
@@ -208,13 +381,18 @@ impl Sidebar {
             lookout: services.fleet_hooks.lookout(),
             config: services.config.clone(),
             hub: services.handle.clone(),
-            fleet: Mutex::default(),
+            fleet: Mutex::new(Fleet {
+                reads: BTreeMap::from([(OWN.to_owned(), Read::default())]),
+                ..Fleet::default()
+            }),
             published: Mutex::new(Published {
                 // Never a version an earlier run of this hub gave out.
                 version: chrono::Utc::now().timestamp_millis(),
                 ..Published::default()
             }),
             ready: watch::channel(false).0,
+            kick: Arc::default(),
+            ended: watch::channel(()).0,
         }
     }
 
@@ -253,10 +431,15 @@ impl Sidebar {
         }
     }
 
+    /// Whether a client reads the list.
+    fn wanted(&self) -> bool {
+        self.published.lock().unwrap().wanted()
+    }
+
     /// Work the list out again, and publish what changed.
     fn refresh(&self) {
         let mut published = self.published.lock().unwrap();
-        if published.wanted_until.is_none_or(|at| at < Instant::now()) {
+        if !published.wanted() {
             return;
         }
         let built = {
@@ -298,6 +481,10 @@ impl Sidebar {
 
     async fn get(self: Arc<Self>, params: Get) -> Result<Value> {
         self.published.lock().unwrap().wanted_until = Some(Instant::now() + WANTED_FOR);
+        // Nobody looked for a while: what that left unread is read now, and
+        // reaches the caller as a change.
+        self.fleet.lock().unwrap().older_due(RESEED);
+        self.kick.notify_one();
         let mut ready = self.ready.subscribe();
         // Not ready by then: what is known so far, marked as such.
         let _ = tokio::time::timeout(FIRST_READ, ready.wait_for(|ready| *ready)).await;
@@ -320,6 +507,46 @@ impl Sidebar {
         })
         .await
         .map_err(Into::into)
+    }
+
+    /// Wait until what the feed missed of the machines `keys` name has been
+    /// read, at most [`READ`]. A clear is judged by the rows held here, which
+    /// are not kept up to date while nobody reads the list.
+    async fn catch_up(&self, keys: &[String]) {
+        let named = |name: &str| {
+            let key = format!("hub:{name}/");
+            name == OWN || keys.iter().any(|asked| asked.contains(&key))
+        };
+        let mut ended = self.ended.subscribe();
+        let caught_up = async {
+            let _ = self.ready.subscribe().wait_for(|ready| *ready).await;
+            for (name, read) in &mut self.fleet.lock().unwrap().reads {
+                read.due |= !read.running && read.at.is_none() && named(name);
+            }
+            loop {
+                ended.borrow_and_update();
+                let waiting = {
+                    let mut fleet = self.fleet.lock().unwrap();
+                    let Fleet { reads, hosts, .. } = &mut *fleet;
+                    let mut waiting = false;
+                    for (name, read) in reads {
+                        if named(name) && reachable(hosts, name) && (read.due || read.running) {
+                            read.asked = read.due;
+                            waiting = true;
+                        }
+                    }
+                    waiting
+                };
+                if !waiting {
+                    return;
+                }
+                self.kick.notify_one();
+                if ended.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(READ, caught_up).await;
     }
 
     /// Hide finished children, or bring them back. Only what is still
@@ -386,6 +613,14 @@ impl Sidebar {
     fn observe(&self, host: Option<&str>, row: &Value) {
         let lifted = {
             let mut fleet = self.fleet.lock().unwrap();
+            if let Some(id) = session_seen::row_id(row)
+                && let Some(read) = fleet.reads.get_mut(host.unwrap_or(OWN))
+            {
+                read.known.remove(id);
+                if read.running {
+                    read.since.push(row.clone());
+                }
+            }
             fleet
                 .fold(host, row)
                 .map(|session| self.outgrown(session))
@@ -398,38 +633,29 @@ impl Sidebar {
         }
     }
 
-    /// Read this hub's fleet whole, and ask each linked machine for its own.
-    /// Those answer through `peers`, so a slow one holds nothing up; one that
-    /// does not answer keeps the rows last seen, as every client does.
-    async fn seed(&self, client: &Client, peers: &mpsc::Sender<(String, Vec<Value>)>) {
-        if let Some(rows) = fleet_rows(client, methods::SESSIONS_SNAPSHOTS).await {
-            self.fleet.lock().unwrap().replace(None, &rows);
-            self.ready.send_replace(true);
+    /// Start the reads that are due and that somebody needs. The machines
+    /// answer through `answers`, so a slow one holds nothing up.
+    async fn read_due(&self, client: &Client, answers: &mpsc::Sender<(String, Option<Listed>)>) {
+        if std::mem::take(&mut self.fleet.lock().unwrap().hosts_due) {
+            // Asked of this hub alone, so it is asked whoever looks.
+            let asked = client.call(methods::FEDERATION_PEERS, json!({}));
+            if let Ok(Ok(Value::Array(linked))) = tokio::time::timeout(READ, asked).await {
+                let hosts = linked.iter().filter_map(|peer| {
+                    let name = peer["name"].as_str().filter(|name| !name.is_empty())?;
+                    Some((name.to_owned(), peer["connected"] == true))
+                });
+                self.fleet.lock().unwrap().linked(hosts.collect());
+            }
         }
-        let asked = client.call(methods::FEDERATION_PEERS, json!({}));
-        let Ok(Ok(Value::Array(linked))) = tokio::time::timeout(READ, asked).await else {
-            return;
-        };
-        let hosts: BTreeMap<String, bool> = linked
-            .iter()
-            .filter_map(|peer| {
-                let name = peer["name"].as_str().filter(|name| !name.is_empty())?;
-                Some((name.to_owned(), peer["connected"] == true))
-            })
-            .collect();
-        for (name, _) in hosts.iter().filter(|(_, connected)| **connected) {
-            let (client, name, peers) = (client.clone(), name.clone(), peers.clone());
+        let wanted = self.wanted();
+        let reads = self.fleet.lock().unwrap().start(wanted);
+        for (name, known) in reads {
+            let (client, answers) = (client.clone(), answers.clone());
             tokio::spawn(async move {
-                let method = format!("hub:{name}/{}", methods::SESSIONS_SNAPSHOTS);
-                if let Some(rows) = fleet_rows(&client, &method).await {
-                    let _ = peers.send((name, rows)).await;
-                }
+                let listed = fleet_rows(&client, &name, known).await;
+                let _ = answers.send((name, listed)).await;
             });
         }
-        let mut fleet = self.fleet.lock().unwrap();
-        // An unlinked machine is gone, not unreachable.
-        fleet.retain(|s| s.host.as_ref().is_none_or(|host| hosts.contains_key(host)));
-        fleet.hosts = hosts;
     }
 
     async fn run(sidebar: Weak<Self>, hub: Handle) -> Result<()> {
@@ -445,33 +671,59 @@ impl Sidebar {
         let mut clock = tokio::time::interval(CLOCK);
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut settle: Option<tokio::time::Instant> = None;
-        let (peers, mut answered) = mpsc::channel::<(String, Vec<Value>)>(16);
-        // Until the fleet has answered once, it is asked again soon: the
-        // engine can come up after this.
+        let (answers, mut answered) = mpsc::channel(16);
+        // Until this hub's own fleet has answered once, it is asked again
+        // soon: the engine can come up after this.
         let mut retry = Duration::from_millis(500);
         loop {
-            let mut seed = false;
+            let Some(held) = sidebar.upgrade() else {
+                return Ok(());
+            };
+            held.read_due(&client, &answers).await;
+            let kick = held.kick.clone();
+            // Not held through the wait: the handlers own it.
+            drop(held);
             let due = settle.unwrap_or_else(|| tokio::time::Instant::now() + CLOCK);
             tokio::select! {
                 event = feed.recv() => {
                     let Some(sidebar) = sidebar.upgrade() else { return Ok(()) };
                     match event {
-                        Ok(event) => seed = sidebar.follow(event),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => seed = true,
+                        Ok(event) => sidebar.follow(event),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            sidebar.fleet.lock().unwrap().all_due();
+                        }
                         Err(_) => return Ok(()),
                     }
                     settle.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
                 }
-                Some((name, rows)) = answered.recv() => {
+                Some((name, listed)) = answered.recv() => {
                     let Some(sidebar) = sidebar.upgrade() else { return Ok(()) };
+                    let changed = sidebar.fleet.lock().unwrap().answered(&name, listed);
+                    if changed && name == OWN {
+                        sidebar.ready.send_replace(true);
+                    }
+                    if !*sidebar.ready.borrow() {
+                        reseed.reset_after(retry);
+                        retry = (retry * 2).min(RESEED);
+                    }
+                    sidebar.ended.send_replace(());
+                    settle.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
+                }
+                _ = reseed.tick() => {
+                    let Some(sidebar) = sidebar.upgrade() else { return Ok(()) };
+                    let wanted = sidebar.wanted();
                     let mut fleet = sidebar.fleet.lock().unwrap();
-                    // Unlinked while it answered: not listed any more.
-                    if fleet.hosts.contains_key(&name) {
-                        fleet.replace(Some(&name), &rows);
-                        settle.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
+                    if wanted {
+                        fleet.hosts_due = true;
+                        fleet.older_due(Duration::ZERO);
+                    } else if !*sidebar.ready.borrow() {
+                        fleet.hosts_due = true;
+                        if let Some(own) = fleet.reads.get_mut(OWN) {
+                            (own.due, own.asked) = (true, true);
+                        }
                     }
                 }
-                _ = reseed.tick() => seed = true,
+                _ = kick.notified() => {}
                 _ = clock.tick() => {
                     settle.get_or_insert_with(tokio::time::Instant::now);
                 }
@@ -481,38 +733,42 @@ impl Sidebar {
                     tokio::task::spawn_blocking(move || sidebar.refresh()).await?;
                 }
             }
-            if seed {
-                let Some(sidebar) = sidebar.upgrade() else {
-                    return Ok(());
-                };
-                sidebar.seed(&client, &peers).await;
-                if !*sidebar.ready.borrow() {
-                    reseed.reset_after(retry);
-                    retry = (retry * 2).min(RESEED);
-                }
-                settle.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
-            }
         }
     }
 
-    /// Take one event in. Says whether the whole feed must be read again.
-    fn follow(&self, event: Event) -> bool {
+    /// Take one event in, or note which fleets must be read again.
+    fn follow(&self, event: Event) {
         // Another hub's own sets are about its own list.
         let peer = Some(event.hub.as_str())
             .filter(|hub| !hub.is_empty() && *hub != session_open::PAIRED_HUB);
         match (event.topic.as_str(), event.data) {
             (events::SESSIONS_SNAPSHOT, Some(row)) => {
                 self.observe(peer, &row);
-                false
             }
-            (topic, _) if topic.starts_with("hub.peer.") => true,
+            (EVENTS_MISSED, _) => self.fleet.lock().unwrap().all_due(),
+            // Connected, or its link fell behind: events of that machine
+            // were missed.
+            (topic, data) if topic.starts_with("hub.peer.") => {
+                let mut fleet = self.fleet.lock().unwrap();
+                fleet.hosts_due = true;
+                if let Some(read) = data
+                    .as_ref()
+                    .and_then(|data| data["peer"].as_str())
+                    .and_then(|name| fleet.reads.get_mut(name))
+                {
+                    read.due = true;
+                }
+            }
             // A session joining the open set may be one the feed never sent.
             ("sessionOpen.changed" | "sessionArchive.changed", _) if peer.is_none() => {
                 let open = self.open.ids();
-                let fleet = self.fleet.lock().unwrap();
-                open.iter().any(|id| !fleet.index.contains_key(id))
+                let mut fleet = self.fleet.lock().unwrap();
+                let unseen = open.iter().any(|id| !fleet.index.contains_key(id));
+                if unseen && let Some(own) = fleet.reads.get_mut(OWN) {
+                    own.due = true;
+                }
             }
-            _ => false,
+            _ => {}
         }
     }
 }
@@ -560,7 +816,12 @@ pub(super) fn install(registrar: &mut Registrar, sets: &ViewSets, services: &Ser
         })
         .typed(methods::SIDEBAR_CLEAR, move |_, params: Clear| {
             let sidebar = clear.clone();
-            async move { tokio::task::spawn_blocking(move || sidebar.clear(params)).await? }
+            async move {
+                if params.cleared != Some(false) {
+                    sidebar.catch_up(&params.keys).await;
+                }
+                tokio::task::spawn_blocking(move || sidebar.clear(params)).await?
+            }
         });
     let hub = services.handle.clone();
     // Held weakly: the handlers own it, and it ends with them.

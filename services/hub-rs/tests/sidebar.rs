@@ -2,8 +2,11 @@
 //! `sidebar.changed`, with the view, the first tidy's answer and the cleared
 //! children shared between them and kept across a restart.
 use serde_json::{Value, json};
-use std::time::Duration;
-use workspacer_hub::{Hub, Options, client::Client, protocol::Event};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use workspacer_hub::{Hub, Options, client::Client, federation::Peer, protocol::Event};
 
 fn options(dir: &std::path::Path) -> Options {
     let mut options = Options::default();
@@ -134,4 +137,152 @@ async fn one_sidebar_for_every_client() {
     assert_eq!(settings["view"], "triage", "kept across a restart");
     drop(client);
     shutdown(hub).await;
+}
+
+/// A linked machine: its rows, and the parameters of every read of them.
+#[derive(Clone, Default)]
+struct Linked {
+    rows: Arc<Mutex<Vec<Value>>>,
+    reads: Arc<Mutex<Vec<Value>>>,
+}
+impl Linked {
+    /// Its rows now, without an event that says so.
+    fn holds(&self, rows: Vec<Value>) {
+        *self.rows.lock().unwrap() = rows;
+    }
+    fn reads(&self) -> Vec<Value> {
+        self.reads.lock().unwrap().clone()
+    }
+    /// The answer of `sessions.snapshots {view, known}`, as the session
+    /// service gives it; the hash here is the row's own text.
+    fn answer(&self, params: Value) -> Value {
+        let (mut rows, mut same, mut hashes) = (vec![], vec![], json!({}));
+        for row in self.rows.lock().unwrap().iter() {
+            let id = row["sessionId"].as_str().unwrap();
+            let hash = json!(row.to_string());
+            if params["known"][id] == hash {
+                same.push(id.to_owned());
+            } else {
+                hashes[id] = hash;
+                rows.push(row.clone());
+            }
+        }
+        self.reads.lock().unwrap().push(params);
+        json!({"rows":rows,"same":same,"hashes":hashes})
+    }
+    /// It, and a hub linked to it, with a client of that hub.
+    async fn linked(&self, dir: &std::path::Path) -> (Hub, Hub, Client) {
+        let machine = self.clone();
+        let mut remote = Options::default().handler("sessions.snapshots", move |_, params| {
+            let reply = machine.answer(params);
+            async move { Ok(reply) }
+        });
+        remote.listen = Some("127.0.0.1:0".parse().unwrap());
+        remote.token = "link".into();
+        let remote = Hub::start(remote).unwrap();
+        let address = remote.ready().await.unwrap().unwrap();
+        let mut options = options(dir);
+        options.federation_peers = vec![Peer {
+            name: "box".into(),
+            url: format!("ws://{address}/bus"),
+            token: "link".into(),
+            dispatch: false,
+        }];
+        let hub = Hub::start(options).unwrap();
+        hub.ready().await.unwrap();
+        let client = Client::connect(&hub.handle()).await.unwrap();
+        for _ in 0..400 {
+            let peers = client.call("federation.peers", json!({})).await.unwrap();
+            if peers[0]["connected"] == true {
+                // And the sidebar has heard of it.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                return (remote, hub, client);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no link");
+    }
+}
+
+/// What a link publishes when events were lost on it.
+async fn lost_events(hub: &Hub) {
+    let data = json!({"peer":"box","resync":true});
+    let event = Event::new("hub.peer.connected", "federation", data);
+    hub.handle().publish_wait(event).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_linked_machine_is_read_only_for_a_client_that_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = Linked::default();
+    let (busy, calm) = (row("busy", None, "responding"), row("calm", None, "input"));
+    machine.holds(vec![busy, calm.clone()]);
+    let (remote, hub, client) = machine.linked(dir.path()).await;
+    // Neither a new link nor lost events read it while nobody looks.
+    lost_events(&hub).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.reads(), Vec::<Value>::new());
+
+    // Somebody looks: every row once, without the detail no row here shows.
+    let works = |doc: &Value, id: &str| doc["rows"][id]["working"] == true;
+    let holds = |doc: &Value, id: &str| doc["rows"].get(id).is_some();
+    let doc = sidebar(&client, |doc| works(doc, "busy")).await;
+    assert!(holds(&doc, "calm") && !works(&doc, "calm"), "{doc}");
+    assert_eq!(machine.reads(), [json!({"view":"fleet","known":{}})]);
+
+    // Read again after a loss: what is still held is named, and stays.
+    lost_events(&hub).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let reads = machine.reads();
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert_eq!(reads[1]["known"].as_object().unwrap().len(), 2);
+    let doc = sidebar(&client, |_| true).await;
+    assert!(works(&doc, "busy") && holds(&doc, "calm"), "{doc}");
+
+    // `calm` starts a turn, which an event says, and ends it, which one would
+    // have said had there been room. Its row is again what it was when last
+    // read: a read that claimed to hold that would leave it working for good.
+    let started = Event::new(
+        "sessions.snapshot",
+        "brain",
+        row("calm", None, "responding"),
+    );
+    remote.handle().publish_wait(started).await.unwrap();
+    sidebar(&client, |doc| works(doc, "calm")).await;
+    lost_events(&hub).await;
+    sidebar(&client, |doc| !works(doc, "calm")).await;
+    let last = machine.reads().pop().unwrap();
+    assert!(last["known"].get("calm").is_none(), "{last}");
+    assert!(last["known"].get("busy").is_some(), "{last}");
+
+    // A row it no longer lists leaves.
+    machine.holds(vec![calm]);
+    lost_events(&hub).await;
+    sidebar(&client, |doc| !holds(doc, "busy") && holds(doc, "calm")).await;
+    drop(client);
+    shutdown(hub).await;
+    shutdown(remote).await;
+}
+
+/// The native app draws its own list and never reads this one, but clears
+/// through it: the clear is judged by rows that must be read first.
+#[tokio::test]
+async fn a_clear_reads_the_machine_it_names_even_when_nobody_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = Linked::default();
+    let kid = row("kid", Some("lead"), "input");
+    machine.holds(vec![row("lead", None, "responding"), kid]);
+    let (remote, hub, client) = machine.linked(dir.path()).await;
+    // One of this hub's own leaves the machine alone.
+    let own = json!({"keys":["session:kid"]});
+    client.call("sidebar.clear", own).await.unwrap();
+    assert_eq!(machine.reads().len(), 0);
+    let keys = json!({"keys":["session:hub:box/kid"]});
+    let settings = client.call("sidebar.clear", keys).await.unwrap();
+    let cleared = settings["cleared"].get("session:hub:box/kid");
+    assert!(cleared.is_some(), "{settings}");
+    assert_eq!(machine.reads().len(), 1);
+    drop(client);
+    shutdown(hub).await;
+    shutdown(remote).await;
 }

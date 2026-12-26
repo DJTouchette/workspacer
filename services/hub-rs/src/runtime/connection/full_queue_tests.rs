@@ -42,3 +42,39 @@ async fn a_call_given_up_on_while_it_waits_for_room_is_never_made() {
     );
     waiting.abort();
 }
+
+#[tokio::test]
+async fn an_answer_does_not_wait_behind_a_drained_backlog() {
+    let (tx, _commands) = mpsc::channel(1);
+    let (_state, status) = watch::channel(Status::Starting);
+    let (answers, reliable) = mpsc::channel(1);
+    let (publish, events) = mpsc::channel(4);
+    let (_closed, closed) = watch::channel(false);
+    for row in ["a", "b"] {
+        let event = Event::new("sessions.snapshot", "brain", json!(row));
+        publish.try_send(SharedEvent::new(event)).unwrap();
+    }
+    let mut connection = Connection {
+        close_code: Arc::default(),
+        network: Arc::default(),
+        close_done: watch::channel(false).0,
+        id: 1,
+        handle: Handle { tx, status },
+        reliable,
+        events,
+        desynced: Arc::new(Mutex::new([MISSED.to_owned()].into())),
+        desync_frames: VecDeque::new(),
+        closed,
+        release: mpsc::unbounded_channel().0,
+    };
+    let mut got = Vec::new();
+    for turn in 0..4 {
+        let frame = connection.recv_or_missed().await.unwrap();
+        got.push(frame.event.map_or(frame.op, |event| event.topic));
+        if turn == 0 {
+            answers.try_send(Frame::op("result")).unwrap();
+        }
+    }
+    let row = "sessions.snapshot";
+    assert_eq!(got, [row, "result", row, EVENTS_MISSED]);
+}
