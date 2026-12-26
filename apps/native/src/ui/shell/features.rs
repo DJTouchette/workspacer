@@ -145,7 +145,7 @@ pub(in crate::ui) struct Extras {
     pub job_confirm_remove: Option<String>,
     /// The skill whose Delete was clicked once; the second click deletes it.
     pub skill_confirm_remove: Option<String>,
-    /// The project whose notes Settings shows.
+    /// The project whose notes Settings shows; empty for those about the user.
     pub notes_open: Option<String>,
     /// The note whose Delete was clicked once; the second click deletes it.
     pub note_confirm_forget: Option<String>,

@@ -743,7 +743,7 @@ async fn failed_launch_and_retrying_end_cleanup_use_real_generation_credentials(
     server.abort();
 }
 
-/// `agents.sharedMemory`: Claude and Codex launch with the project's notes in
+/// `agents.sharedMemory`: Claude and Codex launch with the shared notes in
 /// place of their own memory; terminals, other Providers, the Lookout and a
 /// checkout of somebody else's code launch as before.
 #[tokio::test]
@@ -768,7 +768,11 @@ async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
     let note = |project: &str, text: &str| json!({"id":"n1","key":"tests","text":text,"project":project,"at":0,"provider":"codex","sessionId":"s"});
     std::fs::write(
         &file,
-        json!({"version":1,"notes":[note(&project, "Run make fixtures first."), note("/elsewhere", "Not here.")]}).to_string(),
+        json!({"version":2,"notes":[
+            note(&project, "Run make fixtures first."),
+            note("/elsewhere", "Not here."),
+            json!({"id":"n2","key":"style","text":"Short answers.","at":0,"provider":"claude","sessionId":"s"}),
+        ]}).to_string(),
     )
     .unwrap();
     let facade = |memory: Option<Arc<Memory>>| SessionFacade {
@@ -808,8 +812,9 @@ async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
             if provider == "codex" { 3 } else { 0 },
             "{request}"
         );
-        assert_eq!(request.matches("# Project memory").count(), 1, "{request}");
+        assert_eq!(request.matches("# Shared memory").count(), 1, "{request}");
         assert!(request.contains("- tests: Run make fixtures first. (id n1, 1970-01-01)"));
+        assert!(request.contains("- style: Short answers. (id n2, 1970-01-01)"));
         assert!(!request.contains("Not here."));
         assert_eq!(
             access.unwrap(),
@@ -837,7 +842,7 @@ async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
         without.push(("unreadable", launch(&broken, plan(json!(true))).await));
         for (why, (request, access)) in without {
             assert!(!request.contains(off), "{provider}, {why}: {request}");
-            assert!(!request.contains("Project memory"), "{provider}, {why}");
+            assert!(!request.contains("Shared memory"), "{provider}, {why}");
             assert_eq!(access, None, "{provider}, {why}");
         }
     }

@@ -69,7 +69,7 @@ struct Identity {
     scope: Scope,
     session_id: String,
     ephemeral: Option<access::Lease>,
-    /// Launched with the shared project memory: its catalog has those tools.
+    /// Launched with the shared memory: its catalog has those tools.
     memory: bool,
     /// Launched as the Lookout: its catalog says which tools to load at once.
     lookout: bool,

@@ -41,6 +41,13 @@ Write failures are logged; broadcast lag loses events from persistence with a
 warning, and a closed channel ends the task. Do not claim every accepted hook
 has reached disk or that missed persistence events are retried.
 
+The hook writer and the history recorder (`daemon/history.rs`) both run behind
+the live state, so a delete from History can overtake a write they still hold.
+`forget_history` notes when it ran (`store/forgotten.rs`, in memory, for an
+hour), and both writers leave out anything from before that moment. A new writer
+that can create a session row must check it too. This is why `ingest` stamps a
+hook with its arrival time before passing it on.
+
 `upsert_session_tx` has field-specific merge rules:
 
 - First nonempty cwd and first non-null reported model/branch are preserved.
