@@ -790,7 +790,6 @@ impl Workspace {
                                 format!("{} · {}", job.action_summary(), job.host_label())
                             }),
                     )
-                    .child(self.job_access_line(ix, job))
                     .children(job.problems.iter().map(|problem| {
                         chrome::notice_line(problem.clone(), chrome::Tone::Error, p)
                             .debug_selector(move || format!("job-problem-{ix}"))
@@ -803,6 +802,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
+            .child(self.job_access_line(ix, job))
             .children(self.job_access_picker(ix, job, cx))
             .when(expanded, |d| d.child(self.job_detail(job, target)));
         if !proposal {
@@ -831,14 +831,13 @@ impl Workspace {
         let full = job.access.full();
         div()
             .debug_selector(move || format!("job-access-{ix}"))
-            .flex()
-            .gap_1()
-            .min_w_0()
+            .px_4()
+            .pl(px(44.))
+            .pb_3()
             .text_size(px(chrome::scale::CAPTION))
             .text_color(rgb(if full { p.warning } else { p.muted }))
             .when(full, |d| d.font_weight(FontWeight::MEDIUM))
-            .child(div().flex_shrink_0().child("Access:"))
-            .child(div().min_w_0().child(job.access.words()))
+            .child(format!("Access: {}", job.access.words()))
     }
 
     /// The user's own choice of access before approving a proposal.

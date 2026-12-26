@@ -540,7 +540,13 @@ impl Workspace {
         let branch = self
             .review_status()
             .and_then(|s| s.branch.clone())
-            .unwrap_or_else(|| "Repository".into());
+            .unwrap_or_else(|| {
+                if self.untracked_folder().is_some() {
+                    "Not a Git repository".into()
+                } else {
+                    "Repository".into()
+                }
+            });
         let panel_open = self.settings.review_panel;
         let trailing = paths.clone().map(|(cwd, root)| {
             let session = self.view.sessions.selected.clone().unwrap_or_default();
