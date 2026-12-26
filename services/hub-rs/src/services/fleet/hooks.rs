@@ -87,6 +87,9 @@ impl WakeObserver for Wakes {
     fn prime(&self, rows: &[Value]) {
         Wakes::prime(self, rows)
     }
+    fn worked(&self, id: &str) {
+        Wakes::worked(self, id)
+    }
     fn observe(&self, row: &Value, now_ms: i64) {
         Wakes::observe(self, row, now_ms)
     }

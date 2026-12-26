@@ -242,7 +242,12 @@ mod tests {
 
         // An update to a session still being read is shown at once too.
         let mut deferred = DeferredHistory::new(None);
-        assert!(service.refresh("long".into(), &mut deferred).await?);
+        let long = super::Changed {
+            id: "long".into(),
+            started: false,
+            worked: false,
+        };
+        assert!(service.refresh(&long, &mut deferred).await?);
         let shown = tokio::time::timeout(Duration::from_secs(5), events.recv()).await??;
         assert!(shown.data.unwrap().get("usage").is_none());
 
