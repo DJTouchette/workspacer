@@ -99,6 +99,9 @@ impl Reply for HubSettings {
             pull_request_auto_link: reply["pullRequestAutoLink"] == true,
             pull_request_notify_agent: reply["pullRequestNotifyAgent"] == true,
             ticket_notify_agent: reply["ticketNotifyAgent"] == true,
+            browser_path: text(&reply["browserPath"]),
+            browser_record: reply["browserRecord"] == true,
+            browser_keep_days: reply["browserKeepDays"].as_u64().unwrap_or(7),
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

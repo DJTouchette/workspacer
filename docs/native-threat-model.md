@@ -147,6 +147,45 @@ Residual risk: the offer is only as good as the person reading it. The preview
 shows the first line and a count of the rest, and a notification's text is
 whatever the agent wrote. An agent can phrase either to mislead.
 
+## Built-in browser
+
+The hub runs a headless Chromium for its agents and for the user
+(`services/hub-rs/src/services/browser/`; design and wire contract in
+[`architecture/browser.md`](architecture/browser.md)). Pages are not trusted,
+and neither is the agent that drives them.
+
+- **Control.** Chromium is driven over a pipe only the hub holds, never a
+  debugging port, which any local process could use. Its environment is
+  scrubbed of the hub's credentials, its profile is a temporary folder, and the
+  user's own browser profile is never read. Chromium's background requests to
+  its maker are switched off, its spelling dictionary included. Chromium's sandbox is on unless the
+  hub runs as root, where Chromium cannot use it.
+- **Which browser.** `admission::sanitize` stamps the calling session from its
+  token, so an agent reaches its own session's browser and no other. Watching,
+  driving, answering for a site and reading recordings are the server owner's
+  alone; answering is also refused to the hub's own services
+  (`auth::PERSONAL_METHODS`). No agent token may receive or publish a
+  `browser.*` topic, so an agent can neither see another's page nor forge one,
+  or a question, in the user's pane.
+- **Where it may go** (`sites.rs`). Loopback pages open. Any other site is held
+  before its request is sent until the user answers, redirects and pop-ups
+  included. `file:`, `chrome:` and other schemes, the hub's own ports and
+  link-local addresses are never loaded; the last two are also refused in
+  Chromium's resolver, which covers scripts, WebSockets and workers.
+- **Page text** reaches the model after a line that calls it external
+  information. That marks prompt injection; it does not prevent it.
+- **Recordings** are pictures of whatever the agent had open, in folders only
+  this user can read. Nothing is kept in the user's own browser, or from the user
+  taking over a page until the agent acts on it again; what the user left on
+  the page shows from then on. `browser.*` settings are host-trusted, so an agent cannot turn the
+  recording of its own runs off.
+
+Limits: only top-level pages are asked about, so an allowed or local page can
+send data to any host through its images and scripts. A public name that
+resolves to a link-local address asks the user rather than being refused. An
+agent with a shell can reach the network without this browser; the question
+protects what the browser does, not what the agent could do elsewhere.
+
 ## Links and files in chat
 
 `apps/native/src/conversation/links.rs` classifies every link from Markdown, HTML cards,

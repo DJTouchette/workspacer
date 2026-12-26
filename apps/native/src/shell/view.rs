@@ -17,6 +17,7 @@ pub struct View {
     pub workspace: crate::workspace::state::WorkspaceState,
     pub topology: crate::topology::state::TopologyState,
     pub shell: crate::shell::state::ShellState,
+    pub browser: crate::browser::BrowserState,
 }
 
 impl View {

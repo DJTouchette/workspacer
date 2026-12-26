@@ -15,6 +15,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   memory (called Project memory in 0.172.0) lists these notes apart from each
   project's, and any of them can be deleted. After the first change, 0.172.0 can
   no longer read the notes file, and leaves it as it is.
+- A built-in browser. Agents get tools to open the pages they build, click, type,
+  look at them and read the console and network, each session in a browser of its
+  own. The native app shows the same page beside the chat while the agent works
+  (`Ctrl/Cmd+Shift+B`); take over with mouse and keyboard, move it to a window of
+  its own, or open any page in your own browser from the palette. Pages of this
+  machine open freely; any other site waits for you to allow it. Agent runs are
+  recorded on this machine for 7 days and play back in the pane, with each step
+  marked; delete them there, or turn recording off in Settings → Integrations →
+  Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs
+  Workspacer. See `docs/architecture/browser.md`.
 - Agents can see the load of every linked host before they start work: the
   `list_hosts` tool gives each one's CPU, memory, disk and pressure, its live
   agents, the project's folder there and the one the hub would pick.
@@ -27,6 +37,21 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   your usage. Needs Claude Code 2.1.321 or newer and a session started or
   resumed after you turn it on.
 
+### Fixed
+- Showing the title's tools in a narrow chat no longer keeps the window redrawing
+  while the context figures come and go.
+- The title's tools stay inside the capsule in narrow windows. Tools that do not
+  fit are in the command palette, and the context figures move to the composer.
+- `workspacer send --wait` waits for the answer to its own message. When another
+  message reached the agent first, it printed the answer to that one.
+- On Windows, settings no longer refuse to save for ten seconds when a scanner
+  has the lock file open at the moment it is released.
+- Keyboard shortcuts in the native app keep working after a click removes the
+  button that was clicked.
+- On a slow machine, several writers of one project brief wait for each other
+  instead of the last giving up after three seconds.
+- A session deleted from History just after it stopped no longer comes back.
+
 ### Removed
 - The limit on how many queued agents a host runs (`queue.maxAgents`, "session
   slots"). A host now takes work while its measured load allows, starting
@@ -36,13 +61,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   90%), covers macOS and Windows, which report no pressure. A config file that
   still has `maxAgents` loads; the value is ignored. The limit on scripts
   running at once stays.
-
-### Fixed
-- `workspacer send --wait` prints the reply to its own message, not the reply to
-  a worker's finish notice that reached the agent first.
-- On a slow machine, several writers of one project brief wait for each other
-  instead of the last giving up after three seconds.
-- A session deleted from History just after it stopped no longer comes back.
 
 ## [0.172.0] - 2026-12-25
 

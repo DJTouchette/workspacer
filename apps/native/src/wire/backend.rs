@@ -815,6 +815,7 @@ async fn forward_embedded(
     shared: EmbeddedClient,
     sender: async_channel::Sender<Event>,
 ) {
+    use super::bus::LateFrames;
     use tokio::sync::broadcast::error::RecvError;
     use workspacer_hub::{Status, client::EVENTS_MISSED};
     let mut status = handle.status();
@@ -822,10 +823,17 @@ async fn forward_embedded(
     let stopped = |status: &mut tokio::sync::watch::Receiver<Status>| {
         !matches!(*status.borrow_and_update(), Status::Ready { .. })
     };
+    let mut late = LateFrames::default();
     loop {
+        if let Some(frame) = late.due(sender.len())
+            && sender.send(frame).await.is_err()
+        {
+            return;
+        }
         // `None`: this connection is over.
         let event = tokio::select! {
             _ = sender.closed() => return,
+            _ = tokio::time::sleep(LateFrames::RETRY), if late.waiting() => continue,
             changed = status.changed() => {
                 if changed.is_err() || stopped(&mut status) {
                     let _ = sender
@@ -849,6 +857,9 @@ async fn forward_embedded(
             },
         };
         if let Some(event) = event {
+            let Some(event) = late.pass(event, sender.len()) else {
+                continue;
+            };
             if sender.send(event).await.is_err() {
                 return;
             }

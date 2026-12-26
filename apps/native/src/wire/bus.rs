@@ -1,6 +1,6 @@
 //! One socket owner, bounded queues, expiring calls, and no mutation replay.
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -31,6 +31,49 @@ const SILENT_FOR: Duration = Duration::from_secs(35);
 const RESUME_PROOF: Duration = Duration::from_secs(5);
 /// The clock that notices a sleep ticks this often.
 const PULSE: Duration = Duration::from_secs(2);
+
+/// Frames of browser pages kept back while the reader is behind: the next
+/// one of a page replaces the last, and the newest is delivered once there is
+/// room, so a page that then stays still is not left showing an old picture.
+#[derive(Default)]
+pub(super) struct LateFrames(BTreeMap<String, Event>);
+
+impl LateFrames {
+    /// Queued events from which on frames wait.
+    const BEHIND: usize = 16;
+    /// How soon to look for room again.
+    pub(super) const RETRY: Duration = Duration::from_millis(10);
+
+    /// `event`, unless it is a frame and the reader is behind by `queued`.
+    pub(super) fn pass(&mut self, event: Event, queued: usize) -> Option<Event> {
+        let frame = match &event {
+            Event::Data { topic, .. }
+                if topic.starts_with(crate::kernel::events::BROWSER_FRAME_PREFIX) =>
+            {
+                topic.clone()
+            }
+            _ => return Some(event),
+        };
+        if queued >= Self::BEHIND {
+            self.0.insert(frame, event);
+            return None;
+        }
+        self.0.remove(&frame);
+        Some(event)
+    }
+
+    /// One that waited, if there is room for it now.
+    pub(super) fn due(&mut self, queued: usize) -> Option<Event> {
+        (queued < Self::BEHIND)
+            .then(|| self.0.pop_first())
+            .flatten()
+            .map(|(_, event)| event)
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
 
 /// The URL to dial. A hub on another machine is asked to deflate its larger
 /// frames (`?z=deflate`; hub `server/wire.rs`): transcripts and session rows
@@ -469,7 +512,13 @@ async fn run(
             let mut pulse = tokio::time::interval(PULSE);
             pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             pulse.tick().await;
+            let mut late = LateFrames::default();
             loop {
+                if let Some(frame) = late.due(events.len())
+                    && events.try_send(frame).is_err()
+                {
+                    break;
+                }
                 let deadline = pending
                     .values()
                     .map(|(at, _)| *at)
@@ -480,6 +529,7 @@ async fn run(
                     _ = tokio::time::sleep_until(deadline), if !pending.is_empty() => {
                         pending.retain(|_, (at, reply)| *at > Instant::now() && !reply.is_closed());
                     }
+                    _ = tokio::time::sleep(LateFrames::RETRY), if late.waiting() => {}
                     _ = pulse.tick() => {
                         if last_received.elapsed() > SILENT_FOR
                             || proof_by.is_some_and(|by| Instant::now() >= by)
@@ -611,6 +661,10 @@ async fn run(
                                                 data: event["data"].take(),
                                                 hub: event["hub"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
                                             };
+                                            // Pictures of a page wait, and keep room
+                                            // for what must arrive.
+                                            let Some(outgoing) = late.pass(outgoing, events.len())
+                                            else { continue };
                                             // Overflow deliberately reconnects and reseeds. Dropping a
                                             // fragment silently would leave an apparently live stale UI.
                                             if events.try_send(outgoing).is_err() { break; }

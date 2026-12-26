@@ -235,6 +235,8 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("tickets.create", 150),
         ("tickets.approveProposal", 150),
         ("tickets.propose", 110),
+        ("browser.open", 150),
+        ("browser.act", 150),
         ("lookout.open", 420),
         ("sessions.sendMessage", 420),
         // A Peer's send never reaches the Lookout.

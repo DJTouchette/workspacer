@@ -3339,6 +3339,31 @@ impl Window {
         self.sprite_atlas.image_tiles()
     }
 
+    /// This image's tiles in this window's atlas (Workspacer patch).
+    fn image_atlas_tiles(&self, data: &RenderImage) -> impl Iterator<Item = crate::AtlasTile> {
+        (0..data.frame_count()).filter_map(|frame_index| {
+            let params = RenderImageParams {
+                image_id: data.id,
+                frame_index,
+            };
+            self.sprite_atlas
+                .get_or_insert_with(&params.into(), &mut || Ok(None))
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// Whether this window's atlas has this image (Workspacer patch).
+    pub(crate) fn holds_image(&self, data: &RenderImage) -> bool {
+        self.image_atlas_tiles(data).next().is_some()
+    }
+
+    /// Whether the last frame drawn has a piece of this image (Workspacer patch).
+    pub(crate) fn shows_image(&self, data: &RenderImage) -> bool {
+        self.image_atlas_tiles(data)
+            .any(|tile| self.rendered_frame.scene.shows_tile(&tile))
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

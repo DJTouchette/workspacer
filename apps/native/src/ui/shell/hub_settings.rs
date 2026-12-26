@@ -703,6 +703,194 @@ impl Workspace {
             .children(self.hub_note(&["/pullRequests"], None))
     }
 
+    /// Record agent runs in the built-in browser, and for how long.
+    pub(in crate::ui) fn render_browser_recording(&self, cx: &mut Context<Self>) -> Div {
+        use wks_native::shell::hub_settings::BROWSER_KEEP_DAYS;
+        let record = self.hub_bool(|s| s.browser_record) == Some(true);
+        let days = self.hub_value().map_or(7, |s| s.browser_keep_days);
+        let mut choices = BROWSER_KEEP_DAYS.to_vec();
+        // A number set in the config that is not offered here is shown, and
+        // never replaced by looking.
+        if !choices.contains(&days) {
+            choices.push(days);
+            choices.sort_unstable();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(switch_row(
+                self.hub_switch(
+                    "settings-browser-record",
+                    |s| s.browser_record,
+                    "/browser/record",
+                    "Record agent runs",
+                    cx,
+                ),
+                "Record what agents do in the browser",
+                "browser-record-switch",
+            ))
+            .child(
+                self.labelled(
+                    "Keep for",
+                    self.segmented_enabled(
+                        "browser-keep-days",
+                        choices
+                            .into_iter()
+                            .map(|n| {
+                                let unit = if n == 1 { "day" } else { "days" };
+                                (n, format!("{n} {unit}"))
+                            })
+                            .collect(),
+                        days,
+                        self.hub_writable() && record,
+                        |this, days, _, cx| {
+                            this.change_hub(HubChange::new("/browser/keepRecordingsDays", days), cx)
+                        },
+                        cx,
+                    ),
+                ),
+            )
+            .children(self.hub_note(&["/browser/record", "/browser/keepRecordingsDays"], None))
+    }
+
+    /// Copy the hub's `browser.path` into Settings' field when it changes.
+    pub(in crate::ui) fn sync_browser_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.hub_value().map(|s| s.browser_path.clone()) else {
+            return;
+        };
+        match &mut self.browser.path {
+            Some((_, applied)) if *applied == path => {}
+            Some((field, applied)) => {
+                *applied = path.clone();
+                let field = field.clone();
+                field.update(cx, |field, cx| field.set_value(path, window, cx));
+            }
+            None => {
+                let field = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("/usr/bin/chromium")
+                        .default_value(path.clone())
+                });
+                self.browser.path = Some((field, path));
+            }
+        }
+    }
+
+    /// Which Chromium the hub runs (`browser.path`).
+    pub(in crate::ui) fn render_browser_path(&self, cx: &mut Context<Self>) -> Div {
+        let writable = self.hub_writable();
+        let browser = &self.view.browser;
+        let note = (browser.available == Some(false)).then(|| {
+            let reason = browser.reason.trim();
+            (
+                if reason.is_empty() {
+                    "The hub found no Chromium. On Arch: pacman -S chromium.".to_owned()
+                } else {
+                    reason.to_owned()
+                },
+                chrome::Tone::Warning,
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(self.browser.path.as_ref().map(|(field, _)| {
+                let saved = field.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "browser-path-input".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(field).disabled(!writable)),
+                    )
+                    .child(
+                        self.primary_button("browser-path-save", "Save", writable)
+                            .debug_selector(|| "browser-path-save".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let path = saved.read(cx).value().trim().to_owned();
+                                this.change_hub(HubChange::new("/browser/path", path), cx)
+                            })),
+                    )
+            }))
+            .children(self.hub_note(&["/browser/path"], note))
+    }
+
+    /// The sites answered about for good, each with a way to be asked again.
+    pub(in crate::ui) fn render_browser_sites(&self, cx: &mut Context<Self>) -> Div {
+        use wks_native::browser::{self, site_name};
+        let p = self.palette();
+        let state = &self.view.browser;
+        let connected = self.view.shell.connected;
+        let rows = state.sites.iter().enumerate().map(|(ix, site)| {
+            let forgotten = site.site.clone();
+            div()
+                .debug_selector(move || format!("browser-site-{ix}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(scale::BODY))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(site_name(&site.site).to_owned()),
+                )
+                .when(!site.allowed, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(scale::META))
+                            .text_color(rgb(p.muted))
+                            .child("Not allowed"),
+                    )
+                })
+                .child(
+                    self.icon_button(
+                        SharedString::from(format!("browser-site-remove-{ix}")),
+                        "Remove",
+                        IconName::Close,
+                        connected,
+                    )
+                    .debug_selector(move || format!("browser-site-remove-{ix}"))
+                    .when(connected, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.command(
+                                Command::Browser(browser::Command::ForgetSite {
+                                    site: forgotten.clone(),
+                                }),
+                                cx,
+                            )
+                        }))
+                    }),
+                )
+        });
+        div()
+            .debug_selector(|| "browser-sites".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows)
+            .when(state.sites.is_empty(), |d| {
+                d.child(chrome::notice_line(
+                    "None yet. The browser asks the first time a page is on another site.",
+                    chrome::Tone::Info,
+                    p,
+                ))
+            })
+            .children(
+                state
+                    .refused
+                    .get("")
+                    .map(|error| chrome::notice_line(error.clone(), chrome::Tone::Error, p)),
+            )
+    }
+
     /// Whether agents hear about the tickets attached to their sessions
     /// (`tickets.notifyAgent`).
     pub(in crate::ui) fn render_ticket_update_settings(&self, cx: &mut Context<Self>) -> Div {

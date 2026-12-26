@@ -10084,6 +10084,7 @@ dependencies = [
  "workspacer-hub",
  "workspacer-kernel",
  "x11rb",
+ "zune-jpeg",
 ]
 
 [[package]]

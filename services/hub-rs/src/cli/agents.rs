@@ -6,7 +6,7 @@ use super::{
     CommandLine, background, print_json,
     target::{self, Kind, Target, exit, stop},
     transcript::{self, Printer},
-    watch::{Outcome, Sent, State, Turn, Watch, worst},
+    watch::{Outcome, State, Turn, Watch, worst},
 };
 use crate::client::Client;
 use anyhow::Result;
@@ -432,21 +432,17 @@ async fn reply(watch: &mut Watch<'_>, id: &str, since: Option<u64>) -> Result<Op
 async fn finish(
     args: &CommandLine,
     target: &Target,
-    id: &str,
+    mut turn: Turn,
     short: &str,
-    since: Option<u64>,
-    sent: Option<Sent>,
     deadline: Option<Instant>,
     mut about: Value,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32> {
     let mut watch = Watch::open(target, None).await?;
-    let mut turn = Turn::new(id, since);
-    turn.sent = sent;
     let outcome = turn.finish(&mut watch, deadline).await?;
     let text = match outcome {
-        Outcome::Finished => reply(&mut watch, id, since).await?,
+        Outcome::Finished => reply(&mut watch, &turn.id, turn.since).await?,
         _ => None,
     };
     watch.close();
@@ -627,7 +623,14 @@ pub(super) async fn run(
     }
     if run.wait {
         return finish(
-            args, &target, &id, &short, None, None, deadline, about, out, err,
+            args,
+            &target,
+            Turn::new(&id, None),
+            &short,
+            deadline,
+            about,
+            out,
+            err,
         )
         .await;
     }
@@ -982,11 +985,8 @@ pub(super) async fn send(
     } else {
         None
     };
-    let message = Sent {
-        uuid: uuid::Uuid::new_v4().to_string(),
-        text,
-    };
-    let mut params = json!({"sessionId":id,"text":message.text,"messageUuid":message.uuid});
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let mut params = json!({"sessionId":id,"text":text,"messageUuid":uuid});
     match &target.session {
         Some(session) => params["fromSessionId"] = session.as_str().into(),
         // The user typed it, so it also wakes an agent their hub paused.
@@ -1021,19 +1021,8 @@ pub(super) async fn send(
     }
     let about = json!({"sessionId":id,"shortId":short,"resumed":sent["resumed"] == true});
     if send.wait {
-        return finish(
-            args,
-            &target,
-            &id,
-            &short,
-            before,
-            Some(message),
-            deadline,
-            about,
-            out,
-            err,
-        )
-        .await;
+        let turn = Turn::new(&id, before).to(&text, &uuid);
+        return finish(args, &target, turn, &short, deadline, about, out, err).await;
     }
     if args.json {
         print_json(out, &about)?;

@@ -250,6 +250,7 @@ impl Workspace {
         // A popped-out viewer draws in its own window from these settings.
         self.refresh_popout(cx);
         self.refresh_terminals(cx);
+        self.refresh_browsers(cx);
         cx.notify();
     }
 }

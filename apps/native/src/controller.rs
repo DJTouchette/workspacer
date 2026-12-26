@@ -163,6 +163,8 @@ pub enum Command {
     PrefetchModels(Vec<CatalogKey>),
     /// An agent's interactive shell; see [`crate::sessions::terminal`].
     Terminal(crate::sessions::terminal::Command),
+    /// The built-in browser; see [`crate::browser`].
+    Browser(crate::browser::Command),
     /// The Hosts view opened (`true`) or closed: while open, `hosts.*` and
     /// `queue.*` events are watched and folded into `TopologyState::hosts_live`, and
     /// a reconnect re-reads the snapshot. The view reads it itself.
@@ -264,6 +266,7 @@ pub(crate) enum Completion {
     ResumeRead(u64, u64, Result<Value>),
     /// (epoch, agent, shell generation, step)
     Terminal(u64, String, u64, ShellStep),
+    Browser(u64, crate::browser::browser_controller::Step),
 }
 
 pub(crate) struct ControllerLoop {
@@ -449,6 +452,7 @@ pub(crate) struct ControllerLoop {
     /// The connection epoch the transcript on screen was read in: one left
     /// over from an earlier connection is never held as this one's.
     pub(crate) transcript_epoch: u64,
+    pub(crate) browsers: crate::browser::browser_controller::Browsers,
     pub(crate) shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
     pub(crate) retired_shells: BTreeSet<String>,
@@ -545,6 +549,7 @@ impl ControllerLoop {
             held_sessions: VecDeque::new(),
             held_children: VecDeque::new(),
             transcript_epoch: 0,
+            browsers: Default::default(),
             shells: BTreeMap::new(),
             retired_shells: BTreeSet::new(),
             shell_generation: 0,
@@ -579,6 +584,7 @@ impl ControllerLoop {
         // or the window only drains a terminal when something else
         // republishes the view.
         self.view.sessions.terminal_feed = updates.borrow().sessions.terminal_feed.clone();
+        self.view.browser.feed = updates.borrow().browser.feed.clone();
         let mut frame = tokio::time::interval(self.frame_interval);
         frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut maintenance = tokio::time::interval(Duration::from_secs(1));
@@ -700,6 +706,7 @@ impl ControllerLoop {
                 }
             }
             Command::Terminal(command) => self.terminal(command).await,
+            Command::Browser(command) => self.browser(command).await,
             Command::ViewChild(target) => self.view_child(target).await,
             Command::LoadOlder => {
                 if self.view.conversation.transcript.has_older
@@ -842,6 +849,7 @@ impl ControllerLoop {
         for agent in attached {
             self.attach_shell(&agent).await;
         }
+        self.refresh_browsers();
         self.dirty = true;
     }
 
@@ -937,6 +945,7 @@ impl ControllerLoop {
             self.fetch_installed();
         }
         self.keep_terminals_alive();
+        self.keep_browsers();
         // Ready suppresses fast polling. A slow reconciliation also repairs
         // a provider restart behind an otherwise healthy hub.
         if let Some(busy) = self.remote_busy()
@@ -1268,6 +1277,7 @@ impl ControllerLoop {
         // The writes they waited on were lost with the connection.
         self.after_write.clear();
         self.terminals_disconnected();
+        self.browsers_disconnected();
         self.view.conversation.loading = false;
         self.view.sessions.loading = false;
         // No Lookout row while there is no hub to ask.
@@ -1360,6 +1370,7 @@ impl ControllerLoop {
                     self.view_child(child).await;
                 }
                 self.reopen_terminals().await;
+                self.rewatch_browsers();
                 // Last, being the least pressing: agents' proposed jobs wait
                 // for the owner too, and the menu counts them.
                 if self.view.may_call(methods::JOBS_LIST) {
@@ -1372,7 +1383,11 @@ impl ControllerLoop {
                 self.missed = true;
                 return;
             }
-            Event::Data { topic, data, hub } => {
+            Event::Data {
+                topic,
+                mut data,
+                hub,
+            } => {
                 // Host and queue events, this hub's and forwarded peers', only
                 // feed the Hosts view; they own nothing locally.
                 if crate::topology::hosts::Live::handles(&topic) {
@@ -1418,6 +1433,9 @@ impl ControllerLoop {
                 if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
                     // Output reaches the window through the feed's own wake.
                     self.terminal_bytes(shell, &data).await;
+                    return;
+                }
+                if self.browser_event(&topic, &mut data) {
                     return;
                 }
                 if topic == events::SESSIONS_SNAPSHOT {
@@ -1479,6 +1497,10 @@ impl ControllerLoop {
                     self.launch_progress(&data);
                 } else if topic == events::CONFIG_CHANGED {
                     self.read_hub_settings();
+                    // Which Chromium runs is in there.
+                    if self.view.browser.available == Some(false) {
+                        self.list_browsers();
+                    }
                 } else if topic == events::LOOKOUT_CHANGED {
                     if self.view.sessions.adopt_lookout_document(&data) {
                         self.dirty = true;
@@ -1662,6 +1684,13 @@ impl ControllerLoop {
                     return;
                 }
             }
+            Completion::Browser(epoch, step) => {
+                // It marks the view itself, when it changed.
+                if epoch == self.epoch {
+                    self.browser_done(step);
+                }
+                return;
+            }
             Completion::ResumeRead(epoch, number, reply) if epoch == self.epoch => {
                 if !self.resume_read(number, reply) {
                     return;
@@ -1725,6 +1754,7 @@ impl ControllerLoop {
                 streaming = true;
             }
         }
+        topics.extend(self.browser_topics());
         if streaming {
             topics.insert(events::PTY_EXIT.into());
             topics.insert(events::PTY_DESYNC.into());

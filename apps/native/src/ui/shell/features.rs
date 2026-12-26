@@ -393,6 +393,23 @@ impl Extras {
                 this.refresh_pr_lookup(cx);
             }
         });
+        // A pressed button that goes away takes the focus with it, and without
+        // any the window hears no shortcut. What was given the focus just
+        // before it is drawn gets a moment to appear.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
         let (alert_clicks, clicked) = async_channel::unbounded::<AlertTarget>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
             while let Ok(target) = clicked.recv().await {
@@ -603,6 +620,8 @@ impl Extras {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum AlertTarget {
     Session(String),
+    /// The browser pane on this session, or the user's own.
+    Browser(String),
     Jobs,
 }
 
@@ -1016,6 +1035,7 @@ impl Workspace {
                 self.adopt_simple_chat(next, cx);
                 self.sync_jira_settings(window, cx);
                 self.sync_assistant_folder(window, cx);
+                self.sync_browser_path(window, cx);
                 if matches!(
                     state.request,
                     wks_native::requests::ShellRequest::HubSettings { set: Some(change) }
@@ -1170,6 +1190,7 @@ impl Workspace {
     ) {
         match target {
             AlertTarget::Session(id) => self.open_alerted_session(id, window, cx),
+            AlertTarget::Browser(id) => self.open_alerted_browser(id, window, cx),
             AlertTarget::Jobs => {
                 window.activate_window();
                 if self.requested_session.is_none() {

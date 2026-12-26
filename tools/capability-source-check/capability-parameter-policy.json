@@ -233,6 +233,24 @@
     "sessions.detachReference": "removes one (kind, key) entry from the session's attached references in the hub's own session-references.json and republishes its snapshot; kind is a closed enum and key inert text compared case-insensitively. An agent cannot remove what the user attached",
     "sessions.setReferenceNotify": "a hub-owned session-state mutation, the server owner's alone (bus owner gate and tickets::write::owner): sets the boolean notify on one Jira ticket already attached to the session in the hub's own session-references.json and republishes its snapshot. key is inert text compared case-insensitively with what is attached; sessionId is one session-id segment and a remote session is refused",
     "launch.prewarm": "launch.spawn's own authorization decision, taken early: the same sanitized params reach the same spawn_owned resolution for resuming a paused Claude stream session, without a message, and the plan is started held unseen until the launch.spawn with the same params adopts it. Refused for anything but a plain resume (worktree, template, workflow step, launch integration, fork, remote origin and the assistant are refused before any admission), and off unless sessions.prewarmResume is on. {cancel: true, resumeSessionId?} only discards the held pre-warm",
+    "browser.open": "loads a page in the calling session's own isolated headless browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. url is parsed and refused unless http(s), about:blank or data; the hub's own listeners and link-local addresses are never loaded, and a site other than loopback waits for the user's answer (services/browser). go is a closed enum, tab an id of that browser",
+    "browser.snapshot": "no params but the stamped session: reads the page's accessibility tree. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser",
+    "browser.act": "input to a page in the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. action is a closed enum, ref a node id resolved in that page, text/key/value go to the page as input, sizes and waits are bounded",
+    "browser.screenshot": "a picture of a page in the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. ref is a node id, fullPage a boolean; size is bounded",
+    "browser.logs": "bounded console and network lines of the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser. kind is a closed enum",
+    "browser.evaluate": "runs the expression as script inside the page of the calling session's own sandboxed browser, never on the host. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser; time and result size are bounded, and the site rules hold for whatever it loads",
+    "browser.close": "ends a tab of, or the whole of, the calling session's own browser. callerSessionId is overwritten from the session's own token by admission::sanitize, so an agent reaches only its own session's browser",
+    "browser.list": "no params; the server owner's alone (bus owner gate): the hub's browsers and the sites answered for",
+    "browser.navigate": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory or makes one for; url passes the same scheme and address checks as browser.open, and naming it is the user's answer for that site",
+    "browser.watch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; takes a lease for the calling connection, width/height/scale are bounded numbers",
+    "browser.unwatch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; ends the calling connection's lease",
+    "browser.input": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input",
+    "browser.decideSite": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory and in person (auth::PERSONAL_METHODS); id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded",
+    "browser.forgetSite": "the server owner's alone (bus owner gate): site is only compared with the stored answers and removed",
+    "browser.end": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; closes it",
+    "browser.recordings": "the server owner's alone (bus owner gate): lists recordings the hub made; sessionId is only compared",
+    "browser.recording": "the server owner's alone (bus owner gate): id must name a recording in the hub's own index before any file is opened; from and maxBytes are bounded numbers",
+    "browser.deleteRecordings": "the server owner's alone (bus owner gate): each id must name a recording in the hub's own index before its folder is removed; all is a strict boolean",
     "memory.note": "key and text are bounded inert text (60 and 600 characters, one line each) that secrets::find refuses when it seems to hold a secret; scope is one of the words user and project; supersedes is only compared with the ids of the notes about the user and the calling session's project in the hub's project-memory.json; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.recall": "query is split into words that are looked for in the notes about the user and the calling session's project; never a pattern, path or argv; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.forget": "id is only compared with stored note ids: the calling session's project's and those about the user, or any for the user's own operator clients; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
@@ -1371,6 +1389,108 @@
         "reason": "a reasoning-effort level handed to the daemon at spawn (codex model_reasoning_effort, claude's /effort); it selects among the provider's own levels and never becomes argv the caller composes"
       }
     },
+    "browser.open": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      },
+      "url": {
+        "kind": "url",
+        "reason": "a page loaded inside the hub's own sandboxed headless browser, never opened by the host's opener. services/browser parses it and refuses every scheme but http, https, about:blank and data, the hub's own listeners and link-local addresses; a site other than loopback needs the user's answer. Never a path or argv"
+      }
+    },
+    "browser.snapshot": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      }
+    },
+    "browser.act": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      }
+    },
+    "browser.screenshot": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      }
+    },
+    "browser.logs": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      }
+    },
+    "browser.evaluate": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      }
+    },
+    "browser.close": {
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "names the session whose browser this is. admission::sanitize writes a session token's own id over whatever the call says; only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with ids in memory; never a path or argv"
+      }
+    },
+    "browser.navigate": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      },
+      "url": {
+        "kind": "url",
+        "reason": "a page loaded inside the hub's own sandboxed headless browser, never opened by the host's opener. services/browser parses it and refuses every scheme but http, https, about:blank and data, the hub's own listeners and link-local addresses; a site other than loopback needs the user's answer. Never a path or argv"
+      }
+    },
+    "browser.watch": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.unwatch": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.input": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.decideSite": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      },
+      "id": {
+        "kind": "id",
+        "reason": "looked up among the ids the hub itself made, by the server owner alone; an unknown one is refused before anything is opened. Never a path, a URL or argv"
+      }
+    },
+    "browser.end": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.recordings": {
+      "sessionId": {
+        "kind": "id",
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+      }
+    },
+    "browser.recording": {
+      "id": {
+        "kind": "id",
+        "reason": "looked up among the ids the hub itself made, by the server owner alone; an unknown one is refused before anything is opened. Never a path, a URL or argv"
+      }
+    },
     "memory.note": {
       "callerSessionId": {
         "kind": "id",
@@ -1492,6 +1612,9 @@
     "brief."
   ],
   "opaqueDecisions": {
+    "browser.deleteRecordings": {
+      "ids": "the server owner's alone (bus owner gate), read as a strict list of strings. Each is only looked up among the ids the hub itself made; the folder removed is named by the index's own key, so an unknown or path-shaped id deletes nothing"
+    },
     "fleet.notifyWhen": {
       "on": "A list read whole by thresholds::moments, which accepts only the strings finished, blocked and ended, drops repeats and refuses the call on anything else. The words are stored in memory and compared; none becomes a path, URL, argv, file or message text"
     },

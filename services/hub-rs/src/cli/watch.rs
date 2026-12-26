@@ -233,30 +233,27 @@ fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
     })
 }
 
-/// A message this command sent, to know the turn it starts from one that
-/// another message (a worker's finish notice) started first.
-#[derive(Debug, Clone)]
-pub(super) struct Sent {
-    pub uuid: String,
-    pub text: String,
+/// Whether `text` is among the messages in `items`.
+fn reached(items: &[Value], text: &str) -> bool {
+    items.iter().any(|item| {
+        matches!(
+            item["kind"].as_str(),
+            Some("user_message" | "slash_command")
+        ) && item["text"]
+            .as_str()
+            .is_some_and(|said| said.contains(text.trim()))
+    })
 }
-impl Sent {
-    /// Whether the transcript shows it: by its id, or by its words where a
-    /// Provider keeps no id.
-    fn arrived(&self, items: &[Value]) -> bool {
-        let command = self.text.trim_start().starts_with('/');
-        items.iter().any(|item| {
-            // A command is listed by its name and arguments, not its text.
-            if item["kind"] == "slash_command" {
-                return command;
-            }
-            item["kind"] == "user_message"
-                && (item["uuid"] == self.uuid.as_str()
-                    || item["receipt_uuid"] == self.uuid.as_str()
-                    || item["text"]
-                        .as_str()
-                        .is_some_and(|text| text.contains(self.text.trim())))
-        })
+
+/// Whether the agent has yet to finish with message `uuid`, by the receipts
+/// it reports: held, begun, or not reported by an agent that reports others.
+fn outstanding(row: &Value, uuid: &str) -> bool {
+    let receipts = row["messageReceipts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    match receipts.iter().find(|receipt| receipt["uuid"] == uuid) {
+        Some(ours) => matches!(ours["state"].as_str(), Some("queued" | "started")),
+        None => !receipts.is_empty(),
     }
 }
 
@@ -265,8 +262,8 @@ pub(super) struct Turn {
     pub id: String,
     /// Only what the transcript holds after this counts.
     pub since: Option<u64>,
-    /// The turn is the one that answers this.
-    pub sent: Option<Sent>,
+    /// The message whose answer is waited for: its words and its uuid.
+    message: Option<(String, String)>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -278,11 +275,16 @@ impl Turn {
         Self {
             id: id.to_owned(),
             since,
-            sent: None,
+            message: None,
             worked: false,
             idle_since: None,
             asked: false,
         }
+    }
+    /// Wait for the answer to this message, not to one that got there first.
+    pub fn to(mut self, text: &str, uuid: &str) -> Self {
+        self.message = Some((text.to_owned(), uuid.to_owned()));
+        self
     }
     /// One look: how the turn ended, or `None` while it goes on.
     pub async fn look(&mut self, watch: &mut Watch<'_>) -> Result<Option<Outcome>> {
@@ -321,10 +323,15 @@ impl Turn {
             .as_array()
             .and_then(|receipts| receipts.iter().max_by_key(|r| r["at"].as_i64()))
             .is_some_and(|last| last["state"] == "cancelled");
-        // Until our own message is in the transcript, a reply there is to
-        // somebody else's.
-        let arrived = self.sent.as_ref().is_none_or(|sent| sent.arrived(items));
-        match (state, answered(items).filter(|_| arrived)) {
+        // The agent may show a message in other words, so one it does not show
+        // is only waited for as long as a turn that has not begun.
+        // One sent during another turn is shown before that turn's reply, so
+        // only its receipt tells whose reply that is.
+        let ours = self.message.as_ref();
+        let waiting = state == State::Idle && ours.is_some_and(|(_, uuid)| outstanding(&row, uuid));
+        let answer = answered(items)
+            .filter(|_| !waiting && ours.is_none_or(|(text, _)| reached(items, text)));
+        match (state, answer) {
             (_, answer) if interrupted && answer != Some(Ok(())) => Ok(Some(Outcome::Failed(
                 "it was interrupted before it finished".into(),
             ))),
@@ -339,7 +346,7 @@ impl Turn {
             // that has not begun.
             (_, None) => {
                 let idle = self.idle_since.get_or_insert_with(Instant::now);
-                Ok((self.worked && arrived && idle.elapsed() > LOOK
+                Ok((self.worked && !waiting && idle.elapsed() > LOOK
                     || idle.elapsed() > BEGIN_BUDGET)
                     .then_some(Outcome::Finished))
             }
@@ -401,6 +408,31 @@ mod tests {
         );
     }
     #[test]
+    fn a_message_sent_while_another_is_answered_is_waited_for() {
+        let news = json!({"kind":"user_message","text":"[fleet] Worker finished"});
+        let reply = json!({"kind":"assistant_text","message_id":"m","text":"noted"});
+        assert!(!reached(&[news.clone(), reply.clone()], "go"));
+        let user = json!({"kind":"user_message","text":"go"});
+        assert!(reached(&[news, reply.clone(), user], " go\n"));
+        assert!(!reached(&[reply], "noted"));
+    }
+    #[test]
+    fn a_message_is_outstanding_until_its_receipt_settles() {
+        let row = |receipts: Value| json!({"messageReceipts": receipts});
+        assert!(!outstanding(&json!({}), "a"), "an agent without receipts");
+        let news = json!({"uuid":"b","state":"completed"});
+        assert!(outstanding(&row(json!([news])), "a"));
+        for (state, waits) in [
+            ("queued", true),
+            ("started", true),
+            ("completed", false),
+            ("cancelled", false),
+        ] {
+            let ours = json!({"uuid":"a","state":state});
+            assert_eq!(outstanding(&row(json!([ours, news])), "a"), waits);
+        }
+    }
+    #[test]
     fn a_turn_is_answered_by_what_follows_the_last_message() {
         let user = json!({"kind":"user_message","text":"go"});
         let reply = json!({"kind":"assistant_text","message_id":"m","text":"done"});
@@ -415,27 +447,6 @@ mod tests {
         );
         // An earlier failure the agent got past.
         assert_eq!(answered(&[user, error, reply]), Some(Ok(())));
-    }
-    #[test]
-    fn a_sent_message_is_not_answered_by_the_reply_to_another() {
-        let sent = Sent {
-            uuid: "u1".into(),
-            text: "go".into(),
-        };
-        let notice = json!({"kind":"user_message","uuid":"u0","text":"Worker finished"});
-        let reply = json!({"kind":"assistant_text","message_id":"m","text":"go on"});
-        assert!(!sent.arrived(&[notice.clone(), reply.clone()]));
-        let ours = json!({"kind":"user_message","uuid":"u1","text":"wrapped"});
-        assert!(sent.arrived(&[notice.clone(), reply.clone(), ours]));
-        let no_id = json!({"kind":"user_message","text":"go"});
-        assert!(sent.arrived(&[notice, reply, no_id]));
-        let command = json!({"kind":"slash_command","name":"/compact"});
-        assert!(!sent.arrived(std::slice::from_ref(&command)));
-        let compact = Sent {
-            uuid: "u2".into(),
-            text: "/compact".into(),
-        };
-        assert!(compact.arrived(&[command]));
     }
     #[test]
     fn several_agents_report_the_most_serious_code() {
