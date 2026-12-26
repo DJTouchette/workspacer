@@ -1,5 +1,7 @@
 //! Host-owned job specifications, scheduling and invocation history.
 #[cfg(test)]
+mod device_tests;
+#[cfg(test)]
 mod docs_tests;
 #[cfg(test)]
 mod execution_tests;
@@ -720,6 +722,8 @@ pub struct Service {
     state: Mutex<State>,
     queue: mpsc::UnboundedSender<Job>,
     work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
+    /// Where paired devices' credentials are kept; unset, none may call.
+    devices: std::sync::OnceLock<PathBuf>,
 }
 impl Service {
     pub fn open(path: PathBuf, hub: Handle) -> (Arc<Self>, mpsc::UnboundedReceiver<Job>) {
@@ -760,6 +764,7 @@ impl Service {
             }),
             queue,
             work_queue,
+            devices: std::sync::OnceLock::new(),
         });
         service.reload(&mut service.state.lock().unwrap(), Utc::now());
         (service, receiver)
@@ -1000,7 +1005,43 @@ impl Service {
             }
         }
     }
-    /// The owner check every `jobs.*` method makes first, then the state
+    /// The credential store paired devices are looked up in ([`Self::watcher`]).
+    pub(crate) fn set_devices(&self, scoped_tokens: PathBuf) {
+        let _ = self.devices.set(scoped_tokens);
+    }
+    /// Whether the call is from the user's own device, paired with Full
+    /// control: it may list jobs, read their runs, pause and run them, and
+    /// nothing else. A session's token has operator scope too, so the scope
+    /// says nothing here: the device's own record does, read now, so one
+    /// unpaired a moment ago is refused.
+    fn device(&self, caller: &Caller) -> bool {
+        caller.scope == "operator"
+            && !caller.federated
+            && !caller.hub_service
+            && caller.plugin_id.is_empty()
+            && caller.relay_scope.is_none()
+            && !caller.token_id.is_empty()
+            && self
+                .devices
+                .get()
+                .and_then(|path| crate::auth::load(path).ok())
+                .is_some_and(|records| {
+                    let now = Utc::now();
+                    records.iter().any(|record| {
+                        record.id() == caller.token_id
+                            && !record.expired(now)
+                            && record.is_full_control_device()
+                    })
+                })
+    }
+    /// The check of what a Full control device may do as well as the owner.
+    fn watcher(&self, caller: &Caller, method: &str) -> Result<()> {
+        match self.owner(caller, method) {
+            Err(_) if self.device(caller) => Ok(()),
+            checked => checked,
+        }
+    }
+    /// The owner check the other `jobs.*` methods make first, then the state
     /// (reloaded from disk unless only history is read).
     fn owner(&self, caller: &Caller, method: &str) -> Result<()> {
         if !caller.authenticated_host || !caller.trusted || caller.scope != "operator" {
@@ -1017,7 +1058,7 @@ impl Service {
     }
     /// `jobs.list`: every job with its next run, running flag and last run.
     pub fn list(&self, caller: &Caller) -> Result<Value> {
-        self.owner(caller, methods::JOBS_LIST)?;
+        self.watcher(caller, methods::JOBS_LIST)?;
         let now = Utc::now();
         let state = self.state(methods::JOBS_LIST, now);
         let jobs: Vec<_> = state
@@ -1044,9 +1085,43 @@ impl Service {
         Ok(json!({"jobs":jobs}))
     }
     /// `jobs.upsert`: the owner's edit, or approval of a proposal. The
-    /// parameters are the `Job` itself.
+    /// parameters are the `Job` itself. A Full control device only pauses or
+    /// resumes a job with it.
     pub fn upsert(&self, caller: &Caller, params: Value) -> Result<Value> {
+        if self.owner(caller, methods::JOBS_UPSERT).is_err() && self.device(caller) {
+            return self.switch(params);
+        }
         self.store(caller, methods::JOBS_UPSERT, params)
+    }
+    /// Turn an approved job on or off, and change nothing else of it: what
+    /// `params` says of the rest must be what is stored.
+    fn switch(&self, params: Value) -> Result<Value> {
+        let params = decode_stringified(params);
+        let now = Utc::now();
+        let mut state = self.state(methods::JOBS_UPSERT, now);
+        let id = params["id"].as_str().unwrap_or_default();
+        let Some(job) = state.jobs.iter().find(|j| !id.is_empty() && j.id == id) else {
+            bail!("no job {id:?}");
+        };
+        if job.is_proposal() {
+            bail!("a proposed job is approved on your computer");
+        }
+        let Some(enabled) = params["enabled"].as_bool() else {
+            bail!("enabled must be true or false");
+        };
+        let mut stored = json!(job);
+        let same = params.as_object().is_some_and(|given| {
+            given.iter().all(|(key, value)| {
+                matches!(key.as_str(), "enabled" | "createdAt" | "updatedAt")
+                    || value.is_null()
+                    || stored[key] == *value
+            })
+        });
+        if !same {
+            bail!("a paired device can pause, resume and run a job; change it on your computer");
+        }
+        stored["enabled"] = json!(enabled);
+        self.store_locked(&mut state, methods::JOBS_UPSERT, stored, "", now)
     }
     /// `jobs.propose`: an agent's suggestion, stored disabled until the owner
     /// approves it. The parameters are the `Job` itself.
@@ -1187,7 +1262,7 @@ impl Service {
     }
     /// `jobs.history { id? }`: one job's runs, or every job's newest first.
     pub fn history(&self, caller: &Caller, params: JobRef) -> Result<Value> {
-        self.owner(caller, methods::JOBS_HISTORY)?;
+        self.watcher(caller, methods::JOBS_HISTORY)?;
         let state = self.state(methods::JOBS_HISTORY, Utc::now());
         let id = params.id.as_ref().map_or("", JobId::as_str);
         if id.is_empty() {
@@ -1218,7 +1293,7 @@ impl Service {
     }
     /// `jobs.run { id }`: start a run now.
     pub fn run_now(&self, caller: &Caller, params: JobRef) -> Result<Value> {
-        self.owner(caller, methods::JOBS_RUN)?;
+        self.watcher(caller, methods::JOBS_RUN)?;
         let mut state = self.state(methods::JOBS_RUN, Utc::now());
         let id = required(methods::JOBS_RUN, &params)?;
         let job = state

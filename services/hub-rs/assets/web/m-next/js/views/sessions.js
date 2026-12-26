@@ -5,7 +5,7 @@
 import { bus, can, reconnectNow, offlineLabel } from '../bus.js';
 import {
   peers, usage, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
-  lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot,
+  lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
   sidebar, rowOf, shownList, triageShown, clearChildren, ageLabel, untilLabel, laterTag, DONE_PAGE, DONE_MORE,
@@ -363,7 +363,7 @@ export function mount(root, ctx) {
       ? `<span class="dot t-success"></span>${esc(hubName())}${n ? `<span class="faint">· +${n} peer${n === 1 ? '' : 's'}</span>` : ''}`
       : `<span class="dot t-warning"></span><span class="t-warning">${offlineLabel()}</span>`);
     const jb = $('[data-jobs]');
-    jb.hidden = !can('jobs.list');
+    jb.hidden = !seesJobs();
     jb.classList.toggle('pip', proposals().length > 0);
 
     const tk = $('[data-tickets]'), waits = tickets.waiting();

@@ -38,6 +38,9 @@ impl Jobs {
     ) -> Option<Self> {
         let path = host.jobs_file.clone()?;
         let (service, inbox) = jobs::Service::open_with_queue(path, hub, work_queue);
+        if let Some(tokens) = &host.scoped_tokens {
+            service.set_devices(tokens.clone());
+        }
         Some(Self {
             service,
             inbox: Mutex::new(Some(inbox)),

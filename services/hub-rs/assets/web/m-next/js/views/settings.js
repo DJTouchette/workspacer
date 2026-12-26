@@ -3,7 +3,7 @@
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
 import { bus, can, isOperator, signOut, stopMachine, machineIdleText, reconnectNow, offlineLabel } from '../bus.js';
-import { peers, proposals, sessions, refresh, drafts,
+import { peers, proposals, seesJobs, sessions, refresh, drafts,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
@@ -163,7 +163,7 @@ export function mount(root, ctx) {
         ${bus.machinePower && bus.machinePower.idleMode && bus.machinePower.idleMode !== 'off' ? `<button class="gi" data-idle><span class="ico">${ic('clock', 's16')}</span><span class="tx">Idle mode<span class="s">${esc(bus.machinePower.idleMode)}</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         ${bus.machineCanStop ? `<button class="gi danger" data-stop-machine><span class="ico">${ic('power', 's16')}</span><span class="tx">Stop this server<span class="s">Ends running work and disconnects everyone</span></span></button>` : ''}
         <button class="gi" data-go="#/projects"><span class="ico">${ic('folder', 's16')}</span><span class="tx">Projects</span><span class="v">${ic('chevron-right', 's14')}</span></button>
-        ${can('jobs.list') ? `<button class="gi" data-go="#/jobs"><span class="ico">${ic('calendar', 's16')}</span><span class="tx">Jobs<span class="s">${props ? `${props} proposed job${props === 1 ? '' : 's'} waiting for approval` : 'Scheduled work on this hub'}</span></span><span class="v">${props ? '<span class="dot t-warning"></span>' : ''}${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${seesJobs() ? `<button class="gi" data-go="#/jobs"><span class="ico">${ic('calendar', 's16')}</span><span class="tx">Jobs<span class="s">${props ? `${props} proposed job${props === 1 ? '' : 's'} to approve on your computer` : 'Scheduled work on this hub'}</span></span><span class="v">${props ? '<span class="dot t-warning"></span>' : ''}${ic('chevron-right', 's14')}</span></button>` : ''}
         ${tickets.status ? `<button class="gi" data-go="#/tickets"><span class="ico">${ic('ticket', 's16')}</span><span class="tx">Ticket changes<span class="s">${tickets.waiting() ? `${tickets.waiting()} waiting for a decision` : 'What agents want to change in Jira'}</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         ${can('fs.read') && isOperator() ? `<button class="gi" data-go="#/briefs"><span class="ico">${ic('file-text', 's16')}</span><span class="tx">Briefs<span class="s">Each project’s living brief, read-only</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="gi" data-go="#/history"><span class="ico">${ic('history', 's16')}</span><span class="tx">Session history</span><span class="v">${ic('chevron-right', 's14')}</span></button>
