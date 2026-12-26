@@ -3,7 +3,10 @@
 //! takes the same per-worktree maintenance file as daemon spawn admission, so
 //! running this beside a live backend is safe; it still needs that backend's
 //! claudemon API for session state, and skips everything without it.
-use super::CommandLine;
+use super::{
+    CommandLine, admin,
+    target::{self, Kind},
+};
 use crate::services::workspace::worktrees::{
     artifact_cleanup::{Options, cleanup_worktree_artifacts, load_worktree_cleanup_state},
     artifact_cleanup_scheduler::{min_age, root},
@@ -11,6 +14,7 @@ use crate::services::workspace::worktrees::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path};
+use workspacer_kernel::methods;
 
 #[derive(clap::Args, Debug)]
 pub struct CleanupArgs {
@@ -23,8 +27,9 @@ pub struct CleanupArgs {
     /// Minimum age; default agents.artifactCleanup.minAgeHours, else 1.
     #[arg(long)]
     pub min_age_hours: Option<f64>,
-    /// claudemon API of the backend that owns the agents; default
-    /// http://127.0.0.1:7891 (plus WORKSPACER_PORT_OFFSET).
+    /// The session engine that knows which agents are live; default the one of
+    /// the hub this command uses, else http://127.0.0.1:7891 (plus
+    /// WORKSPACER_PORT_OFFSET).
     #[arg(long)]
     pub daemon_url: Option<String>,
 }
@@ -44,6 +49,32 @@ fn read_config(path: &Path) -> Result<Value> {
     }
 }
 
+/// The engine of the hub this command line means, and that hub's own
+/// configuration. `None`: no hub is running, and none was named.
+async fn hub(args: &CommandLine) -> Result<Option<(String, Value)>> {
+    let Some(target) = target::find(args).await? else {
+        return Ok(None);
+    };
+    if !target.local() {
+        bail!(
+            "the hub at {} is on another machine, and so are its worktrees: run `workspacer cleanup-agents` there",
+            target.url
+        );
+    }
+    let ask = |method: &'static str| admin::ask(&target, method, json!({}));
+    let (info, config) = tokio::try_join!(ask(methods::BRAIN_INFO), ask(methods::CONFIG_GET))?;
+    let port = match info["engineApi"].as_u64() {
+        Some(port) => port,
+        // `serve` from before a hub said it.
+        None if target.kind == Kind::Machine => admin::DEFAULT_API_PORT.into(),
+        None => bail!(
+            "the hub at {} does not say where its session engine is; name it with --daemon-url",
+            target.url
+        ),
+    };
+    Ok(Some((format!("http://127.0.0.1:{port}"), config)))
+}
+
 fn default_daemon_url(offset: Option<&str>) -> String {
     let offset = offset
         .and_then(|offset| offset.trim().parse::<i64>().ok())
@@ -57,14 +88,24 @@ pub(super) async fn run(
     home: Option<&Path>,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let config = read_config(&args.directory()?.join("config.yaml"))?;
+    let offset = std::env::var("WORKSPACER_PORT_OFFSET").ok();
+    let hub = match &cleanup.daemon_url {
+        None if offset.is_none() => hub(args).await?,
+        _ => None,
+    };
+    let (engine, config) = match hub {
+        Some((engine, config)) => (Some(engine), config),
+        None => (None, read_config(&args.directory()?.join("config.yaml"))?),
+    };
     let root = match &cleanup.root {
         Some(root) if !root.is_empty() => std::path::absolute(root)?,
         _ => root(&config, home)?,
     };
-    let daemon_url = cleanup.daemon_url.clone().unwrap_or_else(|| {
-        default_daemon_url(std::env::var("WORKSPACER_PORT_OFFSET").ok().as_deref())
-    });
+    let daemon_url = cleanup
+        .daemon_url
+        .clone()
+        .or(engine)
+        .unwrap_or_else(|| default_daemon_url(offset.as_deref()));
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

@@ -81,6 +81,13 @@ impl Workspace {
                 "We’ll reconnect automatically. Your draft and saved conversation remain here.",
                 true,
             )
+        } else if self.start_local_offer().is_some() {
+            (
+                "Not running",
+                "Workspacer isn’t running",
+                "Nothing is running on this computer to connect to yet. Start it here, or run “workspacer serve”: this window connects by itself.",
+                false,
+            )
         } else {
             (
                 "Connecting…",
@@ -379,6 +386,23 @@ impl Workspace {
                     .when(
                         self.view.shell.power_paused && self.view.shell.can_resume_power_pause,
                         |d| d.child(self.wake_button(cx)),
+                    )
+                    .when(
+                        key == "state-connection" && self.start_local_offer().is_some(),
+                        |d| {
+                            d.child(self.start_local_button(cx)).when_some(
+                                self.start_local_offer().and_then(|o| o.failed.clone()),
+                                |d, why| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(|| "start-local-failed".into())
+                                            .text_size(px(scale::META))
+                                            .text_color(rgb(p.error))
+                                            .child(why),
+                                    )
+                                },
+                            )
+                        },
                     )
                     .when(
                         conversation_error

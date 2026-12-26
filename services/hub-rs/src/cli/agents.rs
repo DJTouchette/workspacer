@@ -69,6 +69,10 @@ pub struct RunArgs {
     /// Fail when no hub is running, instead of starting one
     #[arg(long)]
     pub no_start: bool,
+    /// Where a lost hub identity stops one from starting, make a new one:
+    /// everything paired with the old one must pair again
+    #[arg(long,action=clap::ArgAction::Set,num_args=0..=1,default_missing_value="true",require_equals=true,value_parser=super::compat::boolean)]
+    pub allow_new_token: Option<bool>,
 }
 #[derive(Args, Debug)]
 pub struct LogsArgs {
@@ -503,7 +507,7 @@ pub(super) async fn run(
             // Before a hub is started for nothing.
             directory(run.cwd.as_ref(), true)?;
             writeln!(err, "No hub is running; starting one in the background…")?;
-            let target = background::start_default(args).await?;
+            let target = background::start_default(args, run.allow_new_token).await?;
             writeln!(
                 err,
                 "Background hub ready at {}. `workspacer shutdown` stops it",

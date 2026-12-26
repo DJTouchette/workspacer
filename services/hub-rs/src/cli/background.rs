@@ -66,6 +66,19 @@ impl Recorded {
         // Free: whoever wrote the record is gone.
         lock.try_lock_exclusive().is_err().then_some(recorded)
     }
+    /// The background hub `config` last had, running or not. A hub that was
+    /// shut down leaves none: this one crashed, or the machine restarted.
+    pub fn last(config: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(file(config, "json")).ok()?).ok()
+    }
+    /// Drop the record of a hub that is gone.
+    fn forget(config: &Path) {
+        if let Ok(lock) = open_lock(&file(config, "lock"))
+            && lock.try_lock_exclusive().is_ok()
+        {
+            let _ = std::fs::remove_file(file(config, "json"));
+        }
+    }
 }
 
 /// Held by the background hub for its lifetime.
@@ -119,7 +132,7 @@ impl Drop for Presence {
 }
 
 /// Start a hub for `run`, which found none.
-pub(super) async fn start_default(args: &CommandLine) -> Result<Target> {
+pub(super) async fn start_default(args: &CommandLine, allow_new: Option<bool>) -> Result<Target> {
     let mut serve: Vec<OsString> = Vec::new();
     for (flag, path) in [
         ("--config-dir", &args.config_dir),
@@ -135,17 +148,19 @@ pub(super) async fn start_default(args: &CommandLine) -> Result<Target> {
     // Its arguments are absolute, so it need not sit in (and pin) the caller's
     // directory, which may be a worktree about to be removed.
     let home = args.directory()?;
-    start(args, serve, token, Some(&home)).await
+    start(args, serve, token, Some(&home), allow_new).await
 }
 /// Start `serve` as this command line describes it.
-pub(super) async fn detach(args: &CommandLine) -> Result<Target> {
-    start(args, std::env::args_os().skip(1).collect(), None, None).await
+pub(super) async fn detach(args: &CommandLine, allow_new: Option<bool>) -> Result<Target> {
+    let serve = std::env::args_os().skip(1).collect();
+    start(args, serve, None, None, allow_new).await
 }
 async fn start(
     args: &CommandLine,
     serve: Vec<OsString>,
     token: Option<String>,
     directory: Option<&Path>,
+    allow_new: Option<bool>,
 ) -> Result<Target> {
     let config = args.directory()?;
     // Identity first, and here: a refusal reaches the terminal, and none of
@@ -155,10 +170,7 @@ async fn start(
         name.starts_with("background-hub.") || matches!(name, "remote-token" | ".remote-token.lock")
     });
     if args.credential()?.is_empty() {
-        super::load_or_create_host_token(
-            &config,
-            std::env::var("WORKSPACER_ALLOW_NEW_TOKEN").is_ok_and(|value| value == "1"),
-        )?;
+        super::load_or_create_host_token(&config, super::identity::allow_new_token(allow_new))?;
     }
     std::fs::create_dir_all(&config)?;
     // One at a time: of two `run`s at once, the second uses the first's hub.
@@ -289,7 +301,7 @@ pub(super) async fn run_detached(
     super::plan_serve(args, serve)?;
     let config = args.directory()?;
     let before = Recorded::read(&config);
-    let target = detach(args).await?;
+    let target = detach(args, serve.allow_new_token).await?;
     let hub = Recorded::read(&config);
     let already = hub.is_none() || before.is_some();
     if args.json {
@@ -330,6 +342,9 @@ pub(super) async fn run_detached(
 pub(super) async fn shutdown(args: &CommandLine, force: bool, out: &mut dyn Write) -> Result<i32> {
     let config = args.directory()?;
     let Some(hub) = Recorded::read(&config) else {
+        if Recorded::last(&config).is_some() {
+            Recorded::forget(&config);
+        }
         let other = machine(args).await?.is_ok();
         return Err(stop(
             exit::NO_HUB,

@@ -167,10 +167,14 @@ pub struct Directory {
     /// is none or the host could not tell (older peers).
     #[serde(default)]
     pub remote: Option<String>,
+    /// `project` (configured), `active` (a live session's), `recent` (a
+    /// stopped session's) or `link` (a saved project link names it).
     pub source: String,
     pub git: bool,
 }
 impl Directory {
+    /// The [`Directory::source`] of a folder only stopped sessions worked in.
+    pub const RECENT: &str = "recent";
     /// The final component of `path`, with either separator (a peer may run
     /// another OS than this hub).
     pub fn name_of(path: &str) -> String {

@@ -273,6 +273,11 @@ before checking eligibility or forwarding.
 { "path": "/Users/dj/code/app", "name": "app", "remote": "github.com/dj/app", "git": true, "source": "project" }
 ```
 
+- `source` is `project` (configured), `active` (a live session's folder) or
+  `recent`: one of the 20 folders used last by paused and ended sessions, so a
+  machine where nothing runs still offers its folders. A linked worktree's
+  session counts for its main checkout. A `recent` folder matches by `remote`
+  only when no other choice has that remote.
 - `name` is the final path component.
 - `remote` is the normalized `origin` URL, or `null` when there is none.
   Normalizing lowercases the host, drops the scheme, `user@` and a trailing

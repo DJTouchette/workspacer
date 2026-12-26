@@ -55,6 +55,6 @@ command -v update-desktop-database >/dev/null 2>&1 &&
 
 echo "Installed Workspacer Native to $prefix"
 case ":$PATH:" in
-*":$prefix/bin:"*) ;;
-*) echo "Note: $prefix/bin is not on your PATH; start it from your launcher, or run $prefix/bin/wks-native" ;;
+*":$prefix/bin:"*) echo "Start it from your launcher, or run wks-native --local" ;;
+*) echo "Note: $prefix/bin is not on your PATH; start Workspacer Native from your launcher, or run $prefix/bin/wks-native --local" ;;
 esac

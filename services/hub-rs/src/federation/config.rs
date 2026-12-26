@@ -156,9 +156,16 @@ pub fn read_token_file(directory: &Path, raw: &str) -> Result<String> {
     Ok(token.to_owned())
 }
 
+/// A hub answers its bus at `/bus`, so an address with no path means that.
+pub(super) fn default_path(url: &mut url::Url) {
+    if matches!(url.path(), "" | "/") {
+        url.set_path("/bus");
+    }
+}
+
 /// A peer URL as the link dials it. `http(s)://` is the address a hub is
-/// shared at; its bus is `ws(s)://` on the same host, at `/bus` unless the
-/// URL names a path. Credentials belong in a token file, so a URL carrying
+/// shared at; its bus is `ws(s)://` on the same host. Either is at `/bus`
+/// unless the URL names a path. Credentials belong in a token file, so a URL carrying
 /// a user, password, query or fragment is refused.
 pub fn normalize_url(raw: &str) -> Result<String> {
     let raw = raw.trim();
@@ -174,13 +181,11 @@ pub fn normalize_url(raw: &str) -> Result<String> {
             let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
             url.set_scheme(scheme)
                 .map_err(|_| anyhow!("the peer URL is not a valid URL"))?;
-            if url.path().is_empty() || url.path() == "/" {
-                url.set_path("/bus");
-            }
         }
         _ => bail!("the peer URL must start with ws://, wss://, http:// or https://"),
     }
     ensure!(url.host_str().is_some(), "the peer URL needs a host");
+    default_path(&mut url);
     ensure!(
         url.username().is_empty() && url.password().is_none(),
         "put the peer's token in a token file, not in the URL"
@@ -432,6 +437,14 @@ mod tests {
             normalize_url("http://10.0.0.2:7000/hub/bus").unwrap(),
             "ws://10.0.0.2:7000/hub/bus"
         );
+        for (bare, bus) in [
+            ("ws://box:7895", "ws://box:7895/bus"),
+            ("ws://box:7895/", "ws://box:7895/bus"),
+            ("wss://box.tailnet.ts.net", "wss://box.tailnet.ts.net/bus"),
+            ("wss://box/hub", "wss://box/hub"),
+        ] {
+            assert_eq!(normalize_url(bare).unwrap(), bus);
+        }
         for refused in [
             "",
             "ftp://box/bus",

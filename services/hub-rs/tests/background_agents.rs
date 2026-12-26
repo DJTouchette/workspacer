@@ -147,13 +147,26 @@ impl Machine {
     }
     /// The background hub, on ports of its own.
     fn serve(&self) -> Ran {
+        self.serve_with(&[])
+    }
+    fn bus(&self) -> String {
+        let recorded = read(&self.config().join("background-hub.json"));
+        serde_json::from_str::<Value>(&recorded).unwrap()["busUrl"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    fn token(&self) -> String {
+        read(&self.config().join("remote-token")).trim().to_owned()
+    }
+    fn serve_with(&self, more: &[&str]) -> Ran {
         let port = || {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().port().to_string()
         };
         let (api, hook) = (port(), port());
         let database = self.path("engine.sqlite");
-        self.cli(&[
+        let args = [
             "serve",
             "--detach",
             "--hub-port",
@@ -166,7 +179,8 @@ impl Machine {
             &hook,
             "--claudemon-db-path",
             database.to_str().unwrap(),
-        ])
+        ];
+        self.cli(&[&args, more].concat())
     }
     fn state(&self, agent: &str) -> String {
         let rows = self.cli(&["ps", "--all", "--json"]).is(0).json();
@@ -417,4 +431,139 @@ fn the_desktop_app_is_linked_to_the_background_hub() {
     machine
         .cli(&["ps", "--hub", url, "--token", token.trim()])
         .is(0);
+}
+
+/// The app and `wks-tui` keep their settings where `serve` keeps its state.
+#[test]
+fn the_apps_files_are_no_lost_hub_and_a_lost_one_can_be_replaced() {
+    let machine = Machine::new();
+    let config = machine.config();
+    std::fs::create_dir_all(config.join("native-turn-timings/hub")).unwrap();
+    for name in [
+        "native-settings.json",
+        "native-settings.json.unreadable",
+        "native-theme.json",
+        "native-model-versions.json",
+        "native-turn-timings/hub/session.json",
+        "tui.json",
+    ] {
+        std::fs::write(config.join(name), "{}").unwrap();
+    }
+    machine.serve().is(0).says("started");
+    let log = read(&config.join("background-hub.log"));
+    assert!(!log.contains("STATE LOSS"), "{log}");
+    machine.cli(&["shutdown"]).is(0);
+    // Now a hub did run here, and its identity is gone.
+    let lost = machine.token();
+    std::fs::remove_file(config.join("remote-token")).unwrap();
+    let refused = machine.serve().is(FAILED).says("STATE LOSS");
+    assert!(!refused.err.contains("native-"), "{}", refused.err);
+    machine
+        .cli(&["run", "hello"])
+        .is(FAILED)
+        .says("--allow-new-token");
+    machine
+        .cli(&["run", "--allow-new-token=false", "hello"])
+        .is(FAILED)
+        .says("STATE LOSS");
+    machine.serve_with(&["--allow-new-token"]).is(0);
+    assert_ne!(machine.token(), lost);
+}
+
+/// Two hubs: what `--hub` names is what every command uses.
+#[test]
+fn every_command_uses_the_hub_it_is_given() {
+    let (here, there) = (Machine::new(), Machine::new());
+    here.serve().is(0);
+    there.serve().is(0);
+    let job = here.path("job.json");
+    std::fs::write(
+        &job,
+        r#"{"name":"only there","enabled":false,"trigger":{"kind":"manual"},"action":{"kind":"shell","shell":{"command":"true"}}}"#,
+    )
+    .unwrap();
+    // The address as it is shared: no `/bus`, and as a web address too.
+    let bus = there.bus();
+    let bare = bus.strip_suffix("/bus").unwrap().to_owned();
+    let web = bare.replacen("ws://", "http://", 1);
+    let token = there.token();
+    let named =
+        |hub: &str, args: &[&str]| here.cli(&[&["--hub", hub, "--token", &token], args].concat());
+    named(&bare, &["jobs", "add", "-f", job.to_str().unwrap()]).is(0);
+    named(&web, &["jobs", "list"]).is(0).says("only there");
+    let own = here.cli(&["jobs", "list"]).is(0);
+    assert!(!own.out.contains("only there"), "{}", own.out);
+
+    named(&bare, &["run", "--name", "busy", "hang"]).is(0);
+
+    // Each hub's own engine, though neither is on the usual port.
+    let status = named(&web, &["status"]).is(0);
+    assert!(status.out.contains(&web), "{}", status.out);
+    assert!(
+        status.out.contains("healthy, 1 session(s)"),
+        "{}",
+        status.out
+    );
+    let status = here.cli(&["status"]).is(0);
+    assert!(
+        status.out.contains("healthy, 0 session(s)"),
+        "{}",
+        status.out
+    );
+    named("ws://127.0.0.1:1", &["status"])
+        .is(FAILED)
+        .says("down");
+    named("ws://127.0.0.1:1", &["jobs", "list"]).is(NO_HUB);
+    let fleet = named("ws://127.0.0.1:1", &["fleet", "quiescence"]);
+    assert!(fleet.err.contains("127.0.0.1:1"), "{}", fleet.err);
+
+    // Its worktrees are in the other home, and its engine knows them.
+    named(&bare, &["run", "--worktree", "--wait", "hello"]).is(0);
+    let root = there.path("home/.workspacer/worktrees");
+    let root = ["cleanup-agents", "--root", root.to_str().unwrap()];
+    let report = named(&bare, &root).is(0).json();
+    assert_eq!(report["scannedWorktrees"], 1, "{report}");
+    let kept = report["skipped"].to_string();
+    assert!(!kept.to_lowercase().contains("daemon"), "{report}");
+    named("ws://127.0.0.1:1", &["cleanup-agents"]).is(NO_HUB);
+}
+
+/// The app answers for a background hub that is gone, and says so.
+#[test]
+fn the_app_does_not_quietly_answer_for_the_background_hub() {
+    let (machine, app) = (Machine::new(), Machine::new());
+    machine.serve().is(0);
+    app.serve().is(0);
+    let folder = machine.desktop_config();
+    std::fs::create_dir_all(&folder).unwrap();
+    let bus = app.bus();
+    let port = bus.rsplit(':').next().unwrap().trim_end_matches("/bus");
+    std::fs::write(folder.join("hub-port"), port).unwrap();
+    std::fs::write(folder.join("remote-token"), app.token()).unwrap();
+    let quiet = machine.cli(&["ps"]).is(0);
+    assert_eq!(quiet.err, "");
+    // Not a shutdown: that leaves no record.
+    let pid = serde_json::from_str::<Value>(&read(&machine.config().join("background-hub.json")))
+        .unwrap()["pid"]
+        .to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let said = loop {
+        let ran = machine.cli(&["ps", "--json"]).is(0);
+        if !ran.err.is_empty() {
+            break ran;
+        }
+        assert!(Instant::now() < deadline, "nothing said");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(said.err.contains("serve --detach"), "{}", said.err);
+    said.json();
+    machine.cli(&["shutdown"]).is(NO_HUB);
+    assert_eq!(machine.cli(&["ps"]).is(0).err, "");
 }
