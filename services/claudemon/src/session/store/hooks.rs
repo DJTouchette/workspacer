@@ -125,8 +125,13 @@ impl SessionStore {
         }
 
         // Broadcast the *post-aliasing* event so subscribers see the canonical
-        // session_id Workspacer (and other clients) already know about.
-        let _ = self.hook_tx.send(event.clone());
+        // session_id Workspacer (and other clients) already know about, with
+        // the time it arrived: whoever records it does so later.
+        let mut arrived = event.clone();
+        arrived
+            .timestamp
+            .get_or_insert_with(OffsetDateTime::now_utc);
+        let _ = self.hook_tx.send(arrived);
 
         // Managed sessions own their mode state machine in the driver (the
         // stream driver via the control protocol; codex/opencode/pi via their

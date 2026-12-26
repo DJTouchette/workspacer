@@ -10,6 +10,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Notes about you: with shared memory on, Claude and Codex agents also save what
+  they learn about you, and read it in every project. Settings, Providers, Shared
+  memory (called Project memory in 0.172.0) lists these notes apart from each
+  project's, and any of them can be deleted. After the first change, 0.172.0 can
+  no longer read the notes file, and leaves it as it is.
 - A built-in browser. Agents get tools to open the pages they build, click, type,
   look at them and read the console and network, each session in a browser of its
   own. The native app shows the same page beside the chat while the agent works
@@ -63,6 +68,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   has the lock file open at the moment it is released, however long it does.
 - Keyboard shortcuts in the native app keep working after a click removes the
   button that was clicked.
+- On a slow machine, several writers of one project brief wait for each other
+  instead of the last giving up after three seconds.
+- A session deleted from History just after it stopped no longer comes back.
 
 ### Removed
 - The limit on how many queued agents a host runs (`queue.maxAgents`, "session

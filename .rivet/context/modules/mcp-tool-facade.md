@@ -74,7 +74,7 @@ text; the native chat card reads the `published`, `id:` and `title:` lines of
 
 The memory tools (`memory_note`, `memory_recall`, `memory_forget`) are listed
 only for a session whose credential carries the
-[project memory](project-memory.md) (`Identity.memory`, `offers()` in `mcp.rs`).
+[shared memory](project-memory.md) (`Identity.memory`, `offers()` in `mcp.rs`).
 
 `open_guide` and `open_plugin` were removed: the panes they opened do not
 exist in the native app. `mcp/ui.rs` maps the remaining UI tools to bus topics

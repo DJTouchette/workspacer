@@ -128,7 +128,7 @@ async fn agents_share_a_projects_notes_and_the_user_can_delete_them() {
     // Not launched with it: no tools, no schemas to pay for, and no way in.
     assert!(world.tools(&without).await.is_empty());
     assert!(world.tools("memory-owner").await.is_empty());
-    let note = json!({"key": "fixtures", "text": "Run make fixtures before the tests."});
+    let note = json!({"scope": "project", "key": "fixtures", "text": "Run make fixtures before the tests."});
     assert!(
         world
             .tool(&without, "memory_note", note.clone())
@@ -152,8 +152,18 @@ async fn agents_share_a_projects_notes_and_the_user_can_delete_them() {
     let found = world.tool(&elsewhere, "memory_recall", recall).await;
     assert_eq!(found.unwrap()["notes"], json!([]));
 
+    // What is about the user is read in every project.
+    let habit = json!({"scope": "user", "key": "bun", "text": "The user wants bun, never npm."});
+    let habit = world.tool(&one, "memory_note", habit).await.unwrap();
+    let found = world.tool(&elsewhere, "memory_recall", json!({"query": "npm"}));
+    assert_eq!(found.await.unwrap()["notes"][0]["scope"], "user");
+    world
+        .tool(&elsewhere, "memory_forget", json!({"id": habit["id"]}))
+        .await
+        .unwrap();
+
     // A password is refused, and the refusal does not repeat it.
-    let secret = json!({"key": "staging", "text": "Basic auth is orders:Tangerine-4417-fox"});
+    let secret = json!({"scope": "project", "key": "staging", "text": "Basic auth is orders:Tangerine-4417-fox"});
     let refusal = world.tool(&one, "memory_note", secret).await.unwrap_err();
     assert!(refusal.contains("not saved") && !refusal.contains("Tangerine"));
 
@@ -161,7 +171,7 @@ async fn agents_share_a_projects_notes_and_the_user_can_delete_them() {
     let bus = world.client(&elsewhere).await;
     let claim = json!({"callerSessionId": "one"});
     let list = bus.call("memory.list", claim).await.unwrap();
-    assert_eq!(list, json!({"projects": []}));
+    assert_eq!(list, json!({"user": [], "projects": []}));
     let theirs = json!({"id": saved["id"], "callerSessionId": "one"});
     assert!(bus.call("memory.forget", theirs).await.is_err());
     let bus = world.client(&without).await;
@@ -180,13 +190,13 @@ async fn agents_share_a_projects_notes_and_the_user_can_delete_them() {
     // Switched off, a running session saves nothing more.
     std::fs::write(world.config.join("config.yaml"), "agents: {}\n").unwrap();
     owner.call("config.reload", json!({})).await.unwrap();
-    let late = json!({"key": "late", "text": "One more."});
+    let late = json!({"scope": "project", "key": "late", "text": "One more."});
     let late = world.tool(&one, "memory_note", late).await.unwrap_err();
-    assert!(late.contains("turned the shared project memory off"));
+    assert!(late.contains("turned the shared memory off"));
 
     let gone = json!({"id": saved["id"]});
     owner.call("memory.forget", gone).await.unwrap();
     let list = owner.call("memory.list", json!({})).await.unwrap();
-    assert_eq!(list, json!({"projects": []}));
+    assert_eq!(list, json!({"user": [], "projects": []}));
     world.hub.shutdown().unwrap();
 }

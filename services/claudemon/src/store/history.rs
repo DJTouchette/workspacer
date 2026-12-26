@@ -57,6 +57,9 @@ pub struct HistoryFacts {
     pub first_prompt: Option<String>,
     pub started_at: i64,
     pub updated_at: i64,
+    /// When the state was this, to the full precision of its clock: decides
+    /// whether a delete from History came after it.
+    pub as_of: OffsetDateTime,
     pub stopped: bool,
     /// Why it stopped, when the engine stopped it (`"idle"`).
     pub stop_reason: Option<String>,
@@ -86,6 +89,7 @@ impl HistoryFacts {
             first_prompt: state.first_prompt.as_deref().and_then(clip_prompt),
             started_at: state.started_at.unix_timestamp(),
             updated_at: state.updated_at.unix_timestamp(),
+            as_of: state.updated_at,
             stopped: state.mode == SessionMode::Stopped,
             stop_reason: state.stop_reason.clone(),
         }
@@ -348,11 +352,16 @@ impl Db {
 
     /// Persist recorder facts in one transaction. `create` says, per fact,
     /// whether a missing row may be inserted (see [`agent_mode`]); otherwise
-    /// only an existing row is updated.
+    /// only an existing row is updated. Facts from before their session was
+    /// deleted from History are left out.
     pub fn record_history(&self, facts: &[(HistoryFacts, bool)]) -> Result<()> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.transaction()?;
+        let forgotten = self.forgotten.lock().expect("forgotten mutex poisoned");
         for (f, create) in facts {
+            if forgotten.covers(&f.id, f.as_of) {
+                continue;
+            }
             record_one(&tx, f, *create)?;
         }
         tx.commit()?;
@@ -437,6 +446,10 @@ impl Db {
     /// Delete a session from History: its events and its row, in one
     /// transaction. Returns the deleted row so the caller can remove the
     /// transcript copy. The only way a session row is ever deleted.
+    ///
+    /// The recorder and the hook writer run behind the live state, so either
+    /// can still hold a write from before this: it is refused from here on,
+    /// even when there was no row yet.
     pub fn forget_history(&self, id: &str) -> Result<Option<HistoryRow>> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.transaction()?;
@@ -450,6 +463,11 @@ impl Db {
             tx.execute("DELETE FROM reactions WHERE session_id = ?1", [id])?;
         }
         tx.commit()?;
+        // Still under the connection's lock: no write comes in between.
+        self.forgotten
+            .lock()
+            .expect("forgotten mutex poisoned")
+            .note(id, OffsetDateTime::now_utc());
         Ok(found)
     }
 
@@ -1467,6 +1485,40 @@ mod tests {
             .unwrap();
         assert_eq!(events, 0);
         assert!(db.forget_history("gone").unwrap().is_none());
+    }
+
+    /// The recorder and the hook writer run behind the live state: what they
+    /// still hold when a session is deleted must not bring it back.
+    #[test]
+    fn writes_from_before_a_delete_do_not_bring_the_session_back() {
+        let db = db();
+        let now = OffsetDateTime::now_utc();
+        let mut late = state("gone", "claude", SessionMode::Stopped, 10);
+        late.updated_at = now;
+        let mut late_hook = hook("SessionEnd", "gone", None);
+        late_hook.timestamp = Some(now);
+        let write_hook = |event: &crate::session::HookEvent| {
+            db.record_events_with_spawn_facts([(event, crate::store::SpawnFacts::default())])
+                .unwrap()
+                .len()
+        };
+        // Deleted before its row was ever written.
+        assert!(db.forget_history("gone").unwrap().is_none());
+        record(&db, &late, true);
+        assert_eq!(write_hook(&late_hook), 0);
+        assert!(db.history_row("gone").unwrap().is_none());
+
+        // Another session is not affected, and a later life of this id is
+        // recorded again.
+        record(&db, &state("kept", "claude", SessionMode::Input, 10), true);
+        assert!(db.history_row("kept").unwrap().is_some());
+        late_hook.timestamp = Some(OffsetDateTime::now_utc() + time::Duration::SECOND);
+        assert_eq!(write_hook(&late_hook), 1);
+        assert!(db.history_row("gone").unwrap().is_some());
+        assert!(db.forget_history("gone").unwrap().is_some());
+        late.updated_at = OffsetDateTime::now_utc() + time::Duration::SECOND;
+        record(&db, &late, true);
+        assert!(db.history_row("gone").unwrap().is_some());
     }
 
     #[test]

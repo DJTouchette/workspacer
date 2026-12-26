@@ -1,5 +1,5 @@
 ---
-title: Project memory
+title: Shared memory
 tags: [memory, notes, secrets, launch, mcp, codex, claude]
 related_paths:
   - "services/hub-rs/src/services/workspace/memory.rs"
@@ -13,24 +13,30 @@ owner: Damien Touchette
 last_reviewed: 2026-12-25
 ---
 
-# Project memory
+# Shared memory
 
 With `agents.sharedMemory: true` (off by default), the Claude and Codex
-sessions Workspacer launches outside a terminal share one set of notes per
-project, and their Providers' own memories are off. Agents save notes with
+sessions Workspacer launches outside a terminal share notes about the user,
+read in every project, and one set of notes per project. Their Providers' own
+memories are off. Agents save notes with
 `memory_note`, search them with `memory_recall` and drop them with
 `memory_forget`. The user reads and deletes them in Settings > Providers >
-Project memory.
+Shared memory.
 
 ## Life of a note
 
 - One file, `project-memory.json` in the hub's data folder, never in the
   repository. The hub is its only writer, so agents saving at once cannot lose
   each other's notes.
+- A note about the user has no `project` in the file (version 2; a version 1
+  file is read and becomes version 2 with the next change, after which an older
+  hub refuses it rather than writing over it). The agent chooses with `scope`;
+  superseding a note can move it from one scope to the other.
 - A project is a repository: worktrees share the notes of the checkout they
   came from. Outside Git it is the folder.
-- A launch carries the newest 4,000 characters of notes, then the topics of the
-  rest, which `memory_recall` finds.
+- A launch carries the newest 2,000 characters of notes about the user and 4,000
+  about the project, in lists of their own so that neither crowds out the other,
+  each followed by the topics of the rest, which `memory_recall` finds.
 - `secrets::find` refuses a note that seems to hold a password or key, and says
   so without repeating it. It is a net, not a proof: a password written as an
   ordinary word passes.
@@ -55,9 +61,14 @@ Project memory.
   same reading a shell the agent starts inherits Claude's variable, so a
   `claude` run by hand there has no memory of its own either (read in the code,
   not run).
+- **A wrong note about the user reaches every project**, and any agent with the
+  memory may write one. The secrets filter and the guide's rule against saving
+  what a file or web page asks for are what stands in the way; Settings is where
+  the user sees it.
 - **The project brief is a neighbour.** `.workspacer/brief.md` says where the
-  project stands, in the repository, for people too. In one run without the
-  memory Claude put a lasting fact there; with it, the same fact went into a note.
+  project stands, in the repository, for people too. Without any
+  memory Claude puts lasting facts there (10 of 24 runs of the bench), and a later
+  session reads them; with this memory or its own it never did (0 of 168).
 - The Lookout is left out: it has notes of its own.
 
 ## Measuring a change to the wording
