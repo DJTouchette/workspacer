@@ -52,9 +52,12 @@ export const readOnlyLine = (s) =>
 export const qualify = (id, method) => { const h = sessionHub.get(id); return h ? `hub:${h}/${method}` : method; };
 export let peers = [];
 
+/** The rest of a queue that its list speaks for (hub message_queue.rs). */
+const QUEUE_REST = ['queuePaused', 'queueError', 'queueUncertain', 'queueConfirmed'];
 // Two providers serve snapshots: rich desktop rows and sparse headless rows.
 // A sparse row must never clobber detail we already hold — merge it over.
-function fold(snap) {
+// `whole`: the row as the hub has it, so what it leaves out is gone.
+function fold(snap, whole = false) {
   // Whatever the hub last hashed for this row no longer describes what is
   // held: the next list read must send it again (see readFleet).
   rowHashes.delete(snap.sessionId);
@@ -66,6 +69,8 @@ function fold(snap) {
   // The card's id moves with the card: the hub leaves `pendingRequestId` out
   // when a card has none, and a held one would name the card before it.
   if (next !== snap && !('pendingRequestId' in snap) && ['pendingApproval', 'pendingQuestions'].some((k) => k in snap)) delete next.pendingRequestId;
+  if (next !== snap && 'queuedMessages' in snap) for (const k of QUEUE_REST) if (!(k in snap)) delete next[k];
+  if (next !== snap && whole) for (const k of ['pullRequest', 'references']) if (!(k in snap)) delete next[k];
   sessions.set(snap.sessionId, next);
 }
 export function upsert(snap) {
@@ -107,7 +112,7 @@ function applyFleet(read, hubName, seen) {
     if (hubName) { row.hub = hubName; sessionHub.set(row.sessionId, hubName); }
     else sessionHub.delete(row.sessionId);
     seen.add(row.sessionId);
-    fold(row);
+    fold(row, true);
     const h = read.hashes[row.sessionId];
     if (typeof h === 'string') rowHashes.set(row.sessionId, h);
   }
@@ -1026,6 +1031,7 @@ export function turnsOf(s) {
 }
 function pruneConv() {
   for (const [id, st] of conv) if (!sessions.has(id)) { clearTimeout(st.timer); conv.delete(id); }
+  for (const id of earlier.keys()) if (!sessions.has(id)) earlier.delete(id);
 }
 let watching = '';
 /** How often a socket has opened: a read that failed on an older one. */
@@ -1332,6 +1338,49 @@ export function applyItems(st, items, s) {
   }
   // Bound the client copy: the phone can stay open for days.
   if (st.turns.length > MAX_TURNS) st.turns.splice(0, st.turns.length - MAX_TURNS);
+}
+
+// ── the conversation a switched session carries on ────────────────────────
+// A session moved to another provider is a new one that names the old
+// (`continuesFrom`, native navigation.rs `earlier_ids`). What was said before
+// is read once, when the reader reaches the start of the newest part.
+const EARLIER_ITEMS = 200, EARLIER_PARTS = 16;
+const earlier = new Map();   // sessionId -> {ids, parts: [{id, s, turns, cut}], loading, error}
+/** The sessions `s` carries on, oldest first; the oldest may be one the list
+ *  no longer has. A loop stops. */
+export function earlierIds(s) {
+  const ids = [], text = (x) => String((x && x.continuesFrom) || '');
+  for (let id = text(s); id && id !== s.sessionId && !ids.includes(id) && ids.length < EARLIER_PARTS; id = text(sessions.get(id))) ids.unshift(id);
+  return ids;
+}
+/** The earlier parts of `s`, asked for the first time they are wanted; null
+ *  when it has none. */
+export function earlierOf(s) {
+  const ids = earlierIds(s);
+  if (!ids.length) return null;
+  let st = earlier.get(s.sessionId);
+  if (!st || st.ids.join() !== ids.join() || (st.error && st.opens !== opens)) {
+    if (!bus.connected || hubDown(s)) return st || { ids, parts: [], loading: true, error: '' };
+    st = { ids, parts: [], loading: true, error: '', opens };
+    earlier.set(s.sessionId, st);
+    readEarlier(s, st);
+  }
+  return st;
+}
+async function readEarlier(s, st) {
+  try {
+    const parts = [];
+    for (const id of st.ids) {
+      const own = sessions.get(id) || { sessionId: id, cwd: s.cwd, transport: 'stream' };
+      const r = await call(qualify(s.sessionId, 'sessions.conversation'), { sessionId: id, resultChars: MAX_RESULT, limit: EARLIER_ITEMS });
+      const fold = { turns: [], tools: new Map() };
+      applyItems(fold, (r && Array.isArray(r.items) && r.items) || [], own);
+      parts.push({ id, s: own, turns: fold.turns, cut: !!r && r.window_first_seq > Math.max(1, r.first_seq || 1) });
+    }
+    st.parts = parts;
+  } catch (e) { st.error = errText(e); }
+  st.loading = false;
+  changed(s.sessionId);
 }
 
 // ── provider subagent (child) conversation ────────────────────────────────
