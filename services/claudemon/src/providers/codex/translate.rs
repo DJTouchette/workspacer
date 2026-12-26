@@ -29,6 +29,8 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
         "turn/completed" => {
             if let Some(msg) = turn_failure(params) {
                 out.push(AgentUpdate::Error(msg));
+            } else if turn_interrupted(params) {
+                out.push(AgentUpdate::Interrupted);
             }
             out.push(AgentUpdate::Idle);
         }
@@ -912,6 +914,11 @@ pub(super) fn turn_failure(params: &Value) -> Option<String> {
     msg
 }
 
+/// Whether a `turn/completed` ended because somebody stopped the turn.
+pub(super) fn turn_interrupted(params: &Value) -> bool {
+    params.pointer("/turn/status").and_then(Value::as_str) == Some("interrupted")
+}
+
 /// Flatten a completed `mcpToolCall`'s `result` / `error` into display text +
 /// an error flag. The result is an MCP `CallToolResult`: `content` is a list of
 /// content items whose text parts carry `text`; `structuredContent` is the
@@ -1162,11 +1169,17 @@ mod tests {
     // not errors, and must not start showing a ⚠️ item.
     #[test]
     fn a_completed_or_interrupted_turn_reports_no_error() {
-        for status in ["completed", "interrupted"] {
+        for (status, updates) in [
+            ("completed", vec![AgentUpdate::Idle]),
+            (
+                "interrupted",
+                vec![AgentUpdate::Interrupted, AgentUpdate::Idle],
+            ),
+        ] {
             let p = json!({ "turn": { "id": "t", "items": [], "status": status } });
             assert_eq!(
                 translate("turn/completed", &p),
-                vec![AgentUpdate::Idle],
+                updates,
                 "status {status} must not surface an error"
             );
         }

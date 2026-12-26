@@ -13,7 +13,9 @@ pub(super) mod turn_rail;
 pub(super) mod work;
 use super::*;
 use crate::ui::sessions::attachments;
+use wks_native::kernel::turn::TurnOutcome;
 use wks_native::sessions::approval::Approval;
+use wks_native::sessions::message_queue::Op as QueueOp;
 
 /// How far each sloped side of the status tab runs in from its base.
 const NOTCH_SLANT: f32 = 14.;
@@ -1005,8 +1007,9 @@ impl Workspace {
                 .gap_2()
                 .text_size(px(scale::META))
         };
-        let Some((window, resets_at)) = limits.exhausted() else {
-            let warning = limits.warning.clone()?;
+        let now = wks_native::conversation::timing::now_ms() / 1000;
+        let Some((window, resets_at)) = limits.exhausted(now) else {
+            let warning = limits.warning(now)?.to_owned();
             return Some(
                 card().child(
                     div()
@@ -1030,7 +1033,6 @@ impl Workspace {
             .to_owned();
         let when = resets_at
             .map(|at| {
-                let now = wks_native::conversation::timing::now_ms() / 1000;
                 format!(
                     " · resets in {}",
                     wks_native::usage::accounts::resets_in(at, now)
@@ -1044,6 +1046,12 @@ impl Workspace {
         };
         let can_hand_off = self.supported_session() && self.view.shell.connected && !self.demo;
         let key = (session.id.clone(), window, resets_at);
+        // Only a turn it cut short has something to go on with.
+        let cut_short = session
+            .last_turn
+            .as_ref()
+            .is_some_and(|turn| turn.outcome == TurnOutcome::Limit);
+        let continues = session.queue.continues_at.is_some();
         Some(
             card()
                 .child(
@@ -1058,7 +1066,13 @@ impl Workspace {
                 .child(
                     div()
                         .text_color(rgb(p.muted))
-                        .child("Messages wait until it resets. A handoff carries this work to the other provider now."),
+                        .child(if continues {
+                            "This session continues when it resets."
+                        } else if cut_short {
+                            "Queued messages are held. A handoff carries this work to the other provider now."
+                        } else {
+                            "Messages may fail until it resets. A handoff carries this work to the other provider now."
+                        }),
                 )
                 .child(
                     div()
@@ -1073,8 +1087,24 @@ impl Workspace {
                                     }))
                                 }),
                         )
+                        .when(cut_short && resets_at.is_some(), |d| {
+                            let label = if continues {
+                                "Don't continue"
+                            } else {
+                                "Continue at the reset"
+                            };
+                            d.child(
+                                self.button("limit-continue", label, can_hand_off)
+                                    .debug_selector(|| "limit-continue".into())
+                                    .when(can_hand_off, |d| {
+                                        d.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.queue_op(QueueOp::AtReset(!continues), cx)
+                                        }))
+                                    }),
+                            )
+                        })
                         .child(
-                            self.button("limit-dismiss", "Wait for the reset", true)
+                            self.button("limit-dismiss", "Hide", true)
                                 .debug_selector(|| "limit-dismiss".into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.extras.limit_dismissed = Some(key.clone());

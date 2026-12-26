@@ -550,6 +550,65 @@ fn rows_without_ambient_state_change_nothing_and_runs_count_from_their_start() {
     assert_eq!(watcher.snapshot(&row("idle"), 460_000)[0].ran_for, 60_000);
 }
 #[test]
+fn a_turn_that_did_not_finish_never_landed() {
+    let row = |ambient: &str, turn: Value| {
+        json!({"sessionId":"s","label":"api","ambientState":ambient,"lastTurn":turn,
+            "conversation":[{"role":"assistant","content":"half an answer"}]})
+    };
+    let ended = |outcome: &str, reason: &str, last: &str| {
+        let mut watcher = watch::Watcher::default();
+        watcher.snapshot(&row("thinking", Value::Null), 0);
+        let mut row = row("idle", json!({"outcome":outcome,"reason":reason,"at":1}));
+        if last == "ended" {
+            row["status"] = "ended".into();
+        }
+        let mut events = watcher.snapshot(&row, 5_000);
+        assert!(events.len() <= 1);
+        events.pop()
+    };
+    for last in ["idle", "ended"] {
+        for (outcome, reason, title) in [
+            ("failed", "API Error: 529", "api failed"),
+            ("limit", "You've hit your limit", "api hit a usage limit"),
+            ("sign_in", "401 token=abc123", "api needs a sign-in"),
+        ] {
+            let event = ended(outcome, reason, last).unwrap();
+            assert_eq!((event.kind, event.title.as_str()), (Kind::Failed, title));
+            assert_eq!(event.body, "After 5s");
+            assert!(!event.detail.contains("half an answer"));
+            assert!(!event.detail.contains("abc123"));
+            // Short as it was, it is sent.
+            assert!(Preferences::default().wants(&event));
+        }
+    }
+    assert!(ended("stopped", "", "idle").is_none());
+    assert_eq!(ended("stopped", "", "ended").unwrap().kind, Kind::Ended);
+    let landed = ended("finished", "", "idle").unwrap();
+    assert_eq!(landed.title, "api landed");
+    assert_eq!(landed.detail, "half an answer");
+}
+#[test]
+fn going_on_after_a_limit_is_said_once() {
+    let mut watcher = watch::Watcher::default();
+    let row = |ambient: &str, continued: Value| json!({"sessionId":"s","label":"api","ambientState":ambient,"continuedAt":continued});
+    assert!(
+        watcher
+            .snapshot(&row("idle", json!(1_000)), 900_000)
+            .is_empty(),
+        "of a life before this hub's"
+    );
+    let events = watcher.snapshot(&row("idle", json!(950_000)), 950_100);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, Kind::Resumed);
+    assert_eq!(events[0].title, "api goes on");
+    assert!(Preferences::default().wants(&events[0]));
+    assert!(
+        watcher
+            .snapshot(&row("thinking", json!(950_000)), 950_200)
+            .is_empty()
+    );
+}
+#[test]
 fn labels_and_previews_are_inert_and_redacted() {
     let mut watcher = watch::Watcher::default();
     let events = watcher.snapshot(

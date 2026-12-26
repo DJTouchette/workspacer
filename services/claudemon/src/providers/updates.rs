@@ -167,6 +167,11 @@ pub enum AgentUpdate {
     /// own TUI, which no request of ours would tell us about. Claude reports no
     /// equivalent — see the composer's optimistic path.
     Effort(String),
+    /// Somebody stopped the turn that ends now, by any client or in the
+    /// provider's own terminal.
+    Interrupted,
+    /// An error beside the turn (an extension's), which does not end it.
+    SideError(String),
     /// A session-level error message.
     Error(String),
     /// The agent's current plan / checklist (Codex's `update_plan` / todo list).
@@ -425,6 +430,9 @@ fn apply_updates_current(
     // The batch's last resting fact: `Some(None)` clears, `Some(Some(t))`
     // rests until unix-ms `t`.
     let mut resting: Option<Option<i64>> = None;
+    // The error the batch leaves the turn with: `Some(None)` when output
+    // followed the last one.
+    let mut fault: Option<Option<&str>> = None;
 
     for update in &updates {
         match update {
@@ -594,7 +602,11 @@ fn apply_updates_current(
                 acc.effort = Some(level.clone());
                 usage_changed = true;
             }
-            AgentUpdate::Error(msg) => {
+            AgentUpdate::Interrupted => store.note_stop_asked(session_id),
+            AgentUpdate::Error(msg) | AgentUpdate::SideError(msg) => {
+                if matches!(update, AgentUpdate::Error(_)) {
+                    fault = Some(Some(msg));
+                }
                 // A managed provider (Codex/OpenCode/Pi) reported an agent-side
                 // failure. Log it and surface it in the conversation so the GUI
                 // shows it instead of silently swallowing it. The renderer only
@@ -690,6 +702,14 @@ fn apply_updates_current(
             | AgentUpdate::UserText(_)
             | AgentUpdate::ToolUse { .. }
             | AgentUpdate::ToolResult { .. } => {
+                if matches!(
+                    update,
+                    AgentUpdate::AssistantText(_)
+                        | AgentUpdate::ToolUse { .. }
+                        | AgentUpdate::ToolResult { .. }
+                ) {
+                    fault = Some(None);
+                }
                 if let Some(item) = conversation_item(update) {
                     items.push(item);
                 }
@@ -699,6 +719,9 @@ fn apply_updates_current(
 
     if !items.is_empty() {
         conv.push(session_id, items);
+    }
+    if let Some(fault) = fault {
+        store.note_turn_fault(session_id, fault);
     }
     match compaction {
         Some(Compaction::Flag(on)) => store.set_compacting(session_id, on),

@@ -490,6 +490,7 @@ async fn empty_optional_run_fields_survive_persistence_and_restart() {
                 finished_at: 2,
                 status: "ok".into(),
                 detail: String::new(),
+                session_id: String::new(),
             },
         );
         service.record(

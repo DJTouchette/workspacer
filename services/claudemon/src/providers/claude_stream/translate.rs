@@ -540,8 +540,7 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                 context_window,
             });
             totals.context_tokens = None;
-            let aborted =
-                value.get("terminal_reason").and_then(Value::as_str) == Some("aborted_streaming");
+            let aborted = was_aborted(value);
             if value
                 .get("is_error")
                 .and_then(Value::as_bool)
@@ -557,6 +556,9 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     .or_else(|| value.get("subtype").and_then(Value::as_str))
                     .unwrap_or("turn failed");
                 out.push(AgentUpdate::Error(msg.to_string()));
+            }
+            if aborted {
+                out.push(AgentUpdate::Interrupted);
             }
             out.push(AgentUpdate::Idle);
         }
@@ -593,7 +595,11 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     }
                 })
             };
-            let pct = percent(info);
+            // Refused for this window, and not running on extra usage instead:
+            // it is spent, though the event need not say how far.
+            let refused = info.get("status").and_then(Value::as_str) == Some("rejected")
+                && info.get("isUsingOverage") != Some(&Value::Bool(true));
+            let pct = percent(info).or(refused.then_some(100.0));
             let resets = info.get("resetsAt").and_then(Value::as_i64);
             let kind = info.get("rateLimitType").and_then(Value::as_str);
             // `unifiedWindows` reads every window at once; prefer it per window.
@@ -732,12 +738,21 @@ pub(super) fn background_tasks_changed(value: &Value) -> Option<(bool, u32)> {
     Some((busy, live))
 }
 
+/// Whether a `result` is the user's interrupt: `aborted_streaming`, or
+/// `aborted_tools` when a tool was running.
+fn was_aborted(result: &Value) -> bool {
+    matches!(
+        result.get("terminal_reason").and_then(Value::as_str),
+        Some("aborted_streaming" | "aborted_tools")
+    )
+}
+
 /// Whether a `result` frame is an interrupt or a fatal error — those always
 /// idle (and abandon any running background task), never held busy. A plain
 /// user-Esc reports `aborted_streaming`; genuine failures set `is_error`.
 pub(super) fn result_is_abort_or_error(value: &Value) -> bool {
     value.get("type").and_then(Value::as_str) == Some("result")
-        && (value.get("terminal_reason").and_then(Value::as_str) == Some("aborted_streaming")
+        && (was_aborted(value)
             || value
                 .get("is_error")
                 .and_then(Value::as_bool)
@@ -1939,6 +1954,28 @@ mod tests {
         );
         assert!(!updates.iter().any(|u| matches!(u, AgentUpdate::Error(_))));
         assert!(updates.contains(&AgentUpdate::Idle));
+    }
+
+    #[test]
+    fn a_refused_window_is_spent_though_the_event_gives_no_share() {
+        let five_hour = |info: Value| {
+            t(json!({ "type": "rate_limit_event", "rate_limit_info": info }))
+                .into_iter()
+                .find_map(|update| match update {
+                    AgentUpdate::RateLimits { five_hour_pct, .. } => Some(five_hour_pct),
+                    _ => None,
+                })
+        };
+        let info = json!({ "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 9 });
+        assert_eq!(five_hour(info.clone()), Some(Some(100.0)));
+        for (key, value) in [
+            ("isUsingOverage", json!(true)),
+            ("status", json!("allowed")),
+        ] {
+            let mut info = info.clone();
+            info[key] = value;
+            assert_eq!(five_hour(info), Some(None), "{key}");
+        }
     }
 
     #[test]

@@ -376,8 +376,12 @@ async fn real_job_runner_records_calls_skips_context_vetoes_and_survives_restart
     );
     hub.shutdown().unwrap();
 }
+/// A run is polled for, so the limit only decides how long a stuck one takes
+/// to fail. Windows needs a generous one: it looks through a program it has
+/// never run before starting it, and one of these is a copy of this whole
+/// test binary.
 async fn wait_history(client: &Client, id: &Value) -> Value {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let history = client.call("jobs.history", json!({"id":id})).await.unwrap();
             if !history["runs"].as_array().unwrap().is_empty() {

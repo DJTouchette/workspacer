@@ -58,6 +58,7 @@ const HOOK_EVENTS: &[&str] = {
         HookEventKind::PermissionRequest.as_str(),
         HookEventKind::Notification.as_str(),
         HookEventKind::Stop.as_str(),
+        HookEventKind::StopFailure.as_str(),
         HookEventKind::SubagentStart.as_str(),
         HookEventKind::SubagentStop.as_str(),
         HookEventKind::PreCompact.as_str(),
