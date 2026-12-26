@@ -90,7 +90,8 @@ pub struct Services {
 
     // Fleet
     pub(crate) replacements: Option<Arc<fleet::manager_replacements::ReplacementState>>,
-    pub(crate) message_tracker: Option<Arc<fleet::manager_replacements::MessageTracker>>,
+    /// How Fleet's own messages reach a session (with an engine).
+    pub(crate) fleet_delivery: Option<Arc<fleet::delivery::FleetDelivery>>,
     pub(crate) workflow_runtime: Option<Arc<fleet::workflow_runtime::WorkflowRuntime>>,
     pub(crate) wakes: Option<Arc<fleet::wakes::Wakes>>,
     /// The Lookout's event log, notes and record (with a data directory).
@@ -263,6 +264,10 @@ impl Services {
         let tasks = workflow_runtime
             .as_ref()
             .map(|workflow| workflow.tasks.clone());
+        let fleet_delivery = host
+            .engine
+            .as_ref()
+            .map(|_| fleet::delivery::FleetDelivery::new(lineage.clone()));
         let wakes = host.engine.clone().map(|engine| {
             fleet::wakes::open(
                 engine,
@@ -271,6 +276,7 @@ impl Services {
                 enrichers.clone(),
                 tasks.clone(),
                 lineage.as_deref(),
+                fleet_delivery.as_ref().expect("built with the engine"),
             )
         });
         let workflow_artifacts = match (&host.engine, &host.home_dir, &host.config_dir) {
@@ -307,6 +313,7 @@ impl Services {
             lineage: lineage.clone(),
             artifacts: workflow_artifacts.clone(),
             lookout: lookout.clone(),
+            delivery: fleet_delivery.clone(),
         });
 
         // Launch: the spawn coordinator, and the execution remote dispatch
@@ -462,7 +469,7 @@ impl Services {
             layout,
             provider_utilities,
             replacements: lineage.as_ref().map(|lineage| lineage.state.clone()),
-            message_tracker: lineage.as_ref().map(|lineage| lineage.tracker.clone()),
+            fleet_delivery,
             workflow_runtime,
             wakes,
             lookout,
