@@ -265,7 +265,7 @@
 </figure>
 <p>Pick options or type an answer, then send. Nothing goes out until you do. Codex can also ask while it keeps working: answer those whenever you like. When an MCP server asks you for information, the card says which one is asking.</p>
 <h3>Plans</h3>
-<p>In plan mode the plan arrives as a document. <strong>Approve plan</strong> lets the agent start. <strong>Keep planning…</strong> sends your comments back.</p>
+<p>In plan mode the plan arrives as a document. <strong>Approve plan</strong> lets the agent start. <strong>Keep planning…</strong> sends your comments back. So does writing in the composer while the plan waits: its button reads <strong>Keep planning with this note</strong>, and it never approves the plan.</p>
 <h3>Afterwards</h3>
 <p>The card turns into a receipt that stays in the chat: what was allowed or denied, your note, your answers, the plan. A decision only counts for the request you were looking at. If the agent moved on to another one first, the hub refuses the click and shows you the new card.</p>
 </section>
@@ -355,6 +355,7 @@
 </figure>
 <ul>
 <li><strong>Branch</strong> shows all the branch changed, committed or not, against the base it guessed. Pick another base in the menu.</li>
+<li><strong>Click a line</strong>, or drag for a range, to quote it in your next message, copy it, or open the file there. The same works in a turn's card in the chat.</li>
 <li><strong>Changed</strong> is your working folder. Stage files, write a message, <strong>Commit</strong>, then <strong>Push</strong> or <strong>Publish branch</strong>. <strong>Pull</strong> only fast-forwards. <strong>Discard…</strong> asks twice.</li>
 <li><strong>Files</strong> is the whole project, with changed files marked. <strong>Commits</strong> has the last 50, with the ones you have not pushed marked.</li>
 </ul>
@@ -586,7 +587,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <tbody>
 <tr><td><code class="n">run [PROMPT]</code></td><td>Start an agent here, or in <code class="n">--cwd</code>. Prints its short id. <code class="n">--wait</code> prints the reply instead, <code class="n">--follow</code> the whole transcript.</td></tr>
 <tr><td><code>ps</code></td><td>List agents, the ones that need you first. <code class="n">--all</code> adds ended ones.</td></tr>
-<tr><td><code class="n">logs AGENT</code></td><td>Print the transcript. <code class="n">--last</code> prints only the final reply, <code class="n">--follow</code> keeps going.</td></tr>
+<tr><td><code class="n">logs AGENT</code></td><td>Print the transcript, a waiting plan included. <code class="n">--last</code> prints only the final reply, <code class="n">--follow</code> keeps going.</td></tr>
 <tr><td><code class="n">send AGENT TEXT</code></td><td>Send a message. <code class="n">--now</code> interrupts first, <code class="n">--wait</code> prints the reply.</td></tr>
 <tr><td><code class="n">wait AGENT…</code></td><td>Wait until each has finished or needs you.</td></tr>
 <tr><td><code class="n">approve AGENT</code></td><td>Allow what it asks for. <code class="n">--always=N</code> gives the lasting permission that <code>ps</code> lists as N.</td></tr>

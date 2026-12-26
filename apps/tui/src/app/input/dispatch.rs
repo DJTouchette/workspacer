@@ -37,6 +37,11 @@ impl App {
             self.handle_search_key(key);
             return;
         }
+        // So does the note of a refusal.
+        if self.deny_note.is_some() {
+            self.handle_deny_note_key(key);
+            return;
+        }
         // The rename overlay captures text until enter/esc.
         if self.rename.is_some() {
             self.handle_rename_key(key);
@@ -320,7 +325,15 @@ impl App {
                 self.chat_scroll = self.chat_scroll.saturating_sub(n);
             }
             Approve => self.approve("yes", "Approved"),
+            // A plan is refused to be changed: ask what to change.
+            Deny if self
+                .target_agent()
+                .is_some_and(|a| a.waiting_plan().is_some()) =>
+            {
+                self.open_deny_note()
+            }
             Deny => self.approve("no", "Denied"),
+            DenyWithNote => self.open_deny_note(),
             ApproveAlways => self.approve("always", "Approved (always)"),
             Interrupt => self.signal("SIGINT", "Interrupted"),
             Stop => {

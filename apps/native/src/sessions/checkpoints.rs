@@ -124,6 +124,8 @@ pub struct CheckpointList {
     pub available: bool,
     /// A turn is running or settling; restoring waits.
     pub working: bool,
+    /// The work tree's root, which the changed files' paths hang from.
+    pub root: Option<String>,
     /// Why there are none (not a git work tree...).
     pub reason: Option<String>,
     /// Captures keep being skipped: how many in a row, and the last reason.
@@ -148,6 +150,7 @@ impl CheckpointList {
             enabled: reply["enabled"].as_bool().unwrap_or(true),
             available: reply["available"].as_bool().unwrap_or(false),
             working: reply["working"].as_bool().unwrap_or(false),
+            root: reply["repo"].as_str().map(str::to_owned),
             reason: reply["reason"].as_str().map(|r| head(r, 300)),
             stalled: reply["stalled"]["count"].as_u64().map(|count| {
                 (

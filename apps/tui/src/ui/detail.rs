@@ -115,11 +115,17 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         lines.extend(plan_lines(t, plan, area.width.saturating_sub(2), false));
     }
     lines.push(Line::raw(""));
+    // What the pane has left for a waiting plan, below the lines above it and
+    // over the ones that ask about it.
+    let plan_rows = (area.height as usize)
+        .saturating_sub(lines.len() + 8)
+        .max(3);
     lines.extend(ask_lines(
         t,
         a,
         app.question_flow.as_ref(),
         area.width.saturating_sub(2),
+        Some(plan_rows),
     ));
 
     let p = Paragraph::new(lines)
@@ -266,15 +272,45 @@ pub(super) fn approval_input(raw: &Value) -> String {
 /// progress marker, stepping via `flow` (see [`crate::app::QuestionFlow`]);
 /// multi-select questions render ☐/☑ checkboxes that digits toggle and Enter
 /// confirms.
+///
+/// `plan_rows` is how much of a waiting plan to show; `None` when the plan is
+/// already on screen, in the conversation above.
 pub(super) fn ask_lines(
     t: &Theme,
     a: &Agent,
     flow: Option<&crate::app::QuestionFlow>,
     width: u16,
+    plan_rows: Option<usize>,
 ) -> Vec<Line<'static>> {
     let w = width.max(10) as usize;
     let mut out = Vec::new();
-    if let Some((tool, raw)) = a.approval() {
+    if let Some(plan) = a.waiting_plan() {
+        out.push(Line::from(Span::styled(
+            "⚠ plan ready: read it before you approve",
+            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
+        )));
+        if let Some(rows) = plan_rows {
+            let lines = crate::render::markdown_lines(plan, t, w);
+            let more = lines.len().saturating_sub(rows);
+            out.extend(lines.into_iter().take(rows));
+            if more > 0 {
+                out.push(Line::from(Span::styled(
+                    format!("… {more} more lines · t in its chat reads it all"),
+                    Style::default().fg(t.dim),
+                )));
+            }
+            out.push(Line::raw(""));
+        }
+        let scroll = if plan_rows.is_none() {
+            "  j/k scroll it"
+        } else {
+            ""
+        };
+        out.push(Line::from(Span::styled(
+            format!("[y] approve  [n] keep planning, with a note{scroll}"),
+            Style::default().fg(t.ok),
+        )));
+    } else if let Some((tool, raw)) = a.approval() {
         out.push(Line::from(Span::styled(
             format!("⚠ wants to run {tool}"),
             Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
@@ -287,7 +323,7 @@ pub(super) fn ask_lines(
         }
         out.push(Line::raw(""));
         out.push(Line::from(Span::styled(
-            "[y]es  [n]o  [a]lways",
+            "[y]es  [n]o  [d]eny with a note  [a]lways",
             Style::default().fg(t.ok),
         )));
     } else if let Some(qs) = a.questions().filter(|q| !q.is_empty()) {
@@ -414,7 +450,7 @@ mod tests {
         .unwrap();
 
         // Before any interaction: Q1 renders with its progress marker.
-        let texts = line_texts(&ask_lines(&t, &a, None, 60));
+        let texts = line_texts(&ask_lines(&t, &a, None, 60, None));
         assert!(texts[0].contains("Q 1 of 2"), "got {:?}", texts[0]);
         assert!(texts.iter().any(|l| l.contains("1. A")));
         assert!(
@@ -427,7 +463,7 @@ mod tests {
         flow.idx = 1;
         flow.answers[0] = Some("2".into());
         flow.picks[1].insert(0);
-        let texts = line_texts(&ask_lines(&t, &a, Some(&flow), 60));
+        let texts = line_texts(&ask_lines(&t, &a, Some(&flow), 60, None));
         assert!(texts[0].contains("Q 2 of 2"), "got {:?}", texts[0]);
         assert!(texts.iter().any(|l| l.contains("☑ X")), "{texts:?}");
         assert!(texts.iter().any(|l| l.contains("☐ Y")), "{texts:?}");
@@ -437,7 +473,7 @@ mod tests {
 
         // Revisiting Q1: the recorded pick renders highlighted.
         flow.idx = 0;
-        let lines = ask_lines(&t, &a, Some(&flow), 60);
+        let lines = ask_lines(&t, &a, Some(&flow), 60, None);
         let texts = line_texts(&lines);
         let b_row = texts.iter().position(|l| l.contains("2. B")).unwrap();
         assert!(texts[b_row].starts_with('❯'), "got {:?}", texts[b_row]);

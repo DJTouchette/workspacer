@@ -897,3 +897,93 @@ fn a_badge_that_arrives_late_stays_above_the_composer(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn lines_of_a_turns_diff_are_quoted_copied_and_opened(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    use wks_native::requests::WorkspaceRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, chat("opencode", "stream", "input"));
+    let mut listed = list();
+    listed["repo"] = json!("/repo");
+    answer(&workspace, &mut visual, list_request(), 1, listed);
+    tap(&mut visual, "turn-changes-badge-1");
+    answer(
+        &workspace,
+        &mut visual,
+        SessionsRequest::TurnDiff {
+            session: "a".into(),
+            turn: 1,
+        },
+        2,
+        json!({"sessionId":"a","turn":1,"truncated":false,
+            "files":[{"path":"src/a.txt","status":"modified","insertions":3,"deletions":1,"binary":false}],
+            "patch":"diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -7,2 +7,4 @@\n keep\n-one\n+two\n+three\n+four\n"}),
+    );
+    // Rows 0-3 are headings; keep is 4, -one 5, +two 6, +three 7, +four 8.
+    let line = |visual: &mut VisualTestContext, ix: usize| {
+        let row = bounds_of(visual, &format!("diff-line-{ix}"));
+        gpui::point(row.left() + px(140.), row.center().y)
+    };
+    assert!(visual.debug_bounds("diff-line-3").is_none(), "a heading");
+    // Drag from three up to two, then ask for the text.
+    let (from, to) = (line(&mut visual, 7), line(&mut visual, 6));
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("diff-pick").is_none(),
+        "not while dragging"
+    );
+    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    tap(&mut visual, "diff-pick-copy");
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("two\nthree")
+    );
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("diff-pick").is_none());
+
+    // A click, then Shift+click further on.
+    let (from, to) = (line(&mut visual, 6), line(&mut visual, 8));
+    visual.simulate_click(from, Modifiers::default());
+    visual.run_until_parked();
+    visual.simulate_click(to, Modifiers::shift());
+    visual.run_until_parked();
+    sessions_requests(&mut commands);
+    tap(&mut visual, "diff-pick-quote");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras.quotes["a"],
+            ["src/a.txt:8-10\ntwo\nthree\nfour"]
+        );
+    });
+    visual.update(|window, cx| {
+        assert!(
+            workspace
+                .read(cx)
+                .composer
+                .focus_handle(cx)
+                .is_focused(window)
+        )
+    });
+
+    // One line opens the file there.
+    let at = line(&mut visual, 7);
+    visual.simulate_click(at, Modifiers::default());
+    visual.run_until_parked();
+    effects(&mut commands);
+    tap(&mut visual, "diff-pick-open");
+    assert!(effects(&mut commands).iter().any(|c| matches!(c,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::FilePreview { target, .. }))
+            if target.path == "/repo/src/a.txt" && target.line == Some(9))));
+}

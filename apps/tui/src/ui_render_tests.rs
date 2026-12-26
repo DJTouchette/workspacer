@@ -495,6 +495,14 @@ fn overlays() -> Vec<Overlay> {
                 warning: None,
             })
         }),
+        ("deny_note", |a: &mut App| {
+            a.deny_note = Some(crate::app::DenyForm {
+                session_id: "alpha".into(),
+                request: serde_json::Value::Null,
+                plan: true,
+                input: "a longer note than the box is wide, ".repeat(9),
+            })
+        }),
         ("rename", |a: &mut App| {
             a.rename = Some(crate::app::RenameForm {
                 cwd: "/tmp/alpha".into(),
@@ -1043,4 +1051,60 @@ fn an_adopted_chat_shows_the_first_message_that_may_not_have_arrived() {
     let drawn = joined(&mut app);
     let want = "first message (may not have arrived), p to use: the first";
     assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
+}
+
+/// A plan to approve reads whole, as Markdown, where its chat scrolls; the
+/// list's pane shows its start and says how much is left.
+#[tokio::test]
+async fn a_waiting_plan_can_be_read_to_its_last_line() {
+    let steps: String = (1..60).map(|n| format!("- Step number {n}\n")).collect();
+    let plan = format!("# Tidy up\n\n{steps}\nThe **last** line");
+    let mut app = test_app();
+    app.all_agents = vec![serde_json::from_value(serde_json::json!({
+        "session_id": "s1", "mode": "approval", "cwd": "/tmp/s1", "provider": "claude",
+        "transport": "stream",
+        "pending": {"kind": "approval", "tool": "ExitPlanMode",
+                    "raw": {"tool_name": "ExitPlanMode", "tool_input": {"plan": plan}}}
+    }))
+    .unwrap()];
+    app.agents = app.all_agents.clone();
+    app.selected = 1;
+    let list = joined(&mut app);
+    assert!(list.contains("plan ready"), "{list}");
+    assert!(list.contains("Step number 1 "), "{list}");
+    assert!(list.contains("more lines"), "{list}");
+    assert!(list.contains("[y] approve"), "{list}");
+    assert!(
+        !list.contains("\\n") && !list.contains("\"plan\""),
+        "{list}"
+    );
+
+    app.workspaces.insert(
+        "s1".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "s1".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    app.chat_follow = true;
+    let end = joined(&mut app);
+    assert!(end.contains("The last line"), "{end}");
+    assert!(end.contains("keep planning"), "{end}");
+    let mut read = String::new();
+    for _ in 0..80 {
+        read += &joined(&mut app);
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Char('k'),
+        ));
+    }
+    for n in 1..60 {
+        assert!(read.contains(&format!("Step number {n} ")), "step {n}");
+    }
+    assert!(read.contains("Tidy up"));
 }
