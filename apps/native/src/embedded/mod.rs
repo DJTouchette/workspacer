@@ -19,8 +19,8 @@ mod rust_local;
 pub use rust_local::{DEFAULT_HUB_PORT, DEFAULT_MCP_PORT, RustOptions};
 
 /// Leave the agents of a local engine running when this app next quits, for
-/// a newer one to pick up: called once an update is about to restart the
-/// app. Returns whether agent shims are on, i.e. whether anything survives.
+/// the next one to pick up: an update is about to restart the app, or the
+/// user chose it on closing. Returns whether agent shims are on, i.e. whether anything survives.
 pub fn keep_agents_through_restart() -> bool {
     #[cfg(feature = "rust-hub")]
     {
@@ -36,6 +36,26 @@ pub fn keep_agents_through_restart() -> bool {
     }
     #[cfg(not(feature = "rust-hub"))]
     false
+}
+
+/// How many minutes agents left running wait for the app to be opened again.
+pub fn agents_kept_minutes() -> u64 {
+    #[cfg(feature = "rust-hub")]
+    if let Some(shims) = claudemon::agent_shim::settings() {
+        return shims.orphan.as_secs().div_ceil(60);
+    }
+    0
+}
+
+/// Whether closing this app stops the agents of its own engine: `None` when
+/// it does not (it runs no engine, or leaves them running anyway), else
+/// whether they could be left running instead.
+pub fn closing_stops_agents() -> Option<bool> {
+    #[cfg(feature = "rust-hub")]
+    if rust_local::running() && !claudemon::agent_shim::detaching() {
+        return Some(claudemon::agent_shim::settings().is_some());
+    }
+    None
 }
 
 /// The programs running in terminals this app would end by closing: only a

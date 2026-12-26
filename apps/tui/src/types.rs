@@ -410,6 +410,14 @@ pub struct Agent {
     /// daemon.
     #[serde(default, alias = "lastTurn", deserialize_with = "last_turn")]
     pub last_turn: Option<TurnEnd>,
+    /// Unix ms since which a turn has shown no sign of life; absent while it
+    /// does.
+    #[serde(default, alias = "quietSince")]
+    pub quiet_since: Option<i64>,
+    /// The site its browser waits to have allowed (`browserAsk`), which only
+    /// the hub knows and the desktop app answers.
+    #[serde(skip)]
+    pub site: Option<String>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
     /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
@@ -574,6 +582,10 @@ impl Agent {
             "starting"
         } else if self.is_resting() {
             "resting"
+        } else if self.waits_for_site() {
+            "needs site"
+        } else if self.is_busy() && self.quiet_since.is_some() {
+            "no activity"
         } else {
             self.state()
         }
@@ -603,10 +615,15 @@ impl Agent {
         self.mode == SessionMode::Responding && self.resting_until.is_some_and(|t| t > now_ms)
     }
 
-    /// True when the agent cannot go on without the user: an approval or a
-    /// question. One that finished its turn waits for nothing.
+    /// True when the agent cannot go on without the user: an approval (of a
+    /// site too) or a question. One that finished its turn waits for nothing.
     pub fn is_waiting(&self) -> bool {
-        matches!(self.mode, SessionMode::Approval | SessionMode::Question)
+        matches!(self.mode, SessionMode::Approval | SessionMode::Question) || self.waits_for_site()
+    }
+
+    /// Its browser holds a page until the user allows the site.
+    fn waits_for_site(&self) -> bool {
+        self.is_busy() && self.site.is_some()
     }
 
     /// The window to MEASURE this session's context against, in tokens, or
@@ -2804,6 +2821,19 @@ mod tests {
             assert_eq!(shown("stopped", outcome), over, "{outcome}");
             assert_eq!(shown("responding", outcome), "responding", "{outcome}");
         }
+    }
+
+    #[test]
+    fn a_silent_turn_and_a_held_site_say_so() {
+        let mut a: Agent = serde_json::from_value(
+            serde_json::json!({"session_id": "s", "mode": "responding", "quiet_since": 5}),
+        )
+        .unwrap();
+        assert_eq!((a.display_state(), a.is_waiting()), ("no activity", false));
+        a.site = Some("https://a.test".into());
+        assert_eq!((a.display_state(), a.is_waiting()), ("needs site", true));
+        a.mode = SessionMode::Stopped;
+        assert!(!a.is_waiting());
     }
 
     /// "input" — its turn is over; the user may answer, or not.

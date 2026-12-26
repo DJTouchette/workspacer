@@ -590,12 +590,34 @@ pub(crate) fn all() -> Vec<Case> {
         s.last_turn = Some(TurnEnd {
             outcome: TurnOutcome::Limit,
             reason: Some("You've hit your session limit · resets 3pm".into()),
+            reply: None,
             at: (T0 + 40) * 1000,
         });
         s.provider_status.mcp_servers = Some(vec![]);
         let mut c = case("stopped_idle_archived", s);
         c.archived = true;
         cases.push(c);
+    }
+
+    // Mid-turn, silent for minutes, and deaf to the interrupt since.
+    {
+        let mut s = base("silent_turn", Provider::Claude);
+        s.mode = SessionMode::Responding;
+        s.quiet_since = Some((T0 + 40) * 1000);
+        s.interrupt_unanswered = Some((T0 + 400) * 1000);
+        cases.push(case("silent_turn", s));
+    }
+
+    // Finished, with the first words of its reply.
+    {
+        let mut s = base("finished_reply", Provider::Claude);
+        s.last_turn = Some(TurnEnd {
+            outcome: TurnOutcome::Finished,
+            reason: None,
+            reply: Some("Both tests pass now.".into()),
+            at: (T0 + 40) * 1000,
+        });
+        cases.push(case("finished_reply", s));
     }
 
     // Stopped without ever being used, as the engine proved.

@@ -120,6 +120,9 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("previous_turn_ended_at", "previousTurnEndedAt"),
         // How its last turn ended: `{outcome, reason?, at}`.
         ("last_turn", "lastTurn"),
+        // Silent since (unix ms), and the interrupt nobody answered.
+        ("quiet_since", "quietSince"),
+        ("interrupt_unanswered", "interruptUnanswered"),
     ] {
         if let Some(value) = snapshot.get(from).filter(|v| !v.is_null()).cloned() {
             snapshot[to] = value;

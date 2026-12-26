@@ -285,6 +285,15 @@ pub struct SessionState {
     /// until its next turn begins.
     #[serde(default)]
     pub last_turn: Option<TurnEnd>,
+    /// Since when the running turn has shown no sign of life (epoch ms): no
+    /// output, and no command of its own running. `None` until that has
+    /// lasted a few minutes; see `SessionStore::mark_quiet`.
+    #[serde(default)]
+    pub quiet_since: Option<i64>,
+    /// When the interrupt was sent that the running turn has not answered
+    /// (epoch ms); see `SessionStore::watch_interrupt`.
+    #[serde(default)]
+    pub interrupt_unanswered: Option<i64>,
     /// What is known so far of how the running turn will end.
     #[serde(skip)]
     pub turn: TurnFacts,
@@ -441,6 +450,8 @@ impl SessionState {
             previous_turn_ended_at: None,
             rested_at: None,
             last_turn: None,
+            quiet_since: None,
+            interrupt_unanswered: None,
             turn: TurnFacts::default(),
             resting_until: None,
             last_compact_at: None,
@@ -843,6 +854,8 @@ impl SessionState {
         if !matches!(self.mode, SessionMode::Input | SessionMode::Stopped) {
             return;
         }
+        self.quiet_since = None;
+        self.interrupt_unanswered = None;
         let now = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
         if self.mode == SessionMode::Input {
             self.rested_at = Some(now);
@@ -859,6 +872,7 @@ impl SessionState {
         Some(TurnEnd {
             outcome: TurnOutcome::Interrupted,
             reason: None,
+            reply: None,
             at: (self.updated_at.unix_timestamp_nanos() / 1_000_000) as i64,
         })
     }
@@ -1036,6 +1050,13 @@ impl SessionState {
             }
 
             HookEventKind::Stop => {
+                if let Some(reply) = event
+                    .payload
+                    .get("last_assistant_message")
+                    .and_then(Value::as_str)
+                {
+                    self.turn.reply = Some(reply.to_owned());
+                }
                 if self.live_subagents > 0 {
                     // The parent's own turn ended while a background subagent is
                     // still running — hold `Responding` rather than showing idle

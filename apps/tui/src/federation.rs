@@ -339,6 +339,8 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         requested_selection,
         resolved_context_window,
         resting_until: field("restingUntil", "resting_until").and_then(Value::as_i64),
+        quiet_since: field("quietSince", "quiet_since").and_then(Value::as_i64),
+        site: site(row),
         last_turn: field("lastTurn", "last_turn").and_then(workspacer_kernel::turn::TurnEnd::read),
         hub: Some(HostName::from(hub)),
         hub_offline: false,
@@ -406,6 +408,11 @@ pub fn past_agent(row: &Value) -> Option<Agent> {
         transport_assumed: !agent.is_stream(),
         ..agent
     })
+}
+
+/// The site a hub row's browser waits to have allowed.
+fn site(row: &Value) -> Option<String> {
+    row["browserAsk"]["site"].as_str().map(str::to_owned)
 }
 
 /// Resolve a hub snapshot's `status` + `ambientState` (+ pending work) into

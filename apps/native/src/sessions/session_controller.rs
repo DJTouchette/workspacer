@@ -29,6 +29,7 @@ pub(crate) fn at_work(session: &Session) -> bool {
         DisplayState::Responding
             | DisplayState::Approval
             | DisplayState::Question
+            | DisplayState::Site
             | DisplayState::Background
     )
 }
@@ -493,12 +494,18 @@ impl ControllerLoop {
                 (!s.stopped()
                     || action.sent_text().is_some()
                     || matches!(&action, Action::Queue(op) if !op.needs_live_session())
-                    || matches!(&action, Action::Rename(_) | Action::React { .. })
+                    || matches!(
+                        &action,
+                        Action::Rename(_) | Action::React { .. } | Action::Continue
+                    )
                     // A paused session keeps the pick for its next start.
                     || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
                         && s.provider.resumable())
                     && match &action {
                         Action::Approve(..) => s.approval.is_some(),
+                        Action::ApproveSame(cards) => s.approval.is_some() && !cards.is_empty(),
+                        Action::Continue => !s.working(),
+                        Action::EndAndResume => s.provider.resumable(),
                         Action::DenyWithNote(note, _) => {
                             s.approval.is_some() && !note.trim().is_empty() && note.len() <= 4000
                         }
@@ -1097,6 +1104,8 @@ impl ControllerLoop {
                     Action::Queue(op) => op.success().into(),
                     Action::Stop => interrupt.clone().unwrap_or_default(),
                     Action::AlwaysAllow { label, .. } => format!("Allowed · {label}"),
+                    Action::ApproveSame(cards) => format!("Allowed for {}", cards.len()),
+                    Action::EndAndResume => "The agent was ended and started again".into(),
                     Action::Compact(_) => "Compacting context…".into(),
                     Action::Revert(_) => {
                         "Undone: the conversation now ends before that message".into()

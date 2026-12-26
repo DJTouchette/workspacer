@@ -38,6 +38,9 @@ pub(super) async fn post_signal(
         }
     }
     store.note_stop_asked(&id);
+    if matches!(payload.signal, crate::protocol::Signal::Sigint) {
+        store.watch_interrupt(&id);
+    }
     // Managed (adapter-driven) sessions have no Claude-style PTY lifecycle: a
     // terminate/kill must stop the driver loop (which then kills the provider
     // server + TUI), not just poke the attached TUI. SIGINT still forwards to the
