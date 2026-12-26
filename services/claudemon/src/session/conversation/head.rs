@@ -6,7 +6,7 @@
 //! the file every so many of them start; a page of older items then parses
 //! only the rows around it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 
 use super::decisions::time_of;
 use super::replay::{items_of_line, ReplayKey};
+use super::rows::RowReader;
 use super::{ConversationItem, Decision};
 
 /// How far apart in the file the noted starts are: what a page may parse
@@ -28,6 +29,9 @@ pub struct Head {
     len: usize,
     /// (byte offset of a row, how many items precede it), ascending.
     marks: Vec<(u64, usize)>,
+    /// Where the rows start that repeat an earlier message (see
+    /// [`RowReader`]), which a page read from a mark may not have seen.
+    repeats: HashSet<u64>,
     /// Where the indexed rows end.
     end: u64,
     /// The item that made each tool call, for the decisions placed by it.
@@ -47,11 +51,13 @@ impl Head {
             file,
             len: 0,
             marks: vec![(0, 0)],
+            repeats: HashSet::new(),
             end: 0,
             calls: HashMap::new(),
             later: Vec::new(),
         };
         let mut line = Vec::new();
+        let mut rows = RowReader::default();
         while head.end <= tail {
             line.clear();
             let read = reader.read_until(b'\n', &mut line)? as u64;
@@ -65,8 +71,13 @@ impl Head {
             {
                 head.marks.push((head.end, head.len));
             }
+            let text = String::from_utf8_lossy(&line);
+            let items = items_of_line(&mut rows, &text);
+            if rows.repeated {
+                head.repeats.insert(head.end);
+            }
             head.end += read;
-            for item in items_of_line(&String::from_utf8_lossy(&line)) {
+            for item in items {
                 if let ConversationItem::ToolUse { id, .. } = &item {
                     head.calls.entry(id.as_str().into()).or_insert(head.len);
                 }
@@ -95,12 +106,19 @@ impl Head {
             std::io::BufReader::with_capacity(256 * 1024, file.take(self.end - offset));
         let mut items = Vec::with_capacity(to.saturating_sub(from));
         let mut line = Vec::new();
+        let mut row = offset;
         while at < to {
             line.clear();
-            if reader.read_until(b'\n', &mut line)? == 0 {
+            let read = reader.read_until(b'\n', &mut line)? as u64;
+            if read == 0 {
                 return Err(changed());
             }
-            for item in items_of_line(&String::from_utf8_lossy(&line)) {
+            let repeats = self.repeats.contains(&row);
+            row += read;
+            for item in items_of_line(&mut RowReader::default(), &String::from_utf8_lossy(&line)) {
+                if repeats && matches!(item, ConversationItem::UserMessage { .. }) {
+                    continue;
+                }
                 if (from..to).contains(&at) {
                     items.push(item);
                 }

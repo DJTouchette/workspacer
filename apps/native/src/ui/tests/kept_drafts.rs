@@ -1,0 +1,184 @@
+//! Unsent text outlives the window: drafts, half-typed answers and a new
+//! session's first message are read back after a restart, and gone once sent
+//! or their session is deleted.
+use super::*;
+use wks_native::requests::{ContextRequest, SessionsRequest};
+use wks_native::shell::navigation::Settings;
+
+/// The settings file of one test, in a folder of its own.
+struct Home(std::path::PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("wks-kept-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn open(&self, workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
+        let path = self.0.join("native-settings.json");
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.configure_settings(Settings::default(), Some(path), "hub".into(), window, cx);
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    }
+
+    fn file(&self) -> String {
+        std::fs::read_dir(self.0.join("native-drafts"))
+            .into_iter()
+            .flatten()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn type_in(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+            this.keep_drafts_soon(cx);
+        })
+    });
+    // As long as a crash could come after typing and lose nothing.
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn drafts_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let home = Home::new("restart");
+    {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        home.open(&workspace, &mut visual, state("a"));
+        type_in(&workspace, &mut visual, "for alpha");
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(state("b")), window, cx);
+                this.prompt
+                    .update(cx, |input, cx| input.set_value("a new task", window, cx));
+            })
+        });
+        type_in(&workspace, &mut visual, "for beta");
+        // The window is not closed: this is a crash.
+    }
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    home.open(&workspace, &mut visual, state("b"));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            assert_eq!(this.composer.read(cx).value().as_ref(), "for beta");
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "a new task");
+            this.update_view(Arc::new(state("a")), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "for alpha");
+        })
+    });
+    // Sent (the composer is empty again), it is gone from the disk too.
+    type_in(&workspace, &mut visual, "");
+    assert!(!home.file().contains("for alpha"), "{}", home.file());
+    assert!(home.file().contains("for beta"));
+
+    // Deleted for good, its draft goes with it.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::ForgetSession {
+            session: "b".into(),
+        }),
+        1,
+        serde_json::json!({"ok": true}),
+    );
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(!home.file().contains("for beta"), "{}", home.file());
+}
+
+#[gpui::test]
+fn a_draft_is_written_when_the_app_quits_at_once(cx: &mut TestAppContext) {
+    let home = Home::new("quit");
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    home.open(&workspace, &mut visual, state("a"));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("last words", window, cx));
+            this.save_kept_drafts(cx);
+        })
+    });
+    assert!(home.file().contains("last words"));
+}
+
+#[gpui::test]
+fn half_typed_answers_come_back_but_secrets_are_never_written(cx: &mut TestAppContext) {
+    let home = Home::new("answers");
+    let asked = || {
+        let mut view = question_state();
+        let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+        session.questions = Some(wks_native::wire::dto::session::question_set(
+            &serde_json::json!([
+                {"question":"Which?","options":[{"label":"One"},{"label":"Two"}]},
+                {"question":"Why?","options":[]},
+                {"question":"Token?","options":[],"secret":true}
+            ]),
+        ));
+        view
+    };
+    {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        home.open(&workspace, &mut visual, asked());
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.extras.selected_options[0].insert(1);
+                for (ix, text) in [(1, "because it"), (2, "hunter2")] {
+                    this.extras.answers[ix]
+                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+                // Another session and back keeps them as well.
+                this.update_view(Arc::new(state("b")), window, cx);
+                this.update_view(Arc::new(asked()), window, cx);
+                assert_eq!(
+                    this.extras.answers[1].read(cx).value().as_ref(),
+                    "because it"
+                );
+                this.save_kept_drafts(cx);
+            })
+        });
+    }
+    assert!(home.file().contains("because it"));
+    assert!(!home.file().contains("hunter2"), "{}", home.file());
+
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    home.open(&workspace, &mut visual, asked());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            assert_eq!(
+                this.question_answers(cx),
+                vec!["Two", "because it", ""],
+                "as they were left"
+            );
+            // Answered: nothing of it stays.
+            this.extras.answers_sent = true;
+            this.save_kept_drafts(cx);
+            assert!(!home.file().contains("because it"));
+            // Over, and the same words asked again on this window: fresh.
+            this.extras.answers_sent = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.update_view(Arc::new(asked()), window, cx);
+            assert_eq!(this.question_answers(cx), vec!["", "", ""]);
+        })
+    });
+}

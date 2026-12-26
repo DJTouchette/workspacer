@@ -1,4 +1,5 @@
 //! Owned finish/block wake scheduling over the shared engine projection.
+use super::delivery;
 use crate::services::sessions::row::SessionRow;
 use crate::services::{
     fleet::fleet_messages,
@@ -24,6 +25,11 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 fn ended(row: &Value) -> bool {
     SessionRow::new(row).ended()
+}
+/// Over for good. One paused for idleness had finished and can go on, so it is
+/// not reported as stopped.
+fn over(row: &Value) -> bool {
+    SessionRow::new(row).over()
 }
 fn idle(row: &Value) -> bool {
     ended(row) || matches!(text(row, "ambientState"), "" | "idle")
@@ -53,6 +59,8 @@ fn label(row: &Value) -> String {
 struct Pending {
     at: i64,
     workers: Vec<(String, u64)>,
+    /// How often this delivery was refused already.
+    refused: u32,
 }
 #[derive(Clone)]
 struct Block {
@@ -65,6 +73,7 @@ struct Action {
     kind: String,
     parent: String,
     workers: Vec<(String, u64)>,
+    refused: u32,
 }
 #[derive(Default)]
 struct State {
@@ -121,7 +130,10 @@ fn schedule_for(
         .or_insert_with(|| Pending {
             at: now + delay,
             workers: Vec::new(),
+            refused: 0,
         });
+    // A new finish does not wait out an earlier one's refusals.
+    pending.at = pending.at.min(now + delay);
     if let Some(existing) = pending.workers.iter_mut().find(|(worker, _)| worker == id) {
         existing.1 = generation;
     } else {
@@ -214,8 +226,10 @@ impl Wakes {
         let mut targets = BTreeSet::new();
         if blocked(mode) {
             for manager in (self.list)() {
+                // A paused manager is brought back for its own workers (its
+                // `parent` below), never for the rest of the fleet.
                 if SessionRow::new(&manager).is_wake_target()
-                    && !SessionRow::new(&manager).over()
+                    && !SessionRow::new(&manager).ended()
                     && text(&manager, "sessionId") != id
                 {
                     let target = self
@@ -363,6 +377,7 @@ impl Wakes {
                     kind,
                     parent,
                     workers: pending.workers,
+                    refused: pending.refused,
                 }
             })
             .collect()
@@ -388,7 +403,7 @@ impl Wakes {
             }
         }
         for parent in &rows {
-            if ended(parent) || parent["ambientState"] != "idle" {
+            if over(parent) || parent["ambientState"] != "idle" {
                 continue;
             }
             let parent_id = SessionRow::new(parent).id_wire();
@@ -502,7 +517,7 @@ impl Wakes {
                 );
                 continue;
             }
-            let mut entry = json!({"label":label(&current),"sessionId":id,"cwd":current["cwd"],"stopped":ended(&current),"_wakeActivity":current["lastActivity"]});
+            let mut entry = json!({"label":label(&current),"sessionId":id,"cwd":current["cwd"],"stopped":over(&current),"_wakeActivity":current["lastActivity"]});
             if !reply.is_empty() {
                 let excerpt = fleet_messages::excerpt(&reply);
                 entry["lastReply"] = excerpt.clone().into();
@@ -541,7 +556,7 @@ impl Wakes {
             // message are a new finish, not a repeat of the last one.
             let signature = format!(
                 "{reply} {task} {} {} {}",
-                if ended(&current) { 1 } else { 0 },
+                if over(&current) { 1 } else { 0 },
                 text(&entry, "failed"),
                 if !text(&entry, "escalation").is_empty() {
                     "escalated"
@@ -557,17 +572,17 @@ impl Wakes {
                     .as_ref()
                     .and_then(|state| state.signature(&id))
             });
-            if action.kind != "catch-up" && prior.as_deref() == Some(&signature) {
+            if prior.as_deref() == Some(&signature) {
                 continue;
             }
             self.state.lock().unwrap().finishes.insert(
                 id.clone(),
-                json!({"reply":reply,"stopped":ended(&current),"parentSessionId":action.parent}),
+                json!({"reply":reply,"stopped":over(&current),"parentSessionId":action.parent}),
             );
             if !action.remote
                 && let Some(state) = &self.replacements
             {
-                state.record_finish(&action.parent, &id, &reply, ended(&current))?;
+                state.record_finish(&action.parent, &id, &reply, over(&current))?;
             }
             if !action.remote
                 && let Some(history) = self.history.clone()
@@ -704,10 +719,15 @@ impl Wakes {
             if let Err(error) =
                 (self.delivery)(action.parent.clone(), message, signatures.clone()).await
             {
+                if delivery::refused(&error)
+                    && let Some(wait) = delivery::retry_after(action.refused + 1)
+                {
+                    self.retry(&action.parent, kind, &entries, wait, action.refused + 1);
+                }
                 delivery_error.get_or_insert(error);
                 continue;
             }
-            if kind != "catch-up" && kind != "blocked" {
+            if kind != "blocked" {
                 for (entry, signature, reply) in items {
                     let id = text(&entry, "sessionId");
                     {
@@ -735,6 +755,33 @@ impl Wakes {
         match delivery_error {
             Some(error) => Err(error),
             None => Ok(()),
+        }
+    }
+    /// The parent did not take this: tell it again in `wait` ms, from what the
+    /// workers' rows say by then.
+    fn retry(&self, parent: &str, kind: &str, entries: &[Value], wait: i64, refused: u32) {
+        let at = chrono::Utc::now().timestamp_millis();
+        let mut state = self.state.lock().unwrap();
+        for entry in entries {
+            schedule(
+                &mut state,
+                // Read again, a finish says itself whether it escalated.
+                if kind == "worker-escalated" {
+                    "worker-finished"
+                } else {
+                    kind
+                },
+                parent,
+                text(entry, "sessionId"),
+                entry["_wakeGeneration"].as_u64().unwrap_or(0),
+                at,
+                wait,
+            );
+        }
+        for kind in ["worker-finished", "catch-up", "blocked"] {
+            if let Some(group) = state.groups.get_mut(&(kind.into(), parent.into(), false)) {
+                group.refused = group.refused.max(refused);
+            }
         }
     }
     pub async fn tick(&self, now: i64) -> Result<()> {
@@ -881,8 +928,8 @@ pub fn failure_reason(row: &Value, reply: &str) -> Option<String> {
     )
 }
 
-/// The wakes of an engine-owning hub, delivering through the replacement
-/// tracker when this hub keeps replacement state (`Services::build`).
+/// The wakes of an engine-owning hub (`Services::build`), delivered through
+/// the session service's own send ([`super::delivery`]).
 pub(crate) fn open(
     engine: claudemon::daemon::embedded::EmbeddedClient,
     lookup: OwnerLookup,
@@ -890,6 +937,7 @@ pub(crate) fn open(
     enrichers: crate::services::sessions::snapshots::SnapshotEnrichers,
     tasks: Option<Arc<TaskStore>>,
     lineage: Option<&crate::services::fleet::hooks::Lineage>,
+    delivery: &Arc<crate::services::fleet::delivery::FleetDelivery>,
 ) -> Arc<Wakes> {
     let list: Inventory = Arc::new(move || {
         let rows: Vec<_> = rows.read().unwrap().values().cloned().collect();
@@ -909,48 +957,11 @@ pub(crate) fn open(
                 .await
         })
     });
-    let tracker = lineage.map(|lineage| lineage.tracker.clone());
-    let delivery: Delivery = Arc::new(move |id, message, signatures| {
-        let (engine, tracker) = (engine.clone(), tracker.clone());
-        Box::pin(async move {
-            if let Some(tracker) = tracker {
-                let result = crate::services::fleet::manager_replacements::messages::send_engine(
-                    &engine,
-                    &tracker,
-                    &id,
-                    &message,
-                    &signatures,
-                )
-                .await?;
-                return match result.outcome {
-                    crate::services::fleet::manager_replacements::SendOutcome::Accepted => Ok(()),
-                    crate::services::fleet::manager_replacements::SendOutcome::Rejected {
-                        reason,
-                        ..
-                    } => Err(anyhow!("wake rejected: {reason}")),
-                    crate::services::fleet::manager_replacements::SendOutcome::Uncertain(
-                        reason,
-                    ) => Err(anyhow!(
-                        "wake outcome unknown; not replaying immediately: {reason}"
-                    )),
-                };
-            }
-            let id = url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>();
-            engine
-                .request(claudemon::daemon::embedded::Command::Request {
-                    method: "POST".into(),
-                    path: format!("/sessions/{id}/message"),
-                    payload: Some(json!({"text":message})),
-                })
-                .await?;
-            Ok(())
-        })
-    });
     Wakes::new(
         lookup,
         list,
         capture,
-        delivery,
+        delivery.wakes(),
         tasks,
         lineage.map(|lineage| lineage.state.clone()),
     )

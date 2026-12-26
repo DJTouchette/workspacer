@@ -228,6 +228,87 @@ async fn explicit_delivery_failure_does_not_book_a_signature() -> Result<()> {
     assert_eq!(f.sent.lock().unwrap().len(), 1);
     Ok(())
 }
+/// The time the retries are scheduled by, `ms` from now.
+fn later(ms: i64) -> i64 {
+    chrono::Utc::now().timestamp_millis() + ms
+}
+#[tokio::test]
+async fn a_refused_finish_is_told_once_the_parent_takes_it() -> Result<()> {
+    let f = Fixture::new(true);
+    f.fail.store(true, Ordering::SeqCst);
+    f.mode("one", "idle", 100);
+    assert!(f.wakes.tick(1600).await.is_err());
+    f.wakes.tick(later(1000)).await?; // not yet
+    assert!(f.wakes.tick(later(6000)).await.is_err());
+    f.fail.store(false, Ordering::SeqCst);
+    f.wakes.tick(later(6000)).await?; // it waits longer each time
+    assert!(f.sent.lock().unwrap().is_empty());
+    f.wakes.tick(later(11_000)).await?;
+    f.wakes.tick(later(600_000)).await?;
+    assert_eq!(f.sent.lock().unwrap().len(), 1);
+    Ok(())
+}
+/// A session paused for idleness, as the engine leaves its row.
+fn pause(f: &Fixture, id: &str, at: i64) {
+    let row = {
+        let mut rows = f.rows.lock().unwrap();
+        let row = rows.get_mut(id).unwrap();
+        row["mode"] = json!("stopped");
+        row["status"] = json!("ended");
+        row["stop_reason"] = json!("idle");
+        row["ambientState"] = json!("idle");
+        row["lastActivity"] = json!(at);
+        row.clone()
+    };
+    f.wakes.observe(&row, at);
+}
+#[tokio::test]
+async fn the_backstop_reaches_a_paused_parent_and_repeats_nothing() -> Result<()> {
+    let f = Fixture::new(false);
+    pause(&f, "parent", 100);
+    // No edge was seen for `one`; `two`'s finish was told, and then it was
+    // paused too, which is neither news nor an ending.
+    {
+        let mut rows = f.rows.lock().unwrap();
+        let one = rows.get_mut("one").unwrap();
+        one["ambientState"] = json!("idle");
+        one["lastActivity"] = json!(200);
+    }
+    f.mode("two", "idle", 300);
+    f.wakes.tick(1800).await?;
+    assert_eq!(f.sent.lock().unwrap().len(), 1);
+    pause(&f, "two", 5000);
+    f.wakes.backstop(400_000);
+    f.wakes.tick(400_000).await?;
+    f.wakes.backstop(600_000);
+    f.wakes.tick(600_000).await?;
+    let sent = f.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].1.starts_with("[fleet] Catch-up"));
+    assert!(sent[1].1.contains("session:one") && !sent[1].1.contains("session:two"));
+    assert!(
+        sent.iter()
+            .all(|(_, text)| !text.contains("stopped/killed"))
+    );
+    Ok(())
+}
+#[tokio::test]
+async fn a_block_brings_back_the_paused_parent_but_no_other_paused_manager() -> Result<()> {
+    let f = Fixture::new(true);
+    f.rows.lock().unwrap().insert(
+        "other".into(),
+        json!({"sessionId":"other","isWakeTarget":true,"status":"active","ambientState":"idle"}),
+    );
+    pause(&f, "parent", 50);
+    pause(&f, "other", 50);
+    f.mode("one", "waiting_approval", 100);
+    f.wakes.tick(20_100).await?;
+    f.wakes.tick(21_600).await?;
+    let sent = f.sent.lock().unwrap();
+    let to: Vec<_> = sent.iter().map(|(to, _)| to.as_str()).collect();
+    assert_eq!(to, ["parent"]);
+    Ok(())
+}
 #[tokio::test]
 async fn cleared_block_generation_cannot_fire_a_new_blocks_timer_early() -> Result<()> {
     let f = Fixture::new(true);

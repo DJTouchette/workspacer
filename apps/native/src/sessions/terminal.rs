@@ -359,6 +359,66 @@ pub fn sign_in_params(profile_id: &str, cols: u16, rows: u16) -> serde_json::Val
     serde_json::json!({"profileId": profile_id, "cols": cols, "rows": rows})
 }
 
+/// The key of a provider's install or sign-in terminal, opened from
+/// Provider setup (`terminals.create { setup, provider }`).
+pub const SETUP_PREFIX: &str = "setup:";
+
+/// What a provider setup terminal runs. The hub holds the command itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupStep {
+    Install,
+    SignIn,
+}
+
+impl SetupStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::SignIn => "sign-in",
+        }
+    }
+}
+
+pub fn setup_key(step: SetupStep, provider: &str) -> String {
+    format!("{SETUP_PREFIX}{}:{provider}", step.as_str())
+}
+
+/// The step and provider a setup terminal key names.
+pub fn setup_step(key: &str) -> Option<(SetupStep, &str)> {
+    let (step, provider) = key.strip_prefix(SETUP_PREFIX)?.split_once(':')?;
+    let step = [SetupStep::Install, SetupStep::SignIn]
+        .into_iter()
+        .find(|s| s.as_str() == step)?;
+    (!provider.is_empty()).then_some((step, provider))
+}
+
+/// A terminal that runs one command and lives only as long as its window: a
+/// profile's sign-in or a provider's setup, never an agent's shell.
+pub fn one_off(key: &str) -> bool {
+    sign_in_profile(key).is_some() || setup_step(key).is_some()
+}
+
+/// `terminals.create` for a one-off terminal, and the fields the hub echoes
+/// back when it knows them; `None` for an agent's shell.
+pub fn one_off_params(
+    key: &str,
+    cols: u16,
+    rows: u16,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    if let Some(profile) = sign_in_profile(key) {
+        return Some((
+            sign_in_params(profile, cols, rows),
+            serde_json::json!({"profileId": profile}),
+        ));
+    }
+    let (step, provider) = setup_step(key)?;
+    let named = serde_json::json!({"setup": step.as_str(), "provider": provider});
+    let mut params = named.clone();
+    params["cols"] = cols.into();
+    params["rows"] = rows.into();
+    Some((params, named))
+}
+
 /// Where this client remembers each agent's shell on one hub, so a restart
 /// re-attaches to the same shell instead of starting another (and keeps
 /// those shell sessions out of the session list).

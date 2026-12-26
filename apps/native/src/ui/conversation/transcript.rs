@@ -405,11 +405,14 @@ impl Workspace {
                     files: files.len() as u64,
                     added: files.iter().map(|f| f.added as u64).sum(),
                     removed: files.iter().map(|f| f.removed as u64).sum(),
-                    note: Some(if estimated {
-                        "Estimated from tools"
-                    } else {
-                        "Captured at turn end"
-                    }),
+                    note: Some(
+                        if estimated {
+                            "Estimated from tools"
+                        } else {
+                            "Captured at turn end"
+                        }
+                        .into(),
+                    ),
                     open,
                     enabled: true,
                     review: open || last,

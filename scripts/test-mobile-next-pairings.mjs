@@ -71,6 +71,7 @@ function fakeBus({ source, scope, methods }) {
   const jobs = [
     { id: 'j1', name: 'Nightly tests', enabled: true, trigger: { kind: 'daily', at: '02:00' }, action: { kind: 'shell', shell: { command: 'make test' } }, createdAt: 1, updatedAt: 1, nextRunAt: now + 86400000, lastRun: { status: 'ok', startedAt: now - 7200000 } },
     { id: 'j2', name: 'Tidy branches', enabled: false, proposedBy: 'session:worker', trigger: { kind: 'manual' }, action: { kind: 'shell', shell: { command: 'git branch -d old' } }, createdAt: 1, updatedAt: 1 },
+    { id: 'j3', name: 'Weekly notes', enabled: true, trigger: { kind: 'manual' }, action: { kind: 'spawn', spawn: { cwd: '/w', prompt: 'write' } }, access: { mode: 'default', source: 'job' }, createdAt: 1, updatedAt: 1 },
   ];
   w.__calls = []; w.__refused = []; w.__hold = ''; w.__release = null; w.__rows = rows;
   const may = (m) => methods.includes('*') || methods.includes(m);
@@ -283,7 +284,11 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     await it.tap('[data-job="j1"] .jh'); await page.waitForSelector('[data-job="j1"] .run');
     say(/Failed · 1m 00s/.test(await it.text('[data-job="j1"]')) && /exit status 2/.test(await it.text('[data-job="j1"]')), 'a job shows its runs', await it.text('[data-job="j1"]'));
     say(/on your computer/.test(await it.text('[data-job="j2"]')) && !await it.has('[data-job="j2"] .ja button'), 'a proposal is approved on the computer');
+    await it.tap('[data-job="j3"] .jh'); await page.waitForSelector('[data-job="j3"] .jd');
+    say(/will wait for you/.test(await it.text('[data-job="j3"]')), 'a job says what its agent may do');
     await it.shot('jobs');
+    await it.tap('[data-job="j3"] [data-pause]'); await sleep(150);
+    say(!('access' in (await it.calls('jobs.upsert')).at(-1)), 'which is not sent back with the job');
     await it.tap('[data-job="j1"] [data-pause]'); await sleep(150);
     const row = (await it.calls('jobs.upsert')).at(-1);
     say(row.id === 'j1' && row.enabled === false && !('lastRun' in row) && !('nextRunAt' in row), 'a job is paused', JSON.stringify(row));

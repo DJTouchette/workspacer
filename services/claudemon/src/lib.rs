@@ -21,6 +21,7 @@ pub mod memory;
 pub mod protocol;
 pub mod provider_group;
 pub mod providers;
+pub mod search_path;
 pub mod session;
 pub mod shell_jobs;
 pub mod store;

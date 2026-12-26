@@ -137,6 +137,19 @@ pub(crate) async fn install(
         history: services.fleet_hooks.task_history(),
         enrichers: services.enrichers.clone(),
     });
+    // Fleet's wakes, watches and progress notes go out through this send.
+    let weak = Arc::downgrade(&service);
+    service.fleet.attach_send(Arc::new(move |id, text| {
+        let weak = weak.clone();
+        Box::pin(async move {
+            match weak.upgrade() {
+                Some(service) => service.send_from_hub(&id, &text).await,
+                None => crate::services::sessions::fleet_hooks::HubSent::Refused(anyhow!(
+                    "the session service has stopped"
+                )),
+            }
+        })
+    }));
     // The Lookout's fleet picture lists what the sidebar lists, the rows
     // read from the engine's history included.
     if let Some(lookout) = service.fleet.lookout() {

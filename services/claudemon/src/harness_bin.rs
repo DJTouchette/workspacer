@@ -18,7 +18,8 @@
 //!    only override a standalone claudemon has, since nothing hosts it to
 //!    supply tier 1;
 //! 3. the first `PATH` entry holding the provider's executable
-//!    (`.cmd`, `.exe`, then bare on Windows);
+//!    (`.cmd`, `.exe`, then bare on Windows), on the `PATH` as last refreshed
+//!    ([`crate::search_path`]);
 //! 4. the bare executable name, so a just-installed CLI still works and a
 //!    missing one fails honestly instead of running something else.
 //!
@@ -147,7 +148,7 @@ pub fn resolution(provider: &str, configured: Option<&str>) -> Resolved {
         provider,
         configured,
         std::env::var(env_var(provider)).ok().as_deref(),
-        &std::env::var_os("PATH").unwrap_or_default(),
+        &crate::search_path::current(),
         cfg!(windows),
         home_dir().as_deref(),
     )

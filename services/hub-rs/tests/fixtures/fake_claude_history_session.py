@@ -105,6 +105,10 @@ for line in sys.stdin:
         # record a turn that changed nothing.
         wait_for_start_snapshot()
         (Path(os.getcwd()) / prompt.split()[1]).write_text("written by the agent\n")
+    if prompt.splitlines()[-1].startswith("work until "):
+        # A long turn: it ends when the test writes that file.
+        while not (root / prompt.split()[-1]).exists():
+            time.sleep(0.05)
     chain({"type": "user", "uuid": frame.get("uuid"), "message": {"role": "user", "content": prompt}})
     if not prompt.startswith("/compact"):
         chain({"type": "assistant", "uuid": "a-" + frame.get("uuid"),

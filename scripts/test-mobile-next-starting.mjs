@@ -9,6 +9,7 @@
 //     ended is not hidden
 //   - a task typed for a new agent is kept until it is started
 //   - a session in a worktree is shown under its project
+//   - a new agent starts with an installed provider while nobody chose one
 //   - a session's model list is its account's; a handoff names its source's
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -118,6 +119,12 @@ await A.listModels('claude', '', 'live');
 check('a session’s models are its account’s', last('launch.models').sessionId === 'live');
 await A.listModels('claude', '');
 check('a new one’s the default account’s', !('sessionId' in last('launch.models')));
+
+const codexOnly = [{ provider: 'claude', found: false }, { provider: 'codex', found: true }];
+check('with only Codex installed a new agent is Codex', A.startProvider(undefined, codexOnly) === 'codex');
+check('the hub’s chosen provider stays', A.startProvider('claude', codexOnly) === 'claude');
+check('nothing known, or nothing installed, is Claude', A.startProvider(undefined, null) === 'claude'
+  && A.startProvider(undefined, codexOnly.map((r) => ({ ...r, found: false }))) === 'claude');
 
 if (failures.length) { console.error('test-mobile-next-starting:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-starting: resume access and providers, archive ends the agent, kept task, project of a worktree, account model lists');

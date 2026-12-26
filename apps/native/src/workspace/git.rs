@@ -2,6 +2,12 @@
 //! working tree's status, diffs, recent commits and line counts. Parsed in
 //! `wire::dto::workspace`.
 
+/// Whether the hub's refusal says the folder is in no Git repository, rather
+/// than that Git could not be read there.
+pub fn not_a_repository(error: &str) -> bool {
+    error.contains("not inside a git work tree")
+}
+
 /// A git write's answer. `git.push` names the upstream it set
 /// (`<remote>/<branch>`) when the branch did not track itself before.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

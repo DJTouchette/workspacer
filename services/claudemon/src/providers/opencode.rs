@@ -1156,7 +1156,12 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     if let Some(mcp_url) = &facade.mcp_url {
         mcp_servers.push((
             "workspacer",
-            serde_json::json!({ "type": "remote", "url": mcp_url, "enabled": true }),
+            serde_json::json!({
+                "type": "remote",
+                "url": mcp_url,
+                "enabled": true,
+                "timeout": workspacer_kernel::AGENT_TOOL_SECONDS * 1000,
+            }),
         ));
     }
     if let Some(entry) = ask_mcp_entry(session_id) {
