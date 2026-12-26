@@ -13,6 +13,13 @@ pub(in crate::ui) struct ChildUi {
     clock: Option<Task<()>>,
     pub(in crate::ui) page: usize,
     pub(in crate::ui) closed: Option<u64>,
+    /// The transcript page last drawn (its read and number), and the height
+    /// each of its messages took: only the ones that show are drawn again.
+    drawn: (
+        std::sync::Weak<wks_native::conversation::state::HistoryRows>,
+        usize,
+        gpui_component::BlockHeights,
+    ),
     /// Unanchored children grouped by the transcript row they follow.
     pub(in crate::ui) overview: std::collections::BTreeMap<usize, Vec<ChildAgent>>,
     /// Row key each untimed child was first seen after, so it stays put.
@@ -528,9 +535,32 @@ impl Workspace {
             .id(SharedString::from(format!("{key}-messages")))
             .max_h(px(280.))
             .overflow_y_scroll();
-        for part in rows.into_iter().flatten().skip(page * 50).take(50) {
-            content =
-                content.child(self.render_message(&part.row, "child-history", false, window, cx));
+        if let Some(history) = history {
+            let first = page * 50;
+            let shown = first..count.min(first + 50);
+            let (read, drawn_page, heights) = &mut self.child_ui.drawn;
+            if *drawn_page != page || !std::ptr::eq(read.as_ptr(), Arc::as_ptr(&history)) {
+                *read = Arc::downgrade(&history);
+                *drawn_page = page;
+                heights.keep(0);
+            }
+            let heights = heights.clone();
+            let lazy = heights.begin(shown.len(), window, cx);
+            for ix in shown {
+                let (this, history) = (cx.entity(), history.clone());
+                content = content.child(gpui_component::LazyBlock::new(
+                    ix - first,
+                    heights.clone(),
+                    lazy,
+                    move |window, cx| {
+                        let row = &history.rows[ix].row;
+                        this.update(cx, |this, cx| {
+                            this.render_message(row, "child-history", false, window, cx)
+                                .into_any_element()
+                        })
+                    },
+                ));
+            }
         }
         body.child(super::smooth_scroll::scroll_zone(content))
             .when(pages > 1, |d| {
