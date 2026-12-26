@@ -148,7 +148,7 @@ async function phone(scope) {
     page, scope,
     open: async (hash, ready) => { await page.goto('about:blank'); await page.goto(base + hash); await page.waitForSelector(ready); await sleep(250); },
     text: (sel) => page.evaluate((q) => (document.querySelector(q) || { innerText: '' }).innerText, sel),
-    has: (sel) => page.evaluate((q) => { const el = document.querySelector(q); return !!el && !el.hidden; }, sel),
+    has: (sel) => page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getClientRects().length > 0; }, sel),
     tap: async (sel) => { await page.locator(sel).first().tap(); await sleep(120); },
     calls: (method) => page.evaluate((m) => window.__calls.filter((c) => c.method === m).map((c) => c.params), method),
     shot: async (name) => { if (SHOTS) { await sleep(300); await page.screenshot({ path: path.join(SHOTS, `${name}-${scope}.png`) }); } },

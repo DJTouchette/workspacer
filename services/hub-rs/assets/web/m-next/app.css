@@ -20,6 +20,8 @@
    edge, so its clearance would be paid twice (see main.js applyViewport). */
 body.dead-strip { --safe-b: 0px; }
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+/* Whatever `display` a class gives it, a hidden element is not drawn. */
+[hidden] { display: none !important; }
 html, body { height: 100%; background: var(--wks-chat); }
 /* position:fixed keeps the DOCUMENT from panning in iOS standalone. */
 body { position: fixed; inset: 0; overflow: hidden; color: var(--wks-text); font: 15px/1.45 var(--wks-font-ui);
