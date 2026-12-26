@@ -357,8 +357,7 @@ pub(super) fn which_bin(bin: &str, env: &HashMap<String, String>) -> Option<std:
     }
     let search = env
         .get("PATH")
-        .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"))?;
+        .map_or_else(crate::search_path::current, std::ffi::OsString::from);
     std::env::split_paths(&search)
         .map(|dir| dir.join(bin))
         .find(|candidate| candidate.is_file())

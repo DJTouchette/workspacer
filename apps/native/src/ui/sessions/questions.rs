@@ -71,7 +71,16 @@ impl Workspace {
             self.tools.question_card = card;
             self.tools.open_after = None;
             self.extras.answer_watches.clear();
-            self.extras.selected_options = vec![Default::default(); questions.len()];
+            let id = session.map(|s| s.id.as_str());
+            let kept = self.switch_question_card(next, id, pending, cx);
+            self.extras.selected_options = questions
+                .iter()
+                .enumerate()
+                .map(|(ix, q)| {
+                    let picks = kept.picks.get(ix).into_iter().flatten().copied();
+                    picks.filter(|pick| *pick < q.options.len()).collect()
+                })
+                .collect();
             self.extras.answers_sent = false;
             self.extras.answer_error = None;
             self.extras
@@ -89,19 +98,22 @@ impl Workspace {
                 .collect();
             self.extras.answers = questions
                 .iter()
-                .map(|q| {
+                .enumerate()
+                .map(|(ix, q)| {
+                    let typed = kept.typed.get(ix).cloned().unwrap_or_default();
                     let has_options = !q.options.is_empty();
                     // A secret (a token, a password) is typed masked and never
                     // shown back.
                     let secret = secret(q);
                     cx.new(|cx| {
-                        InputState::new(window, cx).masked(secret).placeholder(
-                            match (secret, has_options) {
+                        InputState::new(window, cx)
+                            .masked(secret)
+                            .placeholder(match (secret, has_options) {
                                 (true, _) => "Type it here; it stays hidden",
                                 (false, true) => "Or type a different answer",
                                 (false, false) => "Type your answer",
-                            },
-                        )
+                            })
+                            .default_value(typed)
                     })
                 })
                 .collect();
@@ -110,7 +122,12 @@ impl Workspace {
             .extras
             .answers
             .iter()
-            .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
+            .map(|input| {
+                cx.observe(input, |this, _, cx| {
+                    this.keep_drafts_soon(cx);
+                    cx.notify()
+                })
+            })
             .collect();
     }
 
@@ -380,6 +397,7 @@ impl Workspace {
             }
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.keep_drafts_soon(cx);
         cx.notify();
     }
 

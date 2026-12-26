@@ -293,13 +293,58 @@ fn provider_rows(value: Value) -> Option<Vec<Value>> {
         out
     }).collect())
 }
+/// How a provider's own documentation installs its CLI on this system. The
+/// text the user reads, copies or has a terminal run
+/// (`terminals.create { setup: "install" }`), never something a client sends.
+pub struct Install {
+    pub command: &'static str,
+    pub url: &'static str,
+}
+pub fn install_command(provider: &str, windows: bool) -> Option<Install> {
+    let (unix, powershell, url) = match provider {
+        "claude" => (
+            "curl -fsSL https://claude.ai/install.sh | bash",
+            "irm https://claude.ai/install.ps1 | iex",
+            "https://code.claude.com/docs/en/setup",
+        ),
+        "codex" => (
+            "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            "irm https://chatgpt.com/codex/install.ps1 | iex",
+            "https://developers.openai.com/codex/cli",
+        ),
+        "antigravity" => (
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            "irm https://antigravity.google/cli/install.ps1 | iex",
+            "https://antigravity.google/docs/cli/overview",
+        ),
+        _ => return None,
+    };
+    Some(Install {
+        command: if windows { powershell } else { unix },
+        url,
+    })
+}
+/// Before a launch: a provider whose CLI is not found may have been installed
+/// since the hub started, so look on the login shell's PATH as it is now.
+/// Costs nothing when the CLI is found.
+pub async fn look_again_for(provider: &str, config: &Value) {
+    use claudemon::harness_bin;
+    if install_command(provider, cfg!(windows)).is_none() {
+        return;
+    }
+    let configured = harness_bin::configured(config, provider);
+    if harness_bin::resolution(provider, configured.as_deref()).tier == harness_bin::Tier::Bare {
+        let _ = tokio::task::spawn_blocking(claudemon::search_path::refresh).await;
+    }
+}
 /// One row per provider: the launcher a spawn would run (the same
 /// [`resolve_spawn_binary`] rule), whether that file exists here, and which
 /// tier chose it (`source`: override, environment, path or missing).
-/// `resolvedPath` is null when nothing runnable was found.
+/// `resolvedPath` is null when nothing runnable was found. `install` is how
+/// to get it ([`install_command`]).
 pub fn check_all(config: &Value) -> Value {
     use claudemon::harness_bin;
-    let search_path = std::env::var_os("PATH").unwrap_or_default();
+    let search_path = claudemon::search_path::current();
     Value::Array(["claude","codex","antigravity","copilot","opencode","pi"].iter().map(|provider|{
         let custom=config["agents"]["binaries"][provider].as_str().unwrap_or("").trim();
         let chosen=harness_bin::resolution(provider, harness_bin::configured(config, provider).as_deref());
@@ -307,7 +352,11 @@ pub fn check_all(config: &Value) -> Value {
             harness_bin::Tier::Bare=>None,
             _=>harness_bin::locate(&chosen.bin,&search_path,cfg!(windows)),
         };
-        json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
+        let mut row=json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()});
+        if let Some(install)=install_command(provider,cfg!(windows)){
+            row["install"]=json!({"command":install.command,"url":install.url});
+        }
+        row
     }).collect())
 }
 type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
@@ -431,10 +480,17 @@ pub(crate) fn install(
             }
         }
     });
-    registrar.handler(methods::LAUNCH_PROVIDERS, move |_, _| {
+    // `refresh: true` looks for CLIs installed since the hub started: it asks
+    // the login shell for its PATH again before searching it.
+    registrar.handler(methods::LAUNCH_PROVIDERS, move |_, params| {
         let cfg = config.clone();
         async move {
             tokio::task::spawn_blocking(move || {
+                if params["refresh"] == true {
+                    claudemon::search_path::refresh();
+                } else {
+                    claudemon::search_path::add_local_bin();
+                }
                 let config = cfg.get();
                 let mut rows = check_all(&config);
                 // Then one row per configured ACP agent (`acpAgent` names it).
@@ -451,6 +507,25 @@ pub(crate) fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_provider_the_app_starts_says_how_to_install_it() {
+        let rows = check_all(&json!({}));
+        for provider in ["claude", "codex", "antigravity"] {
+            let rows = rows.as_array().unwrap();
+            let row = rows.iter().find(|row| row["provider"] == provider).unwrap();
+            let command = row["install"]["command"].as_str().unwrap();
+            assert!(command.contains("https://"), "{command}");
+            assert!(
+                row["install"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("https://")
+            );
+            let windows = install_command(provider, true).unwrap().command;
+            assert!(windows.starts_with("irm https://") && windows.ends_with(".ps1 | iex"));
+        }
+        assert!(install_command("pi", false).is_none());
+    }
     #[test]
     fn initial_codex_catalog_uses_hub_home_only_when_explicitly_requested() {
         let home = tempfile::tempdir().unwrap();

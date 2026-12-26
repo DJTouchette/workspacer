@@ -701,3 +701,13 @@ queue staying held).
   use `restart_silence`.
 - `sessions.approveSame` compares tool, input (less Claude's `description`)
   and project again on the hub before it allows the requests a client named.
+
+## Unsent text on disk (native)
+
+`apps/native/src/sessions/kept_drafts.rs` keeps composer drafts, half-typed
+answers and the New session message in one 0600 file per hub
+(`native-drafts/<sha of scope>.json`). `Workspace::unsent` builds the whole set
+from the live inputs, so a draft that was sent, or a deleted session's, is gone
+because it is no longer in the set; no send path has to clear the file. A
+blocking question card is keyed by its words, not its id, because a card asked
+again after a restart has another id. Secret answers are never in the set.

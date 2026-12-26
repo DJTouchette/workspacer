@@ -911,7 +911,8 @@ impl Workspace {
         let p = self.palette();
         let open = self.launch_details_open;
         let uncertain = wks_native::launch::uncertain_outcome(&self.spawn_error);
-        let detailed = uncertain || self.spawn_error.chars().count() > 72;
+        let detailed =
+            uncertain || self.missing_provider() || self.spawn_error.chars().count() > 72;
         let queued = self.queued_launch().is_some();
         let status = self.launch_status(busy, detailed);
         let start = self
@@ -976,7 +977,7 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .when(detailed, |d| {
-                d.child(self.render_launch_error(uncertain, short))
+                d.child(self.render_launch_error(uncertain, short, cx))
             })
             .when(!sent, |d| {
                 d.child(
@@ -1078,11 +1079,17 @@ impl Workspace {
         div().flex().flex_col().gap_2().child(composer).child(hint)
     }
 
+    /// The start failed because this hub's host has no such CLI; Provider
+    /// setup installs it. Another machine's is installed there.
+    fn missing_provider(&self) -> bool {
+        self.launch_peer().is_none() && wks_native::launch::missing_provider(&self.spawn_error)
+    }
+
     /// A launch failure in full. The recovery step is its own unclipped line;
     /// the hub's wording follows in a bounded, scrollable region, so a long
     /// error never pushes the Start button off a small window and never hides
     /// what it says about the outcome.
-    fn render_launch_error(&self, uncertain: bool, short: bool) -> Div {
+    fn render_launch_error(&self, uncertain: bool, short: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         // Only an outcome-unknown failure gets a recovery step; for anything
         // else the hub's own wording is the explanation, unembellished.
@@ -1154,7 +1161,18 @@ impl Workspace {
                                     .text_color(rgb(p.muted))
                                     .child(self.spawn_error.clone()),
                             ),
-                    ),
+                    )
+                    .when(self.missing_provider(), |d| {
+                        d.child(
+                            div().flex().child(
+                                self.button("launch-error-setup", "Provider setup", true)
+                                    .debug_selector(|| "launch-error-setup".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_feature(Screen::Setup, window, cx)
+                                    })),
+                            ),
+                        )
+                    }),
             )
     }
 

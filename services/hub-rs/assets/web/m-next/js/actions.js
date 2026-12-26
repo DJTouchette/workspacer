@@ -287,6 +287,14 @@ export async function setAccess(id, mode) {
   } catch (e) { switchFailed(e); }
 }
 
+// The provider a new agent starts with: the hub's setting, or while nobody set
+// one, Claude unless `rows` (launch.providers) says only Codex is installed.
+export function startProvider(chosen, rows) {
+  if (chosen === 'codex' || chosen === 'claude') return chosen;
+  const found = (p) => (rows || []).find((r) => r && r.provider === p)?.found;
+  return found('claude') === false && found('codex') === true ? 'codex' : 'claude';
+}
+
 export const CLAUDE_MODES = [
   { id: 'default', label: 'Ask to approve', detail: 'The agent asks when a tool needs approval.' },
   { id: 'acceptEdits', label: 'Accept edits', detail: 'Allow file edits; other tools may still need approval.' },
