@@ -2616,6 +2616,10 @@ impl Workspace {
         if kind == Submit::Queue && self.selected_session().is_some_and(|s| self.hub_resumes(s)) {
             return;
         }
+        if kind != Submit::Queue && self.plan_waits() {
+            self.keep_planning_with_draft(id.as_str(), draft, cx);
+            return;
+        }
         let images = self.attachment_images(id.as_str());
         if kind == Submit::Queue && !images.is_empty() {
             // The hub queue replays text only; an image has to go now.

@@ -500,7 +500,9 @@ impl ControllerLoop {
                     && match &action {
                         Action::Approve(..) => s.approval.is_some(),
                         Action::DenyWithNote(note, _) => {
-                            s.approval.is_some() && !note.trim().is_empty() && note.len() <= 4000
+                            s.approval.is_some()
+                                && !note.trim().is_empty()
+                                && note.chars().count() <= crate::sessions::controls::MAX_NOTE
                         }
                         // Only an option the card on screen offered, on that card.
                         Action::AlwaysAllow { option, .. } => s

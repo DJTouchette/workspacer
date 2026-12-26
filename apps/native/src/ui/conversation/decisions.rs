@@ -8,6 +8,7 @@ use gpui::AnyElement;
 use gpui_component::{Icon, IconName};
 use wks_native::conversation::decision::{DecidedQuestion, Decision, proposed_plan};
 use wks_native::conversation::transcript::Row;
+use wks_native::sessions::controls::MAX_NOTE;
 
 /// How long a card that just appeared is still being placed.
 const PLACE_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
@@ -712,6 +713,44 @@ impl Workspace {
         }
         self.decision.sent = pending_key(&self.view).map(|key| (key, Sent::Waiting));
         self.act(action, cx);
+    }
+
+    /// The open session waits on its plan: a message now would reach the
+    /// agent only after the decision, so the composer sends its draft as the
+    /// note that keeps it planning.
+    pub(in crate::ui) fn plan_waits(&self) -> bool {
+        self.view.sessions.child.is_none()
+            && self
+                .selected_session()
+                .and_then(|session| session.approval.as_ref())
+                .is_some_and(|approval| approval.plan.is_some())
+    }
+
+    /// Send `session`'s draft, with its quotes, as the note on its waiting
+    /// plan. This only ever declines the plan. Attachments go as path
+    /// markers: a note is text.
+    pub(in crate::ui) fn keep_planning_with_draft(
+        &mut self,
+        session: &str,
+        draft: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deciding() {
+            return;
+        }
+        let note = self.attachment_text_with(session, &draft, &[]);
+        if note.chars().count() > MAX_NOTE {
+            self.extras.notice = format!(
+                "Too long for a note on the plan: it can have {MAX_NOTE} characters. Shorten it, or queue it."
+            );
+            cx.notify();
+            return;
+        }
+        let sent = self.outgoing(session, draft, note.clone());
+        self.extras.sent_drafts.insert(session.to_owned(), sent);
+        let card = self.selected_session().and_then(Session::card);
+        self.decide(Action::DenyWithNote(note, card), cx);
+        self.user_sent_to(session, cx);
     }
 
     /// The decision on the pending approval card is on its way.

@@ -15,6 +15,9 @@ use super::*;
 use crate::ui::sessions::attachments;
 use wks_native::sessions::approval::Approval;
 
+/// What sending does while a plan waits.
+const KEEP_PLANNING: &str = "Keep planning with this note";
+
 /// How far each sloped side of the status tab runs in from its base.
 const NOTCH_SLANT: f32 = 14.;
 
@@ -1262,7 +1265,29 @@ impl Workspace {
         .when(can_send, |d| {
             d.on_click(cx.listener(|this, _, window, cx| this.submit(Submit::Queue, window, cx)))
         });
-        let now_button = if narrow {
+        // A waiting plan takes the draft as its note: said on the button, so
+        // sending never reads as an answer it is not.
+        let planning = self.plan_waits();
+        let now_button = if planning && narrow {
+            self.primary_icon_button(
+                "composer-send-now",
+                KEEP_PLANNING,
+                IconName::ArrowUp,
+                can_send && !self.deciding(),
+            )
+            .size(px(32.))
+        } else if planning {
+            self.pill_button(
+                "composer-send-now",
+                KEEP_PLANNING,
+                IconName::ArrowUp,
+                can_send && !self.deciding(),
+                true,
+            )
+            .tooltip(tip(
+                "Sends your words as a note on the plan. The plan is not approved",
+            ))
+        } else if narrow {
             self.primary_icon_button(
                 "composer-send-now",
                 "Send now — the agent reads it right away",
@@ -1282,7 +1307,14 @@ impl Workspace {
                 "The agent sets its current work aside and reads it right away",
             ))
         }
-        .debug_selector(|| "composer-send-now".into())
+        .debug_selector(move || {
+            if planning {
+                "composer-keep-planning"
+            } else {
+                "composer-send-now"
+            }
+            .into()
+        })
         .when(can_send, |d| {
             d.on_click(cx.listener(|this, _, window, cx| this.submit(Submit::Now, window, cx)))
         });
@@ -1714,11 +1746,12 @@ impl Workspace {
                         if !steering {
                             return d.child("to send");
                         }
+                        let planning = self.plan_waits();
                         // Mid-turn: how each key delivers the draft.
-                        d.child("steer")
+                        d.child(if planning { "keep planning" } else { "steer" })
                             .child(keycap("Tab", p))
                             .child("queue")
-                            .when(!layout.narrow, |d| {
+                            .when(!layout.narrow && !planning, |d| {
                                 d.child(keycap(now_key, p)).child("send now")
                             })
                     }),
