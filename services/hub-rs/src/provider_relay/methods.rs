@@ -71,6 +71,7 @@ const FULL: &[&str] = &[
     "sessions.queueSendNow",
     "sessions.queueClear",
     "sessions.queueResume",
+    "sessions.continueAtReset",
     "sessions.snapshots",
     "sessions.snapshot",
     "sessions.terminalInput",

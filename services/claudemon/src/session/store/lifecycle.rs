@@ -54,15 +54,20 @@ impl SessionStore {
             .filter(|id| !(detaching && crate::agent_shim::is_shimmed(id)))
             .collect();
         for id in managed {
+            self.note_cut(&id);
             self.terminate_managed(&id);
         }
-        let handles: Vec<_> = self
+        let terminals: Vec<_> = self
             .pty
             .ptys
             .iter()
-            .map(|entry| entry.value().clone())
-            .filter(|handle| !(detaching && handle.is_shim()))
+            .filter(|entry| !(detaching && entry.value().is_shim()))
+            .map(|entry| (entry.key().clone(), entry.value().clone()))
             .collect();
+        for (id, _) in &terminals {
+            self.note_cut(id);
+        }
+        let handles: Vec<_> = terminals.into_iter().map(|(_, handle)| handle).collect();
         self.kill_all_ptys();
         let mut reapers = tokio::task::JoinSet::new();
         for handle in handles {
@@ -124,6 +129,7 @@ impl SessionStore {
                 });
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
+            entry.turn = Default::default();
             entry.never_written = false;
             entry.looked_at = None;
             // With the row's first word of this life, not after it: a client
@@ -429,6 +435,7 @@ impl SessionStore {
             if entry.mode == SessionMode::Stopped {
                 return false; // This generation already published its end.
             }
+            let before = entry.mode;
             entry.mode = SessionMode::Stopped;
             // A stopped session runs nothing — a leftover live-task count would
             // badge a dead row as "working in background".
@@ -446,6 +453,17 @@ impl SessionStore {
                     .provider_status
                     .exit_reason
                     .get_or_insert_with(|| "it exited by itself".into());
+            }
+            match entry.provider_status.exit_reason.clone() {
+                Some(how) => entry.turn.exited(&how),
+                None => entry.turn.stopped |= !entry.turn.cut,
+            }
+            if entry.turn.stopped {
+                entry.settle_turn();
+            }
+            entry.note_rest(before);
+            if entry.provider_status.start_failed.is_some() {
+                entry.last_turn = None;
             }
             let completed_at = now_millis();
             crate::session::background_tasks::end_all(
@@ -919,15 +937,20 @@ impl SessionStore {
         self.stop_quiet_sessions(max_idle, false)
     }
 
-    /// End a session its idle shutdown stopped: nothing runs any more, but
-    /// until now its next message would resume it. Published, so every client
-    /// reads it Ended. Whether there was such a session in memory.
+    /// End a session its idle shutdown stopped, or one whose last turn failed
+    /// or was cut off: nothing runs any more, but until now its next message
+    /// would resume it, or it asked for somebody. Published, so every client reads it
+    /// Ended. Whether there was such a session in memory.
     pub fn end_idle_stopped(&self, session_id: &str) -> bool {
         let state = {
             let Some(mut entry) = self.states.get_mut(session_id) else {
                 return false;
             };
-            if entry.stop_reason.take().is_none() {
+            if entry.mode != SessionMode::Stopped {
+                return false;
+            }
+            let settled = entry.settle_turn();
+            if entry.stop_reason.take().is_none() && !settled {
                 return false;
             }
             entry.clone()
@@ -1035,6 +1058,7 @@ impl SessionStore {
             // every client sees already says why.
             if let Some(mut state) = self.states.get_mut(&id) {
                 state.stop_reason = Some("idle".to_string());
+                state.turn.cut = true;
             }
             // Drop the remaining channels; the driver sees its input closed,
             // winds the provider down and deregisters under its generation.

@@ -27,7 +27,7 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(
                 badge(a.display_state()),
                 Style::default()
-                    .fg(state_color(t, a.state()))
+                    .fg(state_color(t, a.unfinished().unwrap_or(a.state())))
                     .add_modifier(Modifier::BOLD),
             ),
         ]),

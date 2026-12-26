@@ -61,6 +61,16 @@
     "compaction_count": { "type": "integer", "minimum": 0 },
     "resting_until": { "type": "integer", "description": "Unix ms. Present while a managed turn sits in a timed wait (Codex Persistent mode's sleep tool, \"Resting\"): the session is still mid-turn, spends no tokens, and wakes by then or on new input. Treat a past value as not resting." },
     "previous_turn_ended_at": { "type": "integer", "description": "Unix ms the turn before this one ended, set when a message sent from the prompt begins the next. A change while the session works means one turn ended and another began, even if no snapshot showed it at rest (a queued message). Steering a running turn does not change it." },
+    "last_turn": {
+      "type": "object",
+      "description": "How the last turn ended. Absent while a turn runs, before the first one, and from engines that do not say. Kept over a restart and a resume until the next turn begins.",
+      "required": ["outcome", "at"],
+      "properties": {
+        "outcome": { "enum": ["finished", "failed", "limit", "sign_in", "stopped", "interrupted"], "description": "failed: an error or its process ended it. limit: the account's usage limit. sign_in: the provider refused the login. stopped: somebody stopped it. interrupted: Workspacer or the machine went down under it. Read an unknown word as absent." },
+        "reason": { "type": "string", "description": "The provider's words, or how its process exited. Only with failed, limit and sign_in." },
+        "at": { "type": "integer", "description": "Unix ms." }
+      }
+    },
     "background_tasks": { "type": "integer", "minimum": 0 },
     "background_task_list": { "type": "array", "items": { "$ref": "#/$defs/backgroundTask" } },
     "goal": { "$ref": "#/$defs/codexGoal" },
