@@ -31,6 +31,7 @@ mod create_pr;
 mod decisions;
 mod finished_turns;
 mod first_tidy;
+mod heavy_chat;
 mod history_screen;
 mod history_store;
 mod hosts_view;
