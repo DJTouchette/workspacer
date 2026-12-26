@@ -146,6 +146,10 @@ pub struct Settings {
     /// The provider a new session starts with; always one native launches
     /// ([`crate::launch::LAUNCH_PROVIDERS`]).
     pub default_provider: Provider,
+    /// The user picked [`Self::default_provider`] themselves. While they have
+    /// not, new sessions start with a provider that is installed (see
+    /// [`Self::provider_for_new`]).
+    pub default_provider_chosen: bool,
     pub default_claude_access: crate::launch::Permission,
     pub default_codex_access: crate::launch::Permission,
     pub default_antigravity_access: crate::launch::Permission,
@@ -207,6 +211,7 @@ impl Default for Settings {
             cleared_children: BTreeMap::new(),
             kept_open: BTreeMap::new(),
             default_provider: Provider::Claude,
+            default_provider_chosen: false,
             default_claude_access: crate::launch::Permission::Ask,
             default_codex_access: crate::launch::Permission::Ask,
             default_antigravity_access: crate::launch::Permission::Ask,
@@ -222,6 +227,31 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// The provider a new session starts with: the user's choice, or while
+    /// they made none, Claude unless it is known to be missing and another
+    /// provider's CLI is installed. `installed` answers `None` when unknown.
+    pub fn provider_for_new(&self, installed: impl Fn(&Provider) -> Option<bool>) -> Provider {
+        use crate::launch::LAUNCH_PROVIDERS;
+        let default = &self.default_provider;
+        // Settings saved before the choice was recorded: only a pick could
+        // have made it anything but Claude.
+        if self.default_provider_chosen
+            || *default != Provider::Claude
+            || installed(default) != Some(false)
+        {
+            return default.clone();
+        }
+        LAUNCH_PROVIDERS
+            .into_iter()
+            .find(|provider| installed(provider) == Some(true))
+            .unwrap_or_else(|| default.clone())
+    }
+
+    pub fn choose_default_provider(&mut self, provider: Provider) {
+        self.default_provider = provider;
+        self.default_provider_chosen = true;
+    }
+
     pub fn is_favorite(&self, harness: &str, model: &str) -> bool {
         self.favorite_models
             .iter()
@@ -448,6 +478,26 @@ pub fn projects(sessions: &[Session], saved: &[String]) -> Vec<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_default_nobody_chose_gives_way_to_the_provider_that_is_installed() {
+        let only_codex = |p: &Provider| Some(*p == Provider::Codex);
+        let mut settings = Settings::default();
+        assert_eq!(settings.provider_for_new(only_codex), Provider::Codex);
+        // Nothing known, or nothing installed: Claude, as before.
+        assert_eq!(settings.provider_for_new(|_| None), Provider::Claude);
+        assert_eq!(settings.provider_for_new(|_| Some(false)), Provider::Claude);
+        assert_eq!(settings.provider_for_new(|_| Some(true)), Provider::Claude);
+        // Chosen, it stays, installed or not.
+        settings.choose_default_provider(Provider::Claude);
+        assert_eq!(settings.provider_for_new(only_codex), Provider::Claude);
+        // Saved before the choice was recorded, anything else was a choice.
+        let older = Settings {
+            default_provider: Provider::Antigravity,
+            ..Default::default()
+        };
+        assert_eq!(older.provider_for_new(only_codex), Provider::Antigravity);
+    }
+
     #[test]
     fn isolated_worktrees_are_remembered_per_hub_and_project() {
         let mut settings = Settings::default();

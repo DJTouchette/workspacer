@@ -676,6 +676,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
+        // What the card shows and Approve sends: the access the user picked.
+        let picked = self
+            .extras
+            .job_access_picks
+            .get(&job.id)
+            .filter(|picked| job.access_choices().contains(picked))
+            .map(|picked| job.with_access(*picked));
+        let job = picked.as_ref().unwrap_or(job);
         let expanded = self.extras.job_expanded.as_deref() == Some(job.id.as_str());
         let target = job
             .change()
@@ -773,6 +781,7 @@ impl Workspace {
                                 format!("{} · {}", job.action_summary(), job.host_label())
                             }),
                     )
+                    .child(self.job_access_line(ix, job))
                     .children(job.problems.iter().map(|problem| {
                         chrome::notice_line(problem.clone(), chrome::Tone::Error, p)
                             .debug_selector(move || format!("job-problem-{ix}"))
@@ -785,6 +794,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.job_access_picker(ix, job, cx))
             .when(expanded, |d| d.child(self.job_detail(job, target)));
         if !proposal {
             return card;
@@ -803,6 +813,73 @@ impl Workspace {
                     .w(px(3.))
                     .bg(rgb(p.warning)),
             )
+    }
+
+    /// What the job may do without the user, on every card: a job that asks
+    /// stops until somebody answers, and full access is never a surprise.
+    fn job_access_line(&self, ix: usize, job: &Job) -> Div {
+        let p = self.palette();
+        let full = job.access.full();
+        div()
+            .debug_selector(move || format!("job-access-{ix}"))
+            .flex()
+            .gap_1()
+            .min_w_0()
+            .text_size(px(chrome::scale::CAPTION))
+            .text_color(rgb(if full { p.warning } else { p.muted }))
+            .when(full, |d| d.font_weight(FontWeight::MEDIUM))
+            .child(div().flex_shrink_0().child("Access:"))
+            .child(div().min_w_0().child(job.access.words()))
+    }
+
+    /// The user's own choice of access before approving a proposal.
+    fn job_access_picker(&self, ix: usize, job: &Job, cx: &mut Context<Self>) -> Option<Div> {
+        let choices = job.access_choices();
+        if choices.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let enabled = self.view.shell.connected && !self.demo && !self.job_busy();
+        let selected = match job.access {
+            jobs::Access::Session(permission) => Some(permission),
+            _ => None,
+        };
+        let id = job.id.clone();
+        Some(
+            div()
+                .px_4()
+                .pb_3()
+                .pl(px(44.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(chrome::scale::CAPTION))
+                        .text_color(rgb(p.muted))
+                        .child("Approve with"),
+                )
+                .child(
+                    div().id(("job-access-picker", ix)).flex().child(
+                        self.segmented_enabled(
+                            "job-access-choice",
+                            choices
+                                .into_iter()
+                                .map(|choice| (Some(choice), choice.label().to_owned()))
+                                .collect(),
+                            selected,
+                            enabled,
+                            move |this, choice, _, cx| {
+                                if let Some(choice) = choice {
+                                    this.extras.job_access_picks.insert(id.clone(), choice);
+                                }
+                                cx.notify();
+                            },
+                            cx,
+                        ),
+                    ),
+                ),
+        )
     }
 
     /// The state beside a job's name: waiting for approval, running, or
@@ -1035,7 +1112,7 @@ impl Workspace {
                             .flex_shrink_0()
                             .text_size(px(chrome::scale::CAPTION))
                             .text_color(rgb(if changed { p.warning } else { p.muted }))
-                            .child(label),
+                            .child(label.clone()),
                     )
                     .child(
                         div()
@@ -1043,6 +1120,9 @@ impl Workspace {
                             .min_w_0()
                             .font_family(mono_font())
                             .text_size(px(chrome::scale::CAPTION))
+                            .when(label == "Access" && job.access.full(), |d| {
+                                d.text_color(rgb(p.warning))
+                            })
                             .child(value),
                     )
             }))

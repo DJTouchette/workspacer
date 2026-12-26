@@ -389,6 +389,10 @@ impl Workspace {
                 };
             }
             GitAction::Pull { .. } => self.extras.notice = "Pulled.".into(),
+            GitAction::Init { .. } => {
+                self.extras.notice =
+                    "Git tracks this folder now. Every file is new until your first commit.".into()
+            }
             GitAction::Discard { path, .. } => {
                 self.extras.notice = format!("Discarded changes to {path}.")
             }
@@ -669,7 +673,10 @@ impl Workspace {
             .children(chrome::page_drag_strip())
             .child(header)
             .children(notice)
-            .child(self.feature_message("changes"))
+            // Said in the panel itself, with what to do about it.
+            .when(self.untracked_folder().is_none(), |d| {
+                d.child(self.feature_message("changes"))
+            })
             .child(self.feature_message("git-action"))
             .child(self.feature_message("pr-create"))
             .child(body)
@@ -941,10 +948,51 @@ impl Workspace {
             })
     }
 
+    /// The reviewed folder, when the hub said it is in no Git repository.
+    fn untracked_folder(&self) -> Option<String> {
+        let error = self.view.status("changes")?.error?;
+        let (cwd, _) = self.review_paths()?;
+        wks_native::workspace::git::not_a_repository(error).then_some(cwd)
+    }
+
+    fn render_untracked_folder(&self, panel: Div, cwd: String, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let enabled = !self.git_busy() && self.view.shell.connected;
+        panel.debug_selector(|| "review-untracked".into()).child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_6()
+                .text_size(px(chrome::scale::META))
+                .text_color(rgb(p.muted))
+                .child(
+                    div().min_w_0().text_center().child(
+                        "Changes can't be shown because this folder isn't a Git repository.",
+                    ),
+                )
+                .child(
+                    self.button("review-git-init", "Start tracking with Git", enabled)
+                        .debug_selector(|| "review-git-init".into())
+                        .when(enabled, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.git_action(GitAction::Init { cwd: cwd.clone() }, cx)
+                            }))
+                        }),
+                ),
+        )
+    }
+
     fn render_diff_panel(&mut self, changes: &[Change], cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let panel = self.diff_panel_shell();
         let loaded = self.review_status().is_some();
+        if let Some(cwd) = self.untracked_folder() {
+            return self.render_untracked_folder(panel, cwd, cx);
+        }
         let Some(selected) = self.review.selected.clone() else {
             return panel.child(self.diff_placeholder(if loaded && changes.is_empty() {
                 "No uncommitted changes. Switch to Files to browse and edit the project, or Commits to read what landed."
@@ -1415,6 +1463,8 @@ impl Workspace {
                 .text_color(rgb(p.muted))
                 .child(if loading && status.is_none() {
                     "Reading changes…"
+                } else if self.untracked_folder().is_some() {
+                    "Not a Git repository."
                 } else {
                     "No uncommitted changes."
                 })

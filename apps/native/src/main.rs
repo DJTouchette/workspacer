@@ -318,39 +318,14 @@ fn launcher_path() {
     }
 }
 
+/// The same reading Provider setup's Recheck makes later on. Without the
+/// embedded hub there is no local engine to find a CLI for.
 #[cfg(unix)]
-fn login_shell_path() -> Option<String> {
-    use std::{process::Command, time::Duration};
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| {
-        if cfg!(target_os = "macos") {
-            "/bin/zsh".into()
-        } else {
-            "/bin/sh".into()
-        }
-    });
-    let mut child = Command::new(shell)
-        .args(["-ilc", "printf '\\n__WKS_PATH__%s\\n' \"$PATH\""])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    // A broken shell profile must not hang the launch.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while child.try_wait().ok()?.is_none() {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    let output = child.wait_with_output().ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .find_map(|line| line.strip_prefix("__WKS_PATH__"))
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+fn login_shell_path() -> Option<std::ffi::OsString> {
+    #[cfg(feature = "rust-hub")]
+    return claudemon::search_path::login_shell();
+    #[cfg(not(feature = "rust-hub"))]
+    None
 }
 
 fn main() -> Result<()> {
