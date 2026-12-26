@@ -506,12 +506,13 @@ impl SessionOpen {
             lookout.forget(&[id.to_owned()]);
         }
         if valid_id(id) {
+            // First, so a late row that waits for this change finds it.
+            self.quiet([id]);
             let _ = self.change(false, |doc| {
                 doc["open"].as_object_mut().unwrap().remove(id);
                 doc["ended"].as_object_mut().unwrap().remove(id);
             });
             self.seen.lock().unwrap().remove(id);
-            self.quiet([id]);
         }
     }
 
@@ -549,6 +550,7 @@ impl SessionOpen {
             lookout.forget(ids);
         }
         let ids: Vec<&String> = ids.iter().filter(|id| valid_id(id)).collect();
+        self.quiet(ids.iter().map(|id| id.as_str()));
         let _ = self.change(false, |doc| {
             for id in &ids {
                 doc["open"].as_object_mut().unwrap().remove(id.as_str());
@@ -559,8 +561,6 @@ impl SessionOpen {
         for id in &ids {
             seen.remove(id.as_str());
         }
-        drop(seen);
-        self.quiet(ids.iter().map(|id| id.as_str()));
     }
 
     /// Unhide many at once (one sidebar change); `live` says which are known
@@ -722,6 +722,11 @@ impl SessionOpen {
                     return false;
                 }
                 self.change(false, |doc| {
+                    // Again: it may have been closed while this waited for
+                    // the document.
+                    if self.stale_after_forget(id, row) {
+                        return;
+                    }
                     if doc["open"].get(id).is_none() {
                         doc["open"][id] = json!(now_ms());
                     }
@@ -1074,6 +1079,33 @@ mod tests {
             &none()
         ));
         assert_eq!(open.ids(), ["s".to_owned()].into());
+    }
+
+    /// The same while the close is still being written: whoever takes the
+    /// document next finds the session forgotten.
+    #[test]
+    fn a_stale_open_row_that_races_the_close_does_not_bring_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = SessionOpen::open(Some(dir.path().join("o.json")), None, None, None);
+        for round in 0..200 {
+            let ids = [format!("one{round}"), format!("many{round}")];
+            for id in &ids {
+                open.observe(&live(id), &none());
+            }
+            std::thread::scope(|scope| {
+                for id in &ids {
+                    let open = &open;
+                    scope.spawn(move || {
+                        for _ in 0..20 {
+                            open.observe(&live(id), &none());
+                        }
+                    });
+                }
+                open.forget(&ids[0]);
+                open.forget_many(&ids[1..]);
+            });
+            assert_eq!(open.ids(), BTreeSet::new(), "round {round}");
+        }
     }
 
     /// A snapshot already in flight when a session was closed does not put

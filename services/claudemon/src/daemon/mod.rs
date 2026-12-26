@@ -935,8 +935,18 @@ mod settle_tests {
 
     /// Boot does not wait for a look that takes too long, and the row it had
     /// no answer for is listed until there is one.
-    #[tokio::test]
-    async fn a_slow_look_is_not_waited_for_and_still_answers() {
+    #[test]
+    fn a_slow_look_is_not_waited_for_and_still_answers() {
+        // The look needs a blocking thread, and there is only one.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(a_look_that_waits_for_its_thread());
+    }
+
+    async fn a_look_that_waits_for_its_thread() {
         let root = crate::testtmp::dir().join(format!("settle-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let store = SessionStore::new();
@@ -944,8 +954,11 @@ mod settle_tests {
         store.register_managed_as("slow", "/work", "claude", stream, Some(&dir));
         store.set_managed_mode("slow", SessionMode::Stopped, PendingWrite::Keep);
         let mut updates = store.subscribe();
-        settle_within(&store, std::time::Duration::ZERO).await;
+        let (free_the_thread, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || held.recv());
+        settle_within(&store, std::time::Duration::from_millis(10)).await;
         assert!(!store.get("slow").unwrap().is_empty_stopped());
+        drop(free_the_thread);
         let wait = std::time::Duration::from_secs(20);
         let update = tokio::time::timeout(wait, updates.recv()).await;
         assert!(update.unwrap().unwrap().state.is_empty_stopped());
