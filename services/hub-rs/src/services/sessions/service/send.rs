@@ -321,6 +321,9 @@ impl Sessions {
         let resumed = tokio::time::timeout(launch_budget(), launch)
             .await
             .unwrap_or_else(|_| Err(anyhow!(crate::protocol::CALL_TIMED_OUT)));
+        if resumed.is_ok() {
+            self.catch_up(id).await;
+        }
         Some(match resumed {
             Ok(reply) if reply["messageQueued"] == true => {
                 *flight = Some(Instant::now());

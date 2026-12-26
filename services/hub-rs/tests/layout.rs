@@ -237,9 +237,12 @@ fn disk_failures_are_audible_but_do_not_break_live_layout_sync() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_disk_observer_never_sees_regression_or_partial_json() {
-    use std::sync::{
-        Arc, Barrier,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        io::ErrorKind,
+        sync::{
+            Arc, Barrier,
+            atomic::{AtomicBool, Ordering},
+        },
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("layout.json");
@@ -258,7 +261,22 @@ async fn concurrent_disk_observer_never_sees_regression_or_partial_json() {
             let mut observations = 0;
             ready.wait();
             while !stop.load(Ordering::Acquire) {
-                let bytes = std::fs::read(&path).unwrap();
+                let bytes = match std::fs::read(&path) {
+                    // Windows gives a replaced file its new content in two
+                    // steps, so for a moment its name leads nowhere. That is
+                    // neither an older layout nor part of one.
+                    Err(error)
+                        if cfg!(windows)
+                            && matches!(
+                                error.kind(),
+                                ErrorKind::NotFound | ErrorKind::PermissionDenied
+                            ) =>
+                    {
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    read => read.unwrap(),
+                };
                 let value: Value = serde_json::from_slice(&bytes).expect("partial JSON on disk");
                 let next = value["version"].as_i64().unwrap();
                 assert!(
