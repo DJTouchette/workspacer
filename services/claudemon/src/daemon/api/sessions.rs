@@ -63,11 +63,16 @@ pub(super) fn session_row(state: &SessionState, usage: &usage::Usage, archived: 
 fn ready_row(state: &SessionState, budget: &mut u64, archived: bool) -> Value {
     match usage::usage_for_session_within(state, budget) {
         Some(usage) => session_row(state, &usage, archived),
-        None => SessionSnapshot::from_state(state, None)
-            .with_usage_pending()
-            .with_archived(archived)
-            .to_value(),
+        None => pending_row(state, archived),
     }
+}
+
+/// A `ready_usage` row whose usage is still to be read.
+fn pending_row(state: &SessionState, archived: bool) -> Value {
+    SessionSnapshot::from_state(state, None)
+        .with_usage_pending()
+        .with_archived(archived)
+        .to_value()
 }
 
 /// A `state_only` list row: retained state only, no transcript-derived extras.
@@ -247,6 +252,7 @@ mod tests {
                 let value = match case.surface {
                     Surface::Get => session_row(&case.state, &case.usage, case.archived),
                     Surface::StateOnly => state_only_row(&case.state, case.archived),
+                    Surface::UsagePending => pending_row(&case.state, case.archived),
                     Surface::Update => serde_json::from_str(
                         &serialize_session_update(crate::session::store::SessionUpdate {
                             session_id: case.state.session_id.clone(),
