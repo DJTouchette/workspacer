@@ -124,7 +124,8 @@
 <li>Pick a folder, type what you want done, and choose a model.</li>
 <li>Press <strong>Start session</strong>.</li>
 </ol>
-<p><strong>Provider setup</strong> (<code class="n">g a</code>) shows which CLIs it found, can install or update them, and can test the connection. That test may use a little of your allowance.</p>
+<p><strong>Provider setup</strong> (<code class="n">g a</code>) shows which CLIs it found and can test the connection. That test may use a little of your allowance. For a missing CLI it shows its maker's install command, with <strong>Copy</strong> and <strong>Run in terminal</strong>: nothing is installed until you press it. When the test says a CLI is signed out, <strong>Sign in</strong> opens its own login. <strong>Recheck</strong> finds a CLI you installed since the app started. Updates are in <strong>Settings → Providers</strong>.</p>
+<p>New sessions start with Claude, or with a CLI you do have while Claude is not installed. Choose another in <strong>Settings → Providers</strong>.</p>
 <h3>Closing and quitting</h3>
 <p>Closing the window quits the app, and quitting stops its agents. They read <strong>Paused</strong> next time, and your next message picks the conversation up again. To keep them working, turn on <strong>Settings → General → Keep running when closed</strong>: closing then only minimizes, and <code>Cmd+Q</code> or <code>Ctrl+Shift+Q</code> still quits.</p>
 <p>An update or a crash of the app does not stop your agents. Each one runs under a small helper and the app finds it again when it starts. If nothing comes back within 30 minutes, the agent stops.</p>
@@ -166,7 +167,7 @@
 <p>The page asks for a folder and a first message, and the message is optional. Then:</p>
 <ul>
 <li><strong>Model, thinking level and access</strong> share one menu. Search across every provider, star the models you use, and press <code>Ctrl/Cmd+1</code> to <code>9</code> for your favorites. <strong>Custom ID…</strong> takes an exact model name.</li>
-<li><strong>Isolated worktree</strong> gives the agent its own branch in a separate folder, so two agents can work on one repository without touching each other's files. The choice is remembered per project. Workspacer never deletes a worktree or a branch. It does clean build output out of the worktrees of stopped sessions (<strong>Settings → Background</strong>).</li>
+<li><strong>Isolated worktree</strong> gives the agent its own branch in a separate folder, so two agents can work on one repository without touching each other's files. The choice is remembered per project. It needs a repository with at least one commit. Workspacer never deletes a worktree or a branch. It does clean build output out of the worktrees of stopped sessions (<strong>Settings → Background</strong>).</li>
 <li><strong>Account</strong> appears when you have two or more Claude accounts set up.</li>
 <li><strong>Run on</strong> appears when other machines are <a href="#machines">linked</a>: this machine, one of them, or <strong>Best fit</strong>. <strong>Queue if busy</strong> waits until the machine has room.</li>
 </ul>
@@ -345,7 +346,7 @@
 
 <section id="views" class="doc">
 <h2>Changes, files and other views</h2>
-<p>Each view opens from the title, the <strong>Workspace</strong> menu or a key. <code>Esc</code> goes back to the chat with your draft as you left it.</p>
+<p>Each view opens from the title, the <strong>Workspace</strong> menu or a key. <code>Esc</code> goes back to the chat with your draft as you left it. Unsent messages and half-typed answers are kept on this device until you send them, also when the app quits or updates.</p>
 <h3>Changes <code class="n">g d</code></h3>
 <figure class="fig">
 <a class="d" href="shots/native-changes.webp" target="_blank"><img src="shots/native-changes.webp" width="1280" height="800" loading="lazy" alt="The Changes view. The diff of src/queue.rs is on the left. On the right, the Branch tab lists four changed files compared with origin/main." /></a>
@@ -657,7 +658,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <h3>Actions</h3>
 <p>And exactly one action:</p>
 <ul>
-<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code> and <code>permissionMode</code>. The session appears in your list like any other.</li>
+<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code> and <code>permissionMode</code>. The session appears in your list like any other. Nobody is there to answer it, so unless <code>permissionMode</code> lets it work on its own, it stops at the first approval and waits for you. Every job shows its access in words, and you can change it when you approve.</li>
 <li><strong>shell</strong>: a <code>command</code>, run with <code class="n">/bin/sh -c</code>, or <code class="n">cmd /C</code> on Windows, and an optional <code>cwd</code>.</li>
 <li><strong>call</strong>: one hub <code>method</code>, with optional <code>params</code>.</li>
 </ul>

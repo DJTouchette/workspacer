@@ -43,7 +43,9 @@ pub struct OpenTerminal {
 /// `terminals.create { shell?, cwd?, cols?, rows?, profileId? }`. With
 /// `profileId` the terminal runs that profile's provider CLI to sign in
 /// (`claude`, or `codex login`) under the profile's config root instead of
-/// a login shell; `shell` must then be empty.
+/// a login shell; `shell` must then be empty. With `setup` and `provider` it
+/// runs that provider's official install command (`setup: "install"`) or the
+/// default login's sign-in (`setup: "sign-in"`), both chosen here.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CreateTerminal {
@@ -52,6 +54,8 @@ pub struct CreateTerminal {
     pub cols: Value,
     pub rows: Value,
     pub profile_id: Value,
+    pub setup: Value,
+    pub provider: Value,
 }
 /// What a profile sign-in terminal needs: the profile store and the config
 /// that names the provider binaries. Absent on a hub without a config dir.
@@ -380,6 +384,37 @@ fn executable_exists(candidate: &str) -> bool {
         .map(|dirs| std::env::split_paths(&dirs).any(|dir| dir.join(candidate).is_file()))
         .unwrap_or(false)
 }
+/// The argv of a provider setup terminal: what the user would type to install
+/// the CLI on this machine, or to sign in to it. `config` names the provider
+/// binaries; only the provider and which of the two come from the request.
+fn setup_command(setup: &str, provider: &str, config: &Value) -> Result<Vec<String>> {
+    use crate::services::launch::models::{install_command, resolve_spawn_binary};
+    let (program, args): (String, &[&str]) = match setup {
+        "install" => {
+            let install = install_command(provider, cfg!(windows))
+                .ok_or_else(|| anyhow!("no install command is known for {provider:?}"))?;
+            return Ok(if cfg!(windows) {
+                vec!["powershell.exe", "-ExecutionPolicy", "ByPass", "-Command"]
+            } else {
+                vec!["/bin/sh", "-c"]
+            }
+            .into_iter()
+            .chain([install.command])
+            .map(str::to_owned)
+            .collect());
+        }
+        "sign-in" => match provider {
+            "claude" | "antigravity" => (resolve_spawn_binary(provider, config), &[]),
+            "codex" => (resolve_spawn_binary(provider, config), &["login"]),
+            other => bail!("sign in to {other:?} with that CLI's own login"),
+        },
+        other => bail!("unknown setup {other:?}; use \"install\" or \"sign-in\""),
+    };
+    Ok([program]
+        .into_iter()
+        .chain(args.iter().map(|arg| (*arg).to_owned()))
+        .collect())
+}
 impl Terminals {
     pub fn new(engine: EmbeddedClient, hub: Handle, home: PathBuf) -> Arc<Self> {
         let (stop, mut stopping) = watch::channel(false);
@@ -585,8 +620,17 @@ impl Terminals {
     /// `terminals.create`: spawn a plain shell session in the engine.
     pub async fn create(&self, params: CreateTerminal) -> Result<Value> {
         let profile_id = typed(&params.profile_id, "profileId")?.trim();
-        let sign_in = !profile_id.is_empty();
-        let (argv, env) = if !sign_in {
+        let setup = typed(&params.setup, "setup")?.trim();
+        let provider = typed(&params.provider, "provider")?.trim();
+        let sign_in = !profile_id.is_empty() || !setup.is_empty();
+        let (argv, env) = if !setup.is_empty() {
+            if !profile_id.is_empty() || !typed(&params.shell, "shell")?.trim().is_empty() {
+                bail!("terminals.create takes a shell, a profileId or a setup, not several")
+            }
+            let config = self.sign_in.get().map(|sign_in| sign_in.config.get());
+            let argv = setup_command(setup, provider, &config.unwrap_or_default())?;
+            (argv, BTreeMap::new())
+        } else if !sign_in {
             (
                 vec![resolve_shell(typed(&params.shell, "shell")?)?],
                 BTreeMap::new(),
@@ -643,7 +687,11 @@ impl Terminals {
                 .insert(session.clone(), Instant::now());
             // Echoed so a client can tell this hub ran the sign-in rather than
             // an older one that ignored profileId and opened a shell.
-            return Ok(json!({"sessionId":session,"profileId":profile_id}));
+            return Ok(if setup.is_empty() {
+                json!({"sessionId":session,"profileId":profile_id})
+            } else {
+                json!({"sessionId":session,"setup":setup,"provider":provider})
+            });
         }
         Ok(json!({"sessionId":session}))
     }
@@ -1143,6 +1191,21 @@ mod tests {
         assert_eq!(dimension(&Value::Null, "cols", Some(120)).unwrap(), 120);
     }
 
+    /// A setup terminal runs what this hub knows for the provider, never text
+    /// from the request.
+    #[test]
+    fn a_setup_terminal_runs_only_the_known_commands() {
+        let config = json!({"agents":{"binaries":{"codex":"/opt/codex","claude":"/opt/claude"}}});
+        let argv = |setup: &str, provider: &str| setup_command(setup, provider, &config);
+        let install = argv("install", "codex").unwrap();
+        let known = crate::services::launch::models::install_command("codex", cfg!(windows));
+        assert_eq!(install.last().unwrap(), known.unwrap().command);
+        assert_eq!(argv("sign-in", "codex").unwrap(), ["/opt/codex", "login"]);
+        assert_eq!(argv("sign-in", "claude").unwrap(), ["/opt/claude"]);
+        for (setup, provider) in [("install", "pi"), ("sign-in", "copilot"), ("run", "claude")] {
+            assert!(argv(setup, provider).is_err(), "{setup} {provider}");
+        }
+    }
     #[test]
     fn a_sign_in_terminal_without_a_viewer_is_ended_after_the_grace() {
         let start = Instant::now();

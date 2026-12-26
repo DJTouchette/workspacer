@@ -92,6 +92,16 @@ pub struct Setup {
     pub readiness: Option<String>,
     /// Why the readiness check failed.
     pub readiness_error: Option<String>,
+    /// How each provider's CLI is installed on the hub's host. Empty from a
+    /// hub that does not say.
+    pub install: Vec<(String, Install)>,
+}
+
+/// The vendor's own install command for one provider CLI, and its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Install {
+    pub command: String,
+    pub url: String,
 }
 
 impl Setup {
@@ -101,6 +111,13 @@ impl Setup {
             .iter()
             .find(|(p, _)| p == provider)
             .map(|(_, found)| *found)
+    }
+
+    pub fn install(&self, provider: &str) -> Option<&Install> {
+        self.install
+            .iter()
+            .find(|(p, _)| p == provider)
+            .map(|(_, install)| install)
     }
 }
 

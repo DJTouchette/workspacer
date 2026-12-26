@@ -185,6 +185,7 @@
     "git.commitDiff",
     "git.diff",
     "git.discard",
+    "git.init",
     "git.log",
     "git.numstat",
     "git.push",

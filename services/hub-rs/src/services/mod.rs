@@ -450,6 +450,9 @@ impl Services {
             remote_execution.clone(),
         )?;
         let jobs = scheduling::Jobs::open(&host, handle.clone(), work_queue.clone());
+        if let (Some(jobs), Some(config)) = (&jobs, &config) {
+            jobs.service.attach_config(config.clone());
+        }
 
         Ok(Self {
             host: Arc::new(host),

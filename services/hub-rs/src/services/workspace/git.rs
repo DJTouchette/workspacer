@@ -45,6 +45,7 @@ pub(crate) fn install(registrar: &mut Registrar) {
     route(registrar, methods::GIT_PUSH, push);
     route(registrar, methods::GIT_PULL, pull);
     route(registrar, methods::GIT_DISCARD, discard);
+    route(registrar, methods::GIT_INIT, init);
 }
 struct Output {
     ok: bool,
@@ -828,6 +829,7 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
         methods::GIT_BRANCH_CHANGES => branch_review::changes(parse(params)?).await,
         methods::GIT_BRANCH_DIFF => branch_review::diff(parse(params)?).await,
         methods::GIT_DISCARD => discard(parse(params)?).await,
+        methods::GIT_INIT => init(parse(params)?).await,
         methods::GIT_STAGE => stage(parse(params)?, true).await,
         methods::GIT_UNSTAGE => stage(parse(params)?, false).await,
         methods::GIT_COMMIT => commit(parse(params)?).await,
@@ -837,7 +839,7 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
     }
 }
 
-/// `{ cwd }`: `git.status`, `git.push`, `git.pull`.
+/// `{ cwd }`: `git.status`, `git.push`, `git.pull`, `git.init`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Repo {
@@ -1128,6 +1130,25 @@ async fn commit(params: Commit) -> Result<Value> {
     }
     let argv = args(&["commit", "-m", message]);
     acted(run_within(&root, &argv, COMMIT_TIMEOUT).await?, &argv)
+}
+
+/// `git.init`: start tracking a folder that is in no repository yet. It adds
+/// `.git` and nothing else: what goes in the first commit is the user's call.
+async fn init(params: Repo) -> Result<Value> {
+    let cwd = params.cwd.as_ref().map_or("", ProjectPath::as_str);
+    let cwd = paths::canonicalize(Path::new(cwd))?;
+    if let Ok(root) = root(&cwd).await {
+        bail!("{} is already tracked by Git", root.display());
+    }
+    let home = claudemon::harness_bin::home_dir();
+    let home = home.and_then(|home| paths::canonicalize(&home).ok());
+    if cwd.parent().is_none() || home.as_deref() == Some(cwd.as_path()) {
+        bail!(
+            "Git would track everything in {}. Choose a project folder.",
+            cwd.display()
+        );
+    }
+    act(&cwd, args(&["init"])).await
 }
 
 /// `git.pull`: fast-forward only, never a merge commit, never an editor. It

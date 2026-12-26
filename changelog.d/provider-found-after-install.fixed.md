@@ -1,0 +1,1 @@
+- A CLI you install while Workspacer is open is found on Recheck or on your next start, and new sessions start with a provider you have when Claude is not installed and you never chose a default.

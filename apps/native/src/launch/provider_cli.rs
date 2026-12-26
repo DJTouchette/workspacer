@@ -80,13 +80,18 @@ pub fn find_on_path(provider: &str, search_path: &OsStr, windows: bool) -> Optio
         .find(|path| path.is_file())
 }
 
-/// [`find_on_path`] against this process's `PATH`.
+/// The `PATH` provider CLIs are found on: this process's, plus what an
+/// embedded engine found since (a Recheck reads the login shell's again).
+fn search_path() -> std::ffi::OsString {
+    #[cfg(feature = "rust-hub")]
+    return claudemon::search_path::current();
+    #[cfg(not(feature = "rust-hub"))]
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+/// [`find_on_path`] against [`search_path`].
 pub fn auto_detect(provider: &str) -> Option<PathBuf> {
-    find_on_path(
-        provider,
-        &std::env::var_os("PATH").unwrap_or_default(),
-        cfg!(windows),
-    )
+    find_on_path(provider, &search_path(), cfg!(windows))
 }
 
 /// The user's home folder, for `~/` in a typed path: the same rule as
@@ -591,6 +596,8 @@ fn command(program: &str) -> tokio::process::Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .current_dir(std::env::temp_dir())
+        // A CLI found only there may need its interpreter from there too.
+        .env("PATH", search_path())
         .env("NO_COLOR", "1");
     #[cfg(unix)]
     command.process_group(0);

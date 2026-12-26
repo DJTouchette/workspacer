@@ -722,10 +722,17 @@ pub struct Service {
     state: Mutex<State>,
     queue: mpsc::UnboundedSender<Job>,
     work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
+    /// The hub's settings, which decide a spawn job's access with its own
+    /// `permissionMode` (see [`access`]).
+    config: std::sync::OnceLock<Arc<crate::services::shell::config::Config>>,
     /// Where paired devices' credentials are kept; unset, none may call.
     devices: std::sync::OnceLock<PathBuf>,
 }
 impl Service {
+    /// Let `jobs.list` say what access each spawn job starts with.
+    pub(crate) fn attach_config(&self, config: Arc<crate::services::shell::config::Config>) {
+        let _ = self.config.set(config);
+    }
     pub fn open(path: PathBuf, hub: Handle) -> (Arc<Self>, mpsc::UnboundedReceiver<Job>) {
         Self::open_with_queue(path, hub, None)
     }
@@ -764,6 +771,7 @@ impl Service {
             }),
             queue,
             work_queue,
+            config: std::sync::OnceLock::new(),
             devices: std::sync::OnceLock::new(),
         });
         service.reload(&mut service.state.lock().unwrap(), Utc::now());
@@ -1056,10 +1064,12 @@ impl Service {
         }
         state
     }
-    /// `jobs.list`: every job with its next run, running flag and last run.
+    /// `jobs.list`: every job with its next run, running flag and last run,
+    /// and the access a session it starts gets ([`access`]).
     pub fn list(&self, caller: &Caller) -> Result<Value> {
         self.watcher(caller, methods::JOBS_LIST)?;
         let now = Utc::now();
+        let config = self.config.get().map(|config| config.get());
         let state = self.state(methods::JOBS_LIST, now);
         let jobs: Vec<_> = state
             .jobs
@@ -1078,6 +1088,9 @@ impl Service {
                 let problems = method_problems(&j.action);
                 if !problems.is_empty() {
                     v["problems"] = json!(problems);
+                }
+                if let Some(access) = config.as_ref().and_then(|config| access(j, config)) {
+                    v["access"] = access;
                 }
                 v
             })
@@ -1747,6 +1760,35 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
         _ => bail!("unknown action kind"),
     }
 }
+/// The access a spawn job's session starts with, as `launch.spawn` decides it
+/// from what [`perform`] sends: `{mode, source}`. `source` is `setting` when
+/// the user's settings grant full access whatever the job says, else `job`.
+/// `None` for a job that starts no session.
+fn access(job: &Job, config: &Value) -> Option<Value> {
+    if string(&job.action, "kind") != "spawn" {
+        return None;
+    }
+    let spawn = &job.action["spawn"];
+    let everyone = config["claude"]["skipPermissionsDefault"] == true
+        || matches!(
+            string(&config["claude"], "defaultPermissionMode"),
+            "bypassPermissions" | "yolo"
+        );
+    if everyone || (!job.by_assistant() && config["agents"]["jobFullAccess"] == true) {
+        return Some(json!({"mode":"bypassPermissions","source":"setting"}));
+    }
+    // Only these take a permission mode; the others start asking.
+    let modes = matches!(
+        string(spawn, "provider"),
+        "" | "claude" | "antigravity" | "acp"
+    );
+    let mode = match string(spawn, "permissionMode") {
+        "" => "default",
+        mode if modes => mode,
+        _ => "default",
+    };
+    Some(json!({"mode":mode,"source":"job"}))
+}
 async fn job_full_access(client: &impl Runner) -> Result<bool> {
     let config = client.invoke("config.get", json!({})).await?;
     Ok(config["agents"]["jobFullAccess"] == true)
@@ -2080,6 +2122,42 @@ mod tests {
     }
     /// A job the assistant wrote launches as its own launches do: the
     /// user's "jobs start with full access" never applies to it.
+    /// `jobs.list` says what a session will really start with, so the user
+    /// reads it before approving: the job's own mode, unless a setting grants
+    /// more, and never a mode the provider would ignore.
+    #[test]
+    fn access_is_what_the_launch_will_give() {
+        let job = |provider: &str, mode: &str| Job {
+            action: json!({"kind":"spawn","spawn":{"cwd":"/w","prompt":"p",
+                "provider":provider,"permissionMode":mode}}),
+            ..Default::default()
+        };
+        let plain = json!({});
+        let own = |job: &Job| access(job, &plain).unwrap();
+        assert_eq!(own(&job("", "")), json!({"mode":"default","source":"job"}));
+        assert_eq!(
+            own(&job("claude", "bypassPermissions"))["mode"],
+            "bypassPermissions"
+        );
+        assert_eq!(own(&job("claude", "plan"))["mode"], "plan");
+        // Codex takes no mode from the job: it starts asking.
+        assert_eq!(own(&job("codex", "bypassPermissions"))["mode"], "default");
+
+        let full = json!({"mode":"bypassPermissions","source":"setting"});
+        let jobs_full = json!({"agents":{"jobFullAccess":true}});
+        assert_eq!(access(&job("codex", ""), &jobs_full), Some(full.clone()));
+        let mut assistants = job("claude", "");
+        assistants.created_by = BY_ASSISTANT.into();
+        assert_eq!(access(&assistants, &jobs_full).unwrap()["mode"], "default");
+        let everyone = json!({"claude":{"defaultPermissionMode":"bypassPermissions"}});
+        assert_eq!(access(&job("claude", "plan"), &everyone), Some(full));
+
+        let shell = Job {
+            action: json!({"kind":"shell","shell":{"command":"true"}}),
+            ..Default::default()
+        };
+        assert_eq!(access(&shell, &jobs_full), None);
+    }
     #[tokio::test]
     async fn an_assistants_job_never_takes_job_full_access() {
         let job: Job = serde_json::from_value(json!({"name":"notes","createdBy":"lookout","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","permissionMode":"plan","prompt":"use the release-notes skill"}}})).unwrap();

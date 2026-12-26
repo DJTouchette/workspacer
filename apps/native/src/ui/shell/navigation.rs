@@ -29,6 +29,26 @@ pub(in crate::ui) enum Screen {
 }
 
 impl Workspace {
+    /// Whether `provider`'s CLI is installed on the hub's host, as last read;
+    /// `None` when unknown.
+    pub(in crate::ui) fn provider_installed(&self, provider: &Provider) -> Option<bool> {
+        let launch = &self.view.launch;
+        let checked = launch.setup.value.as_deref();
+        let checked = checked.and_then(|setup| setup.found(provider.as_str()));
+        let listed = launch.installed.get(provider.as_str()).copied();
+        // Either may be the older answer; a CLI rarely goes away again.
+        match (checked, listed) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (checked, listed) => checked.or(listed),
+        }
+    }
+
+    /// The provider a new session starts with.
+    pub(in crate::ui) fn default_provider(&self) -> Provider {
+        self.settings
+            .provider_for_new(|provider| self.provider_installed(provider))
+    }
+
     pub(crate) fn configure_settings(
         &mut self,
         settings: Settings,
@@ -37,10 +57,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.provider = settings.default_provider.clone();
-        self.acp_agent.clear();
-        self.permission = settings.default_access(&self.provider);
         self.settings = settings;
+        self.provider = self.default_provider();
+        self.acp_agent.clear();
+        self.permission = self.settings.default_access(&self.provider);
         self.settings_path = path;
         if self.project_scope != scope {
             self.triage.reset_listing();
@@ -49,6 +69,7 @@ impl Workspace {
         set_zoom(self.settings.interface_scale as f32 / 100.);
         self.fonts.sync(&self.settings, window, cx);
         self.apply_typography(cx);
+        self.load_kept_drafts(window, cx);
     }
 
     /// Say in the window what happened to a settings file that did not load.
@@ -458,7 +479,7 @@ impl Workspace {
         if screen == Screen::Settings {
             if !self.extras.title_harness_seeded {
                 self.extras.title_harness_seeded = true;
-                self.extras.title_harness = self.settings.default_provider.to_string();
+                self.extras.title_harness = self.default_provider().to_string();
             }
             self.load_titles(cx);
         }
@@ -803,8 +824,8 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &CycleProvider, _, cx| {
                 if this.screen == Screen::Settings {
-                    this.settings.default_provider =
-                        this.settings.default_provider.next_launchable();
+                    let next = this.default_provider().next_launchable();
+                    this.settings.choose_default_provider(next);
                     this.save_settings(cx);
                 }
             }))

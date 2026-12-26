@@ -1998,6 +1998,75 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_folder_without_git_says_so_and_starts_tracking_on_a_click(cx: &mut TestAppContext) {
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
+    use wks_native::workspace::requests::GitAction;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(800.)));
+    let changes = ContextRequest::Workspace(WorkspaceRequest::Changes {
+        cwd: "/plain".into(),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = before_branch_review(state("a"));
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/plain".into();
+            this.update_view(Arc::new(view), window, cx);
+            this.open_feature(Screen::Changes, window, cx);
+            let mut view = (*this.view).clone();
+            view.put_request(wks_native::requests::RequestState {
+                request: changes.clone(),
+                number: 1,
+                loading: false,
+                error: Some("cwd is not inside a git work tree".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("review-untracked").is_some());
+    effects(&mut commands);
+    click(&mut visual, "review-git-init");
+    let sent = effects(&mut commands);
+    let init = GitAction::Init {
+        cwd: "/plain".into(),
+    };
+    assert!(
+        matches!(sent.as_slice(), [Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::Git(action)))] if *action == init)
+    );
+    // Done: the changes are read, and shown from now on.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Git(init)),
+        2,
+        serde_json::json!({"ok": true}),
+    );
+    assert!(effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }))
+            if cwd == "/plain"
+    )));
+    request_state(
+        &workspace,
+        &mut visual,
+        changes,
+        3,
+        serde_json::json!({"branch": null, "root": "/plain", "head": null, "files": [
+            {"path": "notes.txt", "staged": "?", "unstaged": "?"}]}),
+    );
+    // Earlier frames' bounds stay until cleared.
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("review-untracked").is_none());
+}
+
+#[gpui::test]
 fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut TestAppContext) {
     use wks_native::requests::ContextRequest;
     use wks_native::requests::WorkspaceRequest;

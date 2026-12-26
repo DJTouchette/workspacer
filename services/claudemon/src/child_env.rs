@@ -1,7 +1,26 @@
 //! Workspacer host authority belongs to the embedding host, not provider CLIs.
 //! Keep provider account variables and explicitly scoped facade configuration;
 //! never mutate the process-wide environment while admitting concurrent sessions.
-use std::{ffi::OsStr, process::Command};
+use std::{
+    ffi::{OsStr, OsString},
+    process::Command,
+    sync::RwLock,
+};
+/// The `PATH` children get in place of the inherited one, once
+/// `search_path::refresh` found folders the process did not start with. It
+/// lives here, not in the process environment, which other threads read.
+static GROWN_PATH: RwLock<Option<OsString>> = RwLock::new(None);
+pub fn grown_path() -> Option<OsString> {
+    GROWN_PATH.read().unwrap_or_else(|p| p.into_inner()).clone()
+}
+pub(crate) fn set_grown_path(path: OsString) {
+    *GROWN_PATH.write().unwrap_or_else(|p| p.into_inner()) = Some(path);
+}
+fn sets_path(command: &Command) -> bool {
+    command
+        .get_envs()
+        .any(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+}
 pub const HOST_AUTHORITY_KEYS: &[&str] = &["HUB_TOKEN", "WKS_MCP_TOKEN", "WKS_MCP_HUB_TOKEN"];
 pub fn is_host_authority(key: &OsStr) -> bool {
     let key = key.to_string_lossy();
@@ -24,6 +43,11 @@ impl SanitizeChildEnvironment for Command {
         }
         for key in HOST_AUTHORITY_KEYS {
             self.env_remove(key);
+        }
+        // A CLI found on the grown PATH needs it too, to find `node`. A PATH
+        // the caller set, before or after this, wins.
+        if let Some(path) = grown_path().filter(|_| !sets_path(self)) {
+            self.env("PATH", path);
         }
         self
     }

@@ -8,7 +8,7 @@ import { jobs, jobsError, loadJobs, seesJobs, jobRuns, loadJobRuns } from '../st
 import { esc, ic, when, errText, fmtElapsed } from '../util.js';
 import { notice } from '../ui.js';
 
-const LIVE = ['nextRunAt', 'running', 'lastRun', 'problems'];
+const LIVE = ['nextRunAt', 'running', 'lastRun', 'problems', 'access'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const spec = (job) => { const s = { ...job }; for (const k of LIVE) delete s[k]; return s; };
 const proposed = (j) => !!String(j.proposedBy || '').trim();
@@ -28,6 +28,14 @@ function action(a) {
   if (a.kind === 'shell') return `$ ${(a.shell && a.shell.command) || '?'}`;
   return a.kind || '';
 }
+// What a job's session may do (native fleet/jobs.rs Access::words).
+const ACCESS = {
+  default: 'Asks before it runs anything, and will wait for you',
+  acceptEdits: 'Edits files on its own; will wait for you for the rest',
+  auto: 'Runs edits and safe commands on its own; will wait for you for the rest',
+  plan: 'Only plans; will wait for you before it changes anything',
+  bypassPermissions: 'Full access: runs anything on this computer without asking you',
+};
 /** Everything the job will do (there is no editor). */
 function details(j) {
   const rows = [['Name', j.name || j.id], ['When', trigger(j.trigger)]];
@@ -35,8 +43,10 @@ function details(j) {
   if (a.kind === 'spawn') {
     const s = a.spawn || {};
     rows.push(['Agent in', s.cwd || '']);
-    const using = ['provider', 'model', 'effort', 'permissionMode'].map((k) => s[k]).filter(Boolean);
+    const using = ['provider', 'model', 'effort'].map((k) => s[k]).filter(Boolean);
     if (using.length) rows.push(['Using', using.join(' · ')]);
+    const mode = j.access && j.access.mode;
+    if (mode) rows.push(['Access', ACCESS[mode] || `Permission mode “${mode}”; may wait for you`]);
     (s.context || []).forEach((step, i) => rows.push([`Step ${i + 1}`, typeof step === 'string' ? step : JSON.stringify(step)]));
     rows.push(['Prompt', s.prompt || '']);
   } else if (a.kind === 'shell') {

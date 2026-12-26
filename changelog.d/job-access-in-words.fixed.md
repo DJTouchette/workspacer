@@ -1,0 +1,1 @@
+- A job's card always says what its sessions may do, warns when a job will stop and wait for your approval or runs with full access, and lets you pick the access when you approve it. The guide agents read no longer says a job's permission mode is lowered: it is used as written.

@@ -3004,6 +3004,26 @@ fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut T
         assert!(this.worktree_offered());
         assert!(!this.worktree_requested(), "off until chosen");
     });
+    // No commit yet: said, and nothing to switch on.
+    inspected(
+        &mut visual,
+        12,
+        "/work/project",
+        serde_json::json!({"path": "/work/project", "exists": true,
+            "git": {"branch": null, "changes": 1, "unborn": true}}),
+    );
+    click(&mut visual, "launch-worktree");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_offered());
+        assert!(!this.worktree_requested(), "it needs a first commit");
+    });
+    inspected(
+        &mut visual,
+        13,
+        "/work/project",
+        serde_json::json!({"path": "/work/project", "exists": true,
+            "git": {"branch": "main", "changes": 0, "unborn": false}}),
+    );
     click(&mut visual, "launch-worktree");
     workspace.read_with(&visual, |this, _| {
         assert!(this.worktree_requested());

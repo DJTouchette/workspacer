@@ -12,7 +12,7 @@ const AGENTS = [
   { id: 'claude', name: 'Claude', sub: 'Claude Code' },
   { id: 'codex', name: 'Codex', sub: 'OpenAI Codex' },
 ];
-let probe = null;   // launch.providers, once per app run
+let probe = null;   // launch.providers, as last answered
 
 /** The id this phone proposes for the session it starts, so the hub's
  *  `launch.progress` can be told from another launch's. (No randomUUID: a page
@@ -30,9 +30,10 @@ export function setupLabel(d) {
 }
 
 export function mount(root, ctx, params) {
+  const chosen = cfg && cfg.agents && cfg.agents.defaultProvider;
   const st = {
     cwd: params.get('cwd') || '',
-    provider: (cfg && cfg.agents && cfg.agents.defaultProvider === 'codex') ? 'codex' : 'claude',
+    provider: act.startProvider(chosen, probe), picked: false,
     model: null, models: null, modelsError: '', effort: '', mode: '', label: '', resume: null,
     task: newTask(), inspection: null, busy: false, worktree: false, launching: '', progress: '',
   };
@@ -161,7 +162,7 @@ export function mount(root, ctx, params) {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.agent) {
-      st.provider = b.dataset.agent; st.mode = st.provider === 'claude' ? 'default' : 'ask'; st.effort = ''; st.model = null;
+      st.picked = true; st.provider = b.dataset.agent; st.mode = st.provider === 'claude' ? 'default' : 'ask'; st.effort = ''; st.model = null;
       if (st.resume && st.resume.provider !== st.provider) st.resume = null;
       loadModels();
     } else if (b.hasAttribute('data-refresh')) loadModels(true);
@@ -270,8 +271,17 @@ export function mount(root, ctx, params) {
     } finally { st.busy = false; st.launching = ''; st.progress = ''; if (!gone) render(); }
   }
 
-  if (!probe && can('launch.providers')) {
-    call('launch.providers', {}).then((r) => { probe = Array.isArray(r) ? r : null; render(); }).catch(() => {});
+  // Asked again for each form: a CLI may have been installed since.
+  if (can('launch.providers')) {
+    call('launch.providers', {}).then((r) => {
+      if (Array.isArray(r)) probe = r;
+      const provider = act.startProvider(chosen, probe);
+      if (!st.picked && !st.resume && !st.busy && !st.model && !st.effort && provider !== st.provider) {
+        st.provider = provider; st.mode = provider === 'claude' ? 'default' : 'ask';
+        loadModels();
+      }
+      render();
+    }).catch(() => {});
   }
   let gone = false;
   const progress = on('event', (ev) => {

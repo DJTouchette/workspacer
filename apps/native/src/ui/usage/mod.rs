@@ -276,7 +276,7 @@ impl Workspace {
     /// Install prompts for agents the hub's host lacks, and sign-in prompts
     /// for accounts whose token has expired. Unknown install state never nags.
     pub(super) fn usage_notes(&self, accounts: &[Account]) -> Vec<(IconName, String)> {
-        let installed = |provider: &str| self.view.launch.installed.get(provider).copied();
+        let installed = |provider: &str| self.provider_installed(&provider.into());
         let mut notes: Vec<(IconName, String)> = [
             (Provider::Claude, "Claude Code"),
             (Provider::Codex, "Codex"),

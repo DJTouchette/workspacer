@@ -11,11 +11,13 @@
 //! job: clear `proposedBy` and arm it. A proposal that names `replaces` is
 //! applied by the hub to that job in place (keeping its id, history and
 //! on/off state), so the view shows it beside the job it would change.
+use crate::kernel::Provider;
+use crate::launch::{LaunchProvider, Permission};
 use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 
 /// Fields `jobs.list` adds to the spec; never sent back.
-const LIVE_FIELDS: [&str; 4] = ["nextRunAt", "running", "lastRun", "problems"];
+const LIVE_FIELDS: [&str; 5] = ["nextRunAt", "running", "lastRun", "problems", "access"];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +80,53 @@ impl Run {
     }
 }
 
+/// What a job may do without the user, in words. Nobody watches a job, so a
+/// session that asks stops at its first question until somebody answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Access {
+    /// A session with this permission mode.
+    Session(Permission),
+    /// A session whose full access comes from the user's settings, whatever
+    /// the job asks for.
+    Setting,
+    /// A session with a mode this client has no words for.
+    Unknown(String),
+    /// A shell command or a hub call: there is nothing to ask.
+    Direct,
+}
+
+impl Access {
+    pub fn words(&self) -> String {
+        match self {
+            Self::Session(Permission::Ask) => {
+                "Asks before it runs anything, and will wait for you".into()
+            }
+            Self::Session(Permission::AcceptEdits) => {
+                "Edits files on its own; will wait for you for the rest".into()
+            }
+            Self::Session(Permission::Auto) => {
+                "Runs edits and safe commands on its own; will wait for you for the rest".into()
+            }
+            Self::Session(Permission::Plan) => {
+                "Only plans; will wait for you before it changes anything".into()
+            }
+            Self::Session(Permission::FullAccess) => {
+                "Full access: runs anything on this computer without asking you".into()
+            }
+            Self::Setting => {
+                "Full access, from your settings: runs anything without asking you".into()
+            }
+            Self::Unknown(mode) => format!("Permission mode “{mode}”; may wait for you"),
+            Self::Direct => "Runs as you, without asking".into(),
+        }
+    }
+
+    /// It runs with no approval at all.
+    pub fn full(&self) -> bool {
+        matches!(self, Self::Session(Permission::FullAccess) | Self::Setting)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     pub id: String,
@@ -93,6 +142,7 @@ pub struct Job {
     /// Why it cannot work as written (it calls a method the hub no longer
     /// has).
     pub problems: Vec<String>,
+    pub access: Access,
     /// The stored spec exactly as listed, without the live fields.
     pub spec: Value,
 }
@@ -121,8 +171,68 @@ impl Job {
                 .flatten()
                 .filter_map(|problem| problem.as_str().map(str::to_owned))
                 .collect(),
+            access: Self::read_access(value),
             spec,
         })
+    }
+
+    /// What the hub says the job starts with, else (an older hub) what its
+    /// spec asks for.
+    fn read_access(value: &Value) -> Access {
+        if value["action"]["kind"] != "spawn" {
+            return Access::Direct;
+        }
+        if value["access"]["source"] == "setting" {
+            return Access::Setting;
+        }
+        let spawn = &value["action"]["spawn"];
+        let provider = spawn_provider(spawn);
+        let mode = match (
+            value["access"]["mode"].as_str(),
+            provider.claude_permissions(),
+        ) {
+            (Some(mode), _) => mode,
+            (None, true) => spawn["permissionMode"].as_str().unwrap_or("").trim(),
+            (None, false) => "",
+        };
+        match mode {
+            "" | "default" => Access::Session(Permission::Ask),
+            mode => Permission::from_wire(&provider, mode)
+                .map_or_else(|| Access::Unknown(mode.to_owned()), Access::Session),
+        }
+    }
+
+    /// The access the user may pick when approving this proposal. Empty when
+    /// the job's own mode does not decide it: no session, a setting that
+    /// grants more, or a provider that takes no mode from a job.
+    pub fn access_choices(&self) -> Vec<Permission> {
+        let provider = spawn_provider(&self.spec["action"]["spawn"]);
+        if !self.proposal()
+            || matches!(self.access, Access::Direct | Access::Setting)
+            || !provider.claude_permissions()
+        {
+            return Vec::new();
+        }
+        // The hub refuses the assistant's own jobs these two.
+        let assistants = self.spec["createdBy"] == "lookout";
+        Permission::choices(&provider)
+            .iter()
+            .copied()
+            .filter(|p| !assistants || !matches!(p, Permission::Auto | Permission::FullAccess))
+            .collect()
+    }
+
+    /// This proposal with the access the user picked instead of its own.
+    pub fn with_access(&self, permission: Permission) -> Self {
+        let mut job = self.clone();
+        let provider = spawn_provider(&job.spec["action"]["spawn"]);
+        if let Ok(mode) = permission.wire(&provider)
+            && job.spec["action"]["spawn"].is_object()
+        {
+            job.spec["action"]["spawn"]["permissionMode"] = json!(mode);
+            job.access = Access::Session(permission);
+        }
+        job
     }
 
     pub fn proposal(&self) -> bool {
@@ -198,7 +308,7 @@ impl Job {
             "spawn" => {
                 let spawn = &action["spawn"];
                 rows.push(("Session in".into(), text(spawn, "cwd")));
-                let using: Vec<String> = ["provider", "model", "effort", "permissionMode"]
+                let using: Vec<String> = ["provider", "model", "effort"]
                     .iter()
                     .map(|key| match *key {
                         "model" => {
@@ -243,11 +353,20 @@ impl Job {
             }
             _ => {}
         }
+        rows.push(("Access".to_owned(), self.access.words()));
         // `call` actions run inline only; the others may go to the queue.
         if action["kind"] != "call" {
             rows.push(("Host".to_owned(), self.host_label()));
         }
         rows
+    }
+}
+
+/// The provider a spawn action starts: Claude when it names none.
+fn spawn_provider(spawn: &Value) -> Provider {
+    match spawn["provider"].as_str().map(str::trim) {
+        None | Some("") => Provider::Claude,
+        Some(name) => Provider::from(name),
     }
 }
 
@@ -525,6 +644,85 @@ mod tests {
         assert_eq!(paused["enabled"], false);
         assert_eq!(paused["futureField"], json!({"kept":true}));
         assert!(paused.get("nextRunAt").is_none());
+    }
+
+    /// Every job says what it may do without the user. An older hub that
+    /// reports no access is read from the spec.
+    #[test]
+    fn access_is_always_said_in_words() {
+        let job = |value: Value| Job::parse(&value).unwrap();
+        let spawn = |provider: &str, mode: Value, access: Value| {
+            job(
+                json!({"id":"j","name":"J","proposedBy":"helper","trigger":{"kind":"manual"},
+                "access":access,
+                "action":{"kind":"spawn","spawn":{"cwd":"/w","prompt":"p",
+                    "provider":provider,"permissionMode":mode}}}),
+            )
+        };
+        let words = |job: &Job| {
+            let rows = job.details();
+            let row = rows.into_iter().find(|(label, _)| label == "Access");
+            row.expect("an Access row").1
+        };
+        let none = Value::Null;
+        for ask in [
+            spawn("", none.clone(), none.clone()),
+            spawn("claude", json!("default"), none.clone()),
+            // Codex ignores a job's mode, so it asks.
+            spawn("codex", json!("bypassPermissions"), none.clone()),
+        ] {
+            assert_eq!(ask.access, Access::Session(Permission::Ask));
+            assert!(words(&ask).contains("will wait for you"), "{}", words(&ask));
+            assert!(!ask.access.full());
+        }
+        let full = spawn("claude", json!("bypassPermissions"), none.clone());
+        assert!(full.access.full() && words(&full).starts_with("Full access"));
+        assert!(!words(&full).contains("wait"));
+        // The hub's word wins: a setting makes an ordinary job full access.
+        let setting = json!({"mode":"bypassPermissions","source":"setting"});
+        let set = spawn("claude", none.clone(), setting);
+        assert!(set.access.full() && words(&set).contains("settings"));
+        assert!(
+            set.access_choices().is_empty(),
+            "a mode would change nothing"
+        );
+        assert!(
+            set.approval().get("access").is_none(),
+            "not part of the spec"
+        );
+        assert!(words(&spawn("claude", json!("dontAsk"), none)).contains("dontAsk"));
+        let shell = job(json!({"id":"s","action":{"kind":"shell","shell":{"command":"true"}}}));
+        assert_eq!(words(&shell), "Runs as you, without asking");
+    }
+
+    #[test]
+    fn the_user_picks_the_access_a_proposal_is_approved_with() {
+        let proposal = |provider: &str, by: &str| {
+            Job::parse(
+                &json!({"id":"j","name":"J","proposedBy":"helper","createdBy":by,
+                "trigger":{"kind":"manual"},
+                "action":{"kind":"spawn","spawn":{"cwd":"/w","prompt":"p","provider":provider}}}),
+            )
+            .unwrap()
+        };
+        let mine = proposal("claude", "");
+        assert_eq!(
+            mine.access_choices(),
+            Permission::choices(&Provider::Claude)
+        );
+        let picked = mine.with_access(Permission::AcceptEdits);
+        assert_eq!(picked.access, Access::Session(Permission::AcceptEdits));
+        let approval = picked.approval();
+        assert_eq!(approval["action"]["spawn"]["permissionMode"], "acceptEdits");
+        assert_eq!(approval["action"]["spawn"]["prompt"], "p");
+        assert_eq!(approval["enabled"], true);
+        // Codex takes no mode from a job, and the assistant's jobs never
+        // skip approvals.
+        assert!(proposal("codex", "").access_choices().is_empty());
+        assert_eq!(
+            proposal("claude", "lookout").access_choices(),
+            [Permission::Ask, Permission::AcceptEdits, Permission::Plan]
+        );
     }
 
     #[test]

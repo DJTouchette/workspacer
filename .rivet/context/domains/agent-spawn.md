@@ -464,3 +464,22 @@ also ends any sign-in terminal that has had no viewer for 45 s
 arrived. Asking "Sign in…" again while a finished sign-in's window is open
 restarts it there.
 
+### Installing and signing in from Provider setup
+
+`terminals.create { setup: "install" | "sign-in", provider }` runs a command the
+hub holds (`launch/models.rs` `install_command`, `terminals.rs`
+`setup_command`): the client names only the step and the provider, and the
+command shown on the card comes from the same function through
+`launch.providers`' `install`. Native keys these `setup:<step>:<provider>`; they
+live and die like sign-in terminals (`terminal::one_off`) and setup is read
+again when one ends (`settle_setup_terminal`).
+
+A process keeps the `PATH` it started with. `claudemon::search_path` holds what
+was found since: `refresh()` asks the login shell again and only ever adds
+folders, `current()` is what every provider lookup searches, and
+`scrub_host_authority` hands it to the children, so a CLI found that way also
+finds its `node`. The process environment itself is never changed (other
+threads read it). `launch.providers { refresh: true }` and a start that finds
+no CLI refresh. Resolve a provider binary against `search_path::current()`,
+never `env::var("PATH")`. `WKS_NATIVE_KEEP_PATH` turns the refresh off.
+
