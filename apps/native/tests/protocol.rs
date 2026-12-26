@@ -5629,6 +5629,77 @@ async fn agent_terminals_start_the_hubs_configured_default_shell() {
     }
 }
 
+/// A connected window with one attached terminal, and what opens it again.
+async fn attached_terminal(hub: &mut Hub) -> (Controller, wks_native::sessions::terminal::Command) {
+    use wks_native::sessions::terminal::Command as T;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([])).await;
+    view(&controller, |v| v.shell.connected).await;
+    let open = T::Open {
+        agent: "a".into(),
+        cwd: "/work/repo".into(),
+        cols: 90,
+        rows: 20,
+    };
+    controller.command(Command::Terminal(open.clone())).unwrap();
+    let config = hub.frame("call", Some("config.get")).await;
+    config.result(json!({})).await;
+    let create = hub.frame("call", Some("terminals.create")).await;
+    create.result(json!({"sessionId":"shell-1"})).await;
+    let attach = hub.frame("call", Some("sessions.attachTerminal")).await;
+    attach.result(json!({"ok":true})).await;
+    (controller, open)
+}
+
+/// The hub runs a connection's calls side by side. A terminal hidden and
+/// shown again at once must not send its attach until the detach is answered:
+/// served the other way round, the detach undoes it and the terminal stays
+/// blank.
+#[tokio::test]
+async fn a_terminal_shown_again_attaches_only_after_its_detach_is_done() {
+    use wks_native::sessions::terminal::Command as T;
+    let mut hub = Hub::new().await;
+    let (controller, open) = attached_terminal(&mut hub).await;
+    controller
+        .command(Command::Terminal(T::Hide { agent: "a".into() }))
+        .unwrap();
+    let detach = hub.frame("call", Some("sessions.detachTerminal")).await;
+    controller.command(Command::Terminal(open)).unwrap();
+    view(&controller, |v| {
+        v.sessions.terminals["a"].status == wks_native::sessions::terminal::Status::Attaching
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Ok(frame) = hub.frames.try_recv() {
+        assert_ne!(frame.value["method"], "sessions.attachTerminal");
+    }
+    detach.result(json!({"ok":true})).await;
+    let attach = hub.frame("call", Some("sessions.attachTerminal")).await;
+    assert_eq!(attach.value["params"], json!({"sessionId":"shell-1"}));
+}
+
+/// The hub refusing a keepalive means it no longer streams the terminal: the
+/// window attaches again rather than staying as it was.
+#[tokio::test]
+async fn a_terminal_the_hub_stopped_streaming_is_attached_again() {
+    let mut hub = Hub::new().await;
+    let (_controller, _) = attached_terminal(&mut hub).await;
+    let keepalive = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let frame = hub.frames.recv().await.unwrap();
+            if frame.value["method"] == "sessions.terminalKeepalive" {
+                return frame;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    keepalive.result(json!({"ok":false})).await;
+    let attach = hub.frame("call", Some("sessions.attachTerminal")).await;
+    assert_eq!(attach.value["params"], json!({"sessionId":"shell-1"}));
+}
+
 #[tokio::test]
 async fn background_task_logs_and_stops_name_ids_never_paths() {
     use wks_native::requests::SessionsRequest;

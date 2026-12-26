@@ -101,6 +101,7 @@ mod republish_tests {
                 resize_pending: false,
                 resize_busy: true,
                 last_keepalive: Instant::now(),
+                detaching: Default::default(),
             },
         );
         let epoch = ctl.epoch;

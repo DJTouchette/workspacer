@@ -793,7 +793,8 @@ fn confine_to_job() {
 }
 
 /// Periodic durability sweep. Evicts archived (Stopped + stale) sessions from
-/// the in-memory map and trims bulky old event rows, on a slow interval.
+/// the in-memory map, trims bulky old event rows and gives their space back to
+/// the disk, on a slow interval.
 /// Session rows are never deleted here: History keeps every session
 /// (`store::history`). See `SessionStore::evict_stale_stopped` and
 /// `Db::trim_archived_events`.
@@ -801,6 +802,9 @@ fn spawn_maintenance_task(store: SessionStore, db: Db) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(MAINTENANCE_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Tool output is no longer stored; what an earlier engine stored goes
+        // once per run (an older engine may have run in between).
+        let mut stored_output = Some(0);
         // The first tick fires immediately, so the startup GC pass happens here
         // in the background (not synchronously before the servers bind), then
         // every MAINTENANCE_INTERVAL after.
@@ -823,8 +827,32 @@ fn spawn_maintenance_task(store: SessionStore, db: Db) {
                 Ok(Err(err)) => tracing::warn!(?err, "db retention prune failed"),
                 Err(err) => tracing::warn!(?err, "db retention prune task panicked"),
             }
+            if let Err(err) = compact_db(&db, &mut stored_output).await {
+                tracing::warn!(?err, "making the db file smaller failed; will retry");
+            }
         }
     });
+}
+
+/// Drop the tool output still stored after the row `stored_output` (`None`:
+/// all of it is gone), then give free space back to the disk. In short steps
+/// with a pause after each, as everything else waits for the same connection
+/// meanwhile, and so that shutting down waits for one step at most.
+pub(crate) async fn compact_db(db: &Db, stored_output: &mut Option<i64>) -> anyhow::Result<()> {
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+    while let Some(after) = *stored_output {
+        let db = db.clone();
+        *stored_output =
+            tokio::task::spawn_blocking(move || db.strip_stored_output(after)).await??;
+        tokio::time::sleep(PAUSE).await;
+    }
+    loop {
+        let db = db.clone();
+        if !tokio::task::spawn_blocking(move || db.give_back_space()).await?? {
+            return Ok(());
+        }
+        tokio::time::sleep(PAUSE).await;
+    }
 }
 
 /// Upper bound on hook events committed in one transaction.

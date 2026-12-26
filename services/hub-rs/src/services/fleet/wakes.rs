@@ -69,6 +69,8 @@ struct Action {
 #[derive(Default)]
 struct State {
     previous: BTreeMap<String, String>,
+    /// Sessions that worked since their last observed row (`Wakes::worked`).
+    worked: BTreeSet<String>,
     generations: BTreeMap<String, u64>,
     sequence: u64,
     groups: BTreeMap<(String, String, bool), Pending>,
@@ -152,6 +154,7 @@ impl Wakes {
     pub fn forget(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
         state.previous.remove(id);
+        state.worked.remove(id);
         state.generations.remove(id);
         state.blocks.remove(id);
         state.signatures.remove(id);
@@ -173,6 +176,11 @@ impl Wakes {
                     .insert(id.into(), text(row, "ambientState").into());
             }
         }
+    }
+    /// `id` worked since its last observed row. The next row is a finish if it
+    /// is idle, though no row ever showed the turn.
+    pub fn worked(&self, id: &str) {
+        self.state.lock().unwrap().worked.insert(id.into());
     }
     fn is_remote(&self, worker: &str) -> bool {
         self.remote
@@ -247,6 +255,7 @@ impl Wakes {
         };
         let mut state = self.state.lock().unwrap();
         let previous = state.previous.insert(id.into(), mode.into());
+        let worked = state.worked.remove(id) || previous.as_deref().is_some_and(working);
         let continuous_block = previous.as_deref().is_some_and(blocked) && blocked(mode);
         if previous.as_deref() != Some(mode) && !continuous_block {
             state.sequence += 1;
@@ -271,9 +280,8 @@ impl Wakes {
         }
         // A blocked worker that is stopped never gets back to working, so its
         // end is the edge. One that merely unblocks to idle is not a finish.
-        let finished = mode == "idle"
-            && (previous.as_deref().is_some_and(working)
-                || (previous.as_deref().is_some_and(blocked) && ended(row)));
+        let finished =
+            mode == "idle" && (worked || (previous.as_deref().is_some_and(blocked) && ended(row)));
         if finished && parent_available {
             schedule_for(
                 &mut state,
@@ -286,7 +294,7 @@ impl Wakes {
                 remote,
             );
         }
-        if working(mode) {
+        if worked || working(mode) {
             state.finishes.remove(id);
         }
     }
@@ -999,6 +1007,32 @@ mod remote_tests {
         let returns = TestReturns::new();
         Arc::get_mut(&mut service).unwrap().remote = Some(returns.clone());
         (service, returns, rows, sent)
+    }
+    /// Its rows never showed the turn, so what the engine's updates said does.
+    #[tokio::test]
+    async fn a_turn_between_two_rows_is_a_finish_and_an_idle_row_alone_is_not() {
+        let (service, returns, rows, _) = fixture();
+        let idle = {
+            let mut rows = rows.lock().unwrap();
+            let worker = rows.get_mut("worker").unwrap();
+            worker["ambientState"] = json!("idle");
+            worker.clone()
+        };
+        service.observe(&idle, 0);
+        service.observe(&idle, 10);
+        service.tick(10_000).await.unwrap();
+        assert!(returns.entries.lock().unwrap().is_empty());
+        service.worked("worker");
+        service.observe(&idle, 20_000);
+        service.observe(&idle, 20_010);
+        service.tick(30_000).await.unwrap();
+        assert_eq!(returns.entries.lock().unwrap().len(), 1);
+        // Still at work when read: its end is a later row's.
+        let mut busy = idle.clone();
+        busy["ambientState"] = json!("streaming");
+        service.worked("worker");
+        service.observe(&busy, 40_000);
+        assert!(service.state.lock().unwrap().groups.is_empty());
     }
     #[tokio::test]
     async fn boot_idle_remote_finish_backstop_reports_once_without_local_delivery() {

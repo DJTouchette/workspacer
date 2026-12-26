@@ -178,6 +178,9 @@ pub(crate) trait TaskHistory: Send + Sync {
 pub(crate) trait WakeObserver: Send + Sync {
     /// Seed from the first projection without delivering anything.
     fn prime(&self, rows: &[Value]);
+    /// `id` worked since its last observed row, whatever its next one says: a
+    /// turn can start and end between two reads of the projection.
+    fn worked(&self, id: &str);
     fn observe(&self, row: &Value, now_ms: i64);
     fn forget(&self, id: &str);
 }
