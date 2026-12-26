@@ -147,6 +147,25 @@ fn session_key(host: Option<&str>, id: &str) -> String {
     }
 }
 
+/// Whether other agents still do `id`'s work, as its row would say ("Agents
+/// working"). `rows` is one hub's whole list.
+pub fn agents_working(id: &str, rows: &[Value]) -> bool {
+    use workspacer_kernel::sidebar::{Delegated, delegated};
+    let fleet: Vec<Session> = rows
+        .iter()
+        .filter_map(|row| {
+            let id = session_seen::row_id(row)?;
+            let mut session = Session::new(id.to_owned(), id, None);
+            session.merge(row);
+            Some(session)
+        })
+        .collect();
+    fleet
+        .iter()
+        .find(|session| session.id == id)
+        .is_some_and(|session| delegated(session, &fleet) == Some(Delegated::Agents))
+}
+
 /// The sessions followed, in the hub's order.
 #[derive(Default)]
 struct Fleet {
