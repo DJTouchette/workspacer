@@ -78,11 +78,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - On a slow machine, several writers of one project brief wait for each other
   instead of the last giving up after three seconds.
 - A session deleted from History just after it stopped no longer comes back.
-- Workspacer uses less memory when it runs for days: on Linux, the memory of
-  paused and ended chats now goes back to the system.
-- The session database stays small. It no longer keeps the output of every tool
-  call of terminal sessions, output stored earlier is removed, and the file
-  shrinks. Chats are not affected: they are read from the provider's transcript.
 
 ### Removed
 - The limit on how many queued agents a host runs (`queue.maxAgents`, "session
