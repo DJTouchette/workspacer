@@ -17,17 +17,20 @@ const FLEET_HEADERS = {
   progress: '[fleet] Progress update from a worker — it is STILL RUNNING; this is NOT a completion:',
 };
 const FLEET_ALT_HEADERS = { 'worker-finished': '[fleet] Worker FAILED — did not complete:' };
+const FLEET_ENDED_HEADERS = { 'worker-finished': '[fleet] Worker ended without finishing its turn:' };
 const FLEET_ENTRY_RE =
-  /^(.+?) \(session:([\w-]+), (?:cwd (.+?)|(approval|question))\)(?: — (stopped\/killed))?(?: — FAILED: ((?:(?! — ).)+))?(?: — crossed: ((?:(?! — ).)+))?(?: — (NEEDS A DECISION))?(?: — (?:last reply: (.*)|reports: (.*)))?$/;
+  /^(.+?) \(session:([\w-]+), (?:cwd (.+?)|(approval|question))\)(?: — (stopped\/killed))?(?: — (stopped by the user(?:: (?:(?! — ).)+)?|its process ended: (?:(?! — ).)+|interrupted when the app closed))?(?: — has (\d+) child(?:ren)? still running)?(?: — FAILED: ((?:(?! — ).)+))?(?: — crossed: ((?:(?! — ).)+))?(?: — (NEEDS A DECISION))?(?: — (?:last reply: (.*)|reports: (.*)))?$/;
 
 function parseFleetEntry(body) {
   const m = FLEET_ENTRY_RE.exec(body);
   if (!m) return null;
-  const [, label, sessionId, cwd, blockedOn, stopped, failed, crossed, decision, lastReply, note] = m;
+  const [, label, sessionId, cwd, blockedOn, stopped, ended, running, failed, crossed, decision, lastReply, note] = m;
   const e = { label, sessionId };
   if (cwd !== undefined) e.cwd = cwd;
   if (blockedOn) e.blockedOn = blockedOn;
   if (stopped) e.stopped = true;
+  if (ended) e.ended = ended;
+  if (running) e.running = Number(running);
   if (failed) e.failed = failed;
   if (crossed) e.crossed = crossed;
   if (decision) e.needsDecision = true;
@@ -66,7 +69,7 @@ function attachFleetResultBlocks(tailLines, entries) {
 export function parseFleetMessage(text) {
   const trimmed = String(text || '').trim();
   for (const kind of Object.keys(FLEET_HEADERS)) {
-    const header = [FLEET_HEADERS[kind], FLEET_ALT_HEADERS[kind]].find((h) => h && trimmed.startsWith(h));
+    const header = [FLEET_HEADERS[kind], FLEET_ALT_HEADERS[kind], FLEET_ENDED_HEADERS[kind]].find((h) => h && trimmed.startsWith(h));
     if (!header) continue;
     const rest = trimmed.slice(header.length);
     if (!rest.startsWith('\n')) return null;
@@ -215,29 +218,45 @@ const KIND = {
   blocked: { title: ['Supervisor · decision needed', 'Supervisor · decisions needed'], tone: 'warning', icon: 'triangle-alert' },
 };
 const FAILED = { title: ['Fleet · worker failed', 'Fleet · workers failed'], tone: 'error', icon: 'circle-x' };
+const ENDED = { title: ['Fleet · worker ended', 'Fleet · workers ended'], tone: 'warning', icon: 'triangle-alert' };
 const MOMENT = { title: ['Fleet · watched agent', 'Fleet · watched agents'], tone: 'success', icon: 'circle-check' };
+
+/** How a session ended, as a wake or a watch says it. Null when it did not. */
+const endingBadge = (words) => {
+  if (words.startsWith('stopped by the user')) return ['Stopped by you', 'muted'];
+  if (words.startsWith('its process ended')) return ['Process ended', 'error'];
+  if (words.startsWith('interrupted')) return ['Interrupted', 'warning'];
+  return null;
+};
 
 /** The moment a watch was asked for (`notify_when` with `on`), said as the hub
  *  words it. Null when a number was crossed. */
 const watchedMoment = (e) => {
   const c = e.crossed || '';
   if (c.startsWith('finished its turn')) return ['Finished', 'success'];
+  if (c.startsWith('failed: ')) return ['Failed', 'error'];
   if (c.startsWith('waiting for ')) return ['Waiting', 'warning'];
   if (/^(ended;|gone from the hub;)/.test(c)) return ['Ended', 'muted'];
-  return null;
+  return endingBadge(c);
 };
 
 export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () => false } = {}) {
   const allFailed = msg.kind === 'worker-finished' && msg.entries.every((e) => e.failed);
   const moments = msg.kind === 'threshold' ? msg.entries.map(watchedMoment) : [];
   const watched = moments.length > 0 && moments.every(Boolean);
-  const meta = allFailed ? FAILED : !watched ? KIND[msg.kind]
-    : moments.some((m) => m[1] === 'warning') ? { ...MOMENT, tone: 'warning', icon: 'triangle-alert' } : MOMENT;
+  const allEnded = msg.kind === 'worker-finished' && msg.entries.every((e) => e.ended);
+  const saw = (tone) => moments.some((m) => m[1] === tone);
+  const meta = allFailed ? FAILED : allEnded ? ENDED : !watched ? KIND[msg.kind]
+    : saw('error') ? { ...MOMENT, tone: 'error', icon: 'circle-x' }
+      : saw('warning') ? { ...MOMENT, tone: 'warning', icon: 'triangle-alert' }
+        : saw('success') ? MOMENT : { ...MOMENT, tone: 'muted' };
   const plural = msg.entries.length > 1;
   const rows = msg.entries.map((e) => {
     const badges = [];
     if (e.stopped) badges.push('<span class="badge error">Stopped</span>');
     if (e.failed) badges.push(`<span class="badge error" title="${esc(e.failed)}">Failed</span>`);
+    else if (e.ended) { const [name, tone] = endingBadge(e.ended); badges.push(`<span class="badge ${tone}">${name}</span>`); }
+    else if (e.running) badges.push(`<span class="badge">${e.running === 1 ? '1 child' : `${e.running} children`} still running</span>`);
     else if (msg.kind === 'worker-finished' || msg.kind === 'catch-up') badges.push('<span class="badge success">Finished</span>');
     const moment = watchedMoment(e);
     if (moment) badges.push(`<span class="badge ${moment[1]}">${moment[0]}</span>`);
@@ -248,6 +267,7 @@ export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () 
     const replyKey = `${openKey}:${e.sessionId}:reply`;
     const detail = [
       e.failed ? `<div class="fr-note t-error">${esc(e.failed)}</div>` : '',
+      e.ended ? `<div class="fr-note">${esc(e.ended)}</div>` : '',
       moment ? `<div class="fr-note">${esc(e.crossed)}</div>` : '',
       e.note ? `<div class="fr-note">${esc(e.note)}</div>` : '',
       resultCardHtml(e.result, e.resultError, { openKey: `${openKey}:${e.sessionId}`, open }),

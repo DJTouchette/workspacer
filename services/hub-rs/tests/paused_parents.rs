@@ -5,6 +5,9 @@
 //! fake Claude stream CLI; no model calls) with the shortest idle shutdown a
 //! user can set. It takes a little over a minute: the engine looks for idle
 //! sessions once a minute.
+//!
+//! And across a restart of the hub, in the same way: what the closing app cut
+//! off, who was waiting for it, and what the user stopped themselves.
 use claudemon::{
     child_env::SanitizeChildEnvironment,
     daemon::{ServeConfig, embedded::Options as EngineOptions},
@@ -17,17 +20,15 @@ use std::{
 };
 use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
-const TEST: &str = "a_paused_session_is_told_what_it_waits_for";
-
-#[test]
-fn a_paused_session_is_told_what_it_waits_for() {
+/// Run `body` in a process of its own, as the test `name`, on the fake CLI.
+fn isolated<F: Future<Output = ()>>(name: &str, body: impl FnOnce(PathBuf) -> F) {
     if let Some(root) = std::env::var_os("WKS_HISTORY_FIXTURE") {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap()
-            .block_on(run(PathBuf::from(root)));
+            .block_on(body(PathBuf::from(root)));
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -53,7 +54,7 @@ fn a_paused_session_is_told_what_it_waits_for() {
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .process_group(0)
-        .args(["--exact", &exact_name!(TEST), "--nocapture"])
+        .args(["--exact", name, "--nocapture"])
         .env_clear()
         .env(
             "PATH",
@@ -86,6 +87,21 @@ fn a_paused_session_is_told_what_it_waits_for() {
     );
 }
 
+#[test]
+fn a_paused_session_is_told_what_it_waits_for() {
+    isolated(
+        &exact_name!("a_paused_session_is_told_what_it_waits_for"),
+        paused_for_idleness,
+    );
+}
+#[test]
+fn a_restart_loses_neither_a_child_nor_a_watch() {
+    isolated(
+        &exact_name!("a_restart_loses_neither_a_child_nor_a_watch"),
+        restarted,
+    );
+}
+
 async fn until(phase: &str, seconds: u64, mut condition: impl AsyncFnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(seconds), async {
         while !condition().await {
@@ -114,65 +130,11 @@ async fn row(client: &Client, id: &str) -> Value {
         .unwrap_or_default()
 }
 
-async fn run(root: PathBuf) {
-    let project = root.join("project");
-    std::fs::create_dir(&project).unwrap();
-    std::fs::create_dir(root.join("config")).unwrap();
-    Config::open(root.join("config/config.yaml"))
-        .save(
-            json!({
-                "agents":{"binaries":{"claude":root.join("bin/claude")}},
-                "sessions":{"idleShutdownMinutes":1},
-                "claude":{"transport":"stream","defaultModel":"sonnet"}}),
-            true,
-        )
-        .unwrap();
-    let mut options = Options::default();
-    options.token = "fixture-owner".into();
-    options.listen = Some("127.0.0.1:0".parse().unwrap());
-    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
-    options.scoped_tokens = Some(root.join("config/tokens.json"));
-    options.config_dir = Some(root.join("config"));
-    options.data_dir = Some(root.join("data"));
-    options.home_dir = Some(root.join("home"));
-    let backend = Backend::start(
-        ServeConfig {
-            host: "127.0.0.1".into(),
-            hook_port: 0,
-            api_port: 0,
-            db_path: root.join("state.db"),
-        },
-        EngineOptions {
-            usage_poll_on_boot: Some(false),
-        },
-        options,
-    )
-    .await
-    .unwrap();
-    until("launch ready", 30, async || {
-        let health = backend.handle().health().await;
-        health.is_ok_and(|health| health["launchReady"] == true)
-    })
-    .await;
-    let address = backend.handle().ready().await.unwrap().unwrap();
-    let client = Client::connect_remote(&format!("ws://{address}/bus"), "fixture-owner")
-        .await
-        .unwrap();
+async fn paused_for_idleness(root: PathBuf) {
+    prepare(&root);
+    let (backend, client) = start(&root).await;
     let spawn = async |label: &str, parent: &str, message: &str| {
-        let spawned = client
-            .call(
-                "launch.spawn",
-                json!({"cwd":project,"provider":"claude","transport":"stream","label":label,
-                    "parentSessionId":parent,"message":message}),
-            )
-            .await
-            .unwrap();
-        let id = spawned["sessionId"].as_str().unwrap().to_owned();
-        until(&format!("{label} read its task"), 30, async || {
-            !read(&root, &id, message).is_empty()
-        })
-        .await;
-        id
+        launch(&client, &root, label, parent, message).await
     };
     let parent = spawn("Parent", "", "delegate").await;
     let noted = spawn("Noted", "", "delegate").await;
@@ -247,6 +209,170 @@ async fn run(root: PathBuf) {
     .unwrap();
     assert!(journal.to_string().contains(&child), "{journal}");
     std::fs::write(root.join("reporter-done"), "").unwrap();
+    client.close();
+    backend.shutdown().await.unwrap();
+}
+
+fn prepare(root: &Path) {
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(root.join("config")).unwrap();
+    Config::open(root.join("config/config.yaml"))
+        .save(
+            json!({
+                "agents":{"binaries":{"claude":root.join("bin/claude")}},
+                "sessions":{"idleShutdownMinutes":1},
+                "claude":{"transport":"stream","defaultModel":"sonnet"}}),
+            true,
+        )
+        .unwrap();
+}
+
+async fn start(root: &Path) -> (Backend, Client) {
+    let mut options = Options::default();
+    options.token = "fixture-owner".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.scoped_tokens = Some(root.join("config/tokens.json"));
+    options.config_dir = Some(root.join("config"));
+    options.data_dir = Some(root.join("data"));
+    options.home_dir = Some(root.join("home"));
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: root.join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    until("launch ready", 30, async || {
+        let health = backend.handle().health().await;
+        health.is_ok_and(|health| health["launchReady"] == true)
+    })
+    .await;
+    let address = backend.handle().ready().await.unwrap().unwrap();
+    let client = Client::connect_remote(&format!("ws://{address}/bus"), "fixture-owner")
+        .await
+        .unwrap();
+    (backend, client)
+}
+
+async fn launch(client: &Client, root: &Path, label: &str, parent: &str, message: &str) -> String {
+    let spawned = client
+        .call(
+            "launch.spawn",
+            json!({"cwd":root.join("project"),"provider":"claude","transport":"stream","label":label,
+                "parentSessionId":parent,"message":message}),
+        )
+        .await
+        .unwrap();
+    let id = spawned["sessionId"].as_str().unwrap().to_owned();
+    until(&format!("{label} read its task"), 30, async || {
+        !read(root, &id, message).is_empty()
+    })
+    .await;
+    id
+}
+
+async fn restarted(root: PathBuf) {
+    prepare(&root);
+    let (backend, client) = start(&root).await;
+    let parent = launch(&client, &root, "Parent", "", "delegate").await;
+    let watcher = launch(&client, &root, "Watcher", "", "watch").await;
+    let child = launch(&client, &root, "Child", &parent, "work until child-done").await;
+    let stopped = launch(&client, &root, "Stopped", &parent, "work until never").await;
+    client
+        .call(
+            "fleet.notifyWhen",
+            json!({"sessionId":child,"notifySessionId":watcher,"on":["finished"]}),
+        )
+        .await
+        .unwrap();
+    // One the user goes on with through the desktop app, which launches it.
+    let launched = launch(&client, &root, "Launched", "", "delegate").await;
+    let other = launch(&client, &root, "Other", &launched, "work until other-done").await;
+    // The user ends one: its parent hears that it was them.
+    client
+        .call(
+            "sessions.signal",
+            json!({"sessionId":stopped,"signal":"SIGTERM"}),
+        )
+        .await
+        .unwrap();
+    until("the parent heard of the stop", 40, async || {
+        !read(&root, &parent, "stopped by the user: do not restart it").is_empty()
+    })
+    .await;
+    // The app closes while the other child works.
+    client.close();
+    backend.shutdown().await.unwrap();
+
+    let (backend, client) = start(&root).await;
+    let paused = async || {
+        let rows = client.call("sessions.snapshots", json!({})).await.unwrap();
+        let rows = rows.as_array().unwrap().iter();
+        rows.filter(|row| row["pausedWithApp"] == true)
+            .map(|row| row["sessionId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    until("the paused child is listed", 30, async || {
+        paused().await.contains(&child)
+    })
+    .await;
+    assert!(!paused().await.contains(&stopped));
+    // The user's next message brings the parent back, with the news first.
+    let say = async |id: &str, text: &str| {
+        client
+            .call(
+                "sessions.sendMessage",
+                json!({"sessionId":id,"text":text,"resumePaused":true}),
+            )
+            .await
+            .unwrap();
+        until(text, 30, async || !read(&root, id, text).is_empty()).await;
+        read(&root, id, text).remove(0)
+    };
+    let told = say(&parent, "how is it going?").await;
+    assert!(told.starts_with("While you were away"), "{told}");
+    assert!(
+        told.contains(&format!(
+            "- interrupted when the app closed: Child (session:{child})"
+        )),
+        "{told}"
+    );
+    assert!(!told.contains(&stopped), "{told}");
+    client
+        .call(
+            "launch.spawn",
+            json!({"cwd":root.join("project"),"provider":"claude","transport":"stream",
+                "resumeSessionId":launched,"message":"go on"}),
+        )
+        .await
+        .unwrap();
+    until("the launch carried the message", 30, async || {
+        !read(&root, &launched, "go on").is_empty()
+    })
+    .await;
+    let news = format!("- interrupted when the app closed: Other (session:{other})");
+    assert!(read(&root, &launched, "go on")[0].contains(&news));
+    // Nothing of it is told to a session with no children; its watch is.
+    assert_eq!(say(&watcher, "and here?").await, "and here?");
+    until("the watcher was told", 60, async || {
+        !read(&root, &watcher, "crossed: interrupted when the app closed").is_empty()
+    })
+    .await;
+    // Told once, and nobody but the user brings the child back.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(read(&root, &parent, &child).len(), 1);
+    assert_eq!(read(&root, &launched, &other).len(), 1);
+    assert_eq!(read(&root, &watcher, &child).len(), 1);
+    assert_eq!(read(&root, &child, "").len(), 1);
     client.close();
     backend.shutdown().await.unwrap();
 }
