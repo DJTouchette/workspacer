@@ -14,11 +14,71 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Rust caches are written by main only (save-if). The repository's cache quota
+# is 10 GB; when every pull request wrote its own copies they evicted each
+# other and every job on every branch compiled from nothing.
+env:
+  CARGO_INCREMENTAL: '0'
+  # No test reads debug information, and it is most of what gets linked.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
 jobs:
-  release-check-runner:
+  # Which parts a pull request can affect (scripts/ci-changes.py). Pushes to
+  # main and manual runs do everything, so nothing skipped here goes unchecked.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      crates: ${{ steps.parts.outputs.crates }}
+      claudemon: ${{ steps.parts.outputs.claudemon }}
+      hub: ${{ steps.parts.outputs.hub }}
+      hub_os: ${{ steps.parts.outputs.hub_os }}
+      shim_win: ${{ steps.parts.outputs.shim_win }}
+      capability: ${{ steps.parts.outputs.capability }}
+      latency: ${{ steps.parts.outputs.latency }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      # A pull request is checked out as its merge into the base, so the first
+      # parent is the base and the difference is exactly the pull request.
+      - id: parts
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames HEAD^1 HEAD > changed
+            cat changed
+            python3 scripts/ci-changes.py < changed | tee -a "$GITHUB_OUTPUT"
+          else
+            python3 scripts/ci-changes.py --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  # Everything that needs no compiler, on every pull request.
+  repo-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # Every other job is directory-scoped: landing/docs.html once shipped
+      # conflict markers because landing/ sits inside no job's blast radius.
+      # Only the start/end markers: a line of seven equals signs is also a
+      # valid setext heading underline.
+      - name: No unresolved conflict markers
+        run: |
+          if git grep -InE '^(<<<<<<< |>>>>>>> )' -- .; then
+            echo "::error::Unresolved git conflict markers found in the files listed above (see file:line)."
+            exit 1
+          fi
+      - name: Pull request job selection
+        run: python3 -B -m unittest discover -s scripts -p 'test_ci_changes.py' -v
+      # Generated launch skills/doctrine, MCP catalog, capability reference
+      # and the compiled phone client.
+      - name: Generated hub assets are current
+        run: make check-hub-rust-assets
+      - name: Portable MCP catalog and wire contracts
+        run: make check-hub-mcp-catalog
       - name: Release runner regressions (fake systemd, no services or builds)
         run: python3 -B -m unittest discover -s scripts -p 'test_release_check.py' -v
       - name: Migration review evidence regressions
@@ -41,51 +101,11 @@ jobs:
         run: node --test apps/native/scripts/windows-payload.test.mjs
 
   # ---------------------------------------------------------------------------
-  # Repo-root guard: unresolved git conflict markers. Every other job in this
-  # file is directory-scoped (working-directory: apps/*, services/*) —
-  # landing/docs.html shipped conflict markers to master in 31fde022 because
-  # landing/ sits inside no job's blast radius. This job has no
-  # working-directory override and no toolchain setup, so it stays cheap and
-  # actually covers the whole tree via `git grep` (tracked files only, skips
-  # node_modules for free).
-  #
-  # Pattern is just the two start/end markers, not the `=======` separator:
-  # a bare line of seven equals signs is also valid setext-heading underline
-  # and legitimate table/ASCII-art separator syntax, so it's not unambiguous
-  # the way `<<<<<<< ` and `>>>>>>> ` are (git always emits a ref/branch name
-  # after them). Repo currently has zero legitimate `^=======$` lines, but the
-  # narrower pattern is the one that can't false-positive as the repo grows.
-  # ---------------------------------------------------------------------------
-  conflict-markers:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: No unresolved conflict markers
-        run: |
-          if git grep -InE '^(<<<<<<< |>>>>>>> )' -- .; then
-            echo "::error::Unresolved git conflict markers found in the files listed above (see file:line)."
-            exit 1
-          fi
-
-  # ---------------------------------------------------------------------------
-  # Hub-owned assets: generated launch skills/doctrine, MCP catalog, capability
-  # reference and the compiled phone client. Plain Python/Node, no installs.
-  # ---------------------------------------------------------------------------
-  hub-assets:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Generated hub assets are current
-        run: make check-hub-rust-assets
-
-  # ---------------------------------------------------------------------------
   # claudemon (Rust): cargo test + clippy. Same Swatinem cache as release.yml.
   # ---------------------------------------------------------------------------
   claudemon:
+    needs: changes
+    if: needs.changes.outputs.claudemon == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -101,6 +121,7 @@ jobs:
       - name: Cache Rust build (claudemon)
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: services/claudemon
 
       - name: Format check
@@ -120,108 +141,49 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
   # ---------------------------------------------------------------------------
-  # workspacer-shim (Rust): the per-agent shim binary and its protocol crate.
-  # Its tests run the real binary against a test agent on every platform
-  # (Windows: loopback TCP, job object, ConPTY), plus shell agents on Unix.
+  # The small crates: the shared kernel (with its vocabulary drift check
+  # against services/hub-rs/assets/hub-vocabulary.json), the TUI, and the agent
+  # shim's Linux tests. The shim's Windows and macOS tests are in shim-windows
+  # and hub-macos.
   # ---------------------------------------------------------------------------
-  shim:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: crates/workspacer-shim
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache Rust build (shim)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/workspacer-shim
-
-      - name: Format check
-        run: cargo fmt --check
-
-      - name: Test
-        run: cargo test --locked --no-fail-fast
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-  # ---------------------------------------------------------------------------
-  # workspacer-kernel (Rust): the shared kernel crate every Rust product takes
-  # as a path dependency. fmt --check + test (incl. the vocabulary drift
-  # check against services/hub-rs/assets/hub-vocabulary.json) + clippy.
-  # ---------------------------------------------------------------------------
-  kernel:
+  crates:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: crates/workspacer-kernel
+    env:
+      CRATES: crates/workspacer-kernel crates/workspacer-shim apps/tui
     steps:
       - uses: actions/checkout@v5
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-
-      - name: Cache Rust build (kernel)
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/workspacer-kernel
-
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            crates/workspacer-kernel
+            crates/workspacer-shim
+            apps/tui
       - name: Format check
-        run: cargo fmt --check
-
+        run: for dir in $CRATES; do (cd "$dir" && cargo fmt --check) || exit 1; done
       - name: Test
-        run: cargo test --locked --no-fail-fast
-
-      # The tree is clippy-clean, so warnings are hard errors.
+        run: |
+          status=0
+          for dir in $CRATES; do (cd "$dir" && cargo test --locked --no-fail-fast) || status=1; done
+          exit $status
+      # The trees are clippy-clean, so warnings are hard errors.
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-  # ---------------------------------------------------------------------------
-  # tui (Rust): cargo fmt --check + test + clippy.
-  # ---------------------------------------------------------------------------
-  tui:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/tui
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache Rust build (tui)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/tui
-
-      - name: Format check
-        run: cargo fmt --check
-
-      - name: Test
-        run: cargo test --locked --no-fail-fast
-
-      # The tree is clippy-clean, so warnings are hard errors.
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          status=0
+          for dir in $CRATES; do (cd "$dir" && cargo clippy --locked --all-targets -- -D warnings) || status=1; done
+          exit $status
 
   # ---------------------------------------------------------------------------
   # Shared Rust backend, standalone CLI, and captured compatibility fixtures.
+  # ---------------------------------------------------------------------------
   hub:
+    needs: changes
+    if: needs.changes.outputs.hub == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -231,6 +193,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             services/hub-rs
             apps/tui
@@ -251,7 +214,10 @@ jobs:
         working-directory: .
         run: make test-tui-rust-backend WKS_RUST_BACKEND_BIN="$GITHUB_WORKSPACE/services/hub-rs/target/debug/workspacer-rust"
 
+  # Pull requests run this only when they touch the bus itself; main always.
   hub-latency:
+    needs: changes
+    if: needs.changes.outputs.latency == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -259,6 +225,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: services/hub-rs
           shared-key: hub-latency-release
           cache-bin: false
@@ -277,6 +244,8 @@ jobs:
           retention-days: 14
 
   capability-parameters:
+    needs: changes
+    if: needs.changes.outputs.capability == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -285,36 +254,49 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/capability-source-check
       - name: Trace Rust capability parameter contracts
         run: make check-hub-capability-parameters
-      - name: Verify portable MCP catalog and wire contracts
-        run: make check-hub-mcp-catalog
 
-  # The engine driving a real wks-shim on Windows: loopback TCP with the
-  # shim's token, an agent that outlives its engine and is picked up again.
-  agent-shim-windows:
+  # The shim's own tests on Windows (loopback TCP, job object, ConPTY), then
+  # the engine driving a real wks-shim there: an agent that outlives its engine
+  # and is picked up again.
+  shim-windows:
+    needs: changes
+    if: needs.changes.outputs.shim_win == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             crates/workspacer-shim
             services/claudemon
-
+      - name: Shim tests
+        working-directory: crates/workspacer-shim
+        run: cargo test --locked --no-fail-fast
+      - name: Shim clippy
+        working-directory: crates/workspacer-shim
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build the agent shim and its test agent
         working-directory: crates/workspacer-shim
         run: cargo build --locked --bins --examples
-
       - name: Engine reattach on Windows
         working-directory: services/claudemon
         run: cargo test --locked --no-fail-fast --test agent_shim_portable --test agent_shim_relaunch --test failed_start
+      - name: Native PTY exit with the ConPTY master retained
+        working-directory: services/claudemon
+        run: cargo test --locked --lib native_pty_child_exit_retires_current_generation_with_conpty_master_retained
 
   # Exercise actual Windows filesystem/process branches.
   containment-windows:
+    needs: changes
+    if: needs.changes.outputs.hub_os == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -322,6 +304,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             services/hub-rs
             tools/windows-contract-check
@@ -358,3 +341,46 @@ jobs:
       - name: Windows process and path contracts
         working-directory: tools/windows-contract-check
         run: cargo test --locked --no-fail-fast
+
+  # Everything but the native app that needs a Mac, in one job: macOS runners
+  # are the scarce ones, and each extra job waits in their queue again.
+  hub-macos:
+    needs: changes
+    if: needs.changes.outputs.hub_os == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            crates/workspacer-shim
+            services/claudemon
+            services/hub-rs
+      - name: Install search engine
+        run: command -v rg || brew install ripgrep
+      - name: Agent shim tests and clippy
+        working-directory: crates/workspacer-shim
+        run: |
+          cargo test --locked --no-fail-fast
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Unreaped process-group cleanup
+        working-directory: services/claudemon
+        run: cargo test --locked --no-fail-fast --lib -- child_group::tests pty_owned::macos_tests
+      - name: Shared Rust services and standalone lifecycle
+        working-directory: services/hub-rs
+        run: cargo test --locked --no-fail-fast
+      - name: Repeat owned-process cleanup regressions
+        if: ${{ !cancelled() }}
+        working-directory: services/hub-rs
+        shell: bash
+        run: |
+          owned_process_failed=0
+          for attempt in 1 2 3 4 5; do
+            cargo test --locked --lib services::platform::owned_process::tests::json_exchange_owns_multi_step_dialogue_and_kills_after_final_answer -- --exact --nocapture || owned_process_failed=1
+          done
+          exit "$owned_process_failed"
