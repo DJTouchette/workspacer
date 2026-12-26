@@ -701,7 +701,9 @@ Captured during a real Codex round trip through an isolated backend:
   (Ctrl/Cmd+Enter when Enter sends, Ctrl/Cmd+Shift+Enter in either mode) has
   the agent read it immediately: Claude sets background work aside, Codex is
   interrupted and takes it as the next turn. The hint line under the composer
-  names the keys. Idle, every key is an ordinary send and Tab keeps its job.
+  names the keys. While a plan waits, sending keeps the agent planning with
+  the draft as the note, and never approves it. Idle, every key is an ordinary
+  send and Tab keeps its job.
 - **Turn checkpoints.** Under each finished turn that changed files in a git
   work tree, a card says **N files changed +a −d**. It opens to the turn's
   files, and each file opens its own diff (a small turn shows them at once),
@@ -712,6 +714,7 @@ Captured during a real Codex round trip through an isolated backend:
   later), then restores on confirm and offers **Undo**. It waits while the
   agent works. A snapshot is of the whole folder: when another session worked
   in it at the time, the card and the restore say **may include work by** it.
+  Its diff lines can be picked as in **Changes**.
   The list is read when the session is selected and when its turn ends, then
   again until the last turn is recorded.
 - **Slash commands.** Typing `/` at the start of the composer opens a menu of
@@ -1163,6 +1166,9 @@ be expanded, and attachment controls share the composer action row.
   is parsed once per answer and both lists are virtualized, so a large working
   tree stays responsive, and a refresh keeps the last list on screen until the
   new one arrives.
+  Click a line of a diff, or drag (Shift+click) for a range in its hunk, for
+  **Quote in message** (its place and text, above the session's draft),
+  **Copy** and **Open in editor** at that line.
 - **Background tasks.** When the agent runs work beside the conversation
   (a `run_in_background` shell such as a dev server, an async subagent, a
   teammate, a cloud agent or a workflow), a chip with the number still running

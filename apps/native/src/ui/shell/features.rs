@@ -209,6 +209,8 @@ pub(in crate::ui) struct Extras {
     /// and the selection Quote would take.
     pub quotes: HashMap<String, Vec<String>>,
     pub quote_pick: Option<quotes::QuotePick>,
+    /// Lines picked in a diff, in Changes or on a turn's card.
+    pub diff_pick: Option<crate::ui::workspace::diff_pick::DiffPick>,
     pub history_page: usize,
     /// The History page's messages, and what `history_list` holds: the read
     /// and the page of it.
@@ -524,6 +526,7 @@ impl Extras {
             answer_watches: Vec::new(),
             quotes: HashMap::new(),
             quote_pick: None,
+            diff_pick: None,
             history_page: 0,
             history_list: ListState::new(0, ListAlignment::Top, px(200.)),
             history_listed: Default::default(),

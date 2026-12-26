@@ -14,6 +14,7 @@ pub(in crate::ui) use branch::BaseInput;
 pub(in crate::ui) use create_pr::{LOOKUP_EVERY, PrOffer};
 
 use super::*;
+use crate::ui::workspace::diff_pick;
 use gpui::{AnyElement, KeyDownEvent, ListHorizontalSizingBehavior, StyledText};
 use gpui_component::Sizable;
 use std::collections::BTreeSet;
@@ -322,8 +323,14 @@ impl Workspace {
     }
 
     /// Open a project file in the editor, owned by the selected session.
-    fn review_open_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        let links::Link::File(target) = links::tool_file("", path, None) else {
+    /// `line`: where to put the cursor.
+    pub(super) fn review_open_file(
+        &mut self,
+        path: &str,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let links::Link::File(target) = links::tool_file("", path, line) else {
             return;
         };
         let owner = self.view.sessions.selected.clone().unwrap_or_default();
@@ -830,7 +837,12 @@ impl Workspace {
     }
 
     /// Open the diff's file, unless it is gone (`None`).
-    fn open_file_button(&self, target: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn open_file_button(
+        &self,
+        target: Option<String>,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         self.quiet_button(
             "review-open-file",
             "Open in editor",
@@ -839,8 +851,28 @@ impl Workspace {
         )
         .debug_selector(|| "review-open-file".into())
         .when_some(target, |d, target| {
-            d.on_click(cx.listener(move |this, _, _, cx| this.review_open_file(&target, cx)))
+            d.on_click(cx.listener(move |this, _, _, cx| this.review_open_file(&target, line, cx)))
         })
+    }
+
+    /// Whether `diff` is the one this screen shows.
+    pub(super) fn review_shows(&self, diff: &Arc<diff::Diff>) -> bool {
+        self.screen == Screen::Changes
+            && self
+                .review
+                .parsed
+                .as_ref()
+                .is_some_and(|(_, _, parsed)| Arc::ptr_eq(&parsed.diff, diff))
+    }
+
+    /// Where the shown file opens: at the lines picked in it, else at its
+    /// first change.
+    fn line_to_open(&self, parsed: Option<&ParsedDiff>) -> Option<u32> {
+        let diff = &parsed?.diff;
+        match self.picked_rows(diff) {
+            Some(range) => diff::pick(&diff.rows, range, "")?.line,
+            None => diff::first_change(&diff.rows),
+        }
     }
 
     /// Lines added and removed; nothing when only part of the diff is here
@@ -869,6 +901,8 @@ impl Workspace {
         state: Option<&DiffSlot>,
         parsed: Option<ParsedDiff>,
         open_hint: &'static str,
+        // The file on disk that lines picked here open.
+        open: Option<String>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -908,6 +942,13 @@ impl Workspace {
         let count = parsed.rows.len();
         let rows = parsed.clone();
         let mono = gpui_component::Theme::global(cx).mono_font_family.clone();
+        let from = diff_pick::DiffSource {
+            diff: parsed.clone(),
+            path: None,
+            open,
+        };
+        let picked = self.picked_rows(&from.diff);
+        let workspace = cx.entity().downgrade();
         panel
             .child(
                 uniform_list(
@@ -917,7 +958,9 @@ impl Workspace {
                         range
                             .map(|ix| {
                                 let colors = highlights.get(ix).map_or(&[][..], Vec::as_slice);
-                                diff_row(&rows.rows[ix], colors, ix, p)
+                                let row = diff_row(&rows.rows[ix], colors, ix, p);
+                                let picked = picked.as_ref().is_some_and(|r| r.contains(&ix));
+                                diff_pick::pickable(row, &from, ix, picked, &workspace, p)
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -1073,12 +1116,14 @@ impl Workspace {
                 );
             }
         }
-        header = header.child(self.open_file_button(open_target, cx));
+        let line = self.line_to_open(parsed.as_ref());
+        header = header.child(self.open_file_button(open_target.clone(), line, cx));
         self.diff_body(
             panel.child(header),
             state.as_ref(),
             parsed,
             "Open the file to see all of it.",
+            open_target,
             cx,
         )
     }
@@ -1143,6 +1188,7 @@ impl Workspace {
             state.as_ref(),
             parsed,
             "The rest of this commit is not shown.",
+            None,
             cx,
         )
     }
@@ -1298,7 +1344,7 @@ impl Workspace {
                     }
                     cx.notify();
                 } else {
-                    this.review_open_file(&row.entry.path, cx);
+                    this.review_open_file(&row.entry.path, None, cx);
                 }
             });
         });

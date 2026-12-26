@@ -501,6 +501,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.extras.diff_pick.take().is_some() {
+            cx.notify();
+            return;
+        }
         // Esc leaves an open project list for the project already chosen.
         if self.new_session && self.close_project_picker(window, cx) {
             return;
@@ -703,6 +707,7 @@ impl Workspace {
             .children(self.render_lookout_menu(cx))
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
+            .children(self.render_diff_pick(cx))
             .key_context(if viewer {
                 "FileViewer"
             } else {
