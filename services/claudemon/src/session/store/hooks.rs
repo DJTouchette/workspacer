@@ -124,6 +124,8 @@ impl SessionStore {
             }
         }
 
+        self.note_sign(&event.session_id);
+
         // Broadcast the *post-aliasing* event so subscribers see the canonical
         // session_id Workspacer (and other clients) already know about, with
         // the time it arrived: whoever records it does so later.

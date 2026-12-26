@@ -30,6 +30,8 @@ pub(super) enum State {
     Working,
     NeedsApproval,
     NeedsAnswer,
+    /// At work, and its browser holds a page until the user allows the site.
+    NeedsSite,
     Idle,
     /// Stopped by its hub closing or for being idle: a message resumes it.
     Paused,
@@ -58,6 +60,7 @@ impl State {
             Some("approval") => Self::NeedsApproval,
             Some("question") => Self::NeedsAnswer,
             _ if row["starting"] == true => Self::Starting,
+            Some("responding") if row["browserAsk"].is_object() => Self::NeedsSite,
             Some("responding") => Self::Working,
             Some("input") => Self::Idle,
             _ => Self::Starting,
@@ -69,6 +72,7 @@ impl State {
             Self::Working => "working",
             Self::NeedsApproval => "needs approval",
             Self::NeedsAnswer => "needs answer",
+            Self::NeedsSite => "needs site",
             Self::Idle => "idle",
             Self::Paused => "paused",
             Self::Ended => "ended",
@@ -93,7 +97,10 @@ impl State {
         }
     }
     pub fn needs_you(self) -> bool {
-        matches!(self, Self::NeedsApproval | Self::NeedsAnswer)
+        matches!(
+            self,
+            Self::NeedsApproval | Self::NeedsAnswer | Self::NeedsSite
+        )
     }
     pub fn busy(self) -> bool {
         self.needs_you() || matches!(self, Self::Starting | Self::Working)
@@ -525,6 +532,13 @@ mod tests {
             State::of(&json!({"mode":"input","starting":true}), &Value::Null),
             State::Starting
         );
+    }
+    #[test]
+    fn a_page_held_for_its_site_needs_the_user() {
+        let row = json!({"mode":"responding","browserAsk":{"id":"1","site":"https://a.test"}});
+        let state = State::of(&row, &Value::Null);
+        assert_eq!(state, State::NeedsSite);
+        assert!(state.needs_you() && state.busy());
     }
     #[test]
     fn a_message_sent_while_another_is_answered_is_waited_for() {

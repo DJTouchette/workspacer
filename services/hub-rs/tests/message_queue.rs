@@ -666,7 +666,11 @@ async fn run(root: PathBuf) {
     assert_eq!(row["queuedMessages"], json!([]));
     assert_eq!(row["queuePaused"], false);
     assert!(row.get("queueError").is_none(), "{row}");
-    held_by_how_a_turn_ended(&root, &project, &client).await;
+    tokio::join!(
+        held_by_how_a_turn_ended(&root, &project, &client),
+        allowed_together(&root, &project, &client),
+        ended_and_resumed(&root, &project, &client),
+    );
     drop(client);
     backend.shutdown().await.unwrap();
 }
@@ -735,4 +739,91 @@ async fn held_by_how_a_turn_ended(root: &Path, project: &Path, client: &Client) 
             .await
             .is_err()
     );
+}
+
+async fn launched(project: &Path, client: &Client, message: &str) -> String {
+    let launch = json!({"cwd":project,"provider":"claude","transport":"stream","message":message});
+    let receipt = client.call("launch.spawn", launch).await.unwrap();
+    receipt["sessionId"].as_str().unwrap().to_owned()
+}
+
+/// `sessions.approveSame` allows the approvals it is given and no other.
+async fn allowed_together(root: &Path, project: &Path, client: &Client) {
+    let asked = async |message: &str| {
+        let id = launched(project, client, message).await;
+        until("asked", async || {
+            snapshot(client, &id).await["pendingApproval"]["requestId"].is_string()
+        })
+        .await;
+        let row = snapshot(client, &id).await;
+        let request = row["pendingApproval"]["requestId"].clone();
+        (id.clone(), json!({"sessionId":id,"requestId":request}))
+    };
+    let (one, two, unnamed, other) = tokio::join!(
+        asked("run:npm test"),
+        asked("run:npm test"),
+        asked("run:npm test"),
+        asked("run:rm -rf build"),
+    );
+    let allow = async |items: Value| {
+        client
+            .call("sessions.approveSame", json!({"items":items}))
+            .await
+    };
+    assert!(
+        allow(json!([one.1, other.1])).await.is_err(),
+        "not the same"
+    );
+    assert!(allow(json!([one.1, one.1])).await.is_err(), "named twice");
+    assert_eq!(received(root, &one.0).len(), 1, "and nothing was allowed");
+
+    let answer = allow(json!([one.1, two.1])).await.unwrap();
+    assert_eq!(answer["approved"], json!([one.0, two.0]), "{answer}");
+    for id in [&one.0, &two.0] {
+        until("allowed", async || {
+            snapshot(client, id).await["lastTurn"]["outcome"] == "finished"
+        })
+        .await;
+    }
+    for id in [&unnamed.0, &other.0] {
+        assert_eq!(snapshot(client, id).await["mode"], "approval");
+    }
+    // One was answered since it was shown: the rest go on.
+    let answer = allow(json!([one.1, unnamed.1])).await.unwrap();
+    assert_eq!(answer["approved"], json!([unnamed.0]), "{answer}");
+    assert_eq!(answer["missed"][0]["sessionId"], one.0);
+}
+
+/// An agent that answers nothing, not even the interrupt, is said to be deaf
+/// and starts again on the same conversation.
+async fn ended_and_resumed(root: &Path, project: &Path, client: &Client) {
+    let id = launched(project, client, "frozen").await;
+    until("frozen", async || received(root, &id).len() == 1).await;
+    let stop = json!({"sessionId":id,"signal":"SIGINT"});
+    let _ = client.call("sessions.signal", stop).await;
+    until("deaf", async || {
+        snapshot(client, &id).await["interruptUnanswered"].is_i64()
+    })
+    .await;
+    let queued = json!({"sessionId":id,"text":"after"});
+    client.call("sessions.queueAdd", queued).await.unwrap();
+    client
+        .call("sessions.endAndResume", json!({"sessionId":id}))
+        .await
+        .unwrap();
+    let row = snapshot(client, &id).await;
+    assert_eq!(row["mode"], "input", "{row}");
+    assert!(
+        row.get("interruptUnanswered").is_none_or(Value::is_null),
+        "{row}"
+    );
+    assert_eq!(texts(&row["queuedMessages"]), ["after"], "held: {row}");
+    client
+        .call("sessions.queueResume", json!({"sessionId":id}))
+        .await
+        .unwrap();
+    until("goes on", async || {
+        received(root, &id) == ["frozen", "after"]
+    })
+    .await;
 }

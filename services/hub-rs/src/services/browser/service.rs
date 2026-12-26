@@ -36,6 +36,9 @@ pub struct Tuning {
     pub off: bool,
     pub switches: Vec<String>,
     pub lease: Duration,
+    /// How long an agent's call waits for the user to allow a Site. An
+    /// agent's CLI gives up on a tool after a minute and calls that a
+    /// failure, so the answer comes sooner; the question stays open.
     pub ask_wait: Duration,
     pub idle_exit: Duration,
     /// How long after its Session ended a Browser closes, so a restart of the
@@ -48,7 +51,7 @@ impl Default for Tuning {
             off: false,
             switches: Vec::new(),
             lease: Duration::from_secs(20),
-            ask_wait: Duration::from_secs(100),
+            ask_wait: Duration::from_secs(45),
             idle_exit: Duration::from_secs(600),
             ended: Duration::from_secs(5),
         }
@@ -70,6 +73,8 @@ pub(super) struct Host {
     pub rows: crate::services::Rows,
     pub config: Option<Arc<Config>>,
     pub config_dir: Option<PathBuf>,
+    /// The open questions, on their sessions' rows.
+    pub asks: Arc<super::asks::Asks>,
     pub engine: Option<EmbeddedClient>,
     pub listeners: Vec<SocketAddr>,
     /// None: this hub keeps no files, so no recordings.
@@ -320,6 +325,9 @@ impl Browsers {
         let Some(browser) = world.browsers.get_mut(key) else {
             return;
         };
+        if key != YOU {
+            self.host.asks.set(key, browser.asks.first());
+        }
         let state = browser.state(key, Instant::now());
         if state != browser.told {
             browser.told = state.clone();
@@ -1492,6 +1500,7 @@ impl Browsers {
                     // A call may be opening it right now.
                     if ended || idle {
                         world.browsers.remove(&key);
+                        self.host.asks.set(&key, None);
                     }
                     continue;
                 }
