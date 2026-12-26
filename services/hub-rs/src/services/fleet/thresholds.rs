@@ -1,6 +1,6 @@
 //! One-shot host observations. Cumulative usage never substitutes for a
 //! correlated runtime context sample; epoch identity survives JSON precision.
-use super::delivery;
+use super::{child_finishes, delivery, fleet_messages, wakes::Wakes};
 use crate::services::sessions::row::SessionRow;
 use crate::services::{fleet::progress::Deliver, fleet::task_store::OwnerLookup};
 use anyhow::{Result, anyhow, bail};
@@ -153,11 +153,11 @@ pub struct Watch {
     #[serde(skip_serializing_if = "Option::is_none")]
     context_used_pct: Option<f64>,
     armed_at: i64,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty", default)]
     context_provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_epoch: Option<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty", default)]
     state: String,
     /// Moments to report (`finished`, `blocked`, `ended`), next to or instead
     /// of a threshold.
@@ -172,7 +172,60 @@ pub struct Watch {
     worked: bool,
     #[serde(skip)]
     blocked_since: Option<i64>,
+    /// It was at work when last read.
+    #[serde(skip)]
+    busy: bool,
+    /// Read from the last run, or moved to a session that is starting: a row
+    /// this hub does not have (yet) is not a session that is gone.
+    #[serde(skip)]
+    restored: bool,
+    /// The watched session ran in this hub's lifetime.
+    #[serde(skip)]
+    seen: bool,
 }
+/// A [`Watch`] as saved: with what the caller who armed it is not shown.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedWatch {
+    #[serde(flatten)]
+    watch: Watch,
+    #[serde(default)]
+    prompts: u64,
+    #[serde(default)]
+    worked: bool,
+    #[serde(default)]
+    blocked_since: Option<i64>,
+    #[serde(default)]
+    busy: bool,
+}
+impl From<&Watch> for SavedWatch {
+    fn from(watch: &Watch) -> Self {
+        Self {
+            watch: watch.clone(),
+            prompts: watch.prompts,
+            worked: watch.worked,
+            blocked_since: watch.blocked_since,
+            busy: watch.busy,
+        }
+    }
+}
+impl From<SavedWatch> for Watch {
+    fn from(saved: SavedWatch) -> Self {
+        Self {
+            prompts: saved.prompts,
+            worked: saved.worked,
+            blocked_since: saved.blocked_since,
+            busy: saved.busy,
+            restored: true,
+            ..saved.watch
+        }
+    }
+}
+/// How long after a start a session an earlier run watched may still turn up:
+/// its process can outlive the hub and be picked up again.
+const PICKED_UP_MS: i64 = 20_000;
+/// How long a watch waits for a session nobody returns to.
+const KEPT_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 fn pick(row: &Value, raw: &str, camel: &str) -> f64 {
     row["status_line"][raw]
         .as_f64()
@@ -184,17 +237,20 @@ impl Watch {
         self.on.iter().any(|on| on == moment)
     }
     /// The moment (`on`) the session has reached, if it is one asked for.
-    fn moment(&mut self, row: &Value, now: i64) -> Option<String> {
+    /// `children`: some of its own still work, so an idle turn is no finish.
+    fn moment(&mut self, row: &Value, now: i64, children: bool) -> Option<String> {
         if self.on.is_empty() {
             return None;
         }
-        self.worked |= working(row) || row["user_prompts"].as_u64().unwrap_or(0) > self.prompts;
+        let prompts = row["user_prompts"].as_u64().unwrap_or(0);
+        self.worked |= working(row) || prompts > self.prompts;
+        // A restarted engine counts again from the start.
+        self.prompts = self.prompts.min(prompts);
         let Some(waiting) = waiting_for(row) else {
             self.blocked_since = None;
             // A session that is still starting has no state yet, and is not idle.
-            let idle = text(row, "ambientState") == "idle";
-            return (self.wants("finished") && self.worked && idle)
-                .then(|| "finished its turn".to_owned());
+            let idle = text(row, "ambientState") == "idle" && !children;
+            return (self.wants("finished") && self.worked && idle).then(|| FINISHED.to_owned());
         };
         // It got as far as asking, so what follows is a finish.
         self.worked = true;
@@ -292,6 +348,8 @@ impl Watch {
         None
     }
 }
+/// What a finish is called until the last reply was read ([`Thresholds::read`]).
+const FINISHED: &str = "finished its turn";
 /// `on`: which moments to report. Refused rather than guessed when unknown.
 fn moments(value: &Value) -> Result<Vec<String>> {
     if value.is_null() {
@@ -316,15 +374,38 @@ struct State {
     sequence: u64,
     watches: BTreeMap<String, Watch>,
     notices: Vec<Notice>,
+    /// Watchers replaced by another session ([`Thresholds::move_watcher`]).
+    moved: BTreeMap<String, String>,
+    /// When what an earlier run left was read.
+    restored_at: i64,
 }
 /// A watch that fired, until its watcher has been told.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Notice {
     watcher: String,
     entry: Value,
     /// When to (next) try, and how often it was refused.
     at: i64,
     refused: u32,
+    /// As [`Watch::restored`].
+    #[serde(skip)]
+    restored: bool,
+}
+/// What is saved: the watches, and the reports nobody has read yet.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    sequence: u64,
+    watches: Vec<SavedWatch>,
+    notices: Vec<Notice>,
+}
+/// Whether a watcher can be told now.
+#[derive(Clone, Copy, PartialEq)]
+enum Watcher {
+    Here,
+    /// Not running, but its next message brings it back.
+    Away,
+    Gone,
 }
 pub struct Thresholds {
     state: Mutex<State>,
@@ -332,6 +413,11 @@ pub struct Thresholds {
     deliver: Deliver,
     stopped: tokio::sync::watch::Sender<bool>,
     replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
+    /// What a session's children and its last words say of how it ended.
+    wakes: Option<Arc<Wakes>>,
+    path: Option<std::path::PathBuf>,
+    /// The document last saved.
+    saved: Mutex<Value>,
 }
 impl Thresholds {
     pub fn new(lookup: OwnerLookup, deliver: Deliver) -> Arc<Self> {
@@ -341,7 +427,95 @@ impl Thresholds {
             deliver,
             stopped: tokio::sync::watch::channel(false).0,
             replacements: None,
+            wakes: None,
+            path: None,
+            saved: Mutex::new(Value::Null),
         })
+    }
+    /// Keep the watches in `path`, starting from what an earlier run left.
+    fn persist(&mut self, path: std::path::PathBuf, now: i64) {
+        let read = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(anyhow::Error::from),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+            Err(error) => Err(error.into()),
+        };
+        let read = read.unwrap_or_else(|error| {
+            eprintln!("the saved watches could not be read: {error}");
+            Saved::default()
+        });
+        let state = self.state.get_mut().unwrap();
+        state.restored_at = now;
+        state.sequence = read.sequence;
+        state.watches = read
+            .watches
+            .into_iter()
+            .map(|saved| (saved.watch.id.clone(), saved.into()))
+            .collect();
+        state.notices = read.notices;
+        for notice in &mut state.notices {
+            (notice.restored, notice.refused) = (true, 0);
+        }
+        self.path = Some(path);
+        // An install without watches writes no file.
+        *self.saved.get_mut().unwrap() = json!(Saved::default());
+    }
+    /// Save the watches if they changed since the last save. Blocks.
+    pub fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let mut saved = self.saved.lock().unwrap();
+        let document = {
+            let state = self.state.lock().unwrap();
+            json!(Saved {
+                sequence: state.sequence,
+                watches: state.watches.values().map(SavedWatch::from).collect(),
+                notices: state.notices.clone(),
+            })
+        };
+        if *saved == document {
+            return;
+        }
+        match crate::services::platform::atomic_json(path, &document, true) {
+            Ok(()) => *saved = document,
+            Err(error) => eprintln!("the watches could not be saved: {error:#}"),
+        }
+    }
+    /// What `old` waits to hear goes to `new` from now on: a conversation that
+    /// replaces another, which is about to end, still hears of what the other
+    /// started.
+    pub(crate) fn move_watcher(&self, old: &str, new: &str) {
+        let mut state = self.state.lock().unwrap();
+        for watch in state.watches.values_mut() {
+            if watch.watcher_session_id == old {
+                watch.watcher_session_id = new.into();
+                watch.restored = true;
+            }
+        }
+        for notice in &mut state.notices {
+            if notice.watcher == old {
+                notice.watcher = new.into();
+                notice.restored = true;
+            }
+        }
+        state.moved.insert(old.into(), new.into());
+    }
+    #[cfg(test)]
+    pub(crate) fn watchers(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let watches = state.watches.values();
+        watches.map(|w| w.watcher_session_id.clone()).collect()
+    }
+    fn closed(&self, id: &str) -> bool {
+        self.wakes.as_ref().is_some_and(|wakes| wakes.closed(id))
+    }
+    fn watcher(&self, id: &str, restored: bool) -> Watcher {
+        match (self.lookup)(id) {
+            Some(row) if !ended(&row) => Watcher::Here,
+            // Its process failed: the user's next message resumes it.
+            Some(row) if SessionRow::new(&row).exit_reason().is_some() => Watcher::Away,
+            // Not back yet: absent, or listed as the last run left it.
+            _ if restored && !self.closed(id) => Watcher::Away,
+            _ => Watcher::Gone,
+        }
     }
     pub fn arm(&self, params: &Value, now: i64) -> Result<Value> {
         let id = text(params, "sessionId");
@@ -454,6 +628,9 @@ impl Thresholds {
             prompts: target["user_prompts"].as_u64().unwrap_or(0),
             worked: working(&target),
             blocked_since: None,
+            busy: !matches!(text(&target, "ambientState"), "" | "idle"),
+            restored: false,
+            seen: true,
             on,
         };
         if !watch.on.is_empty() {
@@ -498,21 +675,56 @@ impl Thresholds {
     fn collect(&self, now: i64) {
         let mut guard = self.state.lock().unwrap();
         let State {
-            watches, notices, ..
+            watches,
+            notices,
+            restored_at,
+            ..
         } = &mut *guard;
-        let gone = |id: &str| (self.lookup)(id).is_none_or(|row| ended(&row));
-        notices.retain(|notice| !gone(&notice.watcher));
+        notices.retain_mut(|notice| {
+            let watcher = self.watcher(&notice.watcher, notice.restored);
+            notice.restored &= watcher != Watcher::Here;
+            match watcher {
+                Watcher::Here => true,
+                Watcher::Away => now.saturating_sub(notice.at) < KEPT_MS,
+                Watcher::Gone => false,
+            }
+        });
         watches.retain(|_, watch| {
-            if gone(&watch.watcher_session_id) {
-                return false;
+            match self.watcher(&watch.watcher_session_id, watch.restored) {
+                Watcher::Here => watch.restored = false,
+                Watcher::Away if now.saturating_sub(watch.armed_at) < KEPT_MS => (),
+                _ => return false,
             }
             let target = (self.lookup)(&watch.session_id);
             let crossed = match target.as_ref().filter(|row| !ended(row)) {
-                Some(row) => watch
-                    .moment(row, now)
-                    .or_else(|| watch.crossing(row, now)),
+                Some(row) => {
+                    watch.seen = true;
+                    watch.busy = !matches!(text(row, "ambientState"), "" | "idle");
+                    let children = watch.wants("finished")
+                        && self
+                            .wakes
+                            .as_ref()
+                            .is_some_and(|wakes| wakes.children_running(&watch.session_id) > 0);
+                    watch
+                        .moment(row, now, children)
+                        .or_else(|| watch.crossing(row, now))
+                }
+                // Of an earlier run, and not running in this one.
+                None if !watch.seen && !self.closed(&watch.session_id) => {
+                    if !watch.busy || now.saturating_sub(*restored_at) < PICKED_UP_MS {
+                        return now.saturating_sub(watch.armed_at) < KEPT_MS;
+                    }
+                    Some(child_finishes::INTERRUPTED.to_owned())
+                }
                 None => match watch.over(target.as_ref()) {
-                    Some(over) => Some(over),
+                    // How it ended, when that is known.
+                    Some(over) => Some(
+                        self.wakes
+                            .as_ref()
+                            .zip(target.as_ref())
+                            .and_then(|(wakes, row)| wakes.ending(row))
+                            .unwrap_or(over),
+                    ),
                     None => return false,
                 },
             };
@@ -529,19 +741,42 @@ impl Thresholds {
                 entry: json!({"label":label,"sessionId":watch.session_id,"cwd":cwd,"crossed":crossed}),
                 at: now,
                 refused: 0,
+                restored: watch.restored,
             });
             false
         });
     }
-    /// The sessions with a notice due.
+    /// The sessions with a notice due that can be told now.
     fn owed(&self, now: i64) -> BTreeSet<String> {
         let state = self.state.lock().unwrap();
         state
             .notices
             .iter()
-            .filter(|notice| notice.at <= now)
+            .filter(|notice| {
+                notice.at <= now && self.watcher(&notice.watcher, notice.restored) == Watcher::Here
+            })
             .map(|notice| notice.watcher.clone())
             .collect()
+    }
+    /// A session that finished, or ended, is reported with its last words, and
+    /// one whose last words are a provider's error did not finish.
+    async fn read(&self, notice: &mut Notice) {
+        let crossed = text(&notice.entry, "crossed").to_owned();
+        let over = crossed.starts_with("ended;") || child_finishes::is_ending(&crossed);
+        if (crossed != FINISHED && !over) || notice.entry["lastReply"].is_string() {
+            return;
+        }
+        let Some(wakes) = &self.wakes else { return };
+        let id = text(&notice.entry, "sessionId").to_owned();
+        let reply = wakes.last_reply(&id).await;
+        let row = (self.lookup)(&id).unwrap_or(Value::Null);
+        if crossed == FINISHED
+            && let Some(reason) = super::wakes::failure_reason(&row, &reply)
+        {
+            notice.entry["crossed"] =
+                format!("failed: {}", child_finishes::one_segment(&reason)).into();
+        }
+        notice.entry["lastReply"] = fleet_messages::excerpt(&reply).into();
     }
     /// Deliver what `watcher` is owed as one message. A refusal keeps it for
     /// another try; one that may have arrived is not repeated.
@@ -554,6 +789,9 @@ impl Thresholds {
             state.notices = rest;
             due
         };
+        for notice in &mut due {
+            self.read(notice).await;
+        }
         due.sort_by(|a, b| text(&a.entry, "sessionId").cmp(text(&b.entry, "sessionId")));
         let entries: Vec<_> = due.iter().map(|notice| notice.entry.clone()).collect();
         let Err(error) = self.send(watcher, &entries).await else {
@@ -565,6 +803,10 @@ impl Thresholds {
         }
         let mut state = self.state.lock().unwrap();
         for mut notice in due {
+            // Its watcher may have been replaced while it was being told.
+            if let Some(new) = state.moved.get(&notice.watcher) {
+                (notice.watcher, notice.restored) = (new.clone(), true);
+            }
             notice.refused += 1;
             if let Some(wait) = delivery::retry_after(notice.refused) {
                 notice.at = now + wait;
@@ -573,7 +815,7 @@ impl Thresholds {
         }
     }
     async fn send(&self, watcher: &str, entries: &[Value]) -> Result<()> {
-        let message = crate::services::fleet::fleet_messages::build("threshold", entries, false)?;
+        let message = fleet_messages::build("threshold", entries, false)?;
         let recipient = match &self.replacements {
             Some(state) => state.automatic_wake_target(watcher)?,
             None => watcher.to_owned(),
@@ -615,8 +857,11 @@ impl Thresholds {
         let mut telling = BTreeSet::new();
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         timer.tick().await;
+        // One save at a time, off this loop: each is a file written whole.
+        let mut saves = tokio::task::JoinSet::new();
         loop {
-            tokio::select! {_=stop.changed()=>return Ok(()),_=timer.tick()=>{
+            tokio::select! {_=stop.changed()=>break,_=timer.tick()=>{
+            if saves.is_empty(){let service=self.clone();saves.spawn_blocking(move||service.save());}
             ticks=(ticks+1)%5;
             let now=chrono::Utc::now().timestamp_millis();
             if ticks==0||self.watching_moments(){self.collect(now);}
@@ -628,11 +873,15 @@ impl Thresholds {
                     deliveries.spawn(async move{service.tell(&watcher,now).await;watcher});
                 }
             }}
+            Some(_)=saves.join_next()=>(),
             Some(told)=deliveries.join_next()=>match told{
                 Ok(watcher)=>{telling.remove(&watcher);}
                 Err(error)=>{eprintln!("a watch report failed: {error}");if deliveries.is_empty(){telling.clear();}}
             }}
         }
+        while saves.join_next().await.is_some() {}
+        tokio::task::spawn_blocking(move || self.save()).await?;
+        Ok(())
     }
 }
 
@@ -647,12 +896,25 @@ pub(crate) fn install(
         return (None, None);
     };
     let mut service = Thresholds::new(services.local_lookup(), delivery.messages());
-    Arc::get_mut(&mut service).unwrap().replacements = services.replacements.clone();
+    let built = Arc::get_mut(&mut service).unwrap();
+    built.replacements = services.replacements.clone();
+    built.wakes = services.wakes.clone();
+    if let Some(directory) = services.configured_dir() {
+        let now = chrono::Utc::now().timestamp_millis();
+        built.persist(directory.join("fleet-watches.json"), now);
+    }
+    if let Some(lookout) = &services.lookout {
+        lookout.attach_watches(service.clone());
+    }
     let hub = services.handle.clone();
     let handler = service.clone();
     registrar.handler(methods::FLEET_NOTIFY_WHEN, move |_, params| {
         let handler = handler.clone();
-        async move { handler.arm(&params, chrono::Utc::now().timestamp_millis()) }
+        async move {
+            let armed = handler.arm(&params, chrono::Utc::now().timestamp_millis())?;
+            tokio::task::spawn_blocking(move || handler.save()).await?;
+            Ok(armed)
+        }
     });
     let running = service.clone();
     let task = tokio::spawn(async move { running.run(hub).await });
@@ -1006,6 +1268,196 @@ mod tests {
             let sent = sent.lock().unwrap();
             assert_eq!(sent.len(), sends, "{sent:?}");
             assert!(sent.iter().all(|one| *one == sent[0]));
+        }
+    }
+    /// A hub that saves its watches in `path`, and reads the last words and
+    /// the children of `rows`' sessions.
+    fn restarted(path: &std::path::Path, rows: Value, reply: &'static str) -> Fixture {
+        let (service, held, sent) = fixture(false);
+        *held.lock().unwrap() = serde_json::from_value(rows).unwrap();
+        let mut service = Arc::try_unwrap(service).ok().unwrap();
+        let (lookup, list) = (held.clone(), held.clone());
+        service.wakes = Some(Wakes::new(
+            Arc::new(move |id| lookup.lock().unwrap().get(id).cloned()),
+            Arc::new(move || list.lock().unwrap().values().cloned().collect()),
+            Arc::new(move |_| {
+                Box::pin(async move {
+                    Ok(json!({"items":[{"kind":"user_message","text":"task"},
+                        {"kind":"assistant_text","text":reply}]}))
+                })
+            }),
+            Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
+            None,
+            None,
+        ));
+        service.persist(path.to_owned(), now());
+        (Arc::new(service), held, sent)
+    }
+    fn two(worker: &str) -> Value {
+        json!({"worker":{"sessionId":"worker","ambientState":worker,"status":"active"},
+            "juno":{"sessionId":"juno","ambientState":"idle","status":"active"}})
+    }
+    fn armed(service: &Thresholds) {
+        let params = json!({"sessionId":"worker","notifySessionId":"juno","on":["finished"]});
+        service.arm(&params, now()).unwrap();
+    }
+    #[tokio::test]
+    async fn watches_and_untold_reports_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet-watches.json");
+        let (service, ..) = restarted(&path, two("streaming"), "done");
+        armed(&service);
+        service.save();
+        // It finished while no hub was there; its watcher is not back yet.
+        let (service, rows, sent) = restarted(&path, two("idle"), "done");
+        let juno = rows.lock().unwrap().remove("juno").unwrap();
+        rows.lock().unwrap().insert(
+            "juno".into(),
+            json!({"sessionId":"juno","status":"ended","mode":"stopped"}),
+        );
+        service.sweep(now()).await;
+        assert!(sent.lock().unwrap().is_empty());
+        service.save();
+        // Another restart later, it is.
+        let (service, rows, sent) = restarted(&path, json!({}), "done");
+        service.sweep(now()).await;
+        assert!(sent.lock().unwrap().is_empty());
+        rows.lock().unwrap().insert("juno".into(), juno);
+        service.sweep(now()).await;
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "juno");
+            assert!(sent[0].1.contains("finished its turn — last reply: done"));
+        }
+        // Told is told.
+        service.save();
+        let (service, _, sent) = restarted(&path, two("idle"), "done");
+        service.sweep(now()).await;
+        assert!(sent.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn a_watched_session_the_closing_app_cut_off_is_reported() {
+        for listed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fleet-watches.json");
+            let (service, ..) = restarted(&path, two("streaming"), "half");
+            armed(&service);
+            service.save();
+            let (service, rows, sent) = restarted(&path, two("streaming"), "half");
+            rows.lock().unwrap().remove("worker");
+            // It may still be picked up again. (The engine may list it as ended.)
+            if listed {
+                let row = json!({"sessionId":"worker","status":"ended","mode":"stopped"});
+                rows.lock().unwrap().insert("worker".into(), row);
+            }
+            service.sweep(now()).await;
+            assert!(sent.lock().unwrap().is_empty());
+            service.sweep(now() + PICKED_UP_MS).await;
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(
+                sent[0]
+                    .1
+                    .contains("crossed: interrupted when the app closed — last reply: half")
+            );
+        }
+    }
+    #[tokio::test]
+    async fn a_replaced_watchers_watches_move_to_its_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet-watches.json");
+        let (service, rows, sent) = restarted(&path, two("streaming"), "done");
+        armed(&service);
+        service.move_watcher("juno", "juno-2");
+        // The old one ends before the new one is listed.
+        rows.lock().unwrap().remove("juno");
+        service.sweep(now()).await;
+        {
+            let mut rows = rows.lock().unwrap();
+            rows.insert(
+                "juno-2".into(),
+                json!({"sessionId":"juno-2","status":"active"}),
+            );
+            rows.get_mut("worker").unwrap()["ambientState"] = "idle".into();
+        }
+        service.sweep(now()).await;
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "juno-2");
+    }
+    #[tokio::test]
+    async fn a_session_with_working_children_has_not_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet-watches.json");
+        let (service, rows, sent) = restarted(&path, two("streaming"), "done");
+        armed(&service);
+        {
+            let mut rows = rows.lock().unwrap();
+            rows.get_mut("worker").unwrap()["ambientState"] = "idle".into();
+            rows.insert(
+                "leaf".into(),
+                json!({"sessionId":"leaf","parentSessionId":"worker","ambientState":"streaming"}),
+            );
+        }
+        let wakes = service.wakes.clone().unwrap();
+        let leaf = rows.lock().unwrap()["leaf"].clone();
+        wakes.observe(&leaf, now());
+        service.sweep(now()).await;
+        assert!(sent.lock().unwrap().is_empty(), "its child works");
+        // The child is done, but the worker has yet to hear of it.
+        let idle = {
+            let mut rows = rows.lock().unwrap();
+            rows.get_mut("leaf").unwrap()["ambientState"] = "idle".into();
+            rows["leaf"].clone()
+        };
+        wakes.observe(&idle, now());
+        service.sweep(now()).await;
+        assert!(sent.lock().unwrap().is_empty(), "its child's wake is due");
+        wakes.tick(now() + 60_000).await.unwrap();
+        service.sweep(now()).await;
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn a_watch_tells_a_failure_and_a_stop_from_a_finish() {
+        for (reply, stopped, says) in [
+            (
+                "⚠️ Error: API Error — 529 overloaded",
+                None,
+                "crossed: failed: ",
+            ),
+            (
+                "half",
+                Some(json!({"by_user":true})),
+                "crossed: stopped by the user: do not restart it unless asked — last reply: half",
+            ),
+            (
+                "half",
+                Some(json!({"exitReason":"exit code 137"})),
+                "crossed: its process ended: exit code 137 — last reply: half",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fleet-watches.json");
+            let (service, rows, sent) = restarted(&path, two("streaming"), reply);
+            armed(&service);
+            {
+                let mut rows = rows.lock().unwrap();
+                let row = rows.get_mut("worker").unwrap();
+                row["ambientState"] = "idle".into();
+                if let Some(stopped) = stopped {
+                    row["status"] = "ended".into();
+                    row["exitReason"] = stopped["exitReason"].clone();
+                    if stopped["by_user"] == true {
+                        service.wakes.as_ref().unwrap().stopping("worker", true);
+                    }
+                }
+            }
+            service.sweep(now()).await;
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].1.contains(says), "{sent:?}");
+            assert!(!sent[0].1.contains("finished its turn"), "{sent:?}");
         }
     }
     #[tokio::test]

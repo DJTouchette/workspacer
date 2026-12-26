@@ -6,9 +6,18 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::presentation::{
-    Fleet, FleetEntry, FleetKind, LimitReset, UsageLimit,
+    Fleet, FleetEnding, FleetEntry, FleetKind, LimitReset, UsageLimit, fleet_ending,
 };
 use wks_native::kernel::Provider;
+
+/// How a session ended, as a wake or a watch says it.
+fn ending(words: &str, p: Palette) -> Option<(&'static str, u32)> {
+    Some(match fleet_ending(words)? {
+        FleetEnding::ByUser => ("Stopped by you", p.muted),
+        FleetEnding::Process => ("Process ended", p.error),
+        FleetEnding::Interrupted => ("Interrupted", p.warning),
+    })
+}
 
 /// The moment a watch was asked for (`notify_when` with `on`), said as the
 /// hub words it. None when a number was crossed.
@@ -16,12 +25,14 @@ fn watched_moment(entry: &FleetEntry, p: Palette) -> Option<(&'static str, u32)>
     let crossed = entry.crossed.as_deref()?;
     if crossed.starts_with("finished its turn") {
         Some(("Finished", p.success))
+    } else if crossed.starts_with("failed: ") {
+        Some(("Failed", p.error))
     } else if crossed.starts_with("waiting for ") {
         Some(("Waiting", p.warning))
     } else if crossed.starts_with("ended;") || crossed.starts_with("gone from the hub;") {
         Some(("Ended", p.muted))
     } else {
-        None
+        ending(crossed, p)
     }
 }
 
@@ -34,11 +45,15 @@ fn card_face(fleet: &Fleet, p: Palette) -> (&'static str, Icon, u32) {
     {
         return kind_face(fleet.kind, p);
     }
-    let waiting = moments().flatten().any(|(_, tone)| tone == p.warning);
-    let (icon, tone) = if waiting {
+    let saw = |wanted| moments().flatten().any(|(_, tone)| tone == wanted);
+    let (icon, tone) = if saw(p.error) {
+        (IconName::CircleX, p.error)
+    } else if saw(p.warning) {
         (IconName::TriangleAlert, p.warning)
-    } else {
+    } else if saw(p.success) {
         (IconName::CircleCheck, p.success)
+    } else {
+        (IconName::Info, p.muted)
     };
     ("Fleet · watched agent", Icon::new(icon), tone)
 }
@@ -56,6 +71,11 @@ fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {
             "Fleet · worker failed",
             Icon::new(IconName::CircleX),
             p.error,
+        ),
+        FleetKind::Ended => (
+            "Fleet · worker ended",
+            Icon::new(IconName::TriangleAlert),
+            p.warning,
         ),
         FleetKind::Escalated => (
             "Fleet · worker escalated",
@@ -96,6 +116,12 @@ pub(in crate::ui) fn entry_status(
     if entry.failed.is_some() {
         return ("Failed", p.error);
     }
+    if let Some(ended) = entry.ended.as_deref().and_then(|words| ending(words, p)) {
+        return ended;
+    }
+    if entry.running.is_some() {
+        return ("Children still running", p.accent);
+    }
     match entry.blocked_on.as_deref() {
         Some("approval") => {
             return match live {
@@ -119,6 +145,7 @@ pub(in crate::ui) fn entry_status(
     match kind {
         FleetKind::Finished | FleetKind::CatchUp => ("Finished", p.success),
         FleetKind::Failed => ("Failed", p.error),
+        FleetKind::Ended => ("Ended", p.warning),
         FleetKind::Escalated => ("Escalated", p.warning),
         FleetKind::Blocked => ("Blocked", p.warning),
         FleetKind::Threshold => {
@@ -482,6 +509,14 @@ impl Workspace {
                         .text_size(px(scale::META))
                         .text_color(rgb(p.error))
                         .child(failed.clone()),
+                );
+            }
+            if let Some(ended) = &entry.ended {
+                details = details.child(
+                    div()
+                        .text_size(px(scale::META))
+                        .text_color(rgb(p.muted))
+                        .child(ended.clone()),
                 );
             }
             if let Some(crossed) = &entry.crossed {

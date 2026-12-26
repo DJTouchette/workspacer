@@ -125,6 +125,15 @@ impl<'a> SessionRow<'a> {
         self.ended() && !crate::services::sessions::session_open::idle_stopped(self.0)
     }
 
+    /// How the session's process ended, when it ended by itself rather than
+    /// being stopped; for one that never got going, why its start failed.
+    pub fn exit_reason(&self) -> Option<&'a str> {
+        self.non_empty("exitReason")
+            .or_else(|| self.non_empty("exit_reason"))
+            .or_else(|| self.non_empty("startFailed"))
+            .or_else(|| self.non_empty("start_failed"))
+    }
+
     /// The managing session (`parentSessionId`), when one is named.
     pub fn parent(&self) -> Option<&'a str> {
         self.non_empty("parentSessionId")
