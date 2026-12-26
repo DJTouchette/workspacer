@@ -118,6 +118,8 @@ pub fn compat(mut snapshot: Value) -> Value {
         // Persistent mode resting between checks (unix ms).
         ("resting_until", "restingUntil"),
         ("previous_turn_ended_at", "previousTurnEndedAt"),
+        // How its last turn ended: `{outcome, reason?, at}`.
+        ("last_turn", "lastTurn"),
     ] {
         if let Some(value) = snapshot.get(from).filter(|v| !v.is_null()).cloned() {
             snapshot[to] = value;

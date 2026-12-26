@@ -2145,7 +2145,14 @@
     }
     if (idle && !blocked) {
       const done = doneAt.get(sid);
-      if (done) {
+      const turn = s.lastTurn || {};
+      const failed = { failed: 'Failed', sign_in: 'Needs a sign-in', limit: 'Hit a usage limit', interrupted: 'Interrupted' }[turn.outcome];
+      if (failed) {
+        out.push({
+          kind: 'error', agentId: sid, sig: `${sid}:turn:${turn.at}`,
+          title: failed, detail: oneLine(turn.reason || '', 200), createdAt: turn.at,
+        });
+      } else if (done && turn.outcome !== 'stopped') {
         out.push({
           kind: 'done', agentId: sid, sig: `${sid}:done:${done}`,
           title: 'Landed', detail: lastAssistant(s) || 'The dispatch is idle and ready for review',

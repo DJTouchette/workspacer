@@ -200,6 +200,7 @@
     "sessions.clearGoal",
     "sessions.close",
     "sessions.compact",
+    "sessions.continueAtReset",
     "sessions.conversation",
     "sessions.detachReference",
     "sessions.detachTerminal",

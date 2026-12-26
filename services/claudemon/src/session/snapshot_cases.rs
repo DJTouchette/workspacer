@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use super::prompt_cache::RequestObservation;
 use super::state::{
     Pending, PendingOption, PendingOwner, PendingQuestion, PendingWrite, Provider, SessionMode,
-    SessionState, Transport,
+    SessionState, Transport, TurnEnd, TurnOutcome,
 };
 use super::usage::Usage;
 
@@ -587,6 +587,11 @@ pub(crate) fn all() -> Vec<Case> {
         let mut s = base("stopped_idle_archived", Provider::Claude);
         s.mode = SessionMode::Stopped;
         s.stop_reason = Some("idle".into());
+        s.last_turn = Some(TurnEnd {
+            outcome: TurnOutcome::Limit,
+            reason: Some("You've hit your session limit · resets 3pm".into()),
+            at: (T0 + 40) * 1000,
+        });
         s.provider_status.mcp_servers = Some(vec![]);
         let mut c = case("stopped_idle_archived", s);
         c.archived = true;

@@ -1770,7 +1770,7 @@
       "surface": "get"
     },
     {
-      "body": "{\"archived\":true,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mcp_servers\":[],\"mode\":\"stopped\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"stopped_idle_archived\",\"started_at\":\"2026-09-21T14:13:20Z\",\"stop_reason\":\"idle\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "body": "{\"archived\":true,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"last_turn\":{\"at\":1790000040000,\"outcome\":\"limit\",\"reason\":\"You've hit your session limit · resets 3pm\"},\"mcp_servers\":[],\"mode\":\"stopped\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"stopped_idle_archived\",\"started_at\":\"2026-09-21T14:13:20Z\",\"stop_reason\":\"idle\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
       "name": "stopped_idle_archived",
       "published": {
         "archived": true,
@@ -1779,6 +1779,11 @@
         "compaction_count": 0,
         "cwd": "/work/project",
         "last_event": null,
+        "last_turn": {
+          "at": 1790000040000,
+          "outcome": "limit",
+          "reason": "You've hit your session limit · resets 3pm"
+        },
         "mcp_servers": [],
         "mode": "stopped",
         "pending": null,

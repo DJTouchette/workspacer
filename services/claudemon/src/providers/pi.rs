@@ -191,7 +191,8 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
 
         "extension_error" => {
             if let Some(msg) = event.get("error").and_then(Value::as_str) {
-                out.push(AgentUpdate::Error(msg.to_string()));
+                // The agent goes on without the extension.
+                out.push(AgentUpdate::SideError(msg.to_string()));
             }
         }
 
@@ -1746,9 +1747,9 @@ mod tests {
     }
 
     #[test]
-    fn extension_error_maps_to_error() {
+    fn extension_error_is_beside_the_turn() {
         let ev = json!({ "type": "extension_error", "error": "boom" });
-        assert_eq!(translate(&ev), vec![AgentUpdate::Error("boom".into())]);
+        assert_eq!(translate(&ev), vec![AgentUpdate::SideError("boom".into())]);
     }
 
     #[test]

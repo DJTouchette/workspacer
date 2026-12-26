@@ -2238,7 +2238,7 @@ pub(super) fn handle_line(
                 }
             }
             if owed_interrupt {
-                updates.retain(|u| !matches!(u, AgentUpdate::Idle));
+                updates.retain(|u| !matches!(u, AgentUpdate::Idle | AgentUpdate::Interrupted));
             } else if suppress_idle {
                 let before = updates.len();
                 updates.retain(|u| !matches!(u, AgentUpdate::Idle));

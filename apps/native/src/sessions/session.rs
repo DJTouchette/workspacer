@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::kernel::sidebar;
+use crate::kernel::turn::{TurnEnd, TurnOutcome};
 use crate::kernel::{
     JobId, PendingRequestId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus,
     Transport,
@@ -139,6 +140,9 @@ pub struct Session {
     /// When the turn before the current one ended (epoch ms). It changes
     /// while the session works when a queued message began a new turn.
     pub previous_turn_ended_at: Option<i64>,
+    /// How its last turn ended (`lastTurn`). Absent while a turn runs, and
+    /// from engines that do not say.
+    pub last_turn: Option<TurnEnd>,
     /// Codex: the thread's goal, its own name, Windows sandbox readiness and
     /// collaboration mode (`plan` / `default`; absent while plan mode is
     /// unavailable). See [`crate::sessions::codex_extras`].
@@ -436,10 +440,16 @@ impl sidebar::Row for Session {
     fn completed(&self) -> Option<i64> {
         self.telemetry.completed_at_ms
     }
+    fn last_turn(&self) -> Option<&TurnEnd> {
+        self.last_turn.as_ref()
+    }
 }
 
 /// A turn that ended, as an alert names it.
 pub const WORK_COMPLETED: &str = "Work completed";
+
+/// The hub carried a session on when its usage limit reset.
+pub const LIMIT_RESET: &str = "Usage limit reset: work goes on";
 
 /// Notification transitions, never historical state inferred on initial connection.
 pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str> {
@@ -447,8 +457,17 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
         Some("Approval needed")
     } else if new.questions.is_some() && new.questions != old.questions {
         Some("Your answer is needed")
-    } else if old.mid_turn() && new.at_prompt() {
-        Some(WORK_COMPLETED)
+    } else if new.queue.continued_at.is_some() && new.queue.continued_at != old.queue.continued_at {
+        Some(LIMIT_RESET)
+    } else if old.mid_turn() && (new.at_prompt() || new.life().stopped()) {
+        match new.last_turn.as_ref().map(|turn| turn.outcome) {
+            Some(TurnOutcome::Failed) => Some("Work failed"),
+            Some(TurnOutcome::Limit) => Some("Usage limit reached"),
+            Some(TurnOutcome::SignIn) => Some("Sign-in needed"),
+            // Whoever stopped it, or closed the app, knows.
+            Some(TurnOutcome::Stopped | TurnOutcome::Interrupted) => None,
+            None | Some(TurnOutcome::Finished) => new.at_prompt().then_some(WORK_COMPLETED),
+        }
     } else {
         crate::workspace::pull_requests::attention_transition(
             old.pull_request.as_ref()?,
@@ -460,8 +479,6 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
 /// What a session is waiting to be told, in one line: the tool and what it
 /// would do, the question, or that a plan is ready.
 pub fn wanted(session: &Session) -> Option<String> {
-    /// Notification centers cut long text; so does this, at a sane length.
-    const LONGEST: usize = 180;
     let text = if let Some(approval) = &session.approval {
         if approval.plan.is_some() {
             "A plan is ready to review".to_owned()
@@ -479,11 +496,18 @@ pub fn wanted(session: &Session) -> Option<String> {
             more => format!("{asked} (+{more} more)"),
         }
     };
+    Some(one_line(&text))
+}
+
+/// `text` on one line, short enough for an alert.
+pub fn one_line(text: &str) -> String {
+    /// Notification centers cut long text; so does this, at a sane length.
+    const LONGEST: usize = 180;
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(match text.char_indices().nth(LONGEST) {
+    match text.char_indices().nth(LONGEST) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -503,6 +527,18 @@ mod tests {
         assert_eq!(wanted(&long).unwrap().chars().count(), 181);
     }
 
+    fn ended_at_limit() -> Session {
+        Session {
+            mode: Some("input".into()),
+            last_turn: Some(TurnEnd {
+                outcome: TurnOutcome::Limit,
+                reason: None,
+                at: 1,
+            }),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn attention_only_notifies_new_decisions_and_completed_work() {
         let old = Session {
@@ -515,6 +551,52 @@ mod tests {
         };
         assert_eq!(attention_transition(&old, &new), Some("Work completed"));
         assert_eq!(attention_transition(&new, &new), None);
+        for (outcome, idle, over) in [
+            (TurnOutcome::Finished, Some("Work completed"), None),
+            (
+                TurnOutcome::Failed,
+                Some("Work failed"),
+                Some("Work failed"),
+            ),
+            (
+                TurnOutcome::Limit,
+                Some("Usage limit reached"),
+                Some("Usage limit reached"),
+            ),
+            (
+                TurnOutcome::SignIn,
+                Some("Sign-in needed"),
+                Some("Sign-in needed"),
+            ),
+            (TurnOutcome::Stopped, None, None),
+            (TurnOutcome::Interrupted, None, None),
+        ] {
+            let ended = |mode: &str| Session {
+                mode: Some(mode.into()),
+                last_turn: Some(TurnEnd {
+                    outcome,
+                    reason: None,
+                    at: 1,
+                }),
+                ..Default::default()
+            };
+            assert_eq!(
+                attention_transition(&old, &ended("input")),
+                idle,
+                "{outcome:?}"
+            );
+            assert_eq!(
+                attention_transition(&old, &ended("stopped")),
+                over,
+                "{outcome:?}"
+            );
+        }
+        let mut held = ended_at_limit();
+        held.queue.continues_at = Some(9);
+        let mut on = held.clone();
+        (on.queue.continues_at, on.queue.continued_at) = (None, Some(10));
+        assert_eq!(attention_transition(&held, &on), Some(LIMIT_RESET));
+        assert_eq!(attention_transition(&on, &on), None, "once");
         let approval = Session {
             approval: Some(crate::wire::dto::session::approval(&json!({"tool":"Read"}))),
             ..new

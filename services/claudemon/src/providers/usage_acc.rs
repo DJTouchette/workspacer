@@ -279,7 +279,8 @@ impl UsageAcc {
     /// Field-wise, because the wire doesn't always pair them: Claude's
     /// `rate_limit_event` can carry `resetsAt` without `utilization`, and that
     /// reading must still land instead of being dropped.
-    /// A window's length folds the same way.
+    /// A window's length folds the same way. A percentage belongs to its own
+    /// window: a reading of the next one that names none starts it empty.
     pub(super) fn merge_rate_limits(
         &mut self,
         five: WindowReading,
@@ -289,6 +290,18 @@ impl UsageAcc {
         fn take<T: Copy>(dst: &mut Option<T>, src: Option<T>) {
             if src.is_some() {
                 *dst = src;
+            }
+        }
+        for (pct, resets_at, read) in [
+            (&mut self.five_hour_pct, self.five_hour_resets_at, &five),
+            (&mut self.seven_day_pct, self.seven_day_resets_at, &seven),
+            (&mut self.monthly_pct, self.monthly_resets_at, &monthly),
+        ] {
+            if let (Some(had), Some(now)) = (resets_at, read.resets_at) {
+                // The same window's reset is worded a few seconds apart.
+                if now > had + 60 {
+                    *pct = None;
+                }
             }
         }
         take(&mut self.five_hour_pct, five.pct);
