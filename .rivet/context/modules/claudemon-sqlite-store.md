@@ -4,12 +4,13 @@ tags: [claudemon, rust, sqlite, rusqlite, persistence, hydration]
 related_paths:
   - "services/claudemon/src/store/mod.rs"
   - "services/claudemon/src/store/schema.rs"
+  - "services/claudemon/src/store/compact.rs"
   - "services/claudemon/src/daemon/mod.rs"
   - "services/claudemon/src/session/store.rs"
   - "services/claudemon/src/session/store/registry.rs"
   - "services/claudemon/src/session/state.rs"
 owner: Damien Touchette
-last_reviewed: 2026-11-01
+last_reviewed: 2026-12-26
 ---
 
 # Claudemon SQLite persistence and boot hydration
@@ -120,10 +121,26 @@ are hidden by the archive predicate and evicted from **memory** by maintenance,
 but **session rows are never deleted**: History is permanent (see
 `docs/session-roster.md` §5). `Db::trim_archived_events` only trims old
 non-`UserPromptSubmit` event rows for sessions past seven days and outside the
-newest 100, because the prompt count is the event log's only reader and tool
-payloads are the bulk of the table. The only way a row leaves SQLite is
+newest 100, because the prompt count is the only reader of such a session's
+events and tool payloads are the bulk of the table. The only way a row leaves SQLite is
 `POST /sessions/:id/forget` (refused for a live session), which also deletes the
 transcript copy.
+
+A tool's output (`tool_response` of a `PostToolUse` hook) is not stored
+(`store/compact.rs`). Event payloads do have a reader: `hooks_since_start`
+rebuilds the state of a terminal agent found still running under its shim, from
+`tool_name`, `tool_input`, `agent_*`, `transcript_path` and a permission
+request's whole payload. Check it before dropping another field. Each engine
+run removes the output an older engine stored, 100 rows at a time.
+
+SQLite never shrinks the file by itself. New databases are created with
+`auto_vacuum = INCREMENTAL`, and hourly maintenance cuts free pages off 256 at a
+time, keeping 256 for the next rows. An older file gets one full `VACUUM` the
+first time it has more free than that (it holds the connection: 0.4 s for a
+1 GB file that was nearly all output); the pragma alone does nothing to a file
+that has tables. In WAL mode the file and the log shrink only at
+`wal_checkpoint(TRUNCATE)`. `PRAGMA incremental_vacuum` frees one page a step,
+so its rows must be read to the end.
 
 Rows are written by two paths: Claude hook events (`record_event_with_spawn_facts`)
 and the session-update recorder (`daemon/history.rs`), which every provider

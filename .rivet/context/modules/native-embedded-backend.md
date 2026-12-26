@@ -59,8 +59,10 @@ the supported HTTP/WebSocket interfaces; embedding removes private backend
 process hops, not every network interface or third-party provider process.
 
 The app and both hub binaries run the engine on glibc's allocator on Linux, so
-their `main` starts `claudemon::memory::keep_trimmed`, a thread that runs
-`malloc_trim` after the engine calls `memory::release_soon` (a log forgotten, a
+their `main` calls `claudemon::memory::keep_trimmed`. It fixes glibc's trim
+threshold at 1 MB, since `malloc_trim` never releases the free end of a
+thread's arena and glibc otherwise keeps up to 64 MB there. It also starts a
+thread that runs `malloc_trim` after the engine calls `memory::release_soon` (a log forgotten, a
 large transcript read) or once the process goes idle. A trim holds an arena's
 lock, which the UI thread may want, so nothing else should call it. Limiting
 the arenas was measured and left out: it slows many streaming agents. The

@@ -9,6 +9,12 @@
 //! with [`keep_trimmed`], and the engine says [`release_soon`] after freeing
 //! something large.
 //!
+//! `malloc_trim` leaves one part alone: what is free at the end of a thread's
+//! arena. glibc gives that back itself, as the last block before it is freed,
+//! but only if it is more than a threshold, which it raises to as much as
+//! 64 MB once a large block has been freed. Every arena could then keep that
+//! much for good, so [`keep_trimmed`] also fixes the threshold.
+//!
 //! A trim holds each arena's lock while it walks it, so a thread that needs
 //! that arena waits, the window's included. So it runs on a thread of its own,
 //! a while after the last request, and rests in proportion to how long it took.
@@ -37,9 +43,21 @@ const IDLE_CPU: Duration = Duration::from_millis(1200);
 /// ...and worth a trim after this much of it since the last one.
 const WORKED_CPU: Duration = Duration::from_secs(5);
 
-/// Start the thread that trims. Once per process; only a program that runs
-/// on the system allocator should.
+/// What an arena may keep free at its end. Setting it also stops glibc from
+/// raising it, and from raising the size (128 KB) from which a block is mapped
+/// on its own and so goes back as soon as it is freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const KEPT_PER_ARENA: libc::c_int = 1024 * 1024;
+
+/// Give freed memory back from now on: limit what each arena keeps, and start
+/// the thread that trims. Once per process, first thing in `main`; only a
+/// program that runs on the system allocator should.
 pub fn keep_trimmed() {
+    // SAFETY: may be called from any thread at any time.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, KEPT_PER_ARENA) } != 1 {
+        tracing::warn!("could not limit the freed memory each arena keeps");
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     trimmer::start();
 }

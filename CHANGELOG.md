@@ -37,6 +37,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
+- Workspacer uses less memory when it runs for days: on Linux, the memory of
+  paused and ended chats now goes back to the system.
+- The session database stays small. It no longer keeps the output of every tool
+  call of terminal sessions, output stored earlier is removed, and the file
+  shrinks. Chats are not affected: they are read from the provider's transcript.
 - Showing the title's tools in a narrow chat no longer keeps the window redrawing
   while the context figures come and go.
 - The title's tools stay inside the capsule in narrow windows. Tools that do not
