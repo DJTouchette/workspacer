@@ -13,7 +13,7 @@ use crate::session::transcript::path_is_allowed;
 use crate::session::launch_preamble::Preambles;
 
 use super::head::{Head, PlacedHead};
-use super::rows::{items_from_row, plan_from_row, ApiErrorMarking};
+use super::rows::{plan_from_row, ApiErrorMarking, RowReader};
 use super::tasks::TaskFold;
 use super::ConversationItem;
 
@@ -143,16 +143,21 @@ fn parse_tail(buf: &[u8], partial: bool) -> Arc<Vec<ConversationItem>> {
     if partial {
         lines.next();
     }
-    Arc::new(lines.flat_map(items_of_line).collect())
+    let mut rows = RowReader::default();
+    Arc::new(
+        lines
+            .flat_map(|line| items_of_line(&mut rows, line))
+            .collect(),
+    )
 }
 
-/// One transcript line's items; none for a blank or malformed one.
-pub(super) fn items_of_line(line: &str) -> Vec<ConversationItem> {
+/// The next transcript line's items; none for a blank or malformed one.
+pub(super) fn items_of_line(rows: &mut RowReader, line: &str) -> Vec<ConversationItem> {
     if line.trim().is_empty() {
         return Vec::new();
     }
     serde_json::from_str::<Value>(line)
-        .map(|row| items_from_row(&row, ApiErrorMarking::Tailer))
+        .map(|row| rows.items(&row, ApiErrorMarking::Tailer))
         .unwrap_or_default()
 }
 
@@ -175,8 +180,9 @@ pub async fn replay_transcript_before(
         let mut reader = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
         let mut kept = std::collections::VecDeque::new();
         let mut line = Vec::new();
+        let mut rows = RowReader::default();
         while reader.read_until(b'\n', &mut line)? > 0 {
-            let items = items_of_line(&String::from_utf8_lossy(&line));
+            let items = items_of_line(&mut rows, &String::from_utf8_lossy(&line));
             if let Some(before) = items_before_user(&items, &uuid) {
                 kept.extend(before);
                 let extra = kept.len().saturating_sub(REPLAY_MAX_ITEMS);

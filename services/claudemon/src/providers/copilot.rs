@@ -963,7 +963,12 @@ pub fn mcp_config(facade_url: Option<&str>, ask_url: Option<&str>) -> Option<Val
     if let Some(url) = facade_url {
         servers.insert(
             "workspacer".into(),
-            serde_json::json!({ "type": "http", "url": url, "tools": ["*"] }),
+            serde_json::json!({
+                "type": "http",
+                "url": url,
+                "tools": ["*"],
+                "timeout": workspacer_kernel::AGENT_TOOL_SECONDS * 1000,
+            }),
         );
     }
     if let Some(url) = ask_url {
@@ -3298,6 +3303,10 @@ mod tests {
         assert_eq!(
             doc["mcpServers"]["workspacer"]["url"],
             "http://127.0.0.1:9/mcp/tok"
+        );
+        assert_eq!(
+            doc["mcpServers"]["workspacer"]["timeout"],
+            workspacer_kernel::AGENT_TOOL_SECONDS * 1000
         );
         assert_eq!(
             doc["mcpServers"]["workspacer_ask"]["url"],

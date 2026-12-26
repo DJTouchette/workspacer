@@ -230,11 +230,10 @@ impl Progress {
     }
 }
 pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
-    let Some(engine) = services.host.engine.clone() else {
+    let Some(delivery) = &services.fleet_delivery else {
         return;
     };
-    let deliver = engine_delivery(services.message_tracker.clone(), engine);
-    let mut service = Progress::new(services.local_lookup(), deliver);
+    let mut service = Progress::new(services.local_lookup(), delivery.messages());
     if let Some(state) = services.replacements.clone() {
         service = service.with_replacements(state);
     }
@@ -247,48 +246,6 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
                 .await
         }
     });
-}
-
-pub(crate) fn engine_delivery(
-    tracker: Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
-    engine: claudemon::daemon::embedded::EmbeddedClient,
-) -> Deliver {
-    let deliver: Deliver = Arc::new(move |id, text| {
-        let engine = engine.clone();
-        let tracker = tracker.clone();
-        Box::pin(async move {
-            if let Some(tracker) = tracker {
-                let delivery = crate::services::fleet::manager_replacements::messages::send_engine(
-                    &engine,
-                    &tracker,
-                    &id,
-                    &text,
-                    &[],
-                )
-                .await?;
-                return match delivery.outcome {
-                    crate::services::fleet::manager_replacements::SendOutcome::Accepted => Ok(()),
-                    crate::services::fleet::manager_replacements::SendOutcome::Rejected {
-                        reason,
-                        ..
-                    } => Err(anyhow!("progress delivery rejected: {reason}")),
-                    crate::services::fleet::manager_replacements::SendOutcome::Uncertain(
-                        reason,
-                    ) => Err(UncertainDelivery(reason.to_string()).into()),
-                };
-            }
-            let id = url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>();
-            engine
-                .request(claudemon::daemon::embedded::Command::Request {
-                    method: "POST".into(),
-                    path: format!("/sessions/{id}/message"),
-                    payload: Some(json!({"text":text})),
-                })
-                .await?;
-            Ok(())
-        })
-    });
-    deliver
 }
 
 #[cfg(test)]
