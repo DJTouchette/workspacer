@@ -2926,6 +2926,76 @@
         }
       }
     },
+    "board_image": {
+      "type": "boardImageIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "caption": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "fullPage": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "path": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "ref": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "section": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "publish_board": {
+      "type": "publishBoardIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "html": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "id": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "kind": {
+            "kind": "string"
+          },
+          "path": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "summary": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "title": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "read_board": {
+      "type": "readBoardIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "id": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "memory_note": {
       "type": "memoryNoteIn",
       "rule": {
