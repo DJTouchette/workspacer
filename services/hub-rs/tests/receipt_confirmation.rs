@@ -57,6 +57,7 @@ async fn until(phase: &str, mut condition: impl AsyncFnMut() -> bool) {
 
 #[tokio::test]
 async fn an_uncertain_send_is_confirmed_by_its_own_receipt() {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let stub = write_stub(dir.path());
     let mut engine = EmbeddedDaemon::start_with_options(

@@ -83,6 +83,7 @@ async fn first_list(dir: &std::path::Path, ids: &[String]) -> (Vec<String>, Dura
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_list_is_the_whole_sidebar_and_an_empty_one_answers_at_once() {
+    let _engine = crate::ENGINE.lock().await;
     let used = tempfile::tempdir().unwrap();
     let ids: Vec<String> = (0..150).map(|n| format!("session-{n:03}")).collect();
     let (listed, _) = first_list(used.path(), &ids).await;

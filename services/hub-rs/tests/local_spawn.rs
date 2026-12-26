@@ -88,7 +88,9 @@ fn owned_rpc_spawn_uses_scoped_mcp_and_routes_real_finish_wake_without_models() 
     let mut child = command
         .args([
             "--exact",
-            "owned_rpc_spawn_uses_scoped_mcp_and_routes_real_finish_wake_without_models",
+            &exact_name!(
+                "owned_rpc_spawn_uses_scoped_mcp_and_routes_real_finish_wake_without_models"
+            ),
             "--nocapture",
         ])
         .env_clear()

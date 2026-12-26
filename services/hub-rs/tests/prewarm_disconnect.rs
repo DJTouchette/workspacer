@@ -57,7 +57,7 @@ fn closing_a_connection_discards_its_prewarm_and_spares_a_live_peers() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.process_group(0);
     let mut child = command
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", &exact_name!(TEST), "--nocapture"])
         .env_clear()
         .env(
             "PATH",

@@ -46,7 +46,8 @@ class Changes(unittest.TestCase):
 
     def test_workflow_uses_every_part_and_runs_all_off_pull_requests(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertEqual(set(re.findall(r'needs\.changes\.outputs\.(\w+)', workflow)), ci.PARTS)
+        # hub_macos_tested is scripts/ci-tested.py's answer, not a part.
+        self.assertEqual(set(re.findall(r'needs\.changes\.outputs\.(\w+)', workflow)) - {'hub_macos_tested'}, ci.PARTS)
         self.assertEqual(set(re.findall(r'(\w+): \$\{\{ steps\.parts\.outputs\.\1 \}\}', workflow)), ci.PARTS)
         self.assertIn('ci-changes.py --all', workflow)
 
@@ -54,7 +55,7 @@ class Changes(unittest.TestCase):
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             text = path.read_text()
             self.assertEqual(text.count('uses: Swatinem/rust-cache@'),
-                             text.count("save-if: ${{ github.ref == 'refs/heads/main' }}"), path.name)
+                             len(re.findall(r"save-if: \$\{\{ github\.ref == 'refs/heads/main'( &&.*)? \}\}", text)), path.name)
 
 
 if __name__ == '__main__':

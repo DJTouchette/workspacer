@@ -152,13 +152,13 @@ running (skipped). `agents.jobFullAccess` maps to `spawn.fullAccess`.
 - `cargo test --lib work_queue` (model, placement, routing helpers, auth incl.
   host-credential shell) and `cargo test --lib jobs` (host/priority
   validation, queued spawn/shell submission, overlap skips).
-- `cargo test --test work_queue`: local queue behaviour plus two-hub tests
+- `cargo test --test all work_queue::`: local queue behaviour plus two-hub tests
   (shell on a host-token peer runs there; operator-token peer refused; not
   dispatch-enabled / unknown peer refused; `includePeers`; `any` placement;
   remote cancel), project links (same origin at another path for named and
   `any` submits, name-only refusal with a suggestion, a saved link used, the
   link matrix; a peer without choices gets the cwd as given) and a
   `host: "local"` job end to end.
-- `cargo test --test config` (host-trusted `queue`), and the registration
+- `cargo test --test all config::` (host-trusted `queue`), and the registration
   suites: `auth_composition`, `headless_completeness`, `compatibility`,
   `corpus_vocabulary`, `auth`, `quiescence`, `services`.

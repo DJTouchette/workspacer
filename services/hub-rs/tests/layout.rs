@@ -217,7 +217,7 @@ fn disk_failures_are_audible_but_do_not_break_live_layout_sync() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "diagnostic_child", "--nocapture"])
+            .args(["--exact", &exact_name!("diagnostic_child"), "--nocapture"])
             .env("WORKSPACER_LAYOUT_DIAGNOSTIC_FIXTURE", dir.path())
             .env("WORKSPACER_LAYOUT_DIAGNOSTIC_CASE", case)
             .output()

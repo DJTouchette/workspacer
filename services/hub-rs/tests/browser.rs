@@ -1272,6 +1272,7 @@ async fn browsers_are_apart_and_outlive_neither_a_crash_nor_the_hub() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_ends_with_its_session() {
+    let _engine = crate::ENGINE.lock().await;
     let Some(program) = chromium() else { return };
     let dir = tempfile::tempdir().unwrap();
     let (mut options, mark) = options(dir.path(), &program);

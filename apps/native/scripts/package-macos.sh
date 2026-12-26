@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Package the native client for macOS as Workspacer.app inside a .dmg.
-# Usage: package-macos.sh [--no-build] [--version V]
+# Usage: package-macos.sh [--no-build] [--version V] [--arch arm64|x64]
+#
+# --arch builds for the other kind of Mac: the Intel package is made on Apple
+# silicon. Without it, for this one.
 #
 # By default the app is ad-hoc signed, not notarized: a downloaded copy needs
 # its quarantine flag cleared once (xattr -cr /Applications/Workspacer.app).
@@ -24,10 +27,12 @@ native=$(cd -- "$(dirname -- "$0")/.." && pwd)
 root=$(cd -- "$native/../.." && pwd)
 build=1
 version=
+arch=
 while [ $# -gt 0 ]; do
     case "$1" in
     --no-build) build=0 ;;
     --version) version=$2; shift ;;
+    --arch) arch=$2; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -38,10 +43,23 @@ fi
 [ -n "$version" ] || { echo "could not read the release version" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] || { echo "package on macOS" >&2; exit 1; }
 case "$(uname -m)" in
-arm64) arch=arm64 ;;
-x86_64) arch=x64 ;;
+arm64) host=arm64 ;;
+x86_64) host=x64 ;;
 *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
+arch=${arch:-$host}
+case "$arch" in
+arm64) triple=aarch64-apple-darwin; macho=arm64 ;;
+x64) triple=x86_64-apple-darwin; macho=x86_64 ;;
+*) echo "--arch takes arm64 or x64, not $arch" >&2; exit 2 ;;
+esac
+# Cargo puts a named target's output in a folder of its own.
+target_args=()
+release=release
+if [ "$arch" != "$host" ]; then
+    target_args=(--target "$triple")
+    release=$triple/release
+fi
 # CFBundleShortVersionString takes digits only; the full version (with any
 # -nightly stamp) stays in CFBundleVersion's companion, the build stamp.
 short_version=${version%%-*}
@@ -82,17 +100,24 @@ notarize() {
 }
 
 if [ "$build" = 1 ]; then
-    (cd "$native" && cargo build --locked --release --bin wks-native)
+    (cd "$native" && cargo build --locked --release ${target_args[@]+"${target_args[@]}"} --bin wks-native)
     # The agent shim (on by default; WORKSPACER_AGENT_SHIM=0 turns it off), found beside wks-native.
-    cargo build --locked --release --manifest-path "$root/crates/workspacer-shim/Cargo.toml"
+    cargo build --locked --release ${target_args[@]+"${target_args[@]}"} \
+        --manifest-path "$root/crates/workspacer-shim/Cargo.toml"
 fi
-binary=$native/target/release/wks-native
+binary=$native/target/$release/wks-native
 [ -x "$binary" ] || { echo "missing $binary (build it, or drop --no-build)" >&2; exit 1; }
-shim=$root/crates/workspacer-shim/target/release/wks-shim
+shim=$root/crates/workspacer-shim/target/$release/wks-shim
 if [ "$build" = 1 ] && [ ! -x "$shim" ]; then
     echo "missing $shim" >&2
     exit 1
 fi
+for code in "$binary" "$shim"; do
+    if [ -x "$code" ] && [ "$(lipo -archs "$code")" != "$macho" ]; then
+        echo "$code is $(lipo -archs "$code"), not $macho" >&2
+        exit 1
+    fi
+done
 
 out=$native/target/package
 name=Workspacer-$version-macos-$arch

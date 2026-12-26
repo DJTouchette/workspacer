@@ -21,6 +21,7 @@ const SID: &str = "codex-extras-hub";
 
 #[tokio::test]
 async fn codex_extras_validate_refuse_non_codex_and_stay_owner_only() {
+    let _engine = crate::ENGINE.lock().await;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let stub = dir.path().join("stub-claude");

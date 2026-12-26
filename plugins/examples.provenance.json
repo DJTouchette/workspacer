@@ -32,7 +32,7 @@
       "source": "services/hub/examples/headroom/README.md",
       "destination": "plugins/examples/headroom/README.md",
       "sha256": "4ddd195d0783b6560fbbdaa66d522cd5cd960cdbd64d904b6c21e745364d5861",
-      "destinationSha256": "86de9479128dce97158787d23359e2ac9ad19c5bae7389dd655977ec78b4dbc0",
+      "destinationSha256": "c5c001647dfbceae188e667d6bddbed4c2915c431189543d24c65c8004ea4596",
       "relocationReason": "Documentation-only test command paths now name retained examples, the current Rust plugin manager and how to provide the test's ws dependency."
     },
     {
