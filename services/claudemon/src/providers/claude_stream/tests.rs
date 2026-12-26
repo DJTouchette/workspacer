@@ -1716,6 +1716,7 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        last_turn: None,
     }]);
     seed_resumed_history(&store, &conv, "resumed").await;
     let (seq, items) = conv.snapshot("resumed").expect("history seeded");
@@ -1786,6 +1787,7 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        last_turn: None,
     }]);
     store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
     store.set_transport(sid, crate::session::state::Transport::Stream);
@@ -2163,6 +2165,7 @@ async fn resume_continues_the_prior_task_list() {
         provider: None,
         transport: None,
         conversation_on_record: false,
+        last_turn: None,
     }]);
     let tasks = seed_resumed_history(&store, &conv, "resumed-tasks").await;
     let plan = store
@@ -2651,7 +2654,7 @@ mod replay {
         fn timeless(value: &mut Value) {
             match value {
                 Value::Object(map) => {
-                    map.retain(|key, _| !key.ends_with("_at") && key != "timestamp");
+                    map.retain(|key, _| !key.ends_with("_at") && key != "timestamp" && key != "at");
                     // A name the live log made up is its own in every store.
                     if let Some(Value::String(id)) = map.get_mut("message_id") {
                         if id.starts_with("l-") {

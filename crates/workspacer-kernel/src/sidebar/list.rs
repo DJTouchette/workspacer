@@ -1,7 +1,9 @@
 //! Which sessions the sidebar lists, in which section and order, and how they
 //! nest. Rows are indices into the caller's roster; nothing here copies one.
+use super::status::left;
 use super::triage::{Triage, TriageSet};
 use super::{ClearMark, Delegated, Row};
+use crate::turn::TurnOutcome;
 use crate::SessionId;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -28,21 +30,38 @@ pub fn session_cleared(session: &impl Row, mark: Option<&ClearMark>) -> bool {
         && mark.is_some_and(|mark| mark.covers(&ClearMark::of_session(session, 0)))
 }
 
-/// A finished turn nobody opened puts a session in Needs you, except one that
-/// only handed work to agents: that is not waiting on you yet.
-pub fn sidebar_unseen(finished_unseen: bool, delegated: Option<Delegated>) -> bool {
-    finished_unseen && delegated != Some(Delegated::Agents)
+/// Since when a session that is not busy needs you (ms): a finished turn
+/// nobody opened (`finished`, when it was), or one that failed or was cut off
+/// and nobody went on with. Not one that only handed work to agents: that is
+/// not waiting on you yet.
+pub fn unseen_since(
+    session: &impl Row,
+    finished: Option<i64>,
+    delegated: Option<Delegated>,
+) -> Option<i64> {
+    if delegated == Some(Delegated::Agents) {
+        return None;
+    }
+    finished.max(left_over(session))
 }
 
-/// When a session last came to need you (ms): its unseen finish, or, while an
+/// When the turn ended that left the session in need of somebody.
+fn left_over(session: &impl Row) -> Option<i64> {
+    let turn = session.last_turn()?;
+    left(session.life(), Some(turn.outcome))
+        .is_some_and(TurnOutcome::needs_you)
+        .then_some(turn.at)
+}
+
+/// When a session last came to need you (ms): its unseen turn end, or, while an
 /// approval or question waits, its latest activity (rows carry no request
-/// time). `unseen_since` is `None` unless [`sidebar_unseen`].
-pub fn needs_you_since(session: &impl Row, unseen_since: Option<i64>) -> Option<i64> {
+/// time). `since` is what [`unseen_since`] says.
+pub fn needs_you_since(session: &impl Row, since: Option<i64>) -> Option<i64> {
     let life = session.life();
     let pending = (!life.stopped() && life.pending())
         .then(|| session_activity(session))
         .flatten();
-    unseen_since.max(pending)
+    since.max(pending)
 }
 
 /// The ancestors of `ix`, nearest first, following `parent_session_id`
@@ -152,8 +171,8 @@ pub fn session_tree(sessions: &[impl Row], visible: &[usize]) -> Vec<(usize, usi
 pub enum SessionSection {
     /// Triage view: lineages the user pinned, in their order.
     Pinned,
-    /// Waiting on an approval or an answer, or finished a turn nobody has
-    /// opened since.
+    /// Waiting on an approval or an answer, finished a turn nobody has
+    /// opened since, or failed or cut off until somebody goes on with it.
     NeedsYou,
     /// Mid-turn, launching, or running background tasks.
     Working,
@@ -168,11 +187,12 @@ pub enum SessionSection {
 }
 
 impl SessionSection {
-    /// `unseen`: the session ended a turn no client has opened since (the
-    /// hub's `sessionSeen` marks). It needs you once it is not busy again.
+    /// `unseen`: [`unseen_since`] says so. It needs you once it is not busy
+    /// again; a background task still running does not hide a failure.
     pub fn of(session: &impl Row, unseen: bool) -> Self {
         let life = session.life();
-        if !life.stopped() && life.pending() {
+        let asks = !life.stopped() && life.pending();
+        if asks || unseen && left_over(session).is_some() {
             Self::NeedsYou
         } else if !life.stopped() && (life.working() || life.starting() || session.work().tasks) {
             Self::Working

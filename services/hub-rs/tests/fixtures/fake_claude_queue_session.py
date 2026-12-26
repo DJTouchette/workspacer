@@ -1,7 +1,9 @@
 # Deterministic stream-json agent for hub message-queue tests. Never contacts a
 # model provider. Every user turn is recorded; a prompt containing
-# "hold:<name>" keeps its turn open until the test creates release-<name>, and
-# a prompt containing "ask-question" parks an AskUserQuestion until answered.
+# "hold:<name>" keeps its turn open until the test creates release-<name>,
+# "limit:<seconds>" then ends it on a usage limit that resets so much later,
+# "until-stopped" waits for an interrupt, and "ask-question" parks an
+# AskUserQuestion until answered.
 import json
 import os
 from pathlib import Path
@@ -46,6 +48,10 @@ for line in sys.stdin:
         continue
     if frame.get("type") == "control_request":
         response = {}
+        if frame.get("request", {}).get("subtype") == "interrupt":
+            emit({"type": "control_response", "response": {"subtype": "success", "request_id": frame["request_id"], "response": {}}})
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_tools", "total_cost_usd": 0})
+            continue
         if frame.get("request", {}).get("subtype") == "mcp_status":
             response = {"mcpServers": [{"name": "fixture-mcp", "status": "connected"}]}
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": frame["request_id"], "response": response}})
@@ -74,4 +80,12 @@ for line in sys.stdin:
         deadline = time.monotonic() + 60
         while not release.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
+    if "until-stopped" in prompt:
+        continue
+    if "limit:" in prompt:
+        resets = int(time.time()) + int(prompt.split("limit:", 1)[1].split()[0])
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}})
+        emit({"type": "result", "subtype": "success", "is_error": True, "total_cost_usd": 0,
+              "result": "You've hit your session limit \u00b7 resets 3pm"})
+        continue
     finish("done")

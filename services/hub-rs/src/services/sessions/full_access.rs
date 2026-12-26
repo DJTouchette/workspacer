@@ -31,7 +31,8 @@ pub(crate) fn guards(method: &str, params: &Value) -> bool {
         | methods::SESSIONS_QUEUE_ADD
         | methods::SESSIONS_QUEUE_UPDATE
         | methods::SESSIONS_QUEUE_SEND_NOW
-        | methods::SESSIONS_QUEUE_RESUME => true,
+        | methods::SESSIONS_QUEUE_RESUME
+        | methods::SESSIONS_CONTINUE_AT_RESET => params["cancel"] != true,
         methods::SESSIONS_APPROVE => match &params["reason"] {
             Value::Null => false,
             Value::String(reason) => !reason.trim().is_empty(),
@@ -171,6 +172,7 @@ mod tests {
             "sessions.queueUpdate",
             "sessions.queueSendNow",
             "sessions.queueResume",
+            "sessions.continueAtReset",
         ] {
             assert!(guards(method, &json!({})), "{method}");
         }

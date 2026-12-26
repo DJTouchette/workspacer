@@ -178,8 +178,8 @@ pub(super) fn judge(
 /// How long a push service should keep trying to reach an offline device.
 pub(super) fn ttl(kind: Kind) -> Duration {
     Duration::from_secs(match kind {
-        Kind::Needs | Kind::Ticket => 6 * 60 * 60,
-        Kind::Finished | Kind::Ended => 60 * 60,
+        Kind::Needs | Kind::Failed | Kind::Ticket => 6 * 60 * 60,
+        Kind::Finished | Kind::Resumed | Kind::Ended => 60 * 60,
         Kind::Checkpoint => 15 * 60,
         Kind::Test => 10 * 60,
     })
@@ -187,13 +187,13 @@ pub(super) fn ttl(kind: Kind) -> Duration {
 
 pub(super) fn urgency(kind: Kind) -> &'static str {
     match kind {
-        Kind::Needs | Kind::Test => "high",
+        Kind::Needs | Kind::Failed | Kind::Test => "high",
         _ => "normal",
     }
 }
 
 /// A push service keeps only the newest message per Topic for an offline
-/// device. Status updates (landed, ended, still running) collapse per
+/// device. Status updates (landed, failed, ended, still running) collapse per
 /// session: only the latest matters. Needs-you has NO topic: FCM keeps only
 /// about four collapse keys per device, so per-session topics on needs-you
 /// could silently drop requests for a phone that is offline while several
@@ -203,7 +203,9 @@ pub(super) fn topic(kind: Kind, session: &str) -> Option<String> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};
     match kind {
-        Kind::Finished | Kind::Ended | Kind::Checkpoint if !session.is_empty() => {
+        Kind::Finished | Kind::Failed | Kind::Resumed | Kind::Ended | Kind::Checkpoint
+            if !session.is_empty() =>
+        {
             let hash = Sha256::digest(session.as_bytes());
             Some(format!("s{}", URL_SAFE_NO_PAD.encode(&hash[..18])))
         }

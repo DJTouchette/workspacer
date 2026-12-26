@@ -522,17 +522,13 @@ impl Workspace {
         )
     }
 
-    /// The session's status label, with an open session that stopped (the
-    /// app's or host's closing) reading as paused rather than ended.
-    /// The session ended a turn no client of this hub has opened since, and
+    /// When the session ended a turn no client of this hub has opened since, and
     /// is not busy again (a decision or a new turn outranks it). A turn this
     /// window already asked the hub to mark seen (it is being looked at) is
     /// seen here at once, not after the hub's round trip: the row does not
     /// flash Finished in Needs you meanwhile.
-    pub(in crate::ui) fn finished_unseen(&self, session: &Session) -> bool {
-        let Some(at) = self.view.sessions.unseen_since(session.id.as_str()) else {
-            return false;
-        };
+    pub(in crate::ui) fn finished_unseen(&self, session: &Session) -> Option<i64> {
+        let at = self.view.sessions.unseen_since(session.id.as_str())?;
         let marked = self
             .seen_sent
             .as_ref()
@@ -543,14 +539,19 @@ impl Workspace {
             self.refused(session),
             self.start_failed(session).is_some(),
         )
+        .then_some(at)
     }
 
+    /// The session's status label, with an open session that stopped (the
+    /// app's or host's closing) reading as paused rather than ended.
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {
         let word = wks_native::kernel::sidebar::status::status(
             session.life(),
             wks_native::kernel::sidebar::status::Facts {
                 start_failed: self.start_failed(session).is_some(),
-                finished_unseen: self.view.shell.connected && self.finished_unseen(session),
+                finished_unseen: self.view.shell.connected
+                    && self.finished_unseen(session).is_some(),
+                turn: session.last_turn.as_ref().map(|turn| turn.outcome),
                 delegated: self.delegated(session),
                 paused: self.left_paused(session),
                 archived: self.archived(session.id.as_str()),

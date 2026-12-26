@@ -48,7 +48,7 @@ session, under the agent's own credential.
 | Command | Does |
 |---|---|
 | `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
-| `ps` | List agents, paused ones included; `--all` adds ended ones |
+| `ps` | List agents, paused and crashed ones included; `--all` adds ended ones |
 | `logs AGENT` | Print the transcript; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
 | `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
 | `wait AGENT…` | Block until each has finished or needs you |
@@ -162,6 +162,18 @@ Session rows and transcript items are the hub's own shapes, plus `state` and
 **Naming an agent.** Any command takes the full id, a unique prefix of at least
 four characters, or the name from `--name`, letter case ignored. An ambiguous
 reference is refused and lists the candidates; nothing is guessed.
+
+## How a turn ended
+
+`ps`, its `state` in `--json`, `wait` and `--wait` go by the engine's record of
+the last turn (`lastTurn` on a session row). An agent whose turn finished is
+`idle`. Otherwise it is `failed` (an error, a missing sign-in, or its process
+died), `limit` (a usage limit), `stopped` (you interrupted it) or `interrupted`
+(it was stopped mid-turn with the app or the hub), and `ps` prints the reason
+under it. Waiting on any of these returns 1 with that reason.
+
+A turn that did not finish also holds the messages queued behind it: `ps` and
+`stop --interrupt` say how many.
 
 ## Approvals and permissions
 

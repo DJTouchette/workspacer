@@ -324,7 +324,7 @@ fn resolve(reference: &str, rows: &[Value], open: &Value) -> Result<Value> {
                     format!(
                         "\n  {}  {:<14} {}",
                         short(id_of(row), rows),
-                        State::of(row, open).words(),
+                        State::of(row, open).says(row),
                         name_of(row)
                     )
                 })
@@ -720,12 +720,16 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     let mut shown: Vec<(&Value, State)> = listed
         .iter()
         .map(|row| (row, State::of(row, &open)))
-        .filter(|(_, state)| all || !state.over())
+        // A crashed one is over, but nobody has been told.
+        .filter(|(row, state)| {
+            all || !state.over() || state.left(row).is_some_and(|turn| turn.outcome.needs_you())
+        })
         .collect();
     // What needs you, then what works, then the rest; the latest first.
     shown.sort_by_key(|(row, state)| {
         let rank = match state {
             State::NeedsApproval | State::NeedsAnswer => 0,
+            _ if state.left(row).is_some_and(|turn| turn.outcome.needs_you()) => 0,
             State::Starting | State::Working => 1,
             State::Idle => 2,
             State::Paused => 3,
@@ -740,7 +744,7 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
                 let mut row = (*row).clone();
                 let short = short(id_of(&row), &listed).to_owned();
                 row["shortId"] = short.into();
-                row["state"] = state.words().replace(' ', "-").into();
+                row["state"] = state.says(&row).replace(' ', "-").into();
                 row
             })
             .collect();
@@ -771,7 +775,7 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
         let dash = |text: String| if text.is_empty() { "-".into() } else { text };
         table.push([
             short(id_of(row), &listed).to_owned(),
-            state.words().to_owned(),
+            state.says(row).to_owned(),
             dash(name_of(row)),
             dash(transcript::line(row["provider"].as_str().unwrap_or(""), 20)),
             dash(permission(row).to_owned()),
@@ -795,10 +799,18 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
             .map(|(cell, width)| format!("{cell:<width$}"))
             .collect();
         writeln!(out, "{}", line.join("  ").trim_end())?;
-        if let Some((row, state)) = at.checked_sub(1).map(|at| &shown[at])
-            && state.needs_you()
-        {
+        let Some((row, state)) = at.checked_sub(1).map(|at| &shown[at]) else {
+            continue;
+        };
+        if state.needs_you() {
             write!(out, "{}", request(row, short(id_of(row), &listed)))?;
+        } else if let Some(why) = state.left(row).and_then(|turn| turn.reason) {
+            writeln!(out, "  {}", transcript::line(&why, 200))?;
+        }
+        if row["queueHeld"].is_object()
+            && let Some(held) = held(row)
+        {
+            writeln!(out, "  {held}")?;
         }
     }
     Ok(0)
@@ -1117,7 +1129,7 @@ async fn pending(args: &CommandLine, reference: &str, wanted: State) -> Result<(
                 "{} is not waiting for {what} (state: {}){hint}",
                 picked.short,
                 // As `ps` says it.
-                State::of(&picked.row, &open_set(&picked.client).await).words()
+                State::of(&picked.row, &open_set(&picked.client).await).says(&picked.row)
             ),
         ));
     }
@@ -1291,18 +1303,22 @@ pub(super) async fn stop_all(
             if state.busy() && state != State::Starting {
                 signal(&client, id, "SIGINT", None)
                     .await
-                    .map(|_| "interrupted")
+                    .map(|_| match held(row) {
+                        Some(held) => format!("interrupted, {held}"),
+                        None => "interrupted".into(),
+                    })
             } else {
-                Ok("not working")
+                Ok("not working".into())
             }
         } else if matches!(state, State::Ended | State::Failed | State::Paused) {
             Ok(if state == State::Paused {
                 "already paused"
             } else {
                 "already ended"
-            })
+            }
+            .to_owned())
         } else {
-            end(&client, id).await.map(|()| "stopped")
+            end(&client, id).await.map(|()| "stopped".into())
         };
         match result {
             Ok(done) if args.json => {
@@ -1320,6 +1336,14 @@ pub(super) async fn stop_all(
         print_json(out, &Value::Array(report))?;
     }
     Ok(code)
+}
+/// What a session's queue keeps back once its turn is cut short.
+fn held(row: &Value) -> Option<String> {
+    match row["queuedMessages"].as_array().map_or(0, Vec::len) {
+        0 => None,
+        1 => Some("1 message held".into()),
+        n => Some(format!("{n} messages held")),
+    }
 }
 /// End a session and see it end.
 async fn end(client: &Client, id: &str) -> Result<()> {
