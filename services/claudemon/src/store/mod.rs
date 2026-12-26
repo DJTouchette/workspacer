@@ -6,6 +6,7 @@
 //! survive a daemon restart — `load_recent_sessions` rehydrates the in-memory
 //! list on boot so prior agents reappear as resumable.
 
+mod compact;
 mod forgotten;
 pub mod history;
 pub mod schema;
@@ -133,6 +134,7 @@ impl Db {
         }
         let conn = Connection::open(&path)
             .with_context(|| format!("opening sqlite at {}", path.display()))?;
+        compact::prepare(&conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -791,7 +793,7 @@ fn insert_event_tx(tx: &Connection, event: &HookEvent) -> Result<i64> {
         .get("tool_name")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let payload_json = serde_json::to_string(&event.payload)?;
+    let payload_json = compact::stored_payload(&event.payload)?;
     tx.execute(
         "INSERT INTO events (session_id, timestamp, event_type, tool_name, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5)",

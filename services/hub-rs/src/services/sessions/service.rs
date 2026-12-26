@@ -339,6 +339,23 @@ fn segment(raw: &str) -> Result<&str> {
     }
     Ok(raw)
 }
+/// One session's updates in a burst, as its single refresh needs them.
+struct Changed {
+    id: String,
+    started: bool,
+    worked: bool,
+}
+/// Whether an engine update shows its session working, as a row's
+/// `ambientState` would (`snapshots`).
+fn at_work(state: &claudemon::session::SessionState) -> bool {
+    use claudemon::session::SessionMode;
+    match state.mode {
+        SessionMode::Responding => true,
+        SessionMode::Input => state.background_tasks > 0,
+        _ => false,
+    }
+}
+
 impl Sessions {
     /// Whether `id` is a remote hub's session: a proxied row, or a local row
     /// marked remote. Its mutations run on its owning hub.
@@ -705,14 +722,20 @@ impl Sessions {
                     Ok(update)=>{
                         // Refresh each session once per burst: the projection is
                         // re-read from the engine, so intermediate frames add nothing.
-                        let mut batch: Vec<(String, bool)> = Vec::new();
+                        // Except to wakes: a turn that began and ended since
+                        // the last read shows only in the updates themselves.
+                        let mut batch: Vec<Changed> = Vec::new();
                         let mut lagged = false;
                         let mut next = Some(update);
                         while let Some(update) = next.take() {
                             let started = update.event == "SessionStart";
-                            match batch.iter_mut().find(|(id, _)| *id == update.session_id) {
-                                Some((_, start)) => *start |= started,
-                                None => batch.push((update.session_id, started)),
+                            let worked = at_work(&update.state);
+                            match batch.iter_mut().find(|p| p.id == update.session_id) {
+                                Some(pending) => {
+                                    pending.started |= started;
+                                    pending.worked |= worked;
+                                }
+                                None => batch.push(Changed { id: update.session_id, started, worked }),
                             }
                             next = match updates.try_recv() {
                                 Ok(update) => Some(update),
@@ -720,12 +743,19 @@ impl Sessions {
                                 Err(_) => None,
                             };
                         }
-                        for (id, started) in &batch {
-                            if *started { self.confirmed.forget(id); }
+                        for pending in &batch {
+                            if pending.started { self.confirmed.forget(&pending.id); }
                         }
-                        if lagged { self.seed(true).await?; continue; }
-                        for (id, _) in batch {
-                            if !self.refresh(id, &mut deferred).await? { break; }
+                        if lagged {
+                            for pending in &batch { self.note_worked(pending); }
+                            self.seed(true).await?;
+                            continue;
+                        }
+                        for (at, pending) in batch.iter().enumerate() {
+                            if self.refresh(pending, &mut deferred).await? { continue; }
+                            for pending in &batch[at..] { self.note_worked(pending); }
+                            self.seed(true).await?;
+                            break;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_))=>self.seed(true).await?,
@@ -846,19 +876,18 @@ impl Sessions {
             })
             .collect()
     }
-    /// Re-read one session's projection. False means the refresh fell back to
-    /// a full reseed, which already covers every other pending session.
-    async fn refresh(&self, id: String, deferred: &mut DeferredHistory) -> Result<bool> {
-        let path = format!("/sessions/{}?ready_usage=true", segment(&id)?);
+    /// Re-read one session's projection. False means it could not be read:
+    /// the caller reseeds, which covers every other pending session too.
+    async fn refresh(&self, pending: &Changed, deferred: &mut DeferredHistory) -> Result<bool> {
+        let id = &pending.id;
+        let path = format!("/sessions/{}?ready_usage=true", segment(id)?);
         // Read under the lock, as `seed` does: a row read before a resume
         // must not replace the one `catch_up` wrote after it.
-        let mutation = self.mutations.lock().await;
+        let _mutation = self.mutations.lock().await;
         let row = match self.request("GET", path, None).await {
             Ok(row) => row,
             Err(error) => {
-                drop(mutation);
                 eprintln!("session projection refresh failed: {error}");
-                self.seed(true).await?;
                 return Ok(false);
             }
         };
@@ -868,14 +897,24 @@ impl Sessions {
         {
             eprintln!("session credential revocation failed; will retry: {error}");
         }
-        let Some(row) = self.project(&id, row) else {
+        let Some(row) = self.project(id, row) else {
             return Ok(true);
         };
         if deferred.urgent(&row) {
             self.record_history(vec![row.clone()]).await;
         }
+        // Only now: until the projection held this row, another publish of
+        // the one before the turn would have been taken for its end.
+        self.note_worked(pending);
         self.publish(row).await?;
         Ok(true)
+    }
+    fn note_worked(&self, pending: &Changed) {
+        if pending.worked
+            && let Some(wakes) = &self.wakes
+        {
+            wakes.worked(&pending.id);
+        }
     }
     /// Put the engine's `ready_usage` row for `id` in the projection, unless `id` was
     /// closed. The caller holds `mutations`.
@@ -1537,6 +1576,103 @@ mod projection_tests {
                 .is_err(),
             "a burst for one session published more than one snapshot"
         );
+        observer.abort();
+        let _ = observer.await;
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// The turn is over before its first read, so no row ever shows it.
+    #[tokio::test]
+    async fn a_turn_that_ends_before_its_read_still_reaches_wakes() -> Result<()> {
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        struct Seen(tokio::sync::mpsc::UnboundedSender<String>);
+        impl WakeObserver for Seen {
+            fn prime(&self, _: &[Value]) {}
+            fn worked(&self, id: &str) {
+                let _ = self.0.send(format!("{id} worked"));
+            }
+            fn observe(&self, row: &Value, _: i64) {
+                let _ = self.0.send(format!(
+                    "{} {}",
+                    row["sessionId"].as_str().unwrap(),
+                    row["ambientState"].as_str().unwrap_or("unknown")
+                ));
+            }
+            fn forget(&self, _: &str) {}
+        }
+        let (seen, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("state.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        let ready = engine.ready().await?;
+        let client = engine.client();
+        let mut actual_updates = client.subscribe()?;
+        let hub = crate::Hub::start(Options::default())?;
+        hub.ready().await?;
+        let service = Arc::new(Sessions {
+            pull_requests: None,
+            ticket_proposals: None,
+            references: None,
+            dismissals: Default::default(),
+            confirmed: Default::default(),
+            tokens: None,
+            config_dir: None,
+            mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
+            engine: client.clone(),
+            rows: Default::default(),
+            remote_proxies: Default::default(),
+            roster: Default::default(),
+            hub: hub.handle(),
+            lifecycle: None,
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
+            history: None,
+            lineage: None,
+            wakes: Some(Arc::new(Seen(seen))),
+            workflow_artifacts: None,
+            enrichers: Default::default(),
+            titles: None,
+            queue: Default::default(),
+            announced: Default::default(),
+            idle_resumes: Default::default(),
+            evicted: Default::default(),
+            usage_pending: Default::default(),
+        });
+        let (updates, receiver) = broadcast::channel(16);
+        for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+            reqwest::Client::new()
+                .post(format!("http://{}/hook", ready.hook_addr))
+                .json(&json!({"hook_event_name":event,"session_id":"worker","cwd":dir.path()}))
+                .send()
+                .await?
+                .error_for_status()?;
+            let update =
+                tokio::time::timeout(std::time::Duration::from_secs(5), actual_updates.recv())
+                    .await??;
+            assert_eq!(update.event, event);
+            updates.send(update)?;
+        }
+        let observer = tokio::spawn(service.clone().observe(receiver));
+        for expected in ["worker worked", "worker idle"] {
+            let call =
+                tokio::time::timeout(std::time::Duration::from_secs(5), calls.recv()).await?;
+            assert_eq!(call.as_deref(), Some(expected));
+        }
         observer.abort();
         let _ = observer.await;
         hub.shutdown()?;

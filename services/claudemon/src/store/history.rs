@@ -517,11 +517,12 @@ impl Db {
 
     /// Size-bounding for long-retained history. Session rows are never
     /// deleted. For sessions idle past the archive window and outside the
-    /// newest `keep`, every event except `UserPromptSubmit` is deleted. The
-    /// event log's only reader is the prompt count (hydration's "was this ever
-    /// used" signal and History's `user_prompts`), and prompts are also what a
-    /// History search matches. Tool events are the bulk of the table (their
-    /// payloads carry tool inputs) and nothing reads them back.
+    /// newest `keep`, every event except `UserPromptSubmit` is deleted. For
+    /// such a session the event log's only reader is the prompt count
+    /// (hydration's "was this ever used" signal and History's `user_prompts`),
+    /// and prompts are also what a History search matches. Tool events are the
+    /// bulk of the table (their payloads carry tool inputs). The space goes
+    /// back to the disk with `Db::give_back_space`.
     pub fn trim_archived_events(&self, keep: usize) -> Result<usize> {
         let cutoff = OffsetDateTime::now_utc().unix_timestamp()
             - crate::session::state::ARCHIVE_AFTER_SECONDS;
