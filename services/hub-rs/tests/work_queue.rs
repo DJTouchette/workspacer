@@ -662,6 +662,44 @@ async fn a_job_with_host_local_enqueues_and_records_where_it_went() {
         .unwrap();
     assert_eq!(job["host"], "local");
     assert_eq!(job["priority"], 3);
+    client
+        .call("jobs.run", json!({"id":job["id"]}))
+        .await
+        .unwrap();
+    let queued = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let list = client.call("queue.list", json!({})).await.unwrap();
+            if let Some(item) = list["items"].as_array().unwrap().first() {
+                return item.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(queued["state"], "queued");
+    assert_eq!(queued["priority"], 3);
+    assert_eq!(
+        queued["source"],
+        json!({"kind":"job","jobId":job["id"],"origin":""})
+    );
+    // While that item waits, another run is refused rather than stacked.
+    let again = client
+        .call("jobs.run", json!({"id":job["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(again["started"], false, "{again}");
+    let why = again["reason"].as_str().unwrap();
+    assert!(why.contains("still working"), "{again}");
+    // Once it ran to the end, so did the run, and the job may queue again.
+    client
+        .call("queue.setConfig", json!({"maxShell":2}))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_state(&client, &queued["id"], "done").await["detail"],
+        "built"
+    );
     let history = |client: Client, id: Value| async move {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -676,57 +714,10 @@ async fn a_job_with_host_local_enqueues_and_records_where_it_went() {
         .await
         .unwrap()
     };
-    client
-        .call("jobs.run", json!({"id":job["id"]}))
-        .await
-        .unwrap();
     let runs = history(client.clone(), job["id"].clone()).await;
-    assert_eq!(runs[0]["status"], "ok");
-    let detail = runs[0]["detail"].as_str().unwrap();
-    let id = detail
-        .strip_prefix("queued ")
-        .and_then(|rest| rest.strip_suffix(" on local"))
-        .unwrap_or_else(|| panic!("{detail}"));
-    let queued = item(&client, &json!(id)).await;
-    assert_eq!(queued["state"], "queued");
-    assert_eq!(queued["priority"], 3);
     assert_eq!(
-        queued["source"],
-        json!({"kind":"job","jobId":job["id"],"origin":""})
-    );
-    // While that item waits, the next run is skipped rather than stacked.
-    client
-        .call("jobs.run", json!({"id":job["id"]}))
-        .await
-        .unwrap();
-    let skipped = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let runs = client
-                .call("jobs.history", json!({"id":job["id"]}))
-                .await
-                .unwrap()["runs"]
-                .clone();
-            if runs.as_array().unwrap().len() >= 2 {
-                return runs[0].clone();
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(skipped["status"], "skipped");
-    assert!(
-        skipped["detail"].as_str().unwrap().contains(id),
-        "{skipped}"
-    );
-    // Once it runs to the end, the job may queue again.
-    client
-        .call("queue.setConfig", json!({"maxShell":2}))
-        .await
-        .unwrap();
-    assert_eq!(
-        wait_state(&client, &json!(id), "done").await["detail"],
-        "built"
+        (&runs[0]["status"], &runs[0]["detail"]),
+        (&json!("ok"), &json!("built"))
     );
     // A call action refuses a host.
     assert!(
