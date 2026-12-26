@@ -98,45 +98,48 @@ impl Read for PtyFd {
     }
 }
 
-/// On Big Sur, Cocoa leaks various file descriptors to child processes,
-/// so we need to make a pass through the open descriptors beyond just the
-/// stdio descriptors and close them all out.
-/// This is approximately equivalent to the darwin `posix_spawnattr_setflags`
-/// option POSIX_SPAWN_CLOEXEC_DEFAULT which is used as a bit of a cheat
-/// on macOS.
-/// On Linux, gnome/mutter leak shell extension fds to wezterm too, so we
-/// also need to make an effort to clean up the mess.
+/// On Big Sur, Cocoa leaks various file descriptors to child processes, and on
+/// Linux gnome/mutter leak shell extension fds, so the child must not hand
+/// anything but its stdio to the program it becomes.
 ///
-/// This function enumerates the open filedescriptors in the current process
-/// and then will forcibly call close(2) on each open fd that is numbered
-/// 3 or higher, effectively closing all descriptors except for the stdio
-/// streams.
-///
-/// The implementation of this function relies on `/dev/fd` being available
-/// to provide the list of open fds.  Any errors in enumerating or closing
-/// the fds are silently ignored.
-pub fn close_random_fds() {
-    // FreeBSD, macOS and presumably other BSDish systems have /dev/fd as
-    // a directory listing the current fd numbers for the process.
-    //
-    // On Linux, /dev/fd is a symlink to /proc/self/fd
-    if let Ok(dir) = std::fs::read_dir("/dev/fd") {
-        let mut fds = vec![];
-        for entry in dir {
-            if let Some(num) = entry
-                .ok()
-                .map(|e| e.file_name())
-                .and_then(|s| s.into_string().ok())
-                .and_then(|n| n.parse::<libc::c_int>().ok())
-            {
-                if num > 2 {
-                    fds.push(num);
-                }
-            }
+/// Workspacer patch: upstream listed `/dev/fd` with `std::fs::read_dir` and
+/// closed what it found. This runs between fork and exec in a copy of a
+/// process with many threads, where only async-signal-safe calls are allowed:
+/// a lock another thread held at the fork stays held (or is found corrupt, and
+/// the child is killed). Closing also took the pipe on which `Command::spawn`
+/// hears that the child failed, so such a child left a terminal that opened
+/// and never showed anything. Marking the descriptors close-on-exec takes
+/// plain system calls and keeps that pipe until exec.
+fn cloexec_inherited_fds() {
+    const FIRST: libc::c_int = 3;
+    #[cfg(target_os = "linux")]
+    {
+        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
+        let marked = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                FIRST as libc::c_uint,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            )
+        };
+        if marked == 0 {
+            return;
         }
-        for fd in fds {
-            unsafe {
-                libc::close(fd);
+        // Linux before 5.11.
+    }
+    // No descriptor is numbered above the limit; without one, stop somewhere.
+    const MOST: libc::rlim_t = 65_536;
+    let mut limit: libc::rlimit = unsafe { mem::zeroed() };
+    let end = match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } {
+        0 => limit.rlim_cur.min(MOST),
+        _ => MOST,
+    };
+    for fd in FIRST..end as libc::c_int {
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
             }
         }
     }
@@ -236,7 +239,7 @@ impl PtyFd {
                         }
                     }
 
-                    close_random_fds();
+                    cloexec_inherited_fds();
 
                     if let Some(mask) = configured_umask {
                         libc::umask(mask);

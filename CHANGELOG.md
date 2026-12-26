@@ -65,6 +65,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - `workspacer send --wait` waits for the answer to its own message. When another
   message reached the agent first, or right after, it printed the answer to that
   one.
+- `workspacer send --wait` to a paused agent no longer says now and then that
+  it ended without a reply, just as the message resumed it.
+- A terminal whose shell fails as it starts says so. It used to open and stay
+  blank.
 - On Windows, settings no longer refuse to save for ten seconds when a scanner
   has the lock file open at the moment it is released, however long it does.
 - Keyboard shortcuts in the native app keep working after a click removes the

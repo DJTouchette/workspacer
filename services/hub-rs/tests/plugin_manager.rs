@@ -961,8 +961,12 @@ fn cancelling_an_install_reaps_its_build_process_before_returning() {
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let pid = loop {
-        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
-            break pid.trim().to_string();
+        // The shell creates the file before it writes the line into it.
+        if let Some(pid) = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n')?.parse::<u32>().ok())
+        {
+            break pid;
         }
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));

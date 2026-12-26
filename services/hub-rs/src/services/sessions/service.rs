@@ -844,9 +844,13 @@ impl Sessions {
     /// a full reseed, which already covers every other pending session.
     async fn refresh(&self, id: String, deferred: &mut DeferredHistory) -> Result<bool> {
         let path = format!("/sessions/{}", segment(&id)?);
+        // Read under the lock, as `seed` does: a row read before a resume
+        // must not replace the one `catch_up` wrote after it.
+        let mutation = self.mutations.lock().await;
         let row = match self.request("GET", path, None).await {
             Ok(row) => row,
             Err(error) => {
+                drop(mutation);
                 eprintln!("session projection refresh failed: {error}");
                 self.seed(true).await?;
                 return Ok(false);
@@ -858,19 +862,42 @@ impl Sessions {
         {
             eprintln!("session credential revocation failed; will retry: {error}");
         }
-        let _mutation = self.mutations.lock().await;
-        if !self.dismissals.allows(&id, &self.generation(&id)) {
+        let Some(row) = self.project(&id, row) else {
             return Ok(true);
-        }
-        let row = snapshots::compat(row);
-        self.confirmed.observe(&row);
-        let row = self.confirmed.enrich(row);
-        self.rows.write().unwrap().insert(id.into(), row.clone());
+        };
         if deferred.urgent(&row) {
             self.record_history(vec![row.clone()]).await;
         }
         self.publish(row).await?;
         Ok(true)
+    }
+    /// Put the engine's `row` for `id` in the projection, unless `id` was
+    /// closed. The caller holds `mutations`.
+    fn project(&self, id: &str, row: Value) -> Option<Value> {
+        if !self.dismissals.allows(id, &self.generation(id)) {
+            return None;
+        }
+        let row = snapshots::compat(row);
+        self.confirmed.observe(&row);
+        let row = self.confirmed.enrich(row);
+        self.rows.write().unwrap().insert(id.into(), row.clone());
+        Some(row)
+    }
+    /// Show `id` running before its resume is answered. The engine's update
+    /// is on its way, but a client that reads the session as soon as it has
+    /// the answer would still find it stopped, and take that for its end.
+    async fn catch_up(&self, id: &str) {
+        let _mutation = self.mutations.lock().await;
+        let row = match self.request("GET", format!("/sessions/{id}"), None).await {
+            Ok(row) if !crate::services::sessions::roster::ended(&row) => row,
+            // Over already, or unreadable: the update will tell.
+            _ => return,
+        };
+        if let Some(row) = self.project(id, row)
+            && let Err(error) = self.publish(row).await
+        {
+            eprintln!("resumed session snapshot was not published: {error}");
+        }
     }
     async fn close_agent(&self, params: &handlers::Target) -> Result<Value> {
         let id = handlers::session(&params.session_id)?;

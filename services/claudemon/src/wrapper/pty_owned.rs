@@ -313,3 +313,41 @@ mod macos_tests {
         assert!(crate::child_group::verify_anchor(pid).is_err());
     }
 }
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::fs::PermissionsExt,
+    };
+
+    /// Otherwise the terminal opens and never shows anything.
+    #[test]
+    fn a_terminal_whose_program_cannot_start_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("shell");
+        std::fs::write(&program, "#!/nowhere/interpreter\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        assert!(pair
+            .slave
+            .spawn_command(CommandBuilder::new(&program))
+            .is_err());
+    }
+
+    #[test]
+    fn a_terminals_program_inherits_only_its_stdio() {
+        use nix::libc;
+        let file = tempfile::tempfile().unwrap();
+        // Unlike everything std opens, this one stays open across an exec.
+        let copy = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(copy >= 100);
+        let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", &format!("[ ! -e /dev/fd/{} ]", copy.as_raw_fd())]);
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+}
