@@ -33,6 +33,10 @@ pub(crate) struct Shell {
     pub(crate) resize_pending: bool,
     pub(crate) resize_busy: bool,
     pub(crate) last_keepalive: Instant,
+    /// Detaches the hub has not answered yet. It runs one connection's calls
+    /// side by side, so an attach sent meanwhile could be served first and
+    /// then undone: attaches wait for none.
+    pub(crate) detaching: tokio::sync::watch::Sender<usize>,
 }
 
 /// Keyboard input is batched per call; this much may queue behind a slow hub.
@@ -95,6 +99,7 @@ impl ControllerLoop {
                             resize_pending: false,
                             resize_busy: false,
                             last_keepalive: Instant::now(),
+                            detaching: Default::default(),
                         },
                     );
                     self.set_terminal(&agent, |t| {
@@ -137,6 +142,7 @@ impl ControllerLoop {
                     resize_pending: false,
                     resize_busy: false,
                     last_keepalive: Instant::now(),
+                    detaching: Default::default(),
                 });
                 shell.wanted = true;
                 if shell.cwd.is_empty() {
@@ -170,11 +176,14 @@ impl ControllerLoop {
                 shell.attached = false;
                 if let Some(id) = detach {
                     let backend = self.backend.clone();
-                    // Fire and forget: the lease also lapses on its own.
+                    let detaching = shell.detaching.clone();
+                    detaching.send_modify(|n| *n += 1);
+                    // A failed one is let go: the lease also lapses on its own.
                     tokio::spawn(async move {
                         let _ = backend
                             .call(methods::SESSIONS_DETACH_TERMINAL, json!({"sessionId":id}))
                             .await;
+                        detaching.send_modify(|n| *n -= 1);
                     });
                     self.set_terminal(&agent, |t| {
                         if t.status == Status::Live || t.status == Status::Attaching {
@@ -336,6 +345,7 @@ impl ControllerLoop {
         shell.attached = true;
         shell.last_keepalive = Instant::now();
         let generation = shell.generation;
+        let mut detaching = shell.detaching.subscribe();
         // Whatever arrives next is the attach's replay of the whole screen.
         self.view.sessions.terminal_feed.reset(&id);
         self.set_terminal(agent, |t| {
@@ -349,6 +359,8 @@ impl ControllerLoop {
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
         self.push_in_flight(Box::pin(async move {
+            // Err: the terminal was closed, and its generation is stale.
+            let _ = detaching.wait_for(|n| *n == 0).await;
             let result = backend
                 .call(methods::SESSIONS_ATTACH_TERMINAL, json!({"sessionId":id}))
                 .await;
@@ -621,10 +633,9 @@ impl ControllerLoop {
                 self.shells.get_mut(&agent).unwrap().resize_busy = false;
                 self.flush_resize(&agent);
             }
-            ShellStep::Keepalive(Ok(value))
-                if crate::wire::dto::decode::Ack::parse(&value).refused() =>
-            {
-                // The lease lapsed: re-prime the stream with a replay.
+            ShellStep::Keepalive(Err(error)) if error.is::<crate::wire::bus::Refused>() => {
+                // Nothing streams it any more (its lease lapsed, or the
+                // stream ended): attach again, which replays the screen.
                 if self.shells[&agent].attached {
                     self.attach_shell(&agent).await;
                 }

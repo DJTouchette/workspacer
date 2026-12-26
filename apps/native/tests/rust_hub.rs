@@ -574,6 +574,9 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     );
     let mut replay = terminal::Emulator::new(30, 100);
     read_until(&mut replay, &mut views, "wks-42").await;
+    // And still streaming, not only replayed.
+    input("echo again-$((6*7))\r");
+    read_until(&mut replay, &mut views, "again-42").await;
 
     // A second agent owns an independent persistent shell in its own cwd.
     let second_cwd = root.join("second-project");

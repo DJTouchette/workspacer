@@ -52,6 +52,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
+- A terminal hidden and shown again at once no longer sometimes stays blank and
+  dead to typing. One the hub has stopped sending output for now comes back by
+  itself within seconds.
 - The session list no longer waits for usage totals. On the first start after an
   update that changed prices, or after a month, every transcript was read before
   the list showed: seconds with a lot of history. The list now shows at once and

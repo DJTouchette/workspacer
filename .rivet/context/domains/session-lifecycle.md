@@ -341,6 +341,15 @@ lost terminal event may never have a later update to repair it. Other clients
 must implement that reconciliation explicitly; receiving SSE is not itself a
 replay guarantee.
 
+The hub runs one connection's calls side by side, so their order on the wire is
+not the order they take effect. `sessions.detachTerminal` followed at once by
+`sessions.attachTerminal` could remove the lease just made: the attach answered
+`ok`, then nothing streamed. The native app sends no attach while a detach of
+that terminal is unanswered (`Shell::detaching`). A refused
+`sessions.terminalKeepalive` is the repair for any lost stream. Its `ok:false`
+reaches the controller as the error `wire::bus::Refused`, never as an `Ok`
+reply, over both the embedded and the network connection.
+
 ## Sidebar roster, History and retention
 
 Design and contract: `docs/session-roster.md`.
