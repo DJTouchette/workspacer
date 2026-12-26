@@ -933,6 +933,7 @@ impl Fixture {
             ("browser", "record"),
             ("browser", "keepRecordingsDays"),
             ("browser", "path"),
+            ("browser", "allowAllSites"),
             ("sessions", "promptSuggestions"),
         ] {
             if let Some(value) = params.pointer(&format!("/{section}/{key}")) {

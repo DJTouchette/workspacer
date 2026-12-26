@@ -151,6 +151,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "browserKeepDays": config["browser"]["keepRecordingsDays"]
             .as_u64()
             .map_or(7, |days| days.clamp(1, 90)),
+        // Off unless exactly true: the browser then asks about each site.
+        "browserAllowAllSites": config["browser"]["allowAllSites"] == true,
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -223,6 +225,8 @@ pub struct HubSettings {
     pub browser_record: bool,
     /// `browser.keepRecordingsDays`: 1 to 90.
     pub browser_keep_days: u64,
+    /// `browser.allowAllSites`: agents open any site without asking.
+    pub browser_allow_all_sites: bool,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -328,6 +332,7 @@ mod tests {
                 "browserPath": "",
                 "browserRecord": true,
                 "browserKeepDays": 7,
+                "browserAllowAllSites": false,
                 "lookoutCwd": "",
                 "lookoutFreshAfterIdleHours": 8,
                 "diagnose": {"provider": "", "claudeModel": ""},
@@ -403,6 +408,10 @@ mod tests {
         assert_eq!(browser["browserPath"], "/opt/chromium");
         assert_eq!(browser["browserRecord"], false);
         assert_eq!(browser["browserKeepDays"], 90);
+        for (value, on) in [(json!(true), true), (json!("true"), false)] {
+            let read = hub_settings(&json!({"browser": {"allowAllSites": value}}));
+            assert_eq!(read["browserAllowAllSites"], on);
+        }
         // Pre-warm is off unless exactly true.
         assert_eq!(set["prewarmResume"], false);
         for (value, on) in [
