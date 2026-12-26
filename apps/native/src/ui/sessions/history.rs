@@ -397,7 +397,12 @@ impl Workspace {
         self.open_recent(session, window, cx);
     }
 
-    fn open_recent(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_recent(
+        &mut self,
+        session: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.view.shell.connected {
             return;
         }

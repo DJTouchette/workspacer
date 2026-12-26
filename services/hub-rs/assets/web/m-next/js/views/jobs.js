@@ -8,7 +8,7 @@ import { jobs, jobsError, loadJobs, seesJobs, jobRuns, loadJobRuns } from '../st
 import { esc, ic, when, errText, fmtElapsed } from '../util.js';
 import { notice } from '../ui.js';
 
-const LIVE = ['nextRunAt', 'running', 'lastRun', 'problems', 'access'];
+const LIVE = ['nextRunAt', 'running', 'run', 'lastRun', 'problems', 'access'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const spec = (job) => { const s = { ...job }; for (const k of LIVE) delete s[k]; return s; };
 const proposed = (j) => !!String(j.proposedBy || '').trim();
@@ -66,10 +66,12 @@ function ahead(ts) {
   if (d.toDateString() === new Date().toDateString()) return at;
   return `${d.toDateString() === next.toDateString() ? 'tomorrow' : d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${at}`;
 }
-const RUN = { ok: ['Finished', 'success'], error: ['Failed', 'error'], skipped: ['Skipped', 'muted'] };
+const RUN = { ok: ['Finished', 'success'], error: ['Failed', 'error'], skipped: ['Skipped', 'muted'], running: ['Running', 'busy'], waiting: ['Needs approval', 'warning'] };
 /** The job's last runs, once they are read. */
 function runsHtml(id) {
-  const runs = jobRuns.get(id);
+  const open = ((jobs || []).find((j) => j.id === id) || {}).run;
+  const ended = jobRuns.get(id);
+  const runs = open && Array.isArray(ended) && !ended.error ? [open, ...ended] : ended;
   if (!runs) return '<div class="muted small">Loading its runs…</div>';
   if (runs.error) return `<div class="t-error small">Could not load its runs: ${esc(runs.error)}</div>`;
   if (!runs.length) return '<div class="muted small">It has not run yet.</div>';
@@ -122,8 +124,8 @@ export function mount(root, ctx) {
     if (!list.length) { $('[data-list]').innerHTML = `<div class="empty">${ic('calendar', 's20 muted')}<b>No jobs</b><p>Ask an agent to schedule recurring work.</p></div>`; return; }
     $('[data-list]').innerHTML = list.map((j) => {
       const isProp = proposed(j);
-      const last = j.lastRun && j.lastRun.startedAt ? `${j.lastRun.status === 'ok' ? 'ok' : j.lastRun.status === 'skipped' ? 'skipped' : 'failed'} ${when(j.lastRun.startedAt)}` : '';
-      const st = isProp ? '<span class="badge warning">Proposed</span>' : j.running ? '<span class="badge busy">Running</span>' : j.enabled ? '<span class="badge success">On</span>' : '<span class="badge neutral">Paused</span>';
+      const last = j.lastRun && j.lastRun.startedAt ? `${j.lastRun.status === 'ok' ? 'finished' : j.lastRun.status === 'skipped' ? 'skipped' : 'failed'} ${when(j.lastRun.startedAt)}` : '';
+      const st = isProp ? '<span class="badge warning">Proposed</span>' : j.run && j.run.status === 'waiting' ? '<span class="badge warning">Needs approval</span>' : j.running ? '<span class="badge busy">Running</span>' : j.enabled ? '<span class="badge success">On</span>' : '<span class="badge neutral">Paused</span>';
       const isOpen = open.has(j.id) || isProp;
       return `<div class="card job${isProp ? ' prop' : ''}" data-job="${esc(j.id)}">
         <button class="jh" data-toggle-job data-id="${esc(j.id)}">${ic('calendar', 's16 t-accent')}<span class="tx"><span class="n">${esc(j.name || j.id)}</span>

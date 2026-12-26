@@ -316,3 +316,10 @@ request service or a ticket service.
 - The watch tells a reviewer only about new commits and the end. `needs()` in
   native is empty for a review link, so a failing check of somebody else's
   never alerts the user.
+
+## Folders without Git
+
+`git.init {cwd}` only runs `git init`: no `git add` and no commit, and it refuses
+a tracked folder, the home folder and a filesystem root. Until a first commit
+exists a worktree cannot be made, so `git.status` answers `head: null` and the
+new-session form turns the switch off.
