@@ -3664,6 +3664,23 @@ async fn a_folder_change_starts_a_fresh_conversation() {
 }
 
 #[tokio::test]
+async fn a_fresh_conversation_takes_over_the_old_ones_watches() {
+    let j = juno(json!({}));
+    j.open(false).await;
+    let first = j.current();
+    let watches = crate::services::fleet::thresholds::Thresholds::new(
+        Arc::new(|id| Some(json!({"sessionId":id,"status":"active","ambientState":"streaming"}))),
+        Arc::new(|_, _| Box::pin(async { Ok(()) })),
+    );
+    j.lookout.attach_watches(watches.clone());
+    let watch = json!({"sessionId":"worker","notifySessionId":first,"on":["finished"]});
+    watches.arm(&watch, now_ms()).unwrap();
+    j.reset().await;
+    assert_ne!(j.current(), first);
+    assert_eq!(watches.watchers(), [j.current()]);
+}
+
+#[tokio::test]
 async fn a_manual_reset_ends_the_old_conversation_and_opens_with_what_the_hub_kept() {
     let j = juno(json!({}));
     j.open(false).await;

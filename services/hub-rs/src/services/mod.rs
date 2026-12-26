@@ -273,6 +273,7 @@ impl Services {
                 tasks.clone(),
                 lineage.as_deref(),
                 fleet_delivery.as_ref().expect("built with the engine"),
+                configured.as_deref(),
             )
         });
         let workflow_artifacts = match (&host.engine, &host.home_dir, &host.config_dir) {
@@ -346,6 +347,9 @@ impl Services {
                         .expect("replacement state opens with the config directory"),
                 )));
                 coordinator.set_events(handle.clone());
+                if let Some(wakes) = &wakes {
+                    coordinator.set_returning(wakes.clone());
+                }
                 if let Some(preparation) = launch_preparation.clone() {
                     coordinator.set_launch_integrations(handle.clone(), preparation);
                 }

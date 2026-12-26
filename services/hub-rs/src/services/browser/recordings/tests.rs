@@ -570,6 +570,8 @@ fn a_folder_that_cannot_be_written_is_no_recording_until_it_can() {
     fixture.sync();
     assert!(fixture.store.begin("s1", "", "").is_none());
     assert_eq!(fixture.store.list(None).unwrap()["recordings"], json!([]));
+    // The look that asked for finds the file still in the way.
+    fixture.sync();
     fs::remove_file(data.path().join(FOLDER)).unwrap();
     assert!(
         fixture.store.begin("s1", "", "").is_none(),

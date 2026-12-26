@@ -12,7 +12,7 @@ const { parseFleetMessage, buildResultView, fleetCardHtml } = await import(
 );
 const { cases } = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts/fleet-message-cases.json'), 'utf8'));
 const failures = [];
-const fields = ['label', 'sessionId', 'cwd', 'blockedOn', 'stopped', 'failed', 'crossed', 'needsDecision'];
+const fields = ['label', 'sessionId', 'cwd', 'blockedOn', 'stopped', 'ended', 'running', 'failed', 'crossed', 'needsDecision'];
 for (const c of cases) {
   const parsed = parseFleetMessage(c.expected);
   const kind = c.kind === 'worker-finished' && c.entries.every((e) => e.failed) ? 'worker-finished' : c.kind;
@@ -35,6 +35,17 @@ if (parseFleetMessage('[fleet] Worker finished:\n- not an entry')) failures.push
 // A watch for a moment is no crossed threshold; a number is.
 const watch = (what) => fleetCardHtml(parseFleetMessage(`[fleet] A threshold you asked to be told about has been crossed:\n- Worker (session:worker-1, cwd /project) — crossed: ${what}`));
 if (!/badge success">Finished/.test(watch('finished its turn')) || /threshold/i.test(watch('finished its turn'))) failures.push('a watched finish reads as a threshold');
+// How it ended never reads as a green finish.
+for (const [what, badge] of [['failed: API Error 529', 'error">Failed'], ['stopped by the user: do not restart it unless asked', 'muted">Stopped by you'],
+  ['its process ended: exit code 1', 'error">Process ended'], ['interrupted when the app closed', 'warning">Interrupted']]) {
+  const html = watch(what);
+  if (!html.includes(`badge ${badge}`) || /--wks-success|Finished/.test(html)) failures.push(`a watched ending: ${what}`);
+}
+for (const how of ['stopped by the user: do not restart it unless asked', 'its process ended: exit code 1', 'interrupted when the app closed']) {
+  const html = fleetCardHtml(parseFleetMessage(`[fleet] Worker ended without finishing its turn:\n- Worker (session:w, cwd /p) — ${how} — last reply: ok`));
+  if (/success|Finished/.test(html)) failures.push(`a worker's ending: ${how}`);
+}
+if (!/3 children still running/.test(fleetCardHtml(parseFleetMessage('[fleet] Worker finished:\n- W (session:w, cwd /p) — has 3 children still running — last reply: waiting')))) failures.push('children still running');
 if (!/badge warning">Waiting/.test(watch('waiting for approval; arm another watch to hear when it finishes'))) failures.push('a watched wait');
 if (!/threshold crossed/i.test(watch('tokens 1,000 ≥ 900'))) failures.push('a crossed number');
 if (!buildResultView('{"merged":true}').fields[0] || buildResultView('{bad').fallback == null) failures.push('result view');
