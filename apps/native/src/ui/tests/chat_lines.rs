@@ -402,3 +402,19 @@ fn a_line_shows_over_folded_work(cx: &mut TestAppContext) {
     let work = bounds_of(&mut chat.visual, "work-line");
     assert!(line.bottom() <= work.top() + px(1.));
 }
+
+/// The mark is kept without the reader asking, so one that cannot be sent says
+/// nothing, and is tried again.
+#[gpui::test]
+fn a_mark_that_cannot_be_sent_shows_no_notice(cx: &mut TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.commands.close();
+    let mut view = view(&talk(MINUTE));
+    chat.show(&view);
+    read_up_to(&mut view, Some(10 * MINUTE));
+    chat.show(&view);
+    chat.workspace.read_with(&chat.visual, |this, _| {
+        assert_eq!(this.local_notice, "");
+    });
+    assert!(chat.visual.debug_bounds("title-island").is_none());
+}

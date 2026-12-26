@@ -145,9 +145,9 @@ impl Workspace {
         let places = self.read_places();
         // A child's chat has days, and no marks of its own.
         if self.view.sessions.child.is_none() && self.view.shell.connected {
-            self.read_on(&places, front, now, cx);
+            self.read_on(&places, front, now);
         }
-        let lines = self.place_lines(&places, cx);
+        let lines = self.place_lines(&places);
         self.set_lines(lines, window);
         self.go_to_unseen(cx);
     }
@@ -201,7 +201,7 @@ impl Workspace {
     }
 
     /// Follow what the reader has seen, and keep the hub's mark of it.
-    fn read_on(&mut self, places: &[Place], front: bool, now: i64, cx: &mut Context<Self>) {
+    fn read_on(&mut self, places: &[Place], front: bool, now: i64) {
         let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
@@ -214,11 +214,12 @@ impl Workspace {
             .unwrap_or(0);
         let hub = self.view.sessions.read_up_to(session.as_str());
         if hub.is_none() && self.lines.asked.as_deref() != Some(session.as_str()) {
-            self.lines.asked = Some(session.to_string());
             let read = SessionsRequest::Read {
                 session: session.to_string(),
             };
-            self.command(Command::Request(read.into()), cx);
+            if self.ask_quietly(Command::Request(read.into())) {
+                self.lines.asked = Some(session.to_string());
+            }
         }
         let was_front = std::mem::replace(&mut self.lines.front, front);
         if front && !was_front {
@@ -273,16 +274,23 @@ impl Workspace {
         let working = self.selected_session().is_some_and(Session::working);
         let mark = (message, working);
         if front && self.lines.reading.up_to() >= message && self.lines.marked != Some(mark) {
-            self.lines.marked = Some(mark);
             let read = SessionsRequest::MarkRead {
                 session: session.to_string(),
                 at: newest,
             };
-            self.command(Command::Request(read.into()), cx);
+            if self.ask_quietly(Command::Request(read.into())) {
+                self.lines.marked = Some(mark);
+            }
         }
     }
 
-    fn place_lines(&mut self, places: &[Place], cx: &mut Context<Self>) -> BTreeMap<usize, Line> {
+    /// Ask for something the reader did not: one that cannot be sent is tried
+    /// again at the next change, and shows no notice.
+    fn ask_quietly(&self, command: Command) -> bool {
+        self.controller.command(command).is_ok()
+    }
+
+    fn place_lines(&mut self, places: &[Place]) -> BTreeMap<usize, Line> {
         let transcript = &self.view.conversation.transcript;
         let older = transcript.has_older || transcript.omitted;
         let more = transcript.has_older && self.view.shell.connected;
@@ -294,9 +302,8 @@ impl Workspace {
             && !reaches(places, from)
         {
             if more && self.lines.pages < PAGES_TO_LINE {
-                if !loading {
+                if !loading && self.ask_quietly(Command::LoadOlder) {
                     self.lines.pages += 1;
-                    self.command(Command::LoadOlder, cx);
                 }
                 unseen = None;
             }
