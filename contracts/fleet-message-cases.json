@@ -284,6 +284,107 @@
         }
       ],
       "expected": "[fleet] Worker finished:\n- Blocked (session:one, cwd ?)\n\nWorker escalation — Blocked (session:one):\n{\"status\":\"blocked\"}\n\nA \"structured result\" block below is the worker's own machine-readable report for a dispatch you gave a resultSchema — prefer its fields verbatim over re-deriving them from the prose. The worker's complete final message (when longer than its bullet excerpt) is included above — read it from this wake instead of fetching the conversation; use get_conversation (lastMessage:true for just the final message, or sinceSeq) only if you need more context. Append one line to that project's .workspacer/brief.md \"## Recently\" (and adjust \"## Now\"), then report the outcome briefly with session:<id> references. If it was not one of your dispatches, a one-line acknowledgement is enough."
+    },
+    {
+      "name": "stopped by the user",
+      "kind": "worker-finished",
+      "audience": "manager",
+      "entries": [
+        {
+          "label": "Worker",
+          "sessionId": "worker-1",
+          "cwd": "/project",
+          "ended": "stopped by the user: do not restart it unless asked",
+          "lastReply": "halfway"
+        }
+      ],
+      "expected": "[fleet] Worker ended without finishing its turn:\n- Worker (session:worker-1, cwd /project) — stopped by the user: do not restart it unless asked — last reply: halfway\n\nAn entry says how its session ended: \"stopped by the user\" was the user's own decision, so leave that work alone unless they ask for it. \"its process ended\" was an accident, and \"interrupted when the app closed\" cut the work short. Treat the last reply of each as incomplete, not as a result. A message cannot bring one back that was interrupted: the user can continue it, or respawn_with starts its work again.\n\nA \"structured result\" block below is the worker's own machine-readable report for a dispatch you gave a resultSchema — prefer its fields verbatim over re-deriving them from the prose. The worker's complete final message (when longer than its bullet excerpt) is included above — read it from this wake instead of fetching the conversation; use get_conversation (lastMessage:true for just the final message, or sinceSeq) only if you need more context. Append one line to that project's .workspacer/brief.md \"## Recently\" (and adjust \"## Now\"), then report the outcome briefly with session:<id> references. If it was not one of your dispatches, a one-line acknowledgement is enough."
+    },
+    {
+      "name": "process ended, ordinary parent",
+      "kind": "worker-finished",
+      "audience": "ordinary-parent",
+      "entries": [
+        {
+          "label": "Worker",
+          "sessionId": "worker-1",
+          "cwd": "/project",
+          "ended": "its process ended: exit code 137"
+        }
+      ],
+      "expected": "[fleet] Worker ended without finishing its turn:\n- Worker (session:worker-1, cwd /project) — its process ended: exit code 137\n\nAn entry says how its session ended: \"stopped by the user\" was the user's own decision, so leave that work alone unless they ask for it. \"its process ended\" was an accident, and \"interrupted when the app closed\" cut the work short. Treat the last reply of each as incomplete, not as a result. A message cannot bring one back that was interrupted: the user can continue it, or respawn_with starts its work again.\n\nInspect the child's final result and continue your own task. Use project-brief for durable project knowledge, and spawn further work with spawn-agent if useful."
+    },
+    {
+      "name": "interrupted beside a finish",
+      "kind": "worker-finished",
+      "audience": "manager",
+      "entries": [
+        {
+          "label": "Worker",
+          "sessionId": "worker-1",
+          "cwd": "/project",
+          "ended": "interrupted when the app closed",
+          "lastReply": "halfway"
+        },
+        {
+          "label": "Other",
+          "sessionId": "two",
+          "cwd": "/project",
+          "lastReply": "done"
+        }
+      ],
+      "expected": "[fleet] Worker finished:\n- Worker (session:worker-1, cwd /project) — interrupted when the app closed — last reply: halfway\n- Other (session:two, cwd /project) — last reply: done\n\nAn entry says how its session ended: \"stopped by the user\" was the user's own decision, so leave that work alone unless they ask for it. \"its process ended\" was an accident, and \"interrupted when the app closed\" cut the work short. Treat the last reply of each as incomplete, not as a result. A message cannot bring one back that was interrupted: the user can continue it, or respawn_with starts its work again.\n\nA \"structured result\" block below is the worker's own machine-readable report for a dispatch you gave a resultSchema — prefer its fields verbatim over re-deriving them from the prose. The worker's complete final message (when longer than its bullet excerpt) is included above — read it from this wake instead of fetching the conversation; use get_conversation (lastMessage:true for just the final message, or sinceSeq) only if you need more context. Append one line to that project's .workspacer/brief.md \"## Recently\" (and adjust \"## Now\"), then report the outcome briefly with session:<id> references. If it was not one of your dispatches, a one-line acknowledgement is enough."
+    },
+    {
+      "name": "children still running",
+      "kind": "worker-finished",
+      "audience": "manager",
+      "entries": [
+        {
+          "label": "Worker",
+          "sessionId": "worker-1",
+          "cwd": "/project",
+          "running": 2,
+          "lastReply": "waiting"
+        },
+        {
+          "label": "Other",
+          "sessionId": "two",
+          "cwd": "/project",
+          "running": 1
+        }
+      ],
+      "expected": "[fleet] Worker finished:\n- Worker (session:worker-1, cwd /project) — has 2 children still running — last reply: waiting\n- Other (session:two, cwd /project) — has 1 child still running\n\nAn entry with children still running has only ended its turn. They report to it, not to you, and it usually goes on when they do: you are told again then. Do not treat this reply as its final result.\n\nA \"structured result\" block below is the worker's own machine-readable report for a dispatch you gave a resultSchema — prefer its fields verbatim over re-deriving them from the prose. The worker's complete final message (when longer than its bullet excerpt) is included above — read it from this wake instead of fetching the conversation; use get_conversation (lastMessage:true for just the final message, or sinceSeq) only if you need more context. Append one line to that project's .workspacer/brief.md \"## Recently\" (and adjust \"## Now\"), then report the outcome briefly with session:<id> references. If it was not one of your dispatches, a one-line acknowledgement is enough."
+    },
+    {
+      "name": "a watched session failed",
+      "kind": "threshold",
+      "audience": "manager",
+      "entries": [
+        {
+          "label": "Worker",
+          "sessionId": "worker-1",
+          "cwd": "/project",
+          "crossed": "failed: API Error 529",
+          "lastReply": "API Error 529"
+        }
+      ],
+      "expected": "[fleet] A threshold you asked to be told about has been crossed:\n- Worker (session:worker-1, cwd /project) — crossed: failed: API Error 529 — last reply: API Error 529\nThis is the notify_when you armed, and it has now fired and been DISCARDED — watches are one-shot, so nothing further will arrive unless you arm another. Decide: let it run, send_message it a narrowing instruction, or stop it (signal SIGTERM, then close_session) and redispatch surgically with respawn_with. Then STOP again — do not start polling."
+    },
+    {
+      "name": "a watched session stopped by the user",
+      "kind": "threshold",
+      "audience": "manager",
+      "entries": [
+        {
+          "label": "Worker",
+          "sessionId": "worker-1",
+          "cwd": "/project",
+          "crossed": "stopped by the user: do not restart it unless asked",
+          "lastReply": "halfway"
+        }
+      ],
+      "expected": "[fleet] A threshold you asked to be told about has been crossed:\n- Worker (session:worker-1, cwd /project) — crossed: stopped by the user: do not restart it unless asked — last reply: halfway\n\nAn entry says how its session ended: \"stopped by the user\" was the user's own decision, so leave that work alone unless they ask for it. \"its process ended\" was an accident, and \"interrupted when the app closed\" cut the work short. Treat the last reply of each as incomplete, not as a result. A message cannot bring one back that was interrupted: the user can continue it, or respawn_with starts its work again.\n\nThis is the notify_when you armed, and it has now fired and been DISCARDED — watches are one-shot, so nothing further will arrive unless you arm another. Decide: let it run, send_message it a narrowing instruction, or stop it (signal SIGTERM, then close_session) and redispatch surgically with respawn_with. Then STOP again — do not start polling."
     }
   ],
   "excerpts": [

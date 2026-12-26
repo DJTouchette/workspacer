@@ -68,6 +68,13 @@ pub fn entry(row: &Value) -> String {
     );
     if row["stopped"] == true {
         line.push_str(" — stopped/killed");
+    } else if !text(row, "ended").is_empty() {
+        line.push_str(&format!(" — {}", text(row, "ended")));
+    }
+    match row["running"].as_u64().unwrap_or(0) {
+        0 => (),
+        1 => line.push_str(" — has 1 child still running"),
+        count => line.push_str(&format!(" — has {count} children still running")),
     }
     for (key, label) in [("failed", "FAILED"), ("crossed", "crossed")] {
         if !text(row, key).is_empty() {
@@ -84,6 +91,17 @@ pub fn entry(row: &Value) -> String {
     }
     line
 }
+/// What the user's message to a session starts with when the closing app cut
+/// its children's work short: one line for each child, in a hub block, which
+/// every client leaves out of the message it shows.
+pub fn children_note(lines: &[String]) -> String {
+    format!(
+        "{}\n```lookout-children\n{}\n{}\n```\n\n",
+        workspacer_kernel::hub_blocks::CHILDREN_HEADING,
+        lines.join("\n"),
+        text(assets(), "childrenTail")
+    )
+}
 pub fn build(kind: &str, entries: &[Value], ordinary_parent: bool) -> Result<String> {
     let assets = assets();
     let mut header = assets["headers"][kind]
@@ -94,6 +112,11 @@ pub fn build(kind: &str, entries: &[Value], ordinary_parent: bool) -> Result<Str
         && let Some(alternate) = assets["alternateHeaders"][kind].as_str()
     {
         header = alternate;
+    } else if !entries.is_empty()
+        && entries.iter().all(|row| !text(row, "ended").is_empty())
+        && let Some(ended) = assets["endedHeaders"][kind].as_str()
+    {
+        header = ended;
     }
     let tail = if ordinary_parent {
         assets["ordinaryTails"][kind].as_str()
@@ -136,6 +159,14 @@ pub fn build(kind: &str, entries: &[Value], ordinary_parent: bool) -> Result<Str
     }
     if entries.iter().any(|row| row["stopped"] == true) {
         extras.push(text(assets, "stoppedNote").into());
+    }
+    if entries.iter().any(|row| {
+        !text(row, "ended").is_empty() || super::child_finishes::is_ending(text(row, "crossed"))
+    }) {
+        extras.push(text(assets, "endedNote").into());
+    }
+    if entries.iter().any(|row| row["running"].as_u64() > Some(0)) {
+        extras.push(text(assets, "runningNote").into());
     }
     if !ordinary_parent {
         for row in entries {

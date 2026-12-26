@@ -49,6 +49,14 @@ pub trait DispatchAdmission: Send + Sync {
     fn release_workflow_dispatch(&self, task: &str, token: &str) -> Result<()>;
 }
 
+/// A session the user resumes with a message first hears what became of its
+/// children: what the closing app cut short, put before that message.
+pub(crate) trait ReturningParent: Send + Sync {
+    fn children_note(&self, id: &str) -> Option<String>;
+    /// The message that carried the note was launched, or not.
+    fn children_told(&self, id: &str, delivered: bool);
+}
+
 /// Held while a spawn's lineage admission lasts.
 pub(crate) type LineageGuard = Box<dyn std::any::Any + Send>;
 

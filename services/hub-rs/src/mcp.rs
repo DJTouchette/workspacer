@@ -838,7 +838,7 @@ impl ServerHandler for Adapter {
                 value
             };
             let value = if request.name == "list_agents" {
-                agent_rows::overview(value, include_ended)
+                agent_rows::overview(value, include_ended, &identity.session_id)
             } else {
                 value
             };
