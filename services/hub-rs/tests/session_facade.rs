@@ -45,6 +45,7 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
     assert_eq!(record.scope, "operator");
     assert_eq!(record.label, "session:agent");
     assert_eq!(record.metadata["plugins"], json!(["*"]));
+    assert!(!record.metadata.contains_key("lookout"));
     assert!(
         plan.request["mcp"]
             .as_str()
@@ -56,6 +57,21 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
     assert_eq!(auth::load(&facade.tokens).unwrap().len(), 1);
     facade.revoke("agent", "two").await.unwrap();
     assert!(auth::load(&facade.tokens).unwrap().is_empty());
+    // The assistant's credential says so: its catalog loads some tools at once.
+    let mut assistant = spawn_plan::resolve(
+        &json!({"cwd":dir.path(),"transport":"stream"}),
+        &json!({}),
+        None,
+        dir.path(),
+        "assistant",
+        false,
+    )
+    .unwrap();
+    spawn_plan::lookout_role(&mut assistant, "Juno").unwrap();
+    facade.prepare(&mut assistant, "one").await.unwrap();
+    let record = auth::load(&facade.tokens).unwrap().remove(0);
+    assert_eq!(record.metadata["lookout"], json!(true));
+    facade.revoke("assistant", "one").await.unwrap();
     let mut claude = spawn_plan::resolve(
         &json!({"cwd":dir.path()}),
         &json!({}),

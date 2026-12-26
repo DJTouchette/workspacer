@@ -52,6 +52,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
+- A message sent the moment the assistant, or any new session, opens is no longer
+  refused because its CLI is still starting.
 - Showing the title's tools in a narrow chat no longer keeps the window redrawing
   while the context figures come and go.
 - The title's tools stay inside the capsule in narrow windows. Tools that do not
@@ -82,6 +84,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   running at once stays.
 
 ### Changed
+- Agents on Claude run Workspacer's read-only tools side by side instead of one at
+  a time, so checking several linked machines, pull requests or tickets takes as
+  long as the slowest one.
+- Automatic titles written by Claude send no tools: the request is about a fifth of
+  its size, and the title model can no longer try to run calls it reads in your
+  message.
+- The assistant starts with its everyday tools loaded, without a request to look
+  them up first.
 - Native app: the open file diffs under a finished turn, the Conversation history
   page and an open subagent transcript draw only what is on screen, so a large
   one no longer makes the whole window stutter while it is open. A reply that

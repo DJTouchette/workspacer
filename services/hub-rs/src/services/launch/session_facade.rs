@@ -191,6 +191,11 @@ impl SessionFacade {
             if plan.metadata["isWakeTarget"] == true {
                 record.metadata.insert("role".into(), json!("manager"));
             }
+            if plan.metadata["lookout"] == true {
+                record
+                    .metadata
+                    .insert(crate::mcp::LOOKOUT_RECORD_KEY.into(), json!(true));
+            }
             // What `memory.*` lets this session touch, and why its MCP
             // catalog has the memory tools.
             if let Some(project) = project {
