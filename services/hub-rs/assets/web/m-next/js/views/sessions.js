@@ -2,7 +2,7 @@
 // and in which words is the hub's (sidebar.js); this draws it. What differs
 // from the sidebar is touch: a row's hover buttons sit behind a swipe, and its
 // right-click menu opens on a long press.
-import { bus, can, reconnectNow, offlineLabel } from '../bus.js';
+import { bus, can, reconnectNow, offlineLabel, awayText } from '../bus.js';
 import {
   peers, usage, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
@@ -123,7 +123,7 @@ function lookoutHtml() {
     : `<div class="lookout off" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}</div>`;
 }
 function emptyHtml(filtered) {
-  const [what, why] = !bus.connected ? [offlineLabel(), 'Sessions appear here once the hub answers.']
+  const [what, why] = !bus.connected ? [offlineLabel(), awayText() ? '' : 'Sessions appear here once the hub answers.']
     : !sidebar || sidebar.loading ? ['Loading sessions…', 'Checking your workspace for sessions.']
     : filtered ? ['No matching sessions', 'Try another search or clear the filters.']
     : ['No sessions yet', 'Start a new session to begin.'];
@@ -224,6 +224,7 @@ export function mount(root, ctx) {
     </header>
     <label class="search">${ic('search', 's18')}<input type="search" placeholder="Search sessions…" aria-label="Search sessions" autocomplete="off" enterkeyhint="search"></label>
     <button class="tk-banner" data-go="#/tickets" data-tickets hidden></button>
+    <div class="note row away" data-away hidden></div>
     <div class="list scrolly" data-list></div>
     <div class="fade-b"></div>
     <button class="fab" data-go="#/new">${ic('plus', 's18')}New session</button>
@@ -234,6 +235,7 @@ export function mount(root, ctx) {
   input.oninput = () => { query = input.value.trim(); update(); };
   const show = (dir) => { folder = dir; query = input.value = ''; update(); list.scrollTop = 0; };
   for (const b of root.querySelectorAll('[data-go]')) b.onclick = () => ctx.go(b.dataset.go);
+  $('[data-away]').onclick = (e) => { if (e.target.closest('[data-retry]')) { reconnectNow(); notice('Trying again…'); } };
   $('[data-hub]').onclick = () => { if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); } else ctx.go('#/settings'); };
   const list = $('[data-list]');
   let openSwipe = null;
@@ -362,6 +364,9 @@ export function mount(root, ctx) {
     setHtml(hub, bus.connected
       ? `<span class="dot t-success"></span>${esc(hubName())}${n ? `<span class="faint">· +${n} peer${n === 1 ? '' : 's'}</span>` : ''}`
       : `<span class="dot t-warning"></span><span class="t-warning">${offlineLabel()}</span>`);
+    const why = awayText(), away = $('[data-away]');
+    away.hidden = !why;
+    if (why) setHtml(away, `${ic('wifi-off', 's16 muted')}<div class="grow"><div class="nb">${esc(why)}</div></div><button class="btn sm" data-retry>Try again</button>`);
     const jb = $('[data-jobs]');
     jb.hidden = !seesJobs();
     jb.classList.toggle('pip', proposals().length > 0);
