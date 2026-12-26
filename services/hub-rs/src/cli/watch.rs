@@ -257,6 +257,30 @@ fn outstanding(row: &Value, uuid: &str) -> bool {
     }
 }
 
+/// When the agent finished with message `uuid`, by its receipt.
+fn settled(row: &Value, uuid: &str) -> Option<i64> {
+    row["messageReceipts"]
+        .as_array()?
+        .iter()
+        .find(|receipt| receipt["uuid"] == uuid && receipt["state"] == "completed")?["at"]
+        .as_i64()
+}
+
+/// How many of `items` there are before the first message sent after `at`:
+/// what follows that one answers it, and not what was finished with at `at`.
+fn until(items: &[Value], at: i64) -> usize {
+    let later = |item: &Value| {
+        matches!(
+            item["kind"].as_str(),
+            Some("user_message" | "slash_command")
+        ) && item["timestamp"]
+            .as_str()
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+            .is_some_and(|time| time.timestamp_millis() > at)
+    };
+    items.iter().position(later).unwrap_or(items.len())
+}
+
 /// Follows one session's turn from look to look.
 pub(super) struct Turn {
     pub id: String,
@@ -264,6 +288,9 @@ pub(super) struct Turn {
     pub since: Option<u64>,
     /// The message whose answer is waited for: its words and its uuid.
     message: Option<(String, String)>,
+    /// The message the turn is for, and when the agent finished with it.
+    uuid: Option<String>,
+    settled: Option<i64>,
     worked: bool,
     idle_since: Option<Instant>,
     /// The request seen at the last look: one a rule settles at once is
@@ -276,6 +303,8 @@ impl Turn {
             id: id.to_owned(),
             since,
             message: None,
+            uuid: None,
+            settled: None,
             worked: false,
             idle_since: None,
             asked: false,
@@ -284,12 +313,25 @@ impl Turn {
     /// Wait for the answer to this message, not to one that got there first.
     pub fn to(mut self, text: &str, uuid: &str) -> Self {
         self.message = Some((text.to_owned(), uuid.to_owned()));
+        self.started_by(uuid)
+    }
+    /// The message this turn is for, so that its reply can be told from the
+    /// reply to a later one.
+    pub fn started_by(mut self, uuid: &str) -> Self {
+        self.uuid = Some(uuid.to_owned());
         self
+    }
+    /// Drop from the conversation `read` what was said after this turn.
+    pub fn trim(&self, read: &mut Value) {
+        if let (Some(at), Some(items)) = (self.settled, read["items"].as_array_mut()) {
+            items.truncate(until(items, at));
+        }
     }
     /// One look: how the turn ended, or `None` while it goes on.
     pub async fn look(&mut self, watch: &mut Watch<'_>) -> Result<Option<Outcome>> {
         let row = watch.row(&self.id).await?;
         let state = State::of(&row, &Value::Null);
+        self.settled = self.uuid.as_deref().and_then(|uuid| settled(&row, uuid));
         if state.needs_you() {
             return Ok(std::mem::replace(&mut self.asked, true).then_some(Outcome::NeedsYou(row)));
         }
@@ -431,6 +473,23 @@ mod tests {
             let ours = json!({"uuid":"a","state":state});
             assert_eq!(outstanding(&row(json!([ours, news])), "a"), waits);
         }
+    }
+    #[test]
+    fn a_reply_ends_before_a_message_sent_once_it_was_done() {
+        let row = json!({"messageReceipts":[
+            {"uuid":"a","state":"completed","at":2000},{"uuid":"b","state":"started","at":3000}]});
+        assert_eq!(settled(&row, "a"), Some(2000));
+        assert_eq!(settled(&row, "b"), None);
+        assert_eq!(settled(&json!({}), "a"), None);
+        let user = |at: &str| json!({"kind":"user_message","timestamp":at});
+        let reply = json!({"kind":"assistant_text","timestamp":"1970-01-01T00:00:09Z"});
+        let (ours, during) = (user("1970-01-01T00:00:01Z"), user("1970-01-01T00:00:01.5Z"));
+        let later = user("1970-01-01T00:00:02.5Z");
+        let read = [&ours, &reply, &later, &reply].map(Value::clone);
+        assert_eq!(until(&read, 2000), 2);
+        // Read in the middle of the turn, so what follows may be its end.
+        let read = [&ours, &reply, &during, &reply].map(Value::clone);
+        assert_eq!(until(&read, 2000), 4);
     }
     #[test]
     fn a_turn_is_answered_by_what_follows_the_last_message() {

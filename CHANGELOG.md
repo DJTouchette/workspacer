@@ -51,7 +51,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - The title's tools stay inside the capsule in narrow windows. Tools that do not
   fit are in the command palette, and the context figures move to the composer.
 - `workspacer send --wait` waits for the answer to its own message. When another
-  message reached the agent first, it printed the answer to that one.
+  message reached the agent first, it printed the answer to that one. Nor does
+  it, or `run --wait`, print the answer to a message sent after its own.
 - On Windows, settings no longer refuse to save for ten seconds when a scanner
   has the lock file open at the moment it is released.
 - Keyboard shortcuts in the native app keep working after a click removes the

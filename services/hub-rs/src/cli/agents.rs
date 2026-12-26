@@ -417,14 +417,13 @@ fn say(err: &mut dyn Write, outcome: &Outcome, short: &str) -> Result<()> {
     }
     Ok(())
 }
-/// The agent's last reply after `since`, if it has said anything.
-async fn reply(watch: &mut Watch<'_>, id: &str, since: Option<u64>) -> Result<Option<String>> {
-    let read = watch.conversation(id, since).await?;
+/// The agent's last reply in the conversation `read`, if it said anything.
+fn last_said(read: Value) -> Option<String> {
     let mut last = crate::mcp::conversation::reduce(read, true, true, None);
-    Ok(match last["lastMessage"].take() {
+    match last["lastMessage"].take() {
         Value::String(text) => Some(text),
         _ => None,
-    })
+    }
 }
 /// Wait for the turn and print its reply: the end of `run --wait` and
 /// `send --wait`. `about` is what `--json` says of the session.
@@ -442,7 +441,11 @@ async fn finish(
     let mut watch = Watch::open(target, None).await?;
     let outcome = turn.finish(&mut watch, deadline).await?;
     let text = match outcome {
-        Outcome::Finished => reply(&mut watch, &turn.id, turn.since).await?,
+        Outcome::Finished => {
+            let mut read = watch.conversation(&turn.id, turn.since).await?;
+            turn.trim(&mut read);
+            last_said(read)
+        }
         _ => None,
     };
     watch.close();
@@ -482,9 +485,10 @@ pub(super) async fn run(
     };
     // Proposed here, so a launch whose answer is lost can still be named.
     let id = uuid::Uuid::new_v4().to_string();
+    let uuid = uuid::Uuid::new_v4().to_string();
     let mut params = json!({
         "provider":provider,"transport":"stream","message":message,"sessionId":id,
-        "messageUuid":uuid::Uuid::new_v4().to_string(),
+        "messageUuid":uuid,
     });
     if let Some(acp) = acp {
         params["acpAgent"] = acp.into();
@@ -625,7 +629,7 @@ pub(super) async fn run(
         return finish(
             args,
             &target,
-            Turn::new(&id, None),
+            Turn::new(&id, None).started_by(&uuid),
             &short,
             deadline,
             about,
@@ -839,7 +843,7 @@ pub(super) async fn logs(
     }
     let mut watch = Watch::open(&target, None).await?;
     if logs.last {
-        let text = reply(&mut watch, &id, None).await?;
+        let text = last_said(watch.conversation(&id, None).await?);
         if args.json {
             print_json(out, &json!({"sessionId":id,"reply":text}))?;
             return Ok(0);
