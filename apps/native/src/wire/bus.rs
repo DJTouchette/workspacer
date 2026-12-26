@@ -321,6 +321,19 @@ impl Client {
     }
 }
 
+/// The hub answered `ok: false`, with its reason: it got the call and said no,
+/// unlike a call that failed or was never answered.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 type Pending = HashMap<String, (Instant, oneshot::Sender<Result<Value>>)>;
 
 fn offline_command(
@@ -374,7 +387,7 @@ fn call_result(frame: &Value) -> Result<Value> {
         let error = frame["result"]["error"]
             .as_str()
             .unwrap_or("Operation failed");
-        return Err(anyhow!(error.to_owned()));
+        return Err(Refused(error.to_owned()).into());
     }
     Ok(frame["result"].clone())
 }
