@@ -1,0 +1,1 @@
+- Provider setup shows each missing CLI's official install command, with Copy, a link and Run in terminal, and offers Sign in when a CLI is signed out, for Codex too. A start that fails because the CLI is missing has a Provider setup button.

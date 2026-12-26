@@ -1175,6 +1175,8 @@ impl SpawnCoordinator {
         };
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
+        super::models::look_again_for(&spawn_plan::launch_provider(&params, &config), &config)
+            .await;
         // Validate provider/profile/model before any checkout or reservation.
         let preliminary = self.resolve(
             &params,

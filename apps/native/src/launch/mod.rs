@@ -324,6 +324,17 @@ pub fn uncertain_outcome(error: &str) -> bool {
     .any(|phrase| error.contains(phrase))
 }
 
+/// Whether a launch error says the provider's CLI is not on the hub's host
+/// (claudemon's `MissingCli`), so nothing started and Provider setup helps.
+pub fn missing_provider(error: &str) -> bool {
+    [
+        "isn't installed where Workspacer can find it",
+        "can't start: there is no program to run at",
+    ]
+    .iter()
+    .any(|phrase| error.contains(phrase))
+}
+
 /// Rename a parsed Claude catalog's aliases after what they mean changed
 /// (see [`crate::launch::model_catalog::alias_versions_generation`]). True when any name
 /// changed.

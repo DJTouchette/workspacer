@@ -196,6 +196,9 @@ fn spawn_shim(
     // The same environment `spawn` builds: the daemon's own, what terminal
     // this is, the caller's overrides on top, never a host authority key.
     command.envs(TERMINAL_ENV);
+    if let Some(path) = crate::child_env::grown_path() {
+        command.env("PATH", path);
+    }
     for (key, value) in extra_env {
         if crate::child_env::is_host_authority(std::ffi::OsStr::new(key)) {
             command.env_remove(key);
@@ -259,6 +262,9 @@ pub fn spawn(
     }
     for (k, v) in TERMINAL_ENV {
         cmd.env(k, v);
+    }
+    if let Some(path) = crate::child_env::grown_path() {
+        cmd.env("PATH", path);
     }
     for (k, v) in extra_env {
         if crate::child_env::is_host_authority(std::ffi::OsStr::new(k)) {

@@ -24,10 +24,20 @@ from it, not from memory.
    or context step once yourself and look at its output, confirm a `cwd`
    exists, and make sure a `skipUnlessMatch` pattern matches what that output
    really looks like.
-3. Prefer a guarded spawn over an unguarded one. When a cheap check can tell
+3. For a job that starts an agent, ask the user what it may do on its own.
+   Nobody is there to answer, so with the default (`permissionMode` left out)
+   the run stops at the first thing that needs approval and waits for them.
+   Offer the choices in words: ask each time, edit files on its own
+   (`acceptEdits`), edits and safe commands (`auto`), only plan (`plan`), or
+   full access (`bypassPermissions`), which runs anything on their computer
+   without asking. Suggest the least that lets the task finish. Never choose
+   full access for them, and leave the default when they do not say. A Codex
+   job takes no mode: it asks, unless the user turned on "Jobs start sessions
+   with full access" in Settings.
+4. Prefer a guarded spawn over an unguarded one. When a cheap check can tell
    there is nothing to do, make it a context step with `skipIfEmpty` or
    `skipUnlessMatch` so a quiet run spends no model.
-4. Call `propose_job` with the spec.
+5. Call `propose_job` with the spec.
 
 ## Where it runs: `host` and `priority`
 
@@ -63,6 +73,7 @@ while the job's previous item is still queued or running is skipped.
 
 A proposal is saved switched off and does nothing until the user approves it
 in their Jobs view (Settings → Jobs on the desktop, Jobs in the native app).
-Say that plainly, give the job's name, its trigger in words, and what the
-action does. Never say a job is scheduled, armed or changed before it has been
+Say that plainly, give the job's name, its trigger in words, what the
+action does and its access: whether it will wait for them at an approval, or
+runs without asking. They can change the access when they approve. Never say a job is scheduled, armed or changed before it has been
 approved, and do not try to approve it yourself.
