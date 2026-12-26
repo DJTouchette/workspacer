@@ -29,11 +29,28 @@ pub(crate) trait FleetHooks: Send + Sync {
     fn workflow_artifacts(&self) -> Option<Arc<dyn WorkflowRows>>;
     /// The header an agent-to-agent message carries, naming its sender.
     fn sender_header(&self, from: &str, label: &str) -> String;
+    /// Sessions is up: what Fleet sends to a session goes through `send`.
+    fn attach_send(&self, send: HubSend) {
+        let _ = send;
+    }
     /// The Lookout: the hub's fleet event log and the one Lookout session.
     fn lookout(&self) -> Option<Arc<dyn LookoutObserver>> {
         None
     }
 }
+
+/// What became of a message the hub itself sent.
+pub(crate) enum HubSent {
+    Delivered,
+    /// Definitely not delivered: it can be sent again.
+    Refused(anyhow::Error),
+    /// May have arrived: never repeated automatically.
+    Uncertain(anyhow::Error),
+}
+
+/// Sends the hub's own message (session id, text) the way
+/// `sessions.sendMessage` does, resuming a session paused for idleness.
+pub(crate) type HubSend = Arc<dyn Fn(String, String) -> BoxFuture<'static, HubSent> + Send + Sync>;
 
 /// The sidebar rows the session projection does not hold, read on demand.
 pub(crate) type RetainedRows = Arc<dyn Fn() -> Vec<Value> + Send + Sync>;

@@ -107,6 +107,11 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
             .unwrap()
             .starts_with("Bearer ")
     );
+    // Without it Claude gives up on a tool after a minute.
+    assert_eq!(
+        content["mcpServers"]["workspacer"]["timeout"],
+        workspacer_kernel::AGENT_TOOL_SECONDS * 1000
+    );
     assert_eq!(
         content["mcpServers"]["custom"]["env"]["SECRET"],
         "library-secret"
