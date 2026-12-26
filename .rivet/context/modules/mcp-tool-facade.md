@@ -31,6 +31,19 @@ The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 129
 operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
+Every tool is either marked `annotations.readOnlyHint: true` in
+`mcp-tools.json` or listed in `CHANGES` of `scripts/mcp-catalog.py`; the
+generator refuses one that is neither. Claude Code runs calls to marked tools
+side by side and all others one at a time. A tool that changes something with
+only one of its arguments is not read-only (`ticket_proposals` withdraws,
+`browser_logs` clears, `browser_screenshot` scrolls to a ref).
+
+Claude Code hides MCP tools behind its ToolSearch, which costs a request. The
+Lookout's credential carries `lookout: true` (`session_facade.rs`), and its
+`tools/list` marks the few tools it uses all the time (`LOOKOUT_LOADED` in
+`mcp.rs`) with `_meta["anthropic/alwaysLoad"]`. Nobody else's does: each such
+schema is in every request of the session.
+
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)
 calls `pr.create` with a 180 second timeout, in the session's own folder

@@ -62,11 +62,14 @@ pub struct Limits {
     pub no_tools: bool,
 }
 impl Limits {
+    /// Without tools: a title needs none, their schemas were most of the
+    /// request, and the model tried to run calls it read in the user's
+    /// message.
     pub const TITLE: Self = Self {
         timeout: Duration::from_secs(25),
         chars: 416,
         output: 64 * 1024,
-        no_tools: false,
+        no_tools: true,
     };
     /// A handoff brief: a page of Markdown, written without tools.
     pub const BRIEF: Self = Self {
