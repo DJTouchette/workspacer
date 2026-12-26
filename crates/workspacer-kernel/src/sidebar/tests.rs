@@ -200,8 +200,8 @@ fn a_row_that_needs_somebody_says_what_for() {
     use TurnOutcome::*;
     let ended = |outcome| TurnEnd {
         outcome,
-        reason: Some(" out of memory ".into()).filter(|_| outcome != Finished),
-        reply: Some("Both tests pass now.".into()).filter(|_| outcome == Finished),
+        reason: (outcome != Finished).then(|| " out of memory ".into()),
+        reply: (outcome == Finished).then(|| "Both tests pass now.".into()),
         at: 9,
     };
     let idle = row("a", "", SessionMode::Input, 1);
