@@ -13,6 +13,7 @@ use wks_native::{
     conversation::transcript::Row,
     requests::LaunchRequest,
     requests::SessionsRequest,
+    sessions::checkpoints::RestoreTarget,
     sessions::codex_extras::{GoalChange, ReviewTarget},
     sessions::session_controls::{GoBack, refusal, usable_uuid},
 };
@@ -31,6 +32,9 @@ pub(in crate::ui) struct MessageAction {
     pub row: u64,
     pub uuid: String,
     pub kind: MessageActionKind,
+    /// Rewind: the recorded turn that began here, whose restore this is.
+    /// Without one, Claude's own rewind.
+    pub turn: Option<u64>,
     /// Rewind: the real call has been sent (after its preview).
     pub applied: bool,
     /// When the latest rewind call was asked for, to say when it is late.
@@ -353,7 +357,7 @@ impl Workspace {
         actions
     }
 
-    fn open_message_action(
+    pub(in crate::ui) fn open_message_action(
         &mut self,
         row: u64,
         uuid: String,
@@ -363,15 +367,24 @@ impl Workspace {
         let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
+        let turn = (kind == MessageActionKind::Rewind)
+            .then(|| self.turn_of_message(row))
+            .flatten();
         self.tools.message_action = Some(MessageAction {
             session: session.to_string(),
             row,
             uuid,
             kind,
+            turn,
             applied: false,
             asked_at: std::time::Instant::now(),
         });
-        if kind == MessageActionKind::Rewind {
+        if let Some(turn) = turn {
+            // The engine's snapshots hold every file, the user's own edits
+            // and what a shell command wrote included, and can be undone.
+            self.turn_changes.open = None;
+            self.ask_restore(RestoreTarget::Turn(turn), true, None, cx);
+        } else if kind == MessageActionKind::Rewind {
             // The preview first: nothing changes until the user has seen what
             // would be restored. It supersedes any other preview in flight.
             self.ask_rewind(false, cx);
@@ -507,6 +520,9 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, _, cx| this.close_message_action(cx)))
         };
         let card = panel(p).debug_selector(|| "message-action-panel".into());
+        if let Some(turn) = action.turn {
+            return Some(card.child(self.render_turn_restore(&action.session, turn, cx)));
+        }
         Some(match action.kind {
             MessageActionKind::Rewind => {
                 let rewind = &self.view.sessions.rewind;
@@ -591,7 +607,8 @@ impl Workspace {
                         let (text, tone) = match result.error {
                             Some(error) => (error, chrome::Tone::Error),
                             None => (
-                                "Files restored to how they were at this message.".to_owned(),
+                                "Claude put back the files it edited with its own tools since this message. What shell commands changed is still there."
+                                    .to_owned(),
                                 chrome::Tone::Success,
                             ),
                         };
@@ -635,10 +652,16 @@ impl Workspace {
                         })
                         .when(can, |d| {
                             d.child(
-                                div().text_color(rgb(p.muted)).child(
-                                    "Only files are restored; the conversation stays as it is.",
-                                ),
+                                chrome::notice_line(
+                                    "Workspacer has no snapshot from this message, so this is Claude's own rewind. It drops every later edit to these files, yours included, and misses what shell commands changed. It cannot be undone.",
+                                    chrome::Tone::Warning,
+                                    p,
+                                )
+                                .debug_selector(|| "rewind-files-limits".into()),
                             )
+                            .child(div().text_color(rgb(p.muted)).child(
+                                "Only files are restored; the conversation stays as it is.",
+                            ))
                         })
                         .child(
                             div()
@@ -677,7 +700,14 @@ impl Workspace {
                         .child("Undo from this message?"),
                 )
                 .child(div().text_color(rgb(p.muted)).child(
-                    "Codex drops this message and every turn after it; the conversation goes back to just before it. Files the agent changed are not restored.",
+                    format!(
+                        "Codex drops this message and every turn after it; the conversation goes back to just before it. Files the agent changed are not restored{}",
+                        if self.turn_of_message(row.key).is_some() {
+                            "; to put them back too, use Restore files on the turn's changes card first."
+                        } else {
+                            "."
+                        }
+                    ),
                 ))
                 .child(
                     div()

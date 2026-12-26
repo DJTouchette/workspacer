@@ -708,13 +708,13 @@ Captured during a real Codex round trip through an isolated backend:
   files, and each file opens its own diff (a small turn shows them at once),
   from the snapshots the engine took when the turn started and ended. A turn
   the engine did not record has the same card with the tools' own estimate
-  and no diffs. For a provider without a rewind of its own, **Restore files to
-  before this turn** first shows what would be put back, removed or
-  recreated (and warns about files edited again later), then restores on
-  confirm and offers **Undo**. It waits while the agent works. Claude stream
-  sessions keep **Rewind files to here** and Codex **Undo from here**. The
-  list is read when the session is selected, when its turn ends and again
-  two seconds later.
+  and no diffs. **Restore files to before this turn** first shows what would
+  be put back, removed or recreated (and warns about files edited again
+  later), then restores on confirm and offers **Undo**. It waits while the
+  agent works. A snapshot is of the whole folder: when another session worked
+  in it at the time, the card and the restore say **may include work by** it.
+  The list is read when the session is selected and when its turn ends, then
+  again until the last turn is recorded.
 - **Slash commands.** Typing `/` at the start of the composer opens a menu of
   the session's commands: Claude's own commands and skills (from its `init`),
   Codex's skills (`skills/list`; they insert Codex's `$name` mention). Typing
@@ -1415,7 +1415,10 @@ be expanded, and attachment controls share the composer action row.
 - **Your messages' history controls.** Hovering one of your messages that the
   provider can name (it carries a `uuid`; messages steered into a running turn
   never do) shows, beside Copy: **Rewind files to here** on Claude stream
-  sessions, which first previews what would change (files, +/−) and restores
+  sessions, which opens the restore of the turn that began there (see **Turn
+  checkpoints**). With no recorded turn it is Claude's own rewind, which
+  misses what shell commands changed and drops later edits, and says so: it
+  first previews what would change (files, +/−) and restores
   files only after **Rewind files**, with any refusal shown in the CLI's words
   (the panel can always be cancelled; a preview for another message replaces
   one still running; a refusal or an answer slower than 35 seconds offers

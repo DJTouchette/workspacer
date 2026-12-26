@@ -1,5 +1,8 @@
 //! Transcript row parsing: one JSONL row into conversation items or a plan.
 
+use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use serde_json::Value;
 
 use crate::session::state::{Plan, PlanStatus, PlanStep};
@@ -182,6 +185,10 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
         }
         return out;
     }
+    if row_type == "attachment" {
+        out.extend(queued_message(value, ts));
+        return out;
+    }
     let Some(msg) = value.get("message") else {
         return out;
     };
@@ -304,6 +311,120 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
         _ => {}
     }
     out
+}
+
+/// The message an `attachment` row of type `queued_command` holds: one sent
+/// while Claude was working, taken into the running turn. The CLI writes no
+/// `user` row for it (seen on 2.1.358), so without this it leaves the chat
+/// once the transcript replaces the live log. `prompt` is text or a list of
+/// content blocks. The same row type carries what the CLI queues for itself,
+/// such as task notifications: those say so in `commandMode`, `origin` or
+/// their text.
+fn queued_message(value: &Value, ts: Option<String>) -> Option<ConversationItem> {
+    let queued = value.get("attachment")?;
+    let is = |key: &str| queued.get(key).and_then(Value::as_str);
+    if is("type") != Some("queued_command")
+        || is("commandMode").is_some_and(|mode| mode != "prompt")
+        || queued.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || queued
+            .pointer("/origin/kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind != "human")
+    {
+        return None;
+    }
+    let texts: Vec<&str> = blocks(queued.get("prompt")?)
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Text { text } if !is_injected_meta(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    let text = texts.join("\n");
+    (!text.trim().is_empty()).then(|| ConversationItem::UserMessage {
+        text,
+        // Nothing can fork from or rewind to it: the CLI looks for a message
+        // row. What the live log named its receipts by still names it.
+        uuid: None,
+        receipt_uuid: is("source_uuid").map(str::to_owned),
+        message_id: None,
+        timestamp: ts,
+    })
+}
+
+/// How many of the latest user messages a later row is compared with.
+const RECENT_MESSAGES: usize = 64;
+
+/// Reads a transcript's rows in order. A message queued while Claude worked
+/// can be there twice, as the `queued_command` it was taken in by and as a
+/// `user` row: the second is dropped.
+#[derive(Clone, Default)]
+pub(crate) struct RowReader {
+    recent: VecDeque<Said>,
+    /// The latest row repeated a message, which was left out.
+    pub(super) repeated: bool,
+}
+
+#[derive(Clone)]
+struct Said {
+    queued: bool,
+    /// The message's own uuid, whichever row names it.
+    id: Option<String>,
+    /// Its text, for a row that names no uuid; only until Claude answers,
+    /// since the same words may be sent again later.
+    text: Option<u64>,
+}
+
+impl RowReader {
+    /// [`items_from_row`] for the next row, without a repeated message.
+    pub(crate) fn items(
+        &mut self,
+        value: &Value,
+        marking: ApiErrorMarking,
+    ) -> Vec<ConversationItem> {
+        let mut items = items_from_row(value, marking);
+        let queued = value.get("type").and_then(Value::as_str) == Some("attachment");
+        self.repeated = false;
+        items.retain(|item| match item {
+            ConversationItem::UserMessage {
+                text,
+                uuid,
+                receipt_uuid,
+                ..
+            } => self.first(queued, uuid.as_ref().or(receipt_uuid.as_ref()), text),
+            ConversationItem::AssistantText { .. } | ConversationItem::ToolUse { .. } => {
+                self.recent.iter_mut().for_each(|said| said.text = None);
+                true
+            }
+            _ => true,
+        });
+        items
+    }
+
+    fn first(&mut self, queued: bool, id: Option<&String>, text: &str) -> bool {
+        let mut hasher = DefaultHasher::new();
+        text.trim().hash(&mut hasher);
+        let hash = hasher.finish();
+        let repeated = self.recent.iter().any(|said| {
+            said.queued != queued
+                && match (&said.id, id) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => said.text == Some(hash),
+                }
+        });
+        self.repeated |= repeated;
+        if !repeated {
+            if self.recent.len() == RECENT_MESSAGES {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(Said {
+                queued,
+                id: id.cloned(),
+                text: Some(hash),
+            });
+        }
+        !repeated
+    }
 }
 
 /// A Claude `compact_boundary` frame or transcript row as a conversation
