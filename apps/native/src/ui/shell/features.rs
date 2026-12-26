@@ -72,6 +72,9 @@ pub(in crate::ui) struct Extras {
     pub access_switching: bool,
     /// The approval card's "Deny with note" box, open while it is shown.
     pub deny_note: Entity<InputState>,
+    /// Each request's own note: what is typed for one is never shown on
+    /// another.
+    pub deny_notes: crate::ui::workspace::drafts::Drafts,
     pub deny_open: bool,
     /// The earlier parts last asked for: (session, the sessions it
     /// continues), so a roster update does not ask again.
@@ -437,6 +440,7 @@ impl Extras {
             deny_note: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Tell the agent what to do instead")
             }),
+            deny_notes: Default::default(),
             deny_open: false,
             earlier_asked: None,
             earlier_heights: Default::default(),

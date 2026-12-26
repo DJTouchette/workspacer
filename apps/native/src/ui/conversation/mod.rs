@@ -1157,7 +1157,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A request without a card id is told by what it asks for.
+        let asks = self
+            .selected_session()
+            .filter(|_| card.is_none())
+            .map(|s| &s.approval);
+        let subject = format!("{:?}:{asks:?}", decisions::pending_key(&self.view));
         self.tools.deny_card = card;
+        self.extras
+            .deny_notes
+            .bind(&subject, &self.extras.deny_note, window, cx);
         self.extras.deny_open = true;
         self.extras
             .deny_note

@@ -2493,3 +2493,178 @@ fn a_live_decision_is_recorded_once_on_its_call() {
         .filter(|i| matches!(i, ConversationItem::Decision(_)));
     assert_eq!(decisions.count(), 1);
 }
+
+/// A transcript Claude Code 2.1.358 wrote (captured live): while a tool ran,
+/// a background shell finished and two messages were sent, one of them a list
+/// of blocks. All three are `queued_command` attachments, no `user` rows.
+const QUEUED: &str = include_str!("testdata/queued-command-2.1.358.jsonl");
+
+fn queued_rows() -> Vec<Value> {
+    QUEUED
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// (text, uuid, receipt uuid) of every user message.
+fn user_messages(items: &[ConversationItem]) -> Vec<(String, Option<String>, Option<String>)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::UserMessage {
+                text,
+                uuid,
+                receipt_uuid,
+                ..
+            } => Some((text.clone(), uuid.clone(), receipt_uuid.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn user_texts(items: &[ConversationItem]) -> Vec<String> {
+    user_messages(items)
+        .into_iter()
+        .map(|(text, ..)| text)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_sent_while_claude_worked_stays_in_the_transcript() {
+    let (_dir, path) = transcript_fixture(&queued_rows());
+    let items = replay_transcript(&path).await.unwrap();
+    let some = |s: &str| Some(s.to_owned());
+    assert_eq!(
+        user_messages(&items),
+        [
+            (
+                "run the tests".to_owned(),
+                some("11111111-1111-4111-8111-111111111111"),
+                None
+            ),
+            // Named as the live log named it, and by nothing a fork could use.
+            (
+                "also fix the docs".to_owned(),
+                None,
+                some("22222222-2222-4222-8222-222222222222")
+            ),
+            (
+                "and this block".to_owned(),
+                None,
+                some("33333333-3333-4333-8333-333333333333")
+            ),
+        ]
+    );
+    let whole = serde_json::to_string(&items).unwrap();
+    assert!(!whole.contains("task-notification"), "{whole}");
+    // It stands where Claude read it: before the reply that follows.
+    assert!(matches!(
+        items.last(),
+        Some(ConversationItem::AssistantText { text, .. }) if text == "All done."
+    ));
+
+    // A terminal session's tailer reads the same rows.
+    let (store, conv) = (SessionStore::new(), ConversationStore::new());
+    tail_one(&store, &conv, "s", &path).await.unwrap();
+    assert_eq!(
+        user_texts(&conv.snapshot("s").unwrap().1),
+        ["run the tests", "also fix the docs", "and this block"]
+    );
+}
+
+#[tokio::test]
+async fn a_queued_message_that_also_has_a_user_row_is_shown_once() {
+    let user = |text: &str, uuid: &str| {
+        json!({"type":"user","uuid":uuid,"timestamp":"2026-12-26T18:05:30Z",
+            "message":{"role":"user","content":text}})
+    };
+    let reply = json!({"type":"assistant","timestamp":"2026-12-26T18:05:31Z",
+        "message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}});
+    let mut rows = queued_rows();
+    // Both kinds, the user row after the reply; then the same words again as
+    // a message of its own, which stays.
+    rows.push(user(
+        "also fix the docs",
+        "22222222-2222-4222-8222-222222222222",
+    ));
+    rows.push(user(
+        "also fix the docs",
+        "44444444-4444-4444-8444-444444444444",
+    ));
+    // An attachment that names no uuid is told by its words.
+    rows.push(reply.clone());
+    rows.push(user("continue", "55555555-5555-4555-8555-555555555555"));
+    rows.push(
+        json!({"type":"attachment","timestamp":"2026-12-26T18:05:32Z",
+        "attachment":{"type":"queued_command","prompt":"continue"}}),
+    );
+    rows.push(reply.clone());
+    rows.push(
+        json!({"type":"attachment","timestamp":"2026-12-26T18:05:33Z",
+        "attachment":{"type":"queued_command","prompt":"continue"}}),
+    );
+    let want = [
+        "run the tests",
+        "also fix the docs",
+        "and this block",
+        "also fix the docs",
+        "continue",
+        "continue",
+    ];
+    let (_dir, path) = transcript_fixture(&rows);
+    assert_eq!(user_texts(&replay_transcript(&path).await.unwrap()), want);
+
+    // The tailer reads them a pass at a time.
+    let all: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    // Between the reply and the user row that repeats the queued message.
+    let cut: usize = rows[..queued_rows().len()]
+        .iter()
+        .map(|row| row.to_string().len() + 1)
+        .sum();
+    let (store, conv) = (SessionStore::new(), ConversationStore::new());
+    std::fs::write(&path, &all[..cut]).unwrap();
+    tail_one(&store, &conv, "s", &path).await.unwrap();
+    std::fs::write(&path, &all).unwrap();
+    tail_one(&store, &conv, "s", &path).await.unwrap();
+    assert_eq!(user_texts(&conv.snapshot("s").unwrap().1), want);
+}
+
+/// A repeat in the part of a long transcript that is read a page at a time,
+/// where the page does not reach back to the message it repeats.
+#[tokio::test]
+async fn a_long_transcript_leaves_out_the_same_repeats() {
+    let filler = "y".repeat(100 * 1024);
+    let said_at = |n: usize| {
+        json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"text","text":format!("{n} {filler}")}]}})
+    };
+    let mut rows = queued_rows();
+    rows.extend((0..20).map(said_at));
+    rows.push(
+        json!({"type":"user","uuid":"22222222-2222-4222-8222-222222222222",
+        "message":{"role":"user","content":"also fix the docs"}}),
+    );
+    rows.extend((20..140).map(said_at));
+    let (_dir, path) = transcript_fixture(&rows);
+    let replay = replay_transcript_shared(&path).await.unwrap();
+    assert!(replay.head.is_some(), "longer than what a replay holds");
+    let log = ReplayedLog::new(replay, Preambles::default());
+    let all = log.snapshot_window("s", None, None, Some(1000));
+    assert_eq!(
+        user_texts(&all.items),
+        ["run the tests", "also fix the docs", "and this block"]
+    );
+    // Three messages, two calls and their results, a reply, 140 answers.
+    assert_eq!(all.seq, 148);
+    for before in [26, 29, 31] {
+        let page = log.snapshot_window("s", None, Some(before), Some(3));
+        assert_eq!(user_texts(&page.items), [""; 0]);
+        let last = serde_json::to_string(page.items.last().unwrap()).unwrap();
+        let n = before - 10;
+        assert!(
+            last.contains(&format!("\"{n} yy")),
+            "{before}: {}",
+            &last[..80]
+        );
+    }
+}
