@@ -1009,7 +1009,7 @@ impl Workspace {
         };
         let now = wks_native::conversation::timing::now_ms() / 1000;
         let Some((window, resets_at)) = limits.exhausted(now) else {
-            let warning = limits.warning.clone()?;
+            let warning = limits.warning(now)?.to_owned();
             return Some(
                 card().child(
                     div()

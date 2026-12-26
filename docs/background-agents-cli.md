@@ -48,7 +48,7 @@ session, under the agent's own credential.
 | Command | Does |
 |---|---|
 | `run [PROMPT…]` | Start an agent. Prints its short id and returns; `--wait` prints its reply, `--follow` its transcript |
-| `ps` | List agents, paused ones included; `--all` adds ended ones |
+| `ps` | List agents, paused and crashed ones included; `--all` adds ended ones |
 | `logs AGENT` | Print the transcript; `--follow`, `--last` (only the final reply), `--tail N`, `--full` (tool output too) |
 | `send AGENT [TEXT…]` | Send a message; `--now` interrupts first, `--wait` prints the reply |
 | `wait AGENT…` | Block until each has finished or needs you |

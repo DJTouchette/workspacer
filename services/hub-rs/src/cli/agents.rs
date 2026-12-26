@@ -720,7 +720,10 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     let mut shown: Vec<(&Value, State)> = listed
         .iter()
         .map(|row| (row, State::of(row, &open)))
-        .filter(|(_, state)| all || !state.over())
+        // A crashed one is over, but nobody has been told.
+        .filter(|(row, state)| {
+            all || !state.over() || state.left(row).is_some_and(|turn| turn.outcome.needs_you())
+        })
         .collect();
     // What needs you, then what works, then the rest; the latest first.
     shown.sort_by_key(|(row, state)| {

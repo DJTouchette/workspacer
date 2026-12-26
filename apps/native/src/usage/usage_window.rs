@@ -26,6 +26,22 @@ impl UsageWindows {
         )
     }
 
+    /// The provider's warning, unless the window it was about has reset since:
+    /// nothing reads an idle session's account again to take it back.
+    pub fn warning(&self, now: i64) -> Option<&str> {
+        const CLOSE: f64 = 80.;
+        let close = [
+            (self.five_hour_pct, self.five_hour_resets_at),
+            (self.seven_day_pct, self.seven_day_resets_at),
+        ]
+        .into_iter()
+        .filter(|(pct, _)| pct.is_some_and(|pct| pct >= CLOSE))
+        .map(|(_, resets_at)| resets_at.is_none_or(|at| at > now))
+        .collect::<Vec<_>>();
+        let over = !close.is_empty() && !close.contains(&true);
+        self.warning.as_deref().filter(|_| !over)
+    }
+
     pub(crate) fn merge(&mut self, status: &Value) {
         let field = |names: &[&str]| names.iter().find_map(|name| status.get(*name));
         let pct = |names: &[&str]| {
@@ -65,7 +81,13 @@ mod tests {
         assert_eq!(s.limits.exhausted(now), spent);
         // Nothing reads an idle session's account again: the reset does.
         assert_eq!(s.limits.exhausted(1_800_000_000), Some(("weekly", None)));
-        assert_eq!(s.limits.warning.as_deref(), Some("Approaching your limit"));
+        assert_eq!(s.limits.warning(now), Some("Approaching your limit"));
+        s.merge(
+            &json!({"statusLine":{"fiveHourPct":99.6,"fiveHourResetsAt":1_800_000_000,
+            "rateLimitWarning":"Approaching your limit"}}),
+        );
+        assert_eq!(s.limits.warning(now), Some("Approaching your limit"));
+        assert_eq!(s.limits.warning(1_800_000_000), None, "that one is over");
         s.merge(&json!({"statusLine":{"five_hour_pct":3.0,"seven_day_pct":99.5}}));
         assert_eq!(s.limits.exhausted(now), Some(("weekly", None)));
         assert_eq!(s.limits.warning, None, "a cleared warning clears");
