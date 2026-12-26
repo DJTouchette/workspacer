@@ -67,7 +67,7 @@ fn with_usage_of(mut to: Value, from: Option<&Value>) -> Value {
 impl Sessions {
     /// The projection of a `ready_usage` row. One whose usage is not read yet
     /// is queued for it, and keeps what the projection knew meanwhile.
-    pub(super) fn project(&self, mut row: Value) -> Value {
+    pub(super) fn ready_row(&self, mut row: Value) -> Value {
         let pending = row
             .as_object_mut()
             .is_some_and(|row| row.remove("usage_pending").is_some());
@@ -109,7 +109,7 @@ impl Sessions {
     pub(super) async fn usage_read(&self, id: &str) -> Result<()> {
         let path = format!("/sessions/{}?ready_usage=true", segment(id)?);
         let row = match self.request("GET", path, None).await {
-            Ok(row) => self.project(row),
+            Ok(row) => self.ready_row(row),
             Err(error) => {
                 eprintln!("session usage was not read: {error}");
                 return Ok(());
