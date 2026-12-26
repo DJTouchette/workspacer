@@ -206,6 +206,9 @@ pub struct App {
     /// "orphan" sessions (stopped history claudemon replays on restart) while
     /// keeping sessions that stopped while we watched them.
     pub seen_live: HashSet<SessionId>,
+    /// The site each local session's browser waits to have allowed, from the
+    /// hub's rows.
+    pub sites: HashMap<SessionId, String>,
     /// The local hub's shared open set (`sessionOpen`). A stopped local
     /// session in it is Paused and stays listed. `None` off-bus or until read.
     pub open_sessions: Option<crate::open_sessions::OpenSessions>,
@@ -415,6 +418,7 @@ impl App {
             jumplist: Vec::new(),
             jump_idx: 0,
             seen_live: HashSet::new(),
+            sites: HashMap::new(),
             open_sessions: None,
             show_all_sessions: false,
             hidden_count: 0,
@@ -1047,7 +1051,16 @@ impl App {
             }
             // The list itself is refreshed from claudemon (see `refresh`); a bus
             // snapshot is just a nudge that something changed, so re-pull.
-            events::SESSIONS_SNAPSHOT => self.on_changed(),
+            events::SESSIONS_SNAPSHOT => {
+                // The one fact of it claudemon does not have.
+                if let Some(id) = ev.data["sessionId"].as_str() {
+                    match crate::federation::site(&ev.data) {
+                        Some(site) => self.sites.insert(id.into(), site),
+                        None => self.sites.remove(id),
+                    };
+                }
+                self.on_changed()
+            }
             events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             crate::open_sessions::TOPIC_CHANGED => {
                 if let Some(set) = crate::open_sessions::OpenSessions::from_document(&ev.data) {

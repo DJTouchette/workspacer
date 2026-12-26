@@ -920,6 +920,7 @@ pub(super) async fn drive(
                         continue;
                     };
                     ended.spoke = true;
+                    store.note_sign(&session_id);
                     first_reply.observe(&value, &session_id, startup.prewarmed);
                     if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
                         continue;

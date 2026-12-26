@@ -866,6 +866,7 @@ impl SessionStore {
     /// Restart a managed session's idle clock. Only ids with a registered
     /// driver are tracked, so this never grows the map for PTY sessions.
     pub(super) fn note_managed_activity(&self, session_id: &str) {
+        self.restart_silence(session_id);
         if let Some(mut entry) = self.managed_activity.get_mut(session_id) {
             *entry = (tokio::time::Instant::now(), self.next_activity_seq());
         }

@@ -156,6 +156,12 @@ fn row_of(this: &Workspace, session: &Session, root: &str, p: super::Palette, cx
         "working": this.shows_working(session),
         "menu": menu,
     });
+    if let Some(line) = this.row_line(session) {
+        row["line"] = line.into();
+    }
+    if let Some(since) = session.quiet_since.filter(|_| session.working()) {
+        row["quietSince"] = since.into();
+    }
     let native = wks_native::sessions::child_agents::project(session, &[], std::iter::empty());
     let children: Vec<Value> = native
         .unanchored

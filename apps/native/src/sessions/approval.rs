@@ -28,6 +28,10 @@ pub struct Approval {
     /// The session-scoped "Always allow" options it offers, in the hub's
     /// order (at most [`MAX_ALWAYS_OPTIONS`]).
     pub always: Vec<AlwaysOption>,
+    /// What it would run, whichever session asks: two approvals that share
+    /// this ask the same. Empty for a plan, and when the document does not
+    /// say.
+    pub same: String,
     /// The hub's `requestId` for it, when the document names one.
     pub request_id: Option<String>,
     /// Changes whenever the hub's document does, so a new Approval for the

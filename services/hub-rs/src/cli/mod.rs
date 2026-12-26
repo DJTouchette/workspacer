@@ -64,7 +64,7 @@ pub enum Command {
     Run(Box<agents::RunArgs>),
     /// List agents
     Ps {
-        /// Ended ones too
+        /// Ended and archived ones too
         #[arg(short, long)]
         all: bool,
     },

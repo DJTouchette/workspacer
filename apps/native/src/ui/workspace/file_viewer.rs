@@ -854,8 +854,13 @@ impl PreviewPane {
     /// Unsaved-changes prompt: keep editing; a waiting chat link is dropped,
     /// and an update armed to install on quit is withdrawn.
     fn pending_cancel(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.pending.take(), Some(Pending::FinishUpdate)) {
-            self.workspace_call_app(cx, |ws, cx| ws.cancel_update(cx));
+        match self.pending.take() {
+            Some(Pending::FinishUpdate) => {
+                self.workspace_call_app(cx, |ws, cx| ws.cancel_update(cx));
+            }
+            // "Keep them running" was for the close that is now off.
+            Some(Pending::CloseWindow) => wks_native::embedded::stop_keeping_agents(),
+            _ => {}
         }
         if let Some(state) = self.deferred.take() {
             // Mark it handled so it does not come back on the next update.
@@ -1929,10 +1934,11 @@ impl Workspace {
     }
 
     /// The main window is closing. `false` keeps it open while the app asks
-    /// about a command still running in a terminal, or the editor about
-    /// unsaved edits (their answers then close it).
+    /// about agents and commands still at work, or the editor about unsaved
+    /// edits (their answers then close it).
     pub fn confirm_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        !self.ask_about_terminal_jobs(window, cx) && self.confirm_unsaved_close(window, cx)
+        self.commit_archives(cx);
+        !self.ask_before_closing(window, cx) && self.confirm_unsaved_close(window, cx)
     }
 
     pub(in crate::ui) fn confirm_unsaved_close(
