@@ -1,6 +1,8 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
+    rc::Rc,
 };
 use syn::{Attribute, Item, Type, UseTree};
 #[derive(Clone)]
@@ -10,7 +12,8 @@ pub(crate) struct Function {
     pub owner: Option<String>,
     pub sig: syn::Signature,
     pub block: syn::Block,
-    pub lexical_blocks: Vec<(String, syn::Block)>,
+    /// The local functions of each enclosing block, outermost first.
+    pub lexical_blocks: Vec<(String, Rc<Vec<syn::ItemFn>>)>,
 }
 #[derive(Clone)]
 pub(crate) enum Data {
@@ -19,7 +22,7 @@ pub(crate) enum Data {
     Alias(Type),
 }
 pub struct Index {
-    pub(crate) functions: BTreeMap<String, Function>,
+    pub(crate) functions: BTreeMap<String, Rc<Function>>,
     pub(crate) data: BTreeMap<String, Data>,
     pub(crate) imports: BTreeMap<String, BTreeMap<String, String>>,
     pub(crate) files: usize,
@@ -31,6 +34,15 @@ pub struct Index {
     /// written there. A call on a trait object (`Arc<dyn Port>`) follows the
     /// port to its implementation through these ([`Index::implementors`]).
     pub(crate) trait_impls: Vec<(String, String, String)>,
+    /// Lookups the trace repeats for every call it follows, filled once the
+    /// index is complete ([`Index::seal`]) and never changed after it.
+    /// Method name to each owned function so named: (resolved owner, function).
+    methods: HashMap<String, Vec<(String, Rc<Function>)>>,
+    /// Last path segment to the keys of `data`, `functions` and `constants`
+    /// that end in it, in that order.
+    by_last_segment: HashMap<String, Vec<String>>,
+    /// Module to path as written there to what [`Index::resolve`] gives.
+    resolved: RefCell<HashMap<String, HashMap<String, String>>>,
 }
 /// The kernel crate's name as hub code writes it in paths.
 pub(crate) const KERNEL: &str = "workspacer_kernel";
@@ -284,6 +296,9 @@ impl Index {
             locals: BTreeMap::new(),
             ambiguous_locals: BTreeMap::new(),
             trait_impls: Vec::new(),
+            methods: HashMap::new(),
+            by_last_segment: HashMap::new(),
+            resolved: RefCell::default(),
         };
         for (file, ast) in parsed {
             if tests.contains(&file) && !live.contains(&file) {
@@ -314,7 +329,41 @@ impl Index {
             };
             index.collect(&module, &ast.items)?;
         }
+        index.seal();
         Ok(index)
+    }
+    fn seal(&mut self) {
+        for key in self
+            .data
+            .keys()
+            .chain(self.functions.keys())
+            .chain(self.constants.keys())
+        {
+            self.by_last_segment
+                .entry(last_segment(key).into())
+                .or_default()
+                .push(key.clone());
+        }
+        let mut methods: HashMap<_, Vec<_>> = HashMap::new();
+        for function in self.functions.values() {
+            if let Some(owner) = &function.owner {
+                methods
+                    .entry(function.sig.ident.to_string())
+                    .or_default()
+                    .push((self.resolve(&function.module, owner), function.clone()));
+            }
+        }
+        self.methods = methods;
+    }
+    /// Every function `name` whose resolved owner is `owner`.
+    pub(crate) fn methods(&self, owner: &str, name: &str) -> Vec<&Rc<Function>> {
+        self.methods
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|(resolved, _)| resolved == owner)
+            .map(|(_, function)| function)
+            .collect()
     }
     fn collect(&mut self, module: &str, items: &[Item]) -> Result<(), String> {
         let uses = self.imports.entry(module.into()).or_default();
@@ -445,14 +494,14 @@ impl Index {
         self.ambiguous_locals.insert(key.clone(), locals.ambiguous);
         self.functions.insert(
             key.clone(),
-            Function {
+            Rc::new(Function {
                 key,
                 module: module.into(),
                 owner,
                 sig,
                 block,
                 lexical_blocks: Vec::new(),
-            },
+            }),
         );
         Ok(())
     }
@@ -466,7 +515,21 @@ impl Index {
             .collect()
     }
     pub(crate) fn resolve(&self, module: &str, name: &str) -> String {
-        self.resolve_depth(module, name, 0)
+        if let Some(known) = self
+            .resolved
+            .borrow()
+            .get(module)
+            .and_then(|names| names.get(name))
+        {
+            return known.clone();
+        }
+        let found = self.resolve_depth(module, name, 0);
+        self.resolved
+            .borrow_mut()
+            .entry(module.into())
+            .or_default()
+            .insert(name.into(), found.clone());
+        found
     }
     fn resolve_depth(&self, module: &str, name: &str, depth: usize) -> String {
         if depth > 32 {
@@ -538,16 +601,19 @@ impl Index {
         }
         let suffix = format!("::{name}");
         let mut found = self
-            .data
-            .keys()
-            .chain(self.functions.keys())
-            .chain(self.constants.keys())
+            .by_last_segment
+            .get(last_segment(name))
+            .into_iter()
+            .flatten()
             .filter(|k| *k == name || k.ends_with(&suffix));
         match (found.next(), found.next()) {
             (Some(k), None) => k.clone(),
             _ => local,
         }
     }
+}
+fn last_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
 }
 pub(crate) fn join(module: &str, name: &str) -> String {
     if module.is_empty() {
