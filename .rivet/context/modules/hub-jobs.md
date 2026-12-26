@@ -100,16 +100,33 @@ item selection; do not describe historical profile scrubbing as a separate
 job authority boundary.
 
 A run has one 15-minute context budget shared by context steps and action
-calls. Shell commands use `/bin/sh -c`, or `cmd /C` on Windows. A successful
-spawn run records that spawn and prompt delivery succeeded; it does not wait
-for the agent's task to finish. Accordingly, overlap suppression protects the
-job invocation, not the entire lifetime of a spawned agent.
+calls. Shell commands use `/bin/sh -c`, or `cmd /C` on Windows.
+
+A spawn run lasts as long as its agent works (`jobs/follow.rs`). After the
+launch the job stays in `running`, with a `following` entry in
+`jobs-state.json`, and the scheduler reads `sessions.snapshot` every 3 seconds.
+What it relies on:
+
+- The run ends by the row's `lastTurn` (`TurnEnd`), at least 4 seconds old and
+  not older than the run, and only while no agents still do its work: a queued
+  message or a worker's report starts the next turn. A limit with `continuesAt`
+  is still working.
+- A session that ended and was replaced (`continuesFrom`) hands the run on.
+- A session nobody lists is given 2 minutes, a linked machine 24 hours: after a
+  hub restart rows arrive late.
+- With `host` it follows the queue item until that names the session. The queue
+  lets go of an item at the first approval; the run does not.
+- A hub that stopped between launch and answer finds the session by `jobId` and
+  start time. Every other left-over run is recorded as interrupted.
+- A followed run is not a running job to `fleet.quiescence`; its session is.
 
 A due invocation encountered while that job is still running records
 `skipped`, never queues. Sleeping through multiple interval ticks produces
 one due run on wake, then reschedules from now. Run history keeps the latest
-30 records per job with status `ok`, `error`, or `skipped`; `jobs.list` also
-exposes `running`, `nextRunAt`, and `lastRun`. Failed runs publish `notifications.posted`.
+30 records per job with status `ok`, `error`, or `skipped`, and the session as
+`sessionId`; `jobs.list` also exposes `running`, `nextRunAt`, `lastRun`, and
+`run`, the open one (`running` or `waiting`). These live fields must be left out
+of what `jobs.upsert` sends back. Failed runs publish `notifications.posted`.
 `jobs.changed` (empty payload) follows every write, run start and run end; the
 native client re-reads `jobs.list` on it, and the runs once a page showed them.
 

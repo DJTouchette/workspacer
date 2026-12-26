@@ -959,7 +959,8 @@ impl Workspace {
                 .text_color(rgb(color))
                 .child(text)
         };
-        if job.proposal() {
+        // An open run is the chip's to tell.
+        if job.proposal() || (job.last_run.is_none() && job.running) {
             return div();
         }
         let Some(run) = &job.last_run else {
