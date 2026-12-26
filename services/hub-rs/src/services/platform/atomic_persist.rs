@@ -1,5 +1,7 @@
 //! A failed atomic replacement retains both the old document and our staged
-//! file. Windows readers can temporarily prevent MoveFileEx replacement.
+//! file. Windows readers can temporarily prevent MoveFileEx replacement, and
+//! for a moment during one can find no file. A rename with POSIX semantics
+//! has the same gap (measured on NTFS), so it is no way around that.
 use std::{io, path::Path, time::Duration};
 use tempfile::{NamedTempFile, PersistError};
 
