@@ -247,6 +247,45 @@ fn the_first_pages_address_shows_unless_one_is_being_typed(cx: &mut TestAppConte
     assert_eq!(pane.address(), "exa");
 }
 
+/// The hub's address for a board says nothing: the field has its title, and
+/// the address once the reader goes there to copy or change it.
+#[gpui::test]
+fn a_board_goes_by_its_title(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let url = "http://127.0.0.1:4000/0123456789abcdef0123456789abcdef/";
+    let mut board = open("a");
+    board.tabs[0].url = url.to_owned();
+    board.tabs[0].title = "Why the cart total is wrong".to_owned();
+    pane.browser(board);
+    pane.toggle();
+    pane.redraw();
+    // Like a board, but nothing the hub gave out.
+    assert_eq!(pane.address(), url);
+    let workspace = pane.workspace.clone();
+    pane.visual.update(|_, cx| {
+        workspace.update(cx, |ws, _| {
+            ws.boards.shown = Some("http://127.0.0.1:4000/another/".into())
+        })
+    });
+    pane.redraw();
+    pane.redraw();
+    assert_eq!(pane.address(), "Board: Why the cart total is wrong");
+    pane.click("browser-address");
+    pane.redraw();
+    pane.redraw();
+    assert_eq!(pane.address(), url);
+    pane.sent();
+    press(&mut pane.visual, "enter");
+    let sent = pane.sent();
+    assert!(
+        matches!(&sent[..], [B::Navigate { go: Go::Url(to), .. }] if to == url),
+        "{sent:?}"
+    );
+    pane.redraw();
+    pane.redraw();
+    assert_eq!(pane.address(), "Board: Why the cart total is wrong");
+}
+
 #[gpui::test]
 fn shortcuts_outlive_the_button_that_was_pressed(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);

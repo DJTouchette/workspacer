@@ -1,5 +1,6 @@
 //! The App shell's requests: the hub's shared settings, Diagnose and
 //! updates.
+use crate::shell::boards::Change;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -37,6 +38,13 @@ pub enum Request {
     /// Ask the hub's diagnose harness to explain an error on screen
     /// (`app.diagnose`, see `crate::shell::diagnose`).
     Diagnose(crate::shell::diagnose::Subject),
+    /// Where the hub serves a board page, once it has the theme on screen.
+    OpenBoard {
+        page: crate::shell::boards::Page,
+        theme: crate::shell::boards::Theme,
+    },
+    /// How boards look: read, or make one change.
+    BoardDesign(Change),
     /// Whether a newer release is out (`crate::shell::updates::check`).
     Updates,
     /// Download and verify the installer from an `Updates` result's `asset`.
@@ -53,6 +61,8 @@ impl Policy for Request {
             | Self::HubSettings { .. }
             | Self::ClaudeProfiles { .. }
             | Self::Diagnose(_)
+            | Self::OpenBoard { .. }
+            | Self::BoardDesign(_)
             | Self::Updates
             | Self::DownloadUpdate { .. } => Vec::new(),
         }
@@ -66,6 +76,10 @@ impl Policy for Request {
             Self::HubSettings { .. } => "hub-settings",
             Self::ClaudeProfiles { .. } => "claude-profiles",
             Self::Diagnose(_) => "diagnose",
+            Self::OpenBoard { .. } => "board-open",
+            Self::BoardDesign(Change::Edit(_)) => "board-file",
+            Self::BoardDesign(Change::Theme(_)) => "board-theme",
+            Self::BoardDesign(_) => "board-design",
             Self::Updates => "updates",
             Self::DownloadUpdate { .. } => "update-download",
         }
@@ -74,12 +88,23 @@ impl Policy for Request {
     fn method(&self) -> Option<&'static str> {
         match self {
             Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
+            Self::OpenBoard { .. } => Some(methods::BOARDS_OPEN),
+            Self::BoardDesign(_) => Some(methods::BOARDS_DESIGN),
             Self::ClaudeProfiles { change: None } => Some(methods::PROFILES_LIST),
             Self::ClaudeProfiles {
                 change: Some(change),
             } => Some(change.call().0),
             _ => None,
         }
+    }
+
+    /// A second change to the design does not call off the first.
+    fn queued(&self) -> bool {
+        matches!(self, Self::BoardDesign(_))
+    }
+
+    fn keeps(&self, before: &Self, before_failed: bool) -> bool {
+        !before_failed && matches!((self, before), (Self::BoardDesign(_), Self::BoardDesign(_)))
     }
 }
 
@@ -189,6 +214,30 @@ impl Request {
                 })
             }
             Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
+            Self::OpenBoard { page, theme } => {
+                // In the last theme it had, a page still opens.
+                let _ = backend
+                    .call(methods::BOARDS_DESIGN, json!({"theme": theme.0}))
+                    .await;
+                let mut opened = backend.call(methods::BOARDS_OPEN, page.params()).await?;
+                // As it is now: the app may not have listed browsers yet.
+                let browsers = backend.call(methods::BROWSER_LIST, json!({})).await;
+                let chromium = browsers.is_ok_and(|list| list["available"] == true);
+                opened["chromium"] = json!(chromium);
+                if !chromium {
+                    opened["here"] = json!(backend.on_this_machine().await);
+                }
+                Ok(opened)
+            }
+            Self::BoardDesign(change) => {
+                let mut design = backend
+                    .call(methods::BOARDS_DESIGN, change.params())
+                    .await?;
+                if matches!(change, Change::Edit(_)) {
+                    design["here"] = json!(backend.on_this_machine().await);
+                }
+                Ok(design)
+            }
             Self::Updates => {
                 crate::shell::updates::check(&crate::shell::updates::installed_version()).await
             }

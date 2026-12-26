@@ -138,7 +138,7 @@ impl Workspace {
             .map(|(text, tone)| div().child(chrome::notice_line(text, tone, p)))
     }
 
-    fn labelled(&self, label: &'static str, control: impl IntoElement) -> Div {
+    pub(in crate::ui) fn labelled(&self, label: &'static str, control: impl IntoElement) -> Div {
         let p = self.palette();
         div()
             .flex()

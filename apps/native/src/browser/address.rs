@@ -73,9 +73,35 @@ pub fn shown(url: &str) -> &str {
     if url == "about:blank" { "" } else { url }
 }
 
+/// A board, or the list of them: the hub serves these on this machine, each
+/// under 32 digits that say nothing to a reader (`docs/architecture/boards.md`).
+pub fn is_board(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        let id = url.path().trim_matches('/');
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && id.len() == 32
+            && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_board_is_told_by_its_address() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(is_board(&format!("http://127.0.0.1:4000/{id}/")));
+        for other in [
+            format!("http://127.0.0.1:4000/{id}/img-1.png"),
+            format!("http://example.com/{id}/"),
+            "http://127.0.0.1:4000/".to_owned(),
+            "about:blank".to_owned(),
+        ] {
+            assert!(!is_board(&other), "{other}");
+        }
+    }
 
     #[test]
     fn addresses_and_words() {
