@@ -7,3 +7,10 @@ retries = 0
 slow-timeout = "60s"
 status-level = "fail"
 final-status-level = "slow"
+
+# Each of these runs a whole Chromium and holds it to a time limit. Half the
+# slots each, so at most two run at once: with one to a slot, seven ran together
+# and a page took 6 s to load in place of 1 s.
+[[profile.default.overrides]]
+filter = 'binary(browser)'
+threads-required = 4
