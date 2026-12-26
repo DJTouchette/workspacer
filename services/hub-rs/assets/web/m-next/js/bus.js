@@ -232,7 +232,7 @@ const PROBE_MS = 2500;
  *  relayed; the budget grows so a genuinely slow link still gets a long try. */
 const STALL_MS = [3000, 5000, 8000, 12000, 20000];
 const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed',
-  'sessionTriage.changed', 'sidebar.changed', 'lookout.changed', 'config.changed', 'tickets.proposalsChanged'];
+  'sessionTriage.changed', 'sidebar.changed', 'lookout.changed', 'config.changed', 'tickets.proposalsChanged', 'launch.progress', 'jobs.changed'];
 const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
 
 /** How long a `sessions.sendMessage` is waited for. The user's message to
@@ -241,6 +241,9 @@ const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
  *  out but the phone never learns where. Every other send is answered
  *  well within the usual budget. */
 export const SEND_ANSWER_MS = 425000;
+/** How long a `launch.spawn` is waited for: a new worktree's setup commands
+ *  run before it answers, and the hub allows it 360 s. */
+export const SPAWN_ANSWER_MS = 365000;
 
 export function call(method, params, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -495,7 +498,7 @@ function received(text) {
     if (c) { pending.delete(f.id); c.resolve(f.result); }
   } else if (f.op === 'error' && f.id) {
     const c = pending.get(f.id);
-    if (c) { pending.delete(f.id); c.reject(new Error(f.error || 'error')); }
+    if (c) { pending.delete(f.id); c.reject(Object.assign(new Error(f.error || 'error'), f.code ? { code: f.code } : {})); }
   } else if (f.op === 'event' && f.event) {
     emit('event', f.event);
   }

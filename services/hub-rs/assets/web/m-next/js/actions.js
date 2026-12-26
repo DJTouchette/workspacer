@@ -1,11 +1,11 @@
 // Everything the phone asks a session to do. Each call is hub-qualified for a
 // federated session and refused locally when that hub's link is down. Results
 // come back as a notice; the snapshot that follows is the real confirmation.
-import { call, can, bus, SEND_ANSWER_MS } from './bus.js';
+import { call, can, bus, SEND_ANSWER_MS, SPAWN_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
   sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
-  permissionOf, isPaused, isLive, hubDown, setArchived, restoreOnSend, noteReaction, cardId,
+  permissionOf, isPaused, canResume, isLive, hubDown, setArchived, restoreOnSend, noteReaction, cardId,
 } from './store.js';
 import { errText, plainError, shortModel } from './util.js';
 
@@ -120,23 +120,57 @@ export async function endSession(id) {
   catch (e) { notice('Could not end the session: ' + errText(e), 'error'); }
 }
 
-/** Send to a live session. Resolves true when the hub took it, or the id of
- *  the session it went to instead: a message to the assistant whose
+/** Send to a session. A paused one picks up where it left off with the
+ *  message: the hub resumes it (`resumePaused`, as native sends), so that
+ *  needs no right to start agents. Resolves true when the hub took it, or the
+ *  id of the session it went to instead: a message to the assistant whose
  *  conversation the hub started afresh (idle, a new folder, or one a reset
  *  replaced) goes to the new conversation (`redirected`). */
 export async function send(id, text) {
   if (offline(id)) return false;
+  const before = sessions.get(id), paused = isPaused(before);
   try {
-    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text }, SEND_ANSWER_MS);
+    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text, resumePaused: true }, SEND_ANSWER_MS);
     const moved = redirectedTo(id, sent);
     broughtBack(moved || id);
+    if (paused && !moved) { notice('Picking up where it left off', 'success'); seed(); }
     return moved || true;
   } catch (e) {
     if (sendUnknown(e)) notice(SEND_UNKNOWN, 'warning');
-    else notice('Not sent: ' + errText(e), 'error');
+    // The hub would not bring it back itself (it stopped some other way):
+    // it is resumed from here, as native does, where this phone may. Never the
+    // assistant or a manager: the hub decides where their messages go.
+    else if (before && !isLive(before) && endedRefusal(e)) {
+      const why = before.lookout === true || before.isWakeTarget ? 'This session has ended.' : cannotResume(before);
+      if (!why) return resumeWith(id, text);
+      notice('Not sent. ' + why, 'warning');
+    } else notice('Not sent: ' + plainError(e), 'error');
     return false;
   }
 }
+/** The hub refused a message because its session has ended or is no longer
+ *  held (kernel `refusal`); an older hub says the first in words only. */
+const endedRefusal = (e) => !!e && (e.code ? e.code === 'ended' || e.code === 'gone' : /has ended and cannot accept/i.test(errText(e)));
+
+/** Why this phone cannot start stopped `s` again itself, in words; '' when
+ *  it can (`resumeWith`). */
+function cannotResume(s) {
+  if (!canResume(s)) return 'This session has ended.';
+  if (!can('launch.spawn')) return 'This session has ended, and this phone can’t start it again. Resume it on your computer, or pair this phone with Full control.';
+  if (bus.scope.name && !bus.scope.fullAccess && fullAccess(accessWire(providerOf(s), permissionOf(s)))) {
+    return 'This session had full access, which this phone can’t give it. Resume it on your computer.';
+  }
+  return '';
+}
+/** Why a message to `s` would be refused, in words; '' when it may be sent.
+ *  Only a session the user ended needs the right to start agents. */
+export function cannotSend(s) {
+  if (!isLive(s) && !isPaused(s)) return cannotResume(s);
+  if (can('sessions.sendMessage')) return '';
+  return isLive(s) ? 'This phone can only read.'
+    : 'This phone can only read. Send a message from your computer to pick up where it left off, or pair this phone with Triage or Full control.';
+}
+
 /** Whether a failed send may still have gone through: the connection dropped
  *  after it left (bus.js `sent`), or no answer in time, the phone's wait or
  *  the hub's own ("call timed out; outcome is unknown"). Never "Not sent"
@@ -177,13 +211,10 @@ export const fullAccess = (mode) => mode === 'bypassPermissions' || mode === 'yo
 export async function resumeWith(id, text) {
   const s = sessions.get(id);
   if (!s || offline(id)) return false;
-  if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return false; }
+  const why = cannotResume(s);
+  if (why) { notice(why, 'warning'); return false; }
   const provider = providerOf(s);
   const mode = accessWire(provider, permissionOf(s));
-  if (fullAccess(mode) && !bus.scope.fullAccess) {
-    notice('This session had full access, which this device cannot grant. Resume it on the desktop.', 'warning');
-    return false;
-  }
   const params = { provider, cwd: s.cwd, transport: 'stream', resumeSessionId: id, permissionMode: mode, skipPermissions: fullAccess(mode) };
   const model = modelOf(s);
   if (model) params.model = model;
@@ -192,7 +223,7 @@ export async function resumeWith(id, text) {
   if (s.label) params.label = s.label;
   if (text) params.message = text;
   try {
-    const r = await call(qualify(id, 'launch.spawn'), params, 60000);
+    const r = await call(qualify(id, 'launch.spawn'), params, SPAWN_ANSWER_MS);
     if (text && !(r && r.messageQueued) && r && r.sessionId) {
       try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }, SEND_ANSWER_MS); }
       catch (e) {
@@ -368,7 +399,7 @@ export async function handoff(sourceId, { provider, brief, model, contextWindow,
   if (contextWindow != null) params.contextWindow = contextWindow;
   if (effort) params.effort = effort;
   try {
-    const r = await call(qualify(sourceId, 'launch.spawn'), params, 60000);
+    const r = await call(qualify(sourceId, 'launch.spawn'), params, SPAWN_ANSWER_MS);
     const id = r && r.sessionId;
     if (!id) throw new Error('the hub returned no session');
     const who = brief === 'agent' ? 'The source agent' : brief === 'summary' ? 'The summary model' : 'The hub';
