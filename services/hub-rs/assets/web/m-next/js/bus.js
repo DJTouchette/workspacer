@@ -177,10 +177,21 @@ export const bus = {
   sleepsWhenIdle: false,
   /** Dialling a sleep-on-idle host that has not answered yet. */
   waking: false,
+  /** Nothing has answered for AWAY_MS of trying. */
+  away: false,
 };
 
 /** The disconnected state, in words. */
-export const offlineLabel = () => (bus.waking ? 'Waking remote host…' : 'Reconnecting…');
+export const offlineLabel = () => (bus.waking ? 'Waking remote host…' : bus.away ? 'Not answering' : 'Reconnecting…');
+/** Why nothing answers, once that has lasted a while (`bus.away`); '' before. */
+export function awayText() {
+  if (bus.connected || !bus.away) return '';
+  if (navigator.onLine === false) return 'This phone is offline.';
+  const at = lastHeard && new Date(lastHeard);
+  const time = at && at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = at && at.toDateString() !== new Date().toDateString() ? at.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' : '';
+  return `${at ? `Your computer hasn’t answered since ${day}${time}.` : 'Your computer isn’t answering.'} It may be asleep, or Workspacer may be closed.`;
+}
 
 /** May this token call `method`? Permissive before hello (older hubs send no
  *  method list); the bus enforces the real boundary either way. */
@@ -285,8 +296,32 @@ function killSocket(sock) {
 function setConnected(on) {
   if (bus.connected === on) return;
   bus.connected = on;
+  if (on) { clearTimeout(awayTimer); awayTimer = null; bus.away = false; } else { rememberHeard(); lookAway(); }
   emit('state', on);
 }
+// ── a computer that does not answer ───────────────────────────────────────
+// "Reconnecting…" is the truth for a few seconds. After that the likely cause
+// is worth more than the attempt: the computer sleeps, or the app is closed.
+// Only time spent trying counts, never what the phone itself slept through.
+const AWAY_MS = 20000, heardKey = 'wks.lastHeard:' + busURL;
+let awayTimer = null, lastHeard = Number(localStorage.getItem(heardKey)) || 0;
+function rememberHeard() {
+  if (lastActivity <= lastHeard) return;
+  lastHeard = lastActivity;
+  try { localStorage.setItem(heardKey, String(lastHeard)); } catch { /* storage full or refused */ }
+}
+function lookAway() {
+  clearTimeout(awayTimer); awayTimer = null;
+  if (bus.connected || bus.away || !bus.token || bus.machinePaused || document.visibilityState === 'hidden') return;
+  awayTimer = setTimeout(() => {
+    awayTimer = null;
+    if (bus.connected) return;
+    if (bus.waking) { lookAway(); return; }
+    bus.away = true;
+    emit('state', false);
+  }, AWAY_MS);
+}
+document.addEventListener('visibilitychange', () => { if (bus.connected) rememberHeard(); lookAway(); });
 function stopDialing() {
   for (const [sock, timer] of dialing) { clearTimeout(timer); killSocket(sock); }
   dialing.clear();
@@ -343,6 +378,7 @@ document.addEventListener('visibilitychange', () => {
 export function connect() {
   if (bus.machinePaused) return;
   if (!bus.token) { setConnected(false); emit('state', false); return; }
+  if (!bus.connected && !awayTimer) lookAway();
   stopDialing();
   dropSocket();
   backoff = 500; attempt = 0;
@@ -455,6 +491,7 @@ function adopt(sock) {
   clearInterval(reconcileTimer);
   reconcileTimer = setInterval(() => {
     if (document.visibilityState !== 'visible' || !isOpen(ws)) return;
+    rememberHeard();
     if (Date.now() - lastActivity > STALE_MS) verify(true);
     emit('reconcile');
   }, 25000);

@@ -54,7 +54,9 @@
 //! [`STALLED_AFTER`] times in a row are reported as `stalled` in the list.
 //! A snapshot is of the whole work tree: when two sessions work in the same
 //! one at once, each turn also holds what the other session changed during
-//! it.
+//! it. Which file is whose cannot be told, so the turn names the sessions
+//! (`sharedWith`), and so does a restore's preview, for every one that worked
+//! there since the turn began.
 //!
 //! **Ignored files.** A start snapshot (and a restore's safety snapshot)
 //! records the paths git ignored then ([`git::Untracked`]). The end snapshot
@@ -140,6 +142,11 @@ const DAY: u64 = 24 * 60 * 60;
 const MAX_SKIPS: usize = 20;
 /// Captures skipped in a row before the list reports checkpoints as stalled.
 const STALLED_AFTER: u32 = 3;
+/// Spells of work remembered, all sessions together, to tell which sessions
+/// shared a work tree. One is a hundred bytes or so.
+const MAX_SPELLS: usize = 2_000;
+/// Other sessions a turn or a preview names.
+const MAX_SHARED: usize = 20;
 /// Time a read (list, diff) may take, whatever the capture budget is.
 const READ_BUDGET: Duration = Duration::from_secs(15);
 
@@ -320,6 +327,17 @@ struct ActiveTurn {
     conv_seq: Option<u64>,
 }
 
+/// One session at work (in a turn, or paused inside it) in a folder. Kept
+/// apart from the turns: a session whose captures are skipped changes files
+/// all the same.
+#[derive(Debug, Clone)]
+struct Spell {
+    session: String,
+    cwd: String,
+    /// `None` while it lasts.
+    until: Option<i64>,
+}
+
 #[derive(Debug, Clone)]
 struct SkipRecord {
     turn: Option<u64>,
@@ -396,6 +414,8 @@ struct Inner {
     timing: RwLock<Timing>,
     /// When each repository (its common git dir) was last swept.
     swept: Mutex<HashMap<PathBuf, Instant>>,
+    /// Who worked where, oldest first; at most [`MAX_SPELLS`].
+    spells: Mutex<VecDeque<Spell>>,
 }
 
 /// The turn checkpoint service, owned by the [`SessionStore`].
@@ -463,6 +483,9 @@ impl Checkpoints {
             }
             (changed, message)
         };
+        if changed {
+            self.note_spell(id, now.cwd.as_deref().filter(|_| working));
+        }
         let tx = {
             let mut tx = slot.tx.lock().unwrap();
             if tx.as_ref().is_none_or(|tx| tx.is_closed()) {
@@ -493,9 +516,109 @@ impl Checkpoints {
     /// The session is gone from the store: its worker stops (a turn in
     /// flight is dropped uncaptured).
     fn close(&self, id: &str) {
+        self.note_spell(id, None);
         if let Some((_, slot)) = self.inner.slots.remove(id) {
             slot.tx.lock().unwrap().take();
         }
+    }
+
+    /// `id` went to work in `cwd`, or (`None`) stopped.
+    fn note_spell(&self, id: &str, cwd: Option<&str>) {
+        let now = now_ms();
+        let mut spells = self.inner.spells.lock().unwrap();
+        for spell in spells.iter_mut() {
+            if spell.session == id && spell.until.is_none() {
+                spell.until = Some(now);
+            }
+        }
+        let Some(cwd) = cwd else { return };
+        if spells.len() >= MAX_SPELLS {
+            let over = spells.iter().position(|spell| spell.until.is_some());
+            spells.remove(over.unwrap_or(0));
+        }
+        spells.push_back(Spell {
+            session: id.to_owned(),
+            cwd: cwd.to_owned(),
+            until: None,
+        });
+    }
+
+    /// The other sessions this engine saw at work in `repo`'s work tree since
+    /// `from`, in the order they began.
+    async fn others_at_work(
+        &self,
+        repo: &Repo,
+        id: &str,
+        from: i64,
+        deadline: Instant,
+    ) -> Vec<String> {
+        let spells: Vec<(String, String)> = {
+            let spells = self.inner.spells.lock().unwrap();
+            spells
+                .iter()
+                .filter(|s| s.session != id && s.until.is_none_or(|until| until >= from))
+                .map(|s| (s.session.clone(), s.cwd.clone()))
+                .collect()
+        };
+        let top = std::fs::canonicalize(&repo.top).unwrap_or_else(|_| repo.top.clone());
+        let mut ours: HashMap<String, bool> = HashMap::new();
+        let mut others = Vec::new();
+        for (session, cwd) in spells {
+            if others.contains(&session) || others.len() == MAX_SHARED {
+                continue;
+            }
+            let same = match ours.get(&cwd) {
+                Some(same) => *same,
+                None => {
+                    // A folder below this tree can be in one of its own (a
+                    // linked worktree inside the checkout): git says.
+                    let same = std::fs::canonicalize(&cwd).is_ok_and(|dir| dir.starts_with(&top))
+                        && Repo::discover(Path::new(&cwd), deadline)
+                            .await
+                            .is_ok_and(|other| same_dir(&other.top, &top));
+                    ours.insert(cwd, same);
+                    same
+                }
+            };
+            if same {
+                others.push(session);
+            }
+        }
+        others
+    }
+
+    /// The other sessions whose changes a restore to `from` may take away:
+    /// those `known` from the turns it goes back over, those at work here
+    /// since, and those with a recorded turn here since (from before this
+    /// engine started, or another engine's).
+    async fn others_since(
+        &self,
+        repo: &Repo,
+        id: &str,
+        from: i64,
+        known: impl Iterator<Item = String>,
+        deadline: Instant,
+    ) -> Vec<String> {
+        let mut others: Vec<String> = known.collect();
+        others.extend(self.others_at_work(repo, id, from, deadline).await);
+        // A note beside the restore: it goes on without what cannot be read.
+        let records = repo.refs(REF_ROOT, false, deadline).await;
+        for record in records.unwrap_or_default() {
+            let Some((session, RefKind::Turn(_, false))) = split_ref(&record.name) else {
+                continue;
+            };
+            if record
+                .meta
+                .as_ref()
+                .is_some_and(|m| m.at >= from && same_dir(Path::new(&m.worktree), &repo.top))
+            {
+                others.push(session.to_owned());
+            }
+        }
+        let mut seen = HashSet::new();
+        others.retain(|other| other != id && seen.insert(other.clone()));
+        others.truncate(MAX_SHARED);
+        others
     }
 
     async fn start_turn(
@@ -649,6 +772,9 @@ impl Checkpoints {
             }
             let (files, insertions, deletions) =
                 repo.stats(&active.start_tree, &tree, deadline).await?;
+            let shared_with = self
+                .others_at_work(repo, id, active.started_at, deadline)
+                .await;
             let meta = Meta {
                 session: id.to_owned(),
                 turn: active.turn,
@@ -663,6 +789,7 @@ impl Checkpoints {
                 insertions: Some(insertions),
                 deletions: Some(deletions),
                 anchor_at: anchor(conv, id, active.conv_seq, active.ended_at),
+                shared_with,
                 restored_tree: None,
             };
             repo.save(
@@ -929,12 +1056,21 @@ impl Checkpoints {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        // From the snapshot restored to: a turn's start, or an earlier restore.
+        let known = turns
+            .range(from_turn.unwrap_or(u64::MAX)..)
+            .filter_map(|(_, pair)| pair.end.as_ref()?.meta.as_ref())
+            .flat_map(|meta| meta.shared_with.iter().cloned());
+        let shared = self
+            .others_since(&repo, id, target_meta.at, known, deadline)
+            .await;
         let head = snapshot.head.clone();
         let mut out = plan.to_json();
         out["sessionId"] = json!(id);
         out["turn"] = json!(from_turn);
         out["undoing"] = json!(request.undo);
         out["outsideChanges"] = json!(outside);
+        out["sharedWith"] = json!(shared);
         out["headMoved"] = json!(head != target_meta.head);
         // The confirm token (named for the tree it began as): the snapshot
         // compared and the files the plan deletes.
@@ -1415,6 +1551,7 @@ fn turn_json(turn: u64, pair: &TurnPair) -> Value {
         "insertions": end.as_ref().and_then(|e| e.insertions).unwrap_or(0),
         "deletions": end.as_ref().and_then(|e| e.deletions).unwrap_or(0),
         "headMoved": end.as_ref().is_some_and(|e| e.head != e.start_head),
+        "sharedWith": end.as_ref().map(|e| e.shared_with.clone()).unwrap_or_default(),
         "complete": complete,
     })
 }
