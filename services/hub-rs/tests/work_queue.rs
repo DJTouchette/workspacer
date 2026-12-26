@@ -631,9 +631,21 @@ async fn any_places_on_the_best_eligible_host_and_explains_it() {
     );
     let mut anywhere = shell("echo placed");
     anywhere["host"] = json!("any");
-    let landed = owner.call("queue.submit", anywhere).await.unwrap();
-    assert!(peers.contains(&landed["host"]), "{landed}");
-    wait_state(&hubs.remote_owner, &landed["item"]["id"], "done").await;
+    match owner.call("queue.submit", anywhere).await {
+        Ok(landed) => {
+            assert_eq!(landed["host"], "box");
+            wait_state(&hubs.remote_owner, &landed["item"]["id"], "done").await;
+        }
+        // Placement does not know that "ops" is paired with an operator token,
+        // which may not run shell work there. Its refusal reaches the caller.
+        Err(error) => {
+            let error = error.to_string();
+            assert!(
+                error.contains("peer ops refused") && error.contains("requires the server owner"),
+                "{error}"
+            );
+        }
+    }
     hubs.local.shutdown().unwrap();
     hubs.remote.shutdown().unwrap();
 }

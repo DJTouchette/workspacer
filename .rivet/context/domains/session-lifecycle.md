@@ -668,16 +668,6 @@ resumes one), or a client that reads it straight after finds the old state.
 Ask the engine, not the projection, when a decision depends on it
 (`Sessions::waiting_stopped`).
 
-## Unsent text on disk (native)
-
-`apps/native/src/sessions/kept_drafts.rs` keeps composer drafts, half-typed
-answers and the New session message in one 0600 file per hub
-(`native-drafts/<sha of scope>.json`). `Workspace::unsent` builds the whole set
-from the live inputs, so a draft that was sent, or a deleted session's, is gone
-because it is no longer in the set; no send path has to clear the file. A
-blocking question card is keyed by its words, not its id, because a card asked
-again after a restart has another id. Secret answers are never in the set.
-
 ## How a turn ended is the engine's to say
 
 A `working → idle` change says a turn is over, not that it went well. The
@@ -695,3 +685,13 @@ rather than the mode change.
   says: nothing reads an idle Session's account again (kernel `usage`).
 - The message queue's hold is derived from `lastTurn`, never stored; only its
   release (`released`) and "continue at the reset" (`atReset`) are.
+
+## Unsent text on disk (native)
+
+`apps/native/src/sessions/kept_drafts.rs` keeps composer drafts, half-typed
+answers and the New session message in one 0600 file per hub
+(`native-drafts/<sha of scope>.json`). `Workspace::unsent` builds the whole set
+from the live inputs, so a draft that was sent, or a deleted session's, is gone
+because it is no longer in the set; no send path has to clear the file. A
+blocking question card is keyed by its words, not its id, because a card asked
+again after a restart has another id. Secret answers are never in the set.
