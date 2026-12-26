@@ -819,19 +819,19 @@
     },
     "memory.note": {
       "authority": "sessions.rename",
-      "reason": "Rust project memory write: an agent launched with agents.sharedMemory saves one note (topic at most 60 characters, text at most 600, 300 notes a project) in the hub's own project-memory.json, or replaces one of its project's. secrets::find refuses text that seems to hold a password or key, without repeating it. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+      "reason": "Rust shared memory write: an agent launched with agents.sharedMemory saves one note about its project, or about the user (scope user, which later launches in every project read) (topic at most 60 characters, text at most 600, 300 notes a project and 300 about the user) in the hub's own project-memory.json, or replaces one of its project's or the user's. secrets::find refuses text that seems to hold a password or key, without repeating it. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
     },
     "memory.recall": {
       "authority": "sessions.references",
-      "reason": "Rust read of the calling session's project notes from the hub's project-memory.json: at most 12, by the words of query. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+      "reason": "Rust read of the notes about the user and the calling session's project from the hub's project-memory.json: at most 12, by the words of query. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
     },
     "memory.forget": {
       "authority": "sessions.rename",
-      "reason": "Rust project memory delete: removes one note by id from the hub's project-memory.json. An agent's session removes only its own project's notes; the user's own operator clients remove any. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+      "reason": "Rust shared memory delete: removes one note by id from the hub's project-memory.json. An agent's session removes only its own project's notes and those about the user; the user's own operator clients remove any. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
     },
     "memory.list": {
       "authority": "sessions.references",
-      "reason": "Rust read of the project notes in the hub's project-memory.json, by project, for the user to look through (at most 300 a project). An agent's session gets only its own project's. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+      "reason": "Rust read of the notes in the hub's project-memory.json, about the user and by project, for the user to look through (at most 300 a project). An agent's session gets only its own project's and those about the user. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
     }
   },
   "renamedMethods": {
