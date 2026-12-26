@@ -321,11 +321,11 @@ fn why(said: &VecDeque<String>) -> String {
 impl Drop for Process {
     fn drop(&mut self) {
         // Nothing in a throwaway profile is worth a slower, cooperative exit.
+        // Its helpers go too, also when it crashed: they live on for a moment
+        // and would write its profile again. Nothing has waited for the child
+        // yet, so its group is still its own, even if it is dead.
         #[cfg(unix)]
-        if matches!(self.child.try_wait(), Ok(None)) {
-            // The child is unreaped, so its group is still its own.
-            let _ = claudemon::child_group::signal(self.child.id() as i32, libc::SIGKILL);
-        }
+        let _ = claudemon::child_group::signal(self.child.id() as i32, libc::SIGKILL);
         #[cfg(windows)]
         let _ = self.job.terminate();
         let _ = self.child.kill();
@@ -453,6 +453,41 @@ mod tests {
         remove_left_over(dir.path());
         assert!(!left.exists());
         assert!(held.exists() && unlocked_yet.exists() && other.exists());
+    }
+
+    /// Chromium's helpers can outlive its main process, and go on writing.
+    #[cfg(unix)]
+    #[test]
+    fn helpers_of_a_crashed_chromium_do_not_bring_its_profile_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("chromium");
+        // Written by another process: one of ours that still had it open for
+        // writing could not start it.
+        let script = r#"#!/bin/sh
+for given; do case $given in --user-data-dir=*) profile=${given#*=};; esac; done
+(for _ in $(seq 100); do mkdir -p "$profile/Default/Cache"; sleep 0.02; done) &
+wait
+"#;
+        let written = Command::new("sh")
+            .args(["-c", r#"printf %s "$1" > "$2" && chmod +x "$2""#, "sh"])
+            .arg(script)
+            .arg(&program)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        let (process, _pipes) = Process::launch(&program, &[]).unwrap();
+        let profile = process.profile.as_ref().unwrap().path().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !profile.join("Default/Cache").exists() {
+            assert!(Instant::now() < deadline, "the helper never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // SAFETY: the child is ours and not yet waited for.
+        unsafe { libc::kill(process.pid() as i32, libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(100));
+        drop(process);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!profile.exists());
     }
 
     #[test]

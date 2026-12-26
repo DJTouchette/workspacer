@@ -23,8 +23,8 @@ use gpui::{
 // The shared widgets are the UI prelude: every view reaches them by name
 // through `use super::*`.
 use kit::{
-    chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
-    typography, window_destroy,
+    chrome, fixed_rows, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax,
+    tokens, typography, window_destroy,
 };
 use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.

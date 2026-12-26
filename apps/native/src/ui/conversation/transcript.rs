@@ -385,7 +385,11 @@ impl Workspace {
                 .find(|i| rows[*i].role == "You")
                 .map_or(0, |i| i + 1);
             let key = format!("{session}\0{}", turn_id(rows, start));
-            let turn = rows.range(start..=ix);
+            // Only finished calls count towards it, so a reply streaming
+            // after them does not derive it again.
+            let turn = rows
+                .range(start..=ix)
+                .filter(|row| row.tool.as_ref().is_some_and(|tool| tool.complete));
             let estimate = self.turn_files.get(&key, turn.clone(), || {
                 content::turn_changes(turn.map(AsRef::as_ref))
             });
