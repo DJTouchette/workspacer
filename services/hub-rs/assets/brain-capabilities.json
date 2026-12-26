@@ -2,6 +2,11 @@
   "source": "contracts/backend-capabilities.json + contracts/desktop-service-methods.json",
   "architecturalRetirements": {},
   "hub": [
+    "boards.addImage",
+    "boards.design",
+    "boards.open",
+    "boards.publish",
+    "boards.read",
     "browser.act",
     "browser.close",
     "browser.decideSite",

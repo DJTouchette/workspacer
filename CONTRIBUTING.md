@@ -117,6 +117,14 @@ Also gated in CI, and also not covered by the tests:
   because `landing/` sits inside no other job's blast radius and once shipped
   conflict markers to the live site.
 
+**What runs when.** A pull request runs the jobs its paths can affect:
+`scripts/ci-changes.py` decides for `ci.yml` (a path it does not know runs
+everything), and `native-client.yml` and `release.yml` filter in their `on:`
+blocks. Main runs every job, plus what is too slow for each pull request:
+Windows and macOS lints of the native app, and its optimized build. The nightly
+and release tags build and smoke every package. Rust caches are written by main
+only, so a red main also leaves pull requests with an old cache.
+
 There's a `.git-blame-ignore-revs` at the root — bulk-formatting commits are
 listed there so `git blame` stays useful. If you do a repo-wide reformat, add
 the commit hash to that file.

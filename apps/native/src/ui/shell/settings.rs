@@ -147,7 +147,9 @@ impl SettingsSection {
                 "The assistant at the top of the Triage view: its name, memory and skills."
             }
             Self::Background => "What the hub does on its own.",
-            Self::Integrations => "Issue trackers and pull requests your sessions work with.",
+            Self::Integrations => {
+                "Issue trackers, pull requests, the browser and the pages agents make."
+            }
             Self::Remote => "Reach this machine from your phone, and link other machines.",
             Self::About => "Version and updates.",
         }
@@ -267,6 +269,11 @@ impl SettingsSection {
                 "BROWSER",
                 HUB_OWNER,
                 &["browser-recording", "browser-path", "browser-sites"],
+            ),
+            group(
+                "BOARDS",
+                HUB_OWNER,
+                &["board-design", "board-files", "board-pages"],
             ),
         ];
         const REMOTE: &[SettingsGroup] = &[
@@ -966,10 +973,37 @@ impl Workspace {
             S::Integrations,
             "browser-sites",
             "Sites",
-            "Sites you always allow in the built-in browser. Pages on this machine need no answer.",
-            "browser sites allowed blocked permission always allow remove",
+            "Which sites agents may open in the built-in browser. Pages on this machine need no answer.",
+            "browser sites allowed blocked permission always allow all approve ask every remove",
             Layout::Block,
             self.render_browser_sites(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "board-design",
+            "Board design",
+            "Agents make pages for you: screenshots, reports, comparisons, plans. They wear your theme.",
+            "boards pages html report screenshots gallery design font width spacing theme look",
+            Layout::Block,
+            self.render_board_design(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "board-files",
+            "Your own styles and rules",
+            "A stylesheet laid over the design, and rules every agent follows when it makes a page.",
+            "boards css stylesheet custom rules guidelines instructions edit file",
+            Layout::Block,
+            self.render_board_files(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "board-pages",
+            "All boards",
+            "Every page agents made: open, rename, keep or delete them. One nobody opened or updated for a while expires, unless you keep it. They stay on the hub's machine.",
+            "boards list all pages open delete rename keep expire storage",
+            Layout::Block,
+            self.render_board_pages(cx),
         ));
         entries.push(Entry::new(
             S::Remote,
@@ -2532,6 +2566,13 @@ impl Workspace {
                     chrome::Tone::Error,
                     p,
                 ))
+            })
+            .when(!self.extras.notice.is_empty(), |d| {
+                let tone = chrome::notice_tone(&self.extras.notice);
+                d.child(
+                    chrome::notice_line(self.extras.notice.clone(), tone, p)
+                        .debug_selector(|| "settings-notice".into()),
+                )
             });
         // Each page scrolls on its own id, so opening one starts at its top.
         let page: SharedString = if searching {

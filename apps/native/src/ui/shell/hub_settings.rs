@@ -138,7 +138,7 @@ impl Workspace {
             .map(|(text, tone)| div().child(chrome::notice_line(text, tone, p)))
     }
 
-    fn labelled(&self, label: &'static str, control: impl IntoElement) -> Div {
+    pub(in crate::ui) fn labelled(&self, label: &'static str, control: impl IntoElement) -> Div {
         let p = self.palette();
         div()
             .flex()
@@ -821,12 +821,25 @@ impl Workspace {
             .children(self.hub_note(&["/browser/path"], note))
     }
 
-    /// The sites answered about for good, each with a way to be asked again.
+    /// Whether agents are asked about sites at all, and the sites answered
+    /// about for good, each with a way to be asked again.
     pub(in crate::ui) fn render_browser_sites(&self, cx: &mut Context<Self>) -> Div {
         use wks_native::browser::{self, site_name};
         let p = self.palette();
         let state = &self.view.browser;
         let connected = self.view.shell.connected;
+        let all = self.hub_bool(|s| s.browser_allow_all_sites) == Some(true);
+        let switch = switch_row(
+            self.hub_switch(
+                "settings-browser-allow-all",
+                |s| s.browser_allow_all_sites,
+                "/browser/allowAllSites",
+                "Allow all sites",
+                cx,
+            ),
+            "Allow all sites",
+            "browser-allow-all-switch",
+        );
         let rows = state.sites.iter().enumerate().map(|(ix, site)| {
             let forgotten = site.site.clone();
             div()
@@ -875,10 +888,21 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_1()
+            .child(switch)
+            .child(chrome::notice_line(
+                if all {
+                    "Agents open any site, and devices on your network, without asking. Sites below that are not allowed stay closed."
+                } else {
+                    "When on, agents open any site, and devices on your network, without asking."
+                },
+                if all { chrome::Tone::Warning } else { chrome::Tone::Info },
+                p,
+            ))
+            .children(self.hub_note(&["/browser/allowAllSites"], None))
             .children(rows)
-            .when(state.sites.is_empty(), |d| {
+            .when(state.sites.is_empty() && !all, |d| {
                 d.child(chrome::notice_line(
-                    "None yet. The browser asks the first time a page is on another site.",
+                    "No answers saved. The browser asks the first time an agent opens another site.",
                     chrome::Tone::Info,
                     p,
                 ))

@@ -49,19 +49,21 @@ owner's own connections: frames are what is on the page.
 |---|---|---|
 | `browser.open` | `{url?, go?: "back"\|"forward"\|"reload", tab?, newTab?}`: exactly one of `url`, `go`, `tab` (switch to it) | `Page` |
 | `browser.snapshot` | `{}` | `{...Page, tree}`: indented text of roles, names, values and `[ref=e12]` |
-| `browser.act` | `{action, ref?, text?, key?, value?, x?, y?, ms?, submit?, clear?, width?, height?}` | `Page` |
+| `browser.act` | `{action, ref?, text?, key?, value?, x?, y?, ms?, submit?, clear?, width?, height?, dialog?: "accept"\|"dismiss"}` | `Page` |
 | `browser.screenshot` | `{fullPage?, ref?}` | `{...Page, mimeType, data, width, height}` (base64) |
 | `browser.logs` | `{kind: "console"\|"network", clear?}` | `{entries, dropped}` |
 | `browser.evaluate` | `{expression}` | `{value}`: JSON, at most 64 KiB |
 | `browser.close` | `{tab?}`: a tab, or the whole Browser | `{ok}` |
 
 `Page` is `{url, title, tab, tabs: [{id, url, title, active}], loading, note?}`.
-`note` says what happened besides (a dialog dismissed, a download refused).
+`note` says what happened besides (a dialog dismissed, a request that failed, a download refused).
 
 `action` is one of `click`, `doubleClick`, `hover` (`ref`), `type` (`ref`,
 `text`, `clear`, `submit`), `press` (`key`, such as `Enter` or `Control+a`),
 `select` (`ref`, `value`), `scroll` (`ref` into view, or `y` pixels), `wait`
 (`text` to appear, or `ms`, at most 30 s) and `resize` (`width`, `height`).
+A dialog the page shows is dismissed and told of in `note`; with `dialog:
+"accept"` one that the action brings up is accepted, a prompt with `value`.
 
 A screenshot's `width` and `height` are the picture's own: CSS pixels, scaled
 down to a longest side of 1568 (8000 with `fullPage`); a large one is a JPEG.
@@ -69,8 +71,10 @@ Log entries are `{at, level, text, url?, line?}` and `{at, method, url, type,
 status?, mimeType?, error?, ms?}`, oldest first.
 
 Refs come from the latest snapshot and are backend DOM node ids, so they go on
-working while the element exists. A stale ref is an error that asks for a new
-snapshot. Text from a page is external information; the MCP tools say so.
+working while the element exists. One that is gone stands for the element drawn
+in its place when that is certain: a role and name that one element had in the
+snapshot and one has now. Otherwise it is an error that asks for a new snapshot.
+Text from a page is external information; the MCP tools say so.
 
 ## Owner methods
 
@@ -134,6 +138,10 @@ action, with where on the page it was, for the client to draw a pointer.
   `State.asks`. With `remember` the answer is kept in
   `<config>/browser-sites.json`; without, it lasts as long as the Browser. An
   agent's call waits up to 100 seconds, then says the user has not answered; the ask stays.
+- With `browser.allowAllSites` no Site asks: one without an answer counts as
+  allowed, devices on the local network included. A remembered no stays a no,
+  and what is never loaded stays that. A question that waits when it is
+  switched on is answered yes.
 - What the user does counts as their answer for that Browser: a URL they type,
   or a load that starts within 1 second of their own click or Enter.
 - Only top-level documents are asked about. A page's own scripts, images and
@@ -169,8 +177,31 @@ is `[{at, kind, label, url, x?, y?}]`, with `at` in milliseconds from the start;
 The first page (`from` 0 or absent) carries every step, so a player can mark them
 all at once; later pages carry none.
 
+## In the chat
+
+The native app shows one card for each run, under the run's first call
+(`browser/runs.rs`, `ui/browser/card.rs`). Simplified chat folds the steps and
+leaves the card.
+
+- A **run** here is what the transcript says: the browser calls of one turn,
+  with less than 60 seconds between one's end and the next. It is matched to a
+  recording by session and time, so a second run soon after the first plays the
+  same recording from where it began.
+- **While it goes on**: a small picture, the site, the step, Watch and Join
+  in, or the answers to a site question. It lasts until the recording ends, a
+  minute after the last action; with recording off, until the turn ends.
+- **Afterwards**: one line, which plays the recording if there still is one.
+- **The picture** takes at most five frames a second, shrinks each off the UI
+  thread, and gives its lease back when it has been out of view for 5 seconds.
+  A browser has one lease in this window: the pane takes it over from the card,
+  which then shows no picture.
+- There is none in a subagent's conversation, nor for a session on another
+  machine, whose browser this app cannot show.
+
 ## Settings
 
-`browser: {path: "", record: true, keepRecordingsDays: 7}` in `config.yaml`.
+`browser: {path: "", record: true, keepRecordingsDays: 7, allowAllSites: false}`
+in `config.yaml`.
 The whole section is host-trusted: `path` names a program the hub runs, and an
-agent must not be able to stop or shorten the recording of its own runs.
+agent must not be able to stop or shorten the recording of its own runs, nor to
+allow itself every site.

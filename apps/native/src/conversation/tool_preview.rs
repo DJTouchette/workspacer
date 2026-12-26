@@ -198,8 +198,7 @@ impl ToolPreview {
 
 pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
     let input: Value = serde_json::from_str(raw).unwrap_or(Value::String(raw.into()));
-    let short = name.rsplit("__").next().unwrap_or(name);
-    let short = short.rsplit('.').next().unwrap_or(short);
+    let short = super::presentation::tool_name(name);
     let normalized = short.to_ascii_lowercase();
     let path = field(
         &input,
@@ -251,6 +250,7 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
                 preview.block("After", language(path), new);
             }
         }
+        "publish_board" => preview.title = "Publish board".into(),
         "write" | "write_file" | "create_file" => {
             preview.title = "Write file".into();
             preview.file_edit = true;
@@ -492,12 +492,12 @@ const CARD_ROWS: usize = 12;
 
 type Rows = std::collections::VecDeque<std::sync::Arc<crate::conversation::transcript::Row>>;
 
-/// Only regular adjacent tool calls group; orchestration remains independently
-/// visible, and so does a question's or a plan's receipt.
+/// Only regular adjacent tool calls group; orchestration and boards remain
+/// independently visible, and so does a question's or a plan's receipt.
 fn groups(row: &crate::conversation::transcript::Row) -> bool {
     row.tool
         .as_ref()
-        .is_some_and(|tool| !matches!(tool.category(), "Skill" | "Subagent" | "Workflow"))
+        .is_some_and(|tool| !matches!(tool.category(), "Skill" | "Subagent" | "Workflow" | "Board"))
         && !row.decision.as_ref().is_some_and(|d| d.is_receipt())
 }
 

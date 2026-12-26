@@ -281,7 +281,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(key.clone(), false, cx)))
     }
     /// The rows that share row `ix`'s work card.
-    pub(super) fn group_of(&self, ix: usize) -> Option<std::ops::Range<usize>> {
+    pub(in crate::ui) fn group_of(&self, ix: usize) -> Option<std::ops::Range<usize>> {
         let mut groups = self.groups.borrow_mut();
         if !std::ptr::eq(groups.0.as_ptr(), Arc::as_ptr(&self.view)) {
             let rows = &self.view.conversation.transcript.rows;
@@ -315,6 +315,8 @@ impl Workspace {
         let kept = folded
             .then(|| self.render_folded_row(row, window, cx))
             .flatten();
+        // A browser run shows whether or not its steps do.
+        let browser = self.render_browser_card(ix, cx);
         let mut children = self.child_ui.overview.get(&ix).cloned();
         if folded {
             children = children.filter(|c| c.iter().any(|child| child.needs_you()));
@@ -322,6 +324,7 @@ impl Workspace {
         if folded
             && line.is_none()
             && kept.is_none()
+            && browser.is_none()
             && children.is_none()
             && ix > 0
             && ix + 1 < rows.len()
@@ -366,6 +369,7 @@ impl Workspace {
         } else if !self.is_takeover(row) {
             body = body.child(self.render_message(row, "live", false, window, cx));
         }
+        body = body.children(browser);
         // A turn the engine recorded shows its exact changes instead of the
         // tools' estimate.
         let recorded = self.render_turn_changes(ix, cx);
@@ -1073,6 +1077,7 @@ impl Workspace {
         if let Some(tool) = &row.tool {
             let live = namespace == "live";
             let input = tool.value();
+            let board = wks_native::conversation::boards::published(tool);
             // Orchestration detail; live cards hold it inside the card body.
             let mut lead: Vec<gpui::AnyElement> = Vec::new();
             let mut trail: Vec<gpui::AnyElement> = Vec::new();
@@ -1193,7 +1198,9 @@ impl Workspace {
                     );
                 }
             }
-            if live {
+            if let Some(board) = &board {
+                body = body.child(self.board_card(row.key, board, cx));
+            } else if live {
                 lead.append(&mut trail);
                 body = body.child(tools::card(
                     row,

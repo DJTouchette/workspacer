@@ -44,6 +44,41 @@ impl Reply for ExternalMcp {
     }
 }
 
+/// `boards.open`; no answer without an address.
+impl Reply for crate::shell::boards::Opened {
+    fn parse(reply: &Value) -> Option<Self> {
+        let url = reply["url"].as_str().filter(|url| !url.is_empty())?;
+        Some(Self {
+            url: url.to_owned(),
+            chromium: reply["chromium"] != false,
+            here: reply["here"] == true,
+        })
+    }
+}
+
+/// `boards.design`: the choices as they now are.
+impl Reply for crate::shell::boards::Design {
+    fn parse(reply: &Value) -> Option<Self> {
+        let text = |key: &str| reply[key].as_str().map(str::to_owned);
+        Some(Self {
+            font: text("font")?,
+            width: text("width")?,
+            spacing: text("spacing")?,
+            keep_for: text("keepFor")?,
+        })
+    }
+}
+
+/// `boards.design` with `edit`: where the file is.
+impl Reply for crate::shell::boards::OwnFile {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Self {
+            path: reply["path"].as_str()?.to_owned(),
+            here: reply["here"] == true,
+        })
+    }
+}
+
 /// `profiles.list`: the Claude rows, default first.
 impl Reply for crate::shell::launch_profiles::Profiles {
     fn parse(reply: &Value) -> Option<Self> {
@@ -102,6 +137,7 @@ impl Reply for HubSettings {
             browser_path: text(&reply["browserPath"]),
             browser_record: reply["browserRecord"] == true,
             browser_keep_days: reply["browserKeepDays"].as_u64().unwrap_or(7),
+            browser_allow_all_sites: reply["browserAllowAllSites"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

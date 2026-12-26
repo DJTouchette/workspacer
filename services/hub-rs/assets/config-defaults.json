@@ -69,7 +69,8 @@
     "hibernateAfter": 300,
     "path": "",
     "record": true,
-    "keepRecordingsDays": 7
+    "keepRecordingsDays": 7,
+    "allowAllSites": false
   },
   "panes": {
     "defaultWidth": 800,

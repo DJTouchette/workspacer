@@ -224,10 +224,8 @@ impl ControllerLoop {
                 }
                 if let Some(shown) = self.browsers.shown.get_mut(&session) {
                     let resized = size != shown.size && size.is_some();
-                    if !resized && scale == shown.scale {
-                        shown.size = size;
-                        return;
-                    }
+                    // Unchanged, it is asked for all the same: what shows
+                    // it now is another view, which has no picture yet.
                     shown.size = size;
                     shown.size_due |= resized;
                     shown.scale = scale;

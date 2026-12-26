@@ -3,6 +3,7 @@
 pub(crate) mod access;
 pub use access::UntokenedAccess;
 mod agent_rows;
+mod boards;
 mod browser;
 mod config_save;
 pub(crate) mod conversation;
@@ -279,6 +280,7 @@ fn method(name: &str) -> Option<&'static str> {
         "propose_job" => "jobs.propose",
         "run_job" => "jobs.run",
         "remove_job" => "jobs.remove",
+        name if boards::handles(name) => return boards::method(name),
         name if browser::handles(name) => return browser::method(name),
         name if pull_request::handles(name) => return pull_request::method(name),
         name if references::handles(name) => return references::method(name),
@@ -725,6 +727,11 @@ impl ServerHandler for Adapter {
             };
             if browser::handles(&request.name) {
                 return browser::call(&client, &request.name, params, &identity.session_id)
+                    .await
+                    .map(Answer::Blocks);
+            }
+            if boards::handles(&request.name) {
+                return boards::call(&client, &request.name, params, &identity.session_id)
                     .await
                     .map(Answer::Blocks);
             }
