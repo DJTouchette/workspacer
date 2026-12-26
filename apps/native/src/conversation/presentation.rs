@@ -356,7 +356,9 @@ pub fn image_paths(text: &str, user: bool, cwd: &str) -> Vec<(String, String)> {
             '\n', '\r', '\t', ' ', '`', '"', '\'', '(', ')', '[', ']', '<', '>',
         ]) {
             let path = token.trim_end_matches([',', ';', '.', ':']);
-            if raster(path) && absolute(path) && !out.iter().any(|(_, p)| p == path) {
+            // This runs over every word of a drawn reply on every frame, so
+            // the test that fails on its first bytes goes first.
+            if absolute(path) && raster(path) && !out.iter().any(|(_, p)| p == path) {
                 out.push((String::new(), path.into()));
                 if out.len() == 4 {
                     break;
@@ -454,10 +456,9 @@ pub fn sent_parts(text: &str) -> Vec<SentPart<'_>> {
 
 fn raster(path: &str) -> bool {
     path.rsplit('.').next().is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
-        )
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
+            .iter()
+            .any(|image| ext.eq_ignore_ascii_case(image))
     })
 }
 pub fn absolute(path: &str) -> bool {

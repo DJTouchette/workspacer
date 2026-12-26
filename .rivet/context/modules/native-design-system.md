@@ -42,3 +42,11 @@ The GPUI client's look has three layers: the `Palette` (colors + surface radii, 
   no-op, which is what prevents a feedback loop.
 - `smoke.py` drives screens with two-key `g <x>` chords; very large software-rendered
   windows can miss the chord timeout. Use `--wheel N` at normal size to reach lower content.
+- A long chat's list builds only the items on screen, but each of those in full, on every
+  frame (any notify redraws the whole Workspace). Anything long *inside* an item, a page or
+  a small scrolling panel must skip its own hidden parts: `kit::fixed_rows` for rows of one
+  height (diffs), `gpui_component::LazyBlock` inside a `gpui::list` item (it needs the list's
+  width), or a `gpui::list` of its own (the History page). `overflow_y_scroll` alone draws
+  everything. `ui/tests/heavy_chat.rs` measures and pins these.
+- `simulate_input("a")` in GPUI tests sends three keystrokes, two of them empty, and draws
+  for each; use `simulate_keystrokes` to time or count frames per key.
