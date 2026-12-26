@@ -60,9 +60,19 @@ fn drawn(built: &Built) -> Value {
         .map(|(id, row)| {
             let mut out = Map::new();
             for key in [
-                "title", "project", "model", "status", "tone", "working", "menu",
+                "title",
+                "project",
+                "model",
+                "status",
+                "tone",
+                "working",
+                "menu",
+                "line",
+                "quietSince",
             ] {
-                out.insert(key.into(), row[key].clone());
+                if let Some(value) = row.get(key) {
+                    out.insert(key.into(), value.clone());
+                }
             }
             if let Some(children) = row["subagents"].as_array() {
                 let children = children.iter().map(|child| {

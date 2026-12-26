@@ -340,8 +340,8 @@ access, `bypassPermissions`, a flag in its arguments, and Juno unless
 `agents.lookout.fullAccess: false`) would do it unasked, which is full control
 of the machine by another name. The hub refuses a Triage caller's
 `sessions.sendMessage`, `queueAdd`, `queueUpdate`, `queueSendNow`,
-`queueResume`, `continueAtReset`, and an `approve` that carries a note, to such a session, and to
-one whose access it cannot tell
+`queueResume`, `continueAtReset`, `endAndResume`, and an `approve` that
+carries a note, to such a session, and to one whose access it cannot tell
 (`services/hub-rs/src/services/sessions/full_access.rs`). Approving, denying,
 interrupting and emptying the queue still work.
 

@@ -135,6 +135,8 @@
     "sessions.queueRemove",
     "sessions.queueResume",
     "sessions.continueAtReset",
+    "sessions.approveSame",
+    "sessions.endAndResume",
     "sessions.queueSendNow",
     "sessions.queueUpdate",
     "layoutPresets.save",
@@ -377,6 +379,8 @@
       "sessions.queueRemove",
       "sessions.queueResume",
       "sessions.continueAtReset",
+      "sessions.approveSame",
+      "sessions.endAndResume",
       "sessions.queueSendNow",
       "sessions.queueUpdate"
     ]

@@ -24,9 +24,11 @@ use workspacer_kernel::methods;
 
 /// Whether `method` hands the session words, or lets go of queued ones.
 /// Stopping, approving and reordering are not: they are what Triage is for.
-/// A denial's `reason` is read by the agent, so it counts.
+/// A denial's `reason` is read by the agent, so it counts, and so does
+/// starting such an agent again.
 pub(crate) fn guards(method: &str, params: &Value) -> bool {
     match method {
+        methods::SESSIONS_END_AND_RESUME => true,
         methods::SESSIONS_SEND_MESSAGE
         | methods::SESSIONS_QUEUE_ADD
         | methods::SESSIONS_QUEUE_UPDATE
@@ -173,11 +175,13 @@ mod tests {
             "sessions.queueSendNow",
             "sessions.queueResume",
             "sessions.continueAtReset",
+            "sessions.endAndResume",
         ] {
             assert!(guards(method, &json!({})), "{method}");
         }
         for method in [
             "sessions.signal",
+            "sessions.approveSame",
             "sessions.taskStop",
             "sessions.queueRemove",
             "sessions.queueClear",

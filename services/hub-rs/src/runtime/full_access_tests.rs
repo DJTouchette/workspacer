@@ -25,6 +25,7 @@ fn messages(session: &str) -> Vec<(&'static str, Value)> {
         ),
         ("sessions.queueResume", json!({"sessionId":session})),
         ("sessions.continueAtReset", json!({"sessionId":session})),
+        ("sessions.endAndResume", json!({"sessionId":session})),
         (
             "sessions.approve",
             json!({"sessionId":session,"decision":"no","reason":"run it"}),
@@ -41,6 +42,10 @@ fn controls(session: &str) -> Vec<(&'static str, Value)> {
         (
             "sessions.approve",
             json!({"sessionId":session,"decision":"yes"}),
+        ),
+        (
+            "sessions.approveSame",
+            json!({"items":[{"sessionId":session,"requestId":"r"}]}),
         ),
         ("sessions.queueClear", json!({"sessionId":session})),
     ]

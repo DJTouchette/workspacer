@@ -14,6 +14,7 @@ struct Fake {
     continues: &'static str,
     mode: SessionMode,
     approval: bool,
+    site: bool,
     made: i64,
     active: i64,
     tools: u64,
@@ -27,6 +28,7 @@ fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> 
         continues: "",
         mode,
         approval: false,
+        site: false,
         made,
         active: made,
         tools: 1,
@@ -51,6 +53,7 @@ impl Row for Fake {
             starting: false,
             approval: self.approval,
             question: false,
+            site: self.site,
         }
     }
     fn work(&self) -> Work {
@@ -193,12 +196,66 @@ fn agents_at_work_show_on_whoever_waits_for_them() {
 }
 
 #[test]
+fn a_row_that_needs_somebody_says_what_for() {
+    use TurnOutcome::*;
+    let ended = |outcome| TurnEnd {
+        outcome,
+        reason: Some(" out of memory ".into()).filter(|_| outcome != Finished),
+        reply: Some("Both tests pass now.".into()).filter(|_| outcome == Finished),
+        at: 9,
+    };
+    let idle = row("a", "", SessionMode::Input, 1);
+    let line = |needs, turn: &TurnEnd| {
+        status::line(idle.life(), needs, Some(turn), Some("stale")).map(str::to_owned)
+    };
+    let said = |text: &str| Some(text.to_owned());
+    assert_eq!(line(true, &ended(Finished)), said("Both tests pass now."));
+    assert_eq!(line(true, &ended(Failed)), said("out of memory"));
+    assert_eq!(line(false, &ended(Finished)), None, "read already");
+    let asking = Fake {
+        approval: true,
+        ..row("a", "", SessionMode::Responding, 1)
+    };
+    let failed = ended(Failed);
+    let asked = status::line(asking.life(), true, Some(&failed), Some("Bash: npm test"));
+    assert_eq!(asked, Some("Bash: npm test"), "the question comes first");
+}
+
+#[test]
+fn a_held_page_waits_on_the_user() {
+    let session = Fake {
+        site: true,
+        ..row("a", "", SessionMode::Responding, 1)
+    };
+    let life = session.life();
+    assert!(life.pending() && life.blocked() && !life.working());
+    let word = status::status(life, status::Facts::default());
+    assert_eq!(
+        (word.label, word.tone.as_str()),
+        ("Allow a site?", "warning")
+    );
+    assert_eq!(
+        SessionSection::of(&session, false),
+        SessionSection::NeedsYou
+    );
+}
+
+#[test]
+fn silence_is_told_by_the_minute() {
+    let minutes = |n: i64| status::quiet(1_000, 1_000 + n * 60_000);
+    assert_eq!(minutes(6), "No activity for 6 min");
+    assert_eq!(minutes(150), "No activity for 2 h");
+    assert_eq!(minutes(-1), "No activity", "a clock that runs behind");
+}
+
+#[test]
 fn a_turn_that_did_not_finish_says_so_until_the_next_one() {
     use TurnOutcome::*;
     let ended = |outcome, mode| Fake {
         turn: Some(TurnEnd {
             outcome,
             reason: None,
+            reply: None,
             at: 9,
         }),
         ..row("a", "", mode, 1)

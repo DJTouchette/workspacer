@@ -173,6 +173,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_QUEUE_REMOVE,
     methods::SESSIONS_QUEUE_RESUME,
     methods::SESSIONS_CONTINUE_AT_RESET,
+    methods::SESSIONS_APPROVE_SAME,
+    methods::SESSIONS_END_AND_RESUME,
     methods::SESSIONS_QUEUE_SEND_NOW,
     methods::SESSIONS_QUEUE_UPDATE,
     methods::SESSIONS_FORGET,
@@ -678,6 +680,10 @@ pub mod methods {
     pub const SESSIONS_QUEUE_RESUME: &str = "sessions.queueResume";
     /// `sessions.continueAtReset`
     pub const SESSIONS_CONTINUE_AT_RESET: &str = "sessions.continueAtReset";
+    /// `sessions.approveSame`
+    pub const SESSIONS_APPROVE_SAME: &str = "sessions.approveSame";
+    /// `sessions.endAndResume`
+    pub const SESSIONS_END_AND_RESUME: &str = "sessions.endAndResume";
     /// `sessions.queueSendNow`
     pub const SESSIONS_QUEUE_SEND_NOW: &str = "sessions.queueSendNow";
     /// `sessions.queueUpdate`

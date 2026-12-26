@@ -854,6 +854,13 @@ impl SessionStore {
         }
     }
 
+    /// The agent's last message, as the turn ends.
+    pub(crate) fn note_reply(&self, session_id: &str, reply: Option<String>) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.turn.reply = reply;
+        }
+    }
+
     /// The session's agent outlived the engine that recorded its turn as cut
     /// off: it was not. Its own state is read again next.
     pub(crate) fn note_found_running(&self, session_id: &str) {

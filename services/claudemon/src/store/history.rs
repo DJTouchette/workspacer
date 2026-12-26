@@ -997,6 +997,7 @@ mod tests {
         row.last_turn = Some(TurnEnd {
             outcome: TurnOutcome::Failed,
             reason: Some("boom".into()),
+            reply: None,
             at: 7,
         });
         record(&db, &row, true);

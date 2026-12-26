@@ -787,7 +787,7 @@ pub struct Workspace {
     sidebar_list: ListState,
     /// Which [`sidebar_list`](Self::sidebar_list) rows are headings, as last
     /// measured; a change re-measures the list.
-    sidebar_shape: std::cell::RefCell<Vec<bool>>,
+    sidebar_shape: std::cell::RefCell<Vec<sessions::sidebar::RowHeight>>,
     /// The Triage view's window state: open sections, the Done page,
     /// queued pin moves, settled changes seen and the redraw clock.
     triage: sessions::triage::TriageUi,

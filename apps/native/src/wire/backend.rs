@@ -54,7 +54,9 @@ fn answer_within(method: &str) -> Duration {
         | methods::TICKETS_CREATE
         | methods::TICKETS_APPROVE_PROPOSAL
         | methods::TICKETS_EDIT_PROPOSAL => TICKET_ANSWER_WITHIN,
-        methods::SESSIONS_SEND_MESSAGE | methods::LOOKOUT_OPEN => LAUNCH_ANSWER_WITHIN,
+        methods::SESSIONS_SEND_MESSAGE
+        | methods::SESSIONS_END_AND_RESUME
+        | methods::LOOKOUT_OPEN => LAUNCH_ANSWER_WITHIN,
         _ => ANSWER_WITHIN,
     }
 }
@@ -942,7 +944,11 @@ mod answer_tests {
 
     #[test]
     fn a_send_waits_as_long_as_the_hub_may_take_to_start_the_assistant_afresh() {
-        for method in [methods::SESSIONS_SEND_MESSAGE, methods::LOOKOUT_OPEN] {
+        for method in [
+            methods::SESSIONS_SEND_MESSAGE,
+            methods::SESSIONS_END_AND_RESUME,
+            methods::LOOKOUT_OPEN,
+        ] {
             assert!(answer_within(method) > Duration::from_secs(420), "{method}");
             #[cfg(feature = "rust-hub")]
             assert!(

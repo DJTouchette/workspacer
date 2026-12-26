@@ -13,6 +13,7 @@ mod sidebar_fill;
 mod ticket_decisions;
 mod ticket_watch;
 mod titles;
+mod unstick;
 mod usage_fill;
 mod watch;
 use crate::services::sessions::row::{SessionRow, SessionRows};
@@ -209,6 +210,17 @@ pub(crate) async fn install(
     let titles =
         title_worker.map(|(utilities, offers)| service.clone().run_titles(utilities, offers));
     let queue_worker = queue_kicks.map(|kicks| service.clone().run_queue(kicks));
+    // A site an agent waits for is on its row at once.
+    let site_asks = services.site_asks.take_changes().map(|mut changes| {
+        let service = service.clone();
+        async move {
+            while let Some(id) = changes.recv().await {
+                service.republish(&id, "browser question").await;
+            }
+            // Only the end of the hub drops the other side.
+            std::future::pending::<()>().await
+        }
+    });
     // What sessions are linked to is watched for as long as the session
     // service runs. It contains its own panics (see `watch`). Boxed: held by
     // value, its state is copied through every layer of this task's future
@@ -246,8 +258,15 @@ pub(crate) async fn install(
                     None => std::future::pending().await,
                 }
             };
+            let site_asks = async move {
+                match site_asks {
+                    Some(asks) => asks.await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 result = service.observe(updates) => result,
+                () = site_asks => bail!("browser question delivery stopped"),
                 () = queue => bail!("message queue worker stopped"),
                 () = watch => bail!("link watch stopped"),
                 () = decisions => bail!("ticket decision delivery stopped"),

@@ -190,8 +190,19 @@ pub fn approval(document: &Value) -> Approval {
             .unwrap_or(document),
     )
     .unwrap_or_default();
+    let same = match document["toolInput"].as_object() {
+        Some(input) if label != "ExitPlanMode" => {
+            // Its own words about the command do not make it another.
+            let mut input = input.clone();
+            input.remove("description");
+            (!input.is_empty()).then(|| format!("{label} {}", Value::Object(input)))
+        }
+        _ => None,
+    }
+    .unwrap_or_default();
     Approval {
         plan,
+        same,
         label,
         summary,
         details,
@@ -997,6 +1008,32 @@ impl Session {
         match field(&["previous_turn_ended_at", "previousTurnEndedAt"]) {
             Some(at) => self.previous_turn_ended_at = at.as_i64().filter(|ms| *ms > 0),
             None if full => self.previous_turn_ended_at = None,
+            None => {}
+        }
+        for (target, names) in [
+            (&mut self.quiet_since, ["quiet_since", "quietSince"]),
+            (
+                &mut self.interrupt_unanswered,
+                ["interrupt_unanswered", "interruptUnanswered"],
+            ),
+        ] {
+            match field(&names) {
+                Some(at) => *target = at.as_i64().filter(|ms| *ms > 0),
+                None if full => *target = None,
+                None => {}
+            }
+        }
+        match field(&["browserAsk"]) {
+            Some(ask) => {
+                self.site_ask =
+                    ask["site"]
+                        .as_str()
+                        .map(|site| crate::sessions::session::HeldSite {
+                            id: ask["id"].as_str().unwrap_or("").to_owned(),
+                            site: site.to_owned(),
+                        });
+            }
+            None if full => self.site_ask = None,
             None => {}
         }
         match field(&["last_turn", "lastTurn"]) {

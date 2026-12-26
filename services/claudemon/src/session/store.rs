@@ -43,6 +43,7 @@ mod messages;
 mod pending;
 mod pty;
 mod registry;
+mod silence;
 #[cfg(test)]
 mod tests;
 
@@ -203,6 +204,9 @@ pub struct SessionStore {
     /// `Instant`s can tie on a coarse clock). Present exactly while a
     /// managed driver is registered; see [`SessionStore::stop_idle_sessions`].
     managed_activity: Arc<DashMap<String, (tokio::time::Instant, u64)>>,
+    /// When each session last showed a sign of life (epoch ms); see
+    /// [`Self::note_sign`].
+    signs: Arc<DashMap<String, i64>>,
     activity_seq: Arc<AtomicU64>,
     /// Wakes an agent arranged for itself, per session (see [`ScheduledWake`]).
     scheduled_wakes: Arc<DashMap<String, ScheduledWakes>>,
@@ -255,6 +259,7 @@ impl SessionStore {
             status_publishes: Arc::new(DashSet::new()),
             heartbeat_ids: Arc::new(DashSet::new()),
             managed_activity: Arc::new(DashMap::new()),
+            signs: Arc::new(DashMap::new()),
             activity_seq: Arc::new(AtomicU64::new(0)),
             scheduled_wakes: Arc::default(),
             idle_shutdown_secs: Arc::new(AtomicU64::new(0)),

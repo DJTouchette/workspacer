@@ -1,8 +1,21 @@
 //! Archiving: hides a session (shared through the hub's archive where it has
-//! one, kept on this device where it does not) and ends its live agent.
+//! one, kept on this device where it does not) and ends its live agent. One
+//! that is at work is hidden at once and ended a few seconds later, so a slip
+//! of the mouse can be undone.
 use super::*;
 use wks_native::requests::ContextRequest;
 use wks_native::requests::SessionsRequest;
+
+/// How long the archive of a session at work can be undone.
+const UNDO: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// A session at work that was archived a moment ago: hidden, not yet ended.
+pub(in crate::ui) struct Leaving {
+    pub id: String,
+    /// What it is called in the offer.
+    title: String,
+    _expiry: gpui::Task<()>,
+}
 
 impl Workspace {
     /// Hidden from the normal list. The hub's shared archive (so web and
@@ -66,6 +79,8 @@ impl Workspace {
             // choice stranded forever waiting for one; reconnect reads truth.
             self.extras.archive_pending.clear();
             self.extras.archive_inflight.clear();
+            // Not ended yet, and can no longer be.
+            self.extras.archive_leaving.clear();
             self.extras.archive_migrating.clear();
         }
         let mut followups = Vec::new();
@@ -198,7 +213,14 @@ impl Workspace {
             .into_iter()
             .map(|ix| self.view.sessions.roster[ix].id.to_string())
             .collect();
-        self.toggle_archive(id, cx);
+        if self.take_leaving(id) {
+            // Restored from History while the offer still stood.
+            cx.notify();
+        } else if archiving && self.at_work(id) {
+            self.archive_soon(id, cx);
+        } else {
+            self.toggle_archive(id, cx);
+        }
         if !open || !archiving || !self.archived(id) {
             return;
         }
@@ -220,6 +242,109 @@ impl Workspace {
             None => {}
         }
         cx.notify();
+    }
+
+    fn listed_session(&self, id: &str) -> Option<&Session> {
+        self.view.sessions.roster.iter().find(|s| s.id == id)
+    }
+
+    /// A turn is under way or held by a card, or its agents work for it.
+    fn at_work(&self, id: &str) -> bool {
+        self.view.shell.connected
+            && self
+                .listed_session(id)
+                .is_some_and(|session| session.busy() || self.shows_working(session))
+    }
+
+    /// Hide a session at work now; end and archive it unless undone.
+    fn archive_soon(&mut self, id: &str, cx: &mut Context<Self>) {
+        let title = self
+            .listed_session(id)
+            .map(|session| self.session_title(session))
+            .unwrap_or_default();
+        self.extras.archive_pending.insert(id.into(), true);
+        let expiry = cx.spawn({
+            let id = id.to_owned();
+            async move |this, cx| {
+                cx.background_executor().timer(UNDO).await;
+                let _ = this.update(cx, |this, cx| this.commit_archive(&id, cx));
+            }
+        });
+        self.extras.archive_leaving.push(Leaving {
+            id: id.into(),
+            title,
+            _expiry: expiry,
+        });
+        cx.notify();
+    }
+
+    /// The offer lapsed: end the agent and archive it for every client.
+    fn commit_archive(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.take_leaving(id) {
+            self.toggle_archive(id, cx);
+        }
+    }
+
+    /// Every archive still on offer, as the app closes.
+    pub(in crate::ui) fn commit_archives(&mut self, cx: &mut Context<Self>) {
+        while let Some(leaving) = self.extras.archive_leaving.first() {
+            let id = leaving.id.clone();
+            self.commit_archive(&id, cx);
+        }
+    }
+
+    fn undo_archive(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.take_leaving(id);
+        cx.notify();
+    }
+
+    /// Withdraw an archive on offer: the session is back in the list, its
+    /// agent never touched. `false` when it is not on offer.
+    fn take_leaving(&mut self, id: &str) -> bool {
+        let leaving = &mut self.extras.archive_leaving;
+        let Some(at) = leaving.iter().position(|leaving| leaving.id == id) else {
+            return false;
+        };
+        leaving.remove(at);
+        self.extras.archive_pending.remove(id);
+        true
+    }
+
+    /// The Undo for sessions archived at work, at the top of the list.
+    pub(in crate::ui) fn render_archive_undo(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let p = self.palette();
+        self.extras
+            .archive_leaving
+            .iter()
+            .enumerate()
+            .map(|(ix, leaving)| {
+                let id = leaving.id.clone();
+                chrome::card(p)
+                    .debug_selector(move || format!("archive-undo-{ix}"))
+                    .mx_3()
+                    .mb_2()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(chrome::notice_line(
+                        format!("Archiving {}. Its agent stops.", leaving.title),
+                        chrome::Tone::Info,
+                        p,
+                    )))
+                    .child(
+                        self.quiet_button(
+                            SharedString::from(format!("archive-undo-{id}")),
+                            "Undo",
+                            IconName::Undo,
+                            true,
+                        )
+                        .debug_selector(move || format!("archive-undo-button-{ix}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.undo_archive(&id, cx))),
+                    )
+            })
+            .collect()
     }
 
     /// Archiving ends a live session's agent first. A stopped session, or one

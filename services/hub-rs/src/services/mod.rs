@@ -79,6 +79,7 @@ pub struct Services {
     pub(crate) remote_proxy_snapshots: Rows,
     /// Each context's facts about a session row, in a fixed order.
     pub(crate) enrichers: sessions::snapshots::SnapshotEnrichers,
+    pub(crate) site_asks: Arc<browser::asks::Asks>,
     /// Topology's provider relay curates with the central hub's layout.
     pub(crate) upstream_layout: Option<Arc<RwLock<Value>>>,
 
@@ -203,6 +204,9 @@ impl Services {
         if let Some(lineage) = &lineage {
             enrichers.register(lineage.state.clone());
         }
+        // The site an agent waits to have allowed.
+        let site_asks = Arc::<browser::asks::Asks>::default();
+        enrichers.register(site_asks.clone());
         let owner_lookup =
             sessions::snapshots::local_lookup(session_snapshots.clone(), enrichers.clone());
 
@@ -430,6 +434,7 @@ impl Services {
             &endpoints,
             session_snapshots.clone(),
             config.clone(),
+            site_asks.clone(),
         );
 
         // Boards: pages agents make, on a port of their own.
@@ -451,6 +456,7 @@ impl Services {
             session_snapshots,
             remote_proxy_snapshots,
             enrichers,
+            site_asks,
             upstream_layout,
             config,
             layout,

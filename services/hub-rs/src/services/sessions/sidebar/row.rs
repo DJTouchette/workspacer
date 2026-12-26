@@ -40,6 +40,9 @@ pub(super) struct Session {
     starting: bool,
     approval: bool,
     question: bool,
+    site: bool,
+    /// What its open card or held page asks, in one line.
+    pub asks: Option<String>,
     pub children: Vec<Child>,
     background: u64,
     agent_tasks: bool,
@@ -49,6 +52,8 @@ pub(super) struct Session {
     last_activity: Option<i64>,
     completed: Option<i64>,
     pub last_turn: Option<TurnEnd>,
+    /// Its turn has been silent since.
+    pub quiet_since: Option<i64>,
     pub start_failed: bool,
     pub resume_refused: bool,
     pub never_written: bool,
@@ -86,6 +91,38 @@ fn time(row: &Value, names: &[&str]) -> Option<i64> {
                 .map(|at| at.timestamp_millis())
         })
         .filter(|at| *at != 0)
+}
+
+/// What `row`'s open card, or the page its browser holds, asks: the words
+/// native's `wanted` reads off the same row.
+pub(in crate::services) fn asked(row: &Value) -> Option<String> {
+    use sidebar::status::{ASKS_PLAN, asks_answer, asks_site, asks_tool};
+    let pending = &row["pending"];
+    let approval = if row["pendingApproval"].is_object() {
+        &row["pendingApproval"]
+    } else if pending["kind"] == "approval" {
+        pending
+    } else {
+        &Value::Null
+    };
+    if !approval.is_null() {
+        let input = &approval["toolInput"];
+        let tool = text(approval, &["toolName", "tool"]).unwrap_or("Tool");
+        let plan = input["plan"].as_str().unwrap_or("").trim();
+        if tool == "ExitPlanMode" && !plan.is_empty() {
+            return Some(ASKS_PLAN.to_owned());
+        }
+        let about = text(input, &["command", "file_path"]).unwrap_or("");
+        return Some(asks_tool(tool, about.lines().next().unwrap_or("")));
+    }
+    let questions = [&row["pendingQuestions"], &pending["questions"]]
+        .into_iter()
+        .find_map(Value::as_array);
+    if let Some(first) = questions.and_then(|questions| questions.first()) {
+        let asks = text(first, &["question", "header"])?;
+        return Some(asks_answer(asks, questions?.len() - 1));
+    }
+    row["browserAsk"]["site"].as_str().map(asks_site)
 }
 
 impl Session {
@@ -131,7 +168,7 @@ impl Session {
                 .map(Provider::from)
                 .unwrap_or_default();
         }
-        self.merge_state(row);
+        self.merge_state(row, full);
         self.merge_model(row);
         self.merge_work(row);
         for (target, names) in [
@@ -157,6 +194,11 @@ impl Session {
             None if full => self.last_turn = None,
             None => {}
         }
+        match field(row, &["quietSince", "quiet_since"]) {
+            Some(at) => self.quiet_since = at.as_i64(),
+            None if full => self.quiet_since = None,
+            None => {}
+        }
         if let Some(cache) = field(row, &["promptCache", "prompt_cache"]) {
             self.cache_expires = field(cache, &["expiresAt", "expires_at"]).and_then(Value::as_i64);
         }
@@ -169,7 +211,7 @@ impl Session {
         }
     }
 
-    fn merge_state(&mut self, row: &Value) {
+    fn merge_state(&mut self, row: &Value, full: bool) {
         let mode = text(row, &["mode", "ambientState"]);
         if let Some(mode) = mode {
             self.mode = Some(mode).filter(|m| !m.is_empty()).map(SessionMode::from);
@@ -197,6 +239,23 @@ impl Session {
             .or_else(|| pending.map(|pending| pending["kind"] == "question"))
         {
             self.question = question;
+        }
+        match row.get("browserAsk") {
+            Some(ask) => self.site = !ask.is_null(),
+            None if full => self.site = false,
+            None => {}
+        }
+        if full
+            || [
+                "pending",
+                "pendingApproval",
+                "pendingQuestions",
+                "browserAsk",
+            ]
+            .iter()
+            .any(|key| row.get(*key).is_some())
+        {
+            self.asks = asked(row);
         }
     }
 
@@ -415,6 +474,7 @@ impl sidebar::Row for Session {
             starting: self.starting,
             approval: self.approval,
             question: self.question,
+            site: self.site,
         }
     }
     fn work(&self) -> Work {

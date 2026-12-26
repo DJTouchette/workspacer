@@ -671,3 +671,19 @@ rather than the mode change.
   says: nothing reads an idle Session's account again (kernel `usage`).
 - The message queue's hold is derived from `lastTurn`, never stored; only its
   release (`released`) and "continue at the reset" (`atReset`) are.
+
+## Silent and deaf agents
+
+`session/store/silence.rs` keeps when each session last gave a sign of life:
+anything it streams, a hook, PTY bytes, or a message sent to it. A sweep every
+10 s puts `quiet_since` on a session mid-turn that gave none for 5 minutes and
+runs no tool. An interrupt still unanswered after 10 s puts
+`interrupt_unanswered` there. Neither ends anything: the user does, with
+`sessions.endAndResume` (SIGKILL, then a resume on the same conversation, the
+queue staying held).
+
+- `note_sign` looks the session up, so never call it with a `states` entry
+  held: the map locks itself and the thread waits for itself. With one held,
+  use `restart_silence`.
+- `sessions.approveSame` compares tool, input (less Claude's `description`)
+  and project again on the hub before it allows the requests a client named.

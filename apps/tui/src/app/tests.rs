@@ -506,6 +506,24 @@ async fn a_hub_stamped_snapshot_becomes_a_remote_row_beside_the_local_fleet() {
 }
 
 #[tokio::test]
+async fn a_held_site_marks_its_local_row_until_it_is_answered() {
+    let mut app = test_app();
+    let mut busy = agent("s1");
+    busy.mode = crate::types::SessionMode::Responding;
+    let mut told = |ask: serde_json::Value| {
+        app.apply_bus_event(crate::bus::BusEvent {
+            topic: "sessions.snapshot".into(),
+            data: serde_json::json!({"sessionId":"s1","ambientState":"streaming","browserAsk":ask}),
+            hub: None,
+        });
+        app.set_agents(vec![busy.clone()]);
+        app.all_agents[0].needs_you()
+    };
+    assert!(told(serde_json::json!({"id":"1","site":"https://a.test"})));
+    assert!(!told(serde_json::Value::Null));
+}
+
+#[tokio::test]
 async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     let mut app = test_app();
     // A sparse row from a headless-brain peer IS a live session — it must join

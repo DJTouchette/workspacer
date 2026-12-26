@@ -191,9 +191,8 @@ impl SessionSection {
     /// again; a background task still running does not hide a failure.
     pub fn of(session: &impl Row, unseen: bool) -> Self {
         let life = session.life();
-        if !life.stopped() && life.pending() {
-            Self::NeedsYou
-        } else if unseen && left_over(session).is_some() {
+        let asks = !life.stopped() && life.pending();
+        if asks || unseen && left_over(session).is_some() {
             Self::NeedsYou
         } else if !life.stopped() && (life.working() || life.starting() || session.work().tasks) {
             Self::Working
