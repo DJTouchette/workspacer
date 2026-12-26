@@ -13,6 +13,7 @@ pub mod frame;
 pub mod input;
 pub mod placement;
 pub mod player;
+pub mod runs;
 
 pub use browser_controller::send_input;
 
