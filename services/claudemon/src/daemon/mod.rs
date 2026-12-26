@@ -529,6 +529,7 @@ async fn reattach_shims(
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
         let companion = companions.remove(&session_id);
+        store.note_found_running(&session_id);
         let reattached = if provider == crate::daemon::spawn::NATIVE_PTY_PROVIDER {
             // A terminal agent's state comes from its hooks, and the last of
             // those may have fired long ago (an agent idle at its prompt).

@@ -184,6 +184,8 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("transcript_copy", "TEXT"),
     ("ended_at", "INTEGER"),
     ("stop_reason", "TEXT"),
+    // How its last turn ended (`TurnEnd` JSON).
+    ("last_turn", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

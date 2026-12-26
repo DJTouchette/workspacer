@@ -63,6 +63,8 @@ pub struct HistoryFacts {
     pub stopped: bool,
     /// Why it stopped, when the engine stopped it (`"idle"`).
     pub stop_reason: Option<String>,
+    /// How its last turn ended, as a restarted engine should read it.
+    pub last_turn: Option<crate::session::state::TurnEnd>,
 }
 
 impl HistoryFacts {
@@ -92,6 +94,7 @@ impl HistoryFacts {
             as_of: state.updated_at,
             stopped: state.mode == SessionMode::Stopped,
             stop_reason: state.stop_reason.clone(),
+            last_turn: state.last_turn_on_record(),
         }
     }
 }
@@ -333,7 +336,8 @@ const RECORD_SET: &str = "
     user_prompt_count = MAX(COALESCE(sessions.user_prompt_count, 0), ?13),
     first_prompt = COALESCE(sessions.first_prompt, ?17),
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
-    stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END";
+    stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
+    last_turn = ?19";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -484,12 +488,16 @@ impl Db {
         )?)
     }
 
-    /// End a session its idle shutdown left resumable: its row no longer says
-    /// why it stopped. Whether it did.
+    /// End a session its idle shutdown left resumable, or one whose last turn
+    /// failed or was cut off: its row no longer says so. Whether it did.
     pub fn end_idle_stopped(&self, id: &str) -> Result<bool> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         Ok(guard.execute(
-            "UPDATE sessions SET stop_reason = NULL WHERE id = ?1 AND stop_reason IS NOT NULL",
+            "UPDATE sessions SET stop_reason = NULL,
+                last_turn = CASE WHEN json_extract(last_turn, '$.outcome')
+                    IN ('finished', 'stopped') THEN last_turn END
+              WHERE id = ?1 AND (stop_reason IS NOT NULL OR json_extract(last_turn, '$.outcome')
+                NOT IN ('finished', 'stopped'))",
             [id],
         )? > 0)
     }
@@ -565,6 +573,9 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         super::derive_name_from_cwd(&f.cwd),
         f.first_prompt,
         f.stop_reason,
+        f.last_turn
+            .as_ref()
+            .and_then(|turn| serde_json::to_string(turn).ok()),
     ];
     if create {
         tx.execute(
@@ -573,10 +584,10 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     id, name, project, cwd, worktree_path, state, created_at, last_event_at,
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
-                    user_prompt_count, first_prompt, ended_at, stop_reason
+                    user_prompt_count, first_prompt, ended_at, stop_reason, last_turn
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -971,6 +982,37 @@ mod tests {
             false,
         );
         assert_eq!(db.history_row("hooked").unwrap().unwrap().last_event_at, 90);
+    }
+
+    /// How the last turn ended comes back with the row; one that ran when
+    /// its engine went away comes back as cut off, until it is ended.
+    #[test]
+    fn a_last_turn_is_kept_and_a_running_one_reads_as_cut_off() {
+        use crate::session::state::{TurnEnd, TurnOutcome};
+        let db = db();
+        let kept = || db.load_recent_sessions(10).unwrap().remove(0).last_turn;
+        let mut row = state("s", "claude", SessionMode::Input, 100);
+        record(&db, &row, true);
+        assert_eq!(kept(), None);
+        row.last_turn = Some(TurnEnd {
+            outcome: TurnOutcome::Failed,
+            reason: Some("boom".into()),
+            at: 7,
+        });
+        record(&db, &row, true);
+        assert_eq!(kept(), row.last_turn);
+        assert!(db.end_idle_stopped("s").unwrap());
+        assert_eq!(kept(), None, "ended: the failure asks nothing any more");
+        row.last_turn.as_mut().unwrap().outcome = TurnOutcome::Finished;
+        record(&db, &row, true);
+        assert!(!db.end_idle_stopped("s").unwrap(), "nothing to settle");
+        assert_eq!(kept(), row.last_turn);
+
+        let running = state("s", "claude", SessionMode::Responding, 200);
+        record(&db, &running, true);
+        assert_eq!(kept().unwrap().outcome, TurnOutcome::Interrupted);
+        assert!(db.end_idle_stopped("s").unwrap());
+        assert_eq!(kept(), None);
     }
 
     /// Why a session stopped is kept with the stop, and only with it: a

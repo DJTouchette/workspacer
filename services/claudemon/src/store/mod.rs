@@ -68,7 +68,8 @@ const RECENT_SESSIONS: &str =
             s.model, s.requested_model, s.transcript_path, s.config_root,
             s.requested_model_identity, s.requested_context_window,
             s.provider, s.transport,
-            (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> '')
+            (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> ''),
+            s.last_turn
      FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1";
 
 impl Db {
@@ -357,6 +358,9 @@ impl Db {
                 provider: r.get::<_, Option<String>>(12)?.filter(|p| !p.is_empty()),
                 transport: r.get::<_, Option<String>>(13)?.filter(|t| !t.is_empty()),
                 conversation_on_record: r.get(14)?,
+                last_turn: r
+                    .get::<_, Option<String>>(15)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok()),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -637,6 +641,8 @@ pub struct RestoredSession {
     /// The row holds a first prompt or a transcript copy: the session was
     /// used, whatever the counts say.
     pub conversation_on_record: bool,
+    /// How its last turn ended.
+    pub last_turn: Option<crate::session::state::TurnEnd>,
 }
 
 /// The facts about a session that only its SPAWN knows, carried into the

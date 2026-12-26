@@ -16,7 +16,7 @@ use wks_native::requests::LaunchRequest;
 use wks_native::requests::SessionsRequest;
 use wks_native::requests::TopologyRequest;
 use wks_native::requests::WorkspaceRequest;
-use wks_native::sessions::session::{attention_transition, wanted};
+use wks_native::sessions::session::{attention_transition, one_line, wanted};
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -1182,7 +1182,11 @@ impl Workspace {
                 let title = attention_transition(old, s)?;
                 // A child's result goes to its parent, and a turn that only
                 // handed work to agents is not done: neither waits on you.
-                if title == wks_native::sessions::session::WORK_COMPLETED
+                let unfinished = s
+                    .last_turn
+                    .as_ref()
+                    .filter(|turn| turn.outcome.errored() && old.last_turn.is_none());
+                if (title == wks_native::sessions::session::WORK_COMPLETED || unfinished.is_some())
                     && (!s.parent_session_id.as_str().is_empty()
                         || delegated(s, &next.sessions.roster) == Some(Delegated::Agents))
                 {
@@ -1200,7 +1204,12 @@ impl Workspace {
                     };
                     (body, Some(settled))
                 } else {
-                    (name, None)
+                    let why = unfinished.and_then(|turn| turn.reason.as_deref());
+                    let body = match why {
+                        Some(why) => format!("{name}\n{}", one_line(why)),
+                        None => name,
+                    };
+                    (body, None)
                 };
                 Some(Alert {
                     title: title.to_owned(),

@@ -19,6 +19,12 @@
 //!   `queueUncertain` instead.
 //! - A delivery whose outcome is unknown is never retried: it is surfaced as
 //!   `queueUncertain` and the queue pauses until the user acts.
+//!
+//! A turn that did not finish (a usage limit, an error, a user's stop) holds
+//! the queue too: sending on would spend one message per failure, or restart
+//! what the user just stopped. The hold is read off the row's `lastTurn`
+//! ([`Queue::held`]) rather than stored, so the next turn that finishes ends
+//! it; only its release is stored.
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 use time::OffsetDateTime;
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 
 /// Entries one session may hold.
 pub const MAX_ENTRIES: usize = 50;
@@ -265,10 +272,46 @@ struct Queue {
     /// Persisted view of the turn watch (the watch itself lives in memory).
     #[serde(default)]
     awaiting_turn: bool,
+    /// The turn end (`lastTurn.at`) whose hold the user released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released: Option<i64>,
+    /// To carry on when the usage limit that ended a turn resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_reset: Option<AtReset>,
+    /// When the hub last carried on so (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continued: Option<i64>,
 }
+
+/// "Continue at the reset", as the user asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtReset {
+    /// When the limit resets (epoch ms).
+    pub at: i64,
+    /// The end of the turn that hit it (`lastTurn.at`).
+    pub turn: i64,
+}
+
 impl Queue {
+    /// The turn end that holds the entries back: one that did not finish,
+    /// until the user releases it or a later turn does finish. A limit or a
+    /// missing sign-in holds whatever is queued; after anything else, what
+    /// is queued since was written knowing of it.
+    fn held(&self, row: &Value) -> Option<TurnEnd> {
+        let head = self.entries.first()?;
+        let turn = TurnEnd::read(&row["lastTurn"])?;
+        let holds = match turn.outcome {
+            TurnOutcome::Finished => false,
+            TurnOutcome::Limit | TurnOutcome::SignIn => true,
+            TurnOutcome::Failed | TurnOutcome::Stopped | TurnOutcome::Interrupted => {
+                head.created_at <= turn.at
+            }
+        };
+        (holds && self.released != Some(turn.at)).then_some(turn)
+    }
     fn keep(&self, awaiting: bool) -> bool {
         !self.entries.is_empty()
+            || self.at_reset.is_some()
             || self.paused
             || self.uncertain.is_some()
             || self.confirmed.is_some()
@@ -466,9 +509,23 @@ impl Queues {
         let Some(queue) = state.get(&id) else {
             return row;
         };
+        let held = queue.held(&row);
         if let Some(object) = row.as_object_mut() {
             object.insert("queuedMessages".into(), queue.wire());
-            object.insert("queuePaused".into(), json!(queue.paused));
+            // A client that knows no hold shows a pause, which it can lift.
+            object.insert("queuePaused".into(), json!(queue.paused || held.is_some()));
+            match &held {
+                Some(turn) => object.insert("queueHeld".into(), json!(turn)),
+                None => object.remove("queueHeld"),
+            };
+            match &queue.at_reset {
+                Some(reset) => object.insert("continuesAt".into(), json!(reset.at)),
+                None => object.remove("continuesAt"),
+            };
+            match &queue.continued {
+                Some(at) => object.insert("continuedAt".into(), json!(at)),
+                None => object.remove("continuedAt"),
+            };
             match &queue.error {
                 Some(error) => object.insert("queueError".into(), json!(error)),
                 None => object.remove("queueError"),
@@ -568,6 +625,7 @@ impl Queues {
                 && !queue.paused
                 && queue.uncertain.is_none()
                 && queue.in_flight.is_none()
+                && queue.held(row).is_none()
         });
         sendable
             && !self.turns.lock().unwrap().contains_key(id)
@@ -690,21 +748,58 @@ impl Queues {
         })
         .await
     }
-    /// Lift a pause (`sessions.queueResume`); the worker then sends the head
-    /// at the next turn end as usual. Resuming an unpaused queue is a no-op.
-    pub async fn resume_sending(&self, id: &str) -> Result<()> {
-        if !self
-            .state
-            .lock()
-            .unwrap()
-            .get(id)
-            .is_some_and(|queue| queue.paused || queue.error.is_some())
-        {
+    /// Lift a pause, or the hold `row`'s last turn left
+    /// (`sessions.queueResume`); the worker then sends the head at the next
+    /// turn end as usual. Resuming an unpaused queue is a no-op.
+    pub async fn resume_sending(&self, id: &str, row: &Value) -> Result<()> {
+        let held = match self.state.lock().unwrap().get(id) {
+            Some(queue) => queue.held(row),
+            None => return Ok(()),
+        };
+        self.transact(id, |queue, _| {
+            queue.resume();
+            if let Some(turn) = held {
+                queue.released = Some(turn.at);
+                queue.at_reset = None;
+            }
+            Ok(())
+        })
+        .await
+    }
+    /// Carry on at `reset`, or no longer (`sessions.continueAtReset`).
+    pub async fn set_at_reset(&self, id: &str, reset: Option<AtReset>) -> Result<()> {
+        if self.at_reset(id) == reset {
             return Ok(());
         }
         self.transact(id, |queue, _| {
-            queue.resume();
+            queue.at_reset = reset;
             Ok(())
+        })
+        .await
+    }
+    pub fn at_reset(&self, id: &str) -> Option<AtReset> {
+        self.state.lock().unwrap().get(id)?.at_reset
+    }
+    /// Sessions whose limit has reset by `now` (epoch ms).
+    pub fn due(&self, now: i64) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let due = |queue: &Queue| queue.at_reset.is_some_and(|reset| reset.at <= now);
+        let due = state.iter().filter(|(_, queue)| due(queue));
+        due.map(|(id, _)| id.clone()).collect()
+    }
+    /// Take the message to carry on with: the head entry, or `otherwise` with
+    /// nothing queued. Disarmed in the same write, so it is taken once.
+    pub async fn take_reset(&self, id: &str, otherwise: &str) -> Result<String> {
+        if self.list(id).as_array().is_none_or(Vec::is_empty) {
+            self.add(id, otherwise).await?;
+        }
+        self.transact(id, |queue, _| {
+            let Some(head) = queue.entries.first().map(|entry| entry.id.clone()) else {
+                bail!("message queue is empty");
+            };
+            queue.at_reset = None;
+            queue.continued = Some(chrono::Utc::now().timestamp_millis());
+            Ok(head)
         })
         .await
     }
@@ -732,6 +827,7 @@ impl Queues {
         self.transact(id, |queue, _| {
             queue.entries.clear();
             queue.uncertain = None;
+            queue.at_reset = None;
             queue.resume();
             Ok(())
         })
@@ -800,6 +896,7 @@ impl Queues {
                 let mut taken = queue.entries.remove(index);
                 taken.message_uuid = Some(uuid::Uuid::new_v4().hyphenated().to_string());
                 queue.resume();
+                queue.at_reset = None;
                 queue.in_flight = Some(taken.clone());
                 Ok((index, taken))
             })
@@ -1280,7 +1377,7 @@ mod tests {
                 .await
                 .is_none()
         );
-        queues.resume_sending("s1").await.unwrap();
+        queues.resume_sending("s1", &row("input")).await.unwrap();
         let resumed = queues.enrich(json!({"sessionId":"s1"}));
         assert_eq!(resumed["queuePaused"], false);
         assert!(resumed.get("queueError").is_none());
@@ -1291,8 +1388,11 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), ["one", "one"]);
         assert_eq!(texts(&queues, "s1"), ["two!"]);
         // Resuming an unpaused queue (or one never seen) is a no-op.
-        queues.resume_sending("s1").await.unwrap();
-        queues.resume_sending("nobody").await.unwrap();
+        queues.resume_sending("s1", &row("input")).await.unwrap();
+        queues
+            .resume_sending("nobody", &row("input"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1390,7 +1490,7 @@ mod tests {
                 .is_none(),
             "dismissing the report does not resume"
         );
-        queues.resume_sending("s1").await.unwrap();
+        queues.resume_sending("s1", &row("input")).await.unwrap();
         queues
             .flush("s1", &row("input"), deliverer(&log, Delivery::Sent))
             .await
@@ -1692,7 +1792,7 @@ mod tests {
         );
 
         // Resuming is still the person's call, and it clears the note.
-        queues.resume_sending("s1").await.unwrap();
+        queues.resume_sending("s1", &row("input")).await.unwrap();
         let row_out = queues.enrich(json!({"sessionId":"s1"}));
         assert!(row_out.get("queueConfirmed").is_none());
         assert_eq!(row_out["queuePaused"], false);
@@ -1774,5 +1874,107 @@ mod tests {
         queues.observe(&with_receipts(row_for("s2", "input"), receipts));
         queues.prune(&BTreeSet::new()).await.unwrap();
         assert!(queues.delivered.lock().unwrap().is_empty());
+    }
+
+    fn ended(outcome: &str, at: i64) -> Value {
+        let mut row = row("input");
+        row["lastTurn"] = json!({"outcome":outcome,"reason":"because","at":at});
+        row
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_did_not_finish_holds_the_queue_until_released() {
+        const LATER: i64 = i64::MAX;
+        for (outcome, before, since) in [
+            ("finished", false, false),
+            ("limit", true, true),
+            ("sign_in", true, true),
+            ("failed", true, false),
+            ("stopped", true, false),
+            ("interrupted", true, false),
+        ] {
+            let queues = Queues::default();
+            let first = queues.add("s1", "first").await.unwrap();
+            queues.add("s1", "second").await.unwrap();
+            let held = |row: &Value| !queues.wants_flush("s1", row);
+            assert_eq!(held(&ended(outcome, LATER)), before, "{outcome}");
+            // Queued once the turn was over, by someone who saw how.
+            assert_eq!(held(&ended(outcome, 1)), since, "{outcome}");
+            let row = ended(outcome, LATER);
+            let shown = queues.enrich(row.clone());
+            assert_eq!(shown["queuePaused"], before, "{outcome}");
+            assert_eq!(shown["queueHeld"]["outcome"] == outcome, before);
+            if !before {
+                assert!(shown.get("queueHeld").is_none());
+                continue;
+            }
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let flush = |row: Value| {
+                let send = deliverer(&log, Delivery::Sent);
+                let queues = &queues;
+                async move { queues.flush("s1", &row, send).await }
+            };
+            assert_eq!(flush(row.clone()).await, None, "{outcome}");
+            // Editing or reordering is not a release.
+            queues.update("s1", &first, "1st", None).await.unwrap();
+            assert_eq!(flush(row.clone()).await, None, "{outcome}");
+            queues.resume_sending("s1", &row).await.unwrap();
+            assert_eq!(queues.enrich(row.clone())["queuePaused"], false);
+            assert_eq!(flush(row.clone()).await, Some(Delivery::Sent));
+            assert_eq!(*log.lock().unwrap(), ["1st"]);
+            // That one fails too: the release was for the turn before.
+            queues.observe(&self::row("responding"));
+            let again = ended(outcome, LATER - 1);
+            queues.observe(&again);
+            assert_eq!(flush(again).await, None, "{outcome}");
+            // And one that finishes lets the rest go.
+            assert_eq!(flush(ended("finished", LATER)).await, Some(Delivery::Sent));
+        }
+    }
+
+    #[tokio::test]
+    async fn send_now_goes_past_a_hold_and_a_clear_ends_it() {
+        let queues = Queues::default();
+        let row = ended("stopped", i64::MAX);
+        let entry = queues.add("s1", "one").await.unwrap();
+        queues.add("s1", "two").await.unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let send = deliverer(&log, Delivery::Sent);
+        queues
+            .send_now("s1", &entry, Some(&row), send)
+            .await
+            .unwrap();
+        assert_eq!(*log.lock().unwrap(), ["one"]);
+        assert_eq!(texts(&queues, "s1"), ["two"]);
+        queues.clear("s1").await.unwrap();
+        assert_eq!(queues.enrich(row)["queuePaused"], false);
+    }
+
+    #[tokio::test]
+    async fn a_reset_asked_for_outlives_the_hub_and_is_taken_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queues.json");
+        let reset = AtReset { at: 500, turn: 7 };
+        {
+            let queues = Queues::open(path.clone());
+            queues.set_at_reset("s1", Some(reset)).await.unwrap();
+            queues.set_at_reset("s2", Some(reset)).await.unwrap();
+            queues.add("s2", "queued").await.unwrap();
+            queues.set_at_reset("s3", Some(reset)).await.unwrap();
+            queues.set_at_reset("s3", None).await.unwrap();
+        }
+        let queues = Queues::open(path);
+        assert_eq!(queues.enrich(row("input"))["continuesAt"], 500);
+        assert!(queues.due(499).is_empty());
+        assert_eq!(queues.due(500), ["s1", "s2"]);
+        for id in ["s1", "s2"] {
+            queues.take_reset(id, "continue").await.unwrap();
+        }
+        assert_eq!(texts(&queues, "s1"), ["continue"]);
+        assert_eq!(texts(&queues, "s2"), ["queued"]);
+        assert!(queues.due(i64::MAX).is_empty());
+        let shown = queues.enrich(row("input"));
+        assert!(shown.get("continuesAt").is_none());
+        assert!(shown["continuedAt"].as_i64().unwrap() > 0);
     }
 }

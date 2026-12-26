@@ -276,10 +276,14 @@ approval does. The hub keeps that as shared view state too, in
   an OBSERVED working → idle/stopped transition in this hub run. A row that is
   already idle when first seen (upgrade, restart, reconnect) marks nothing,
   and a pending approval or question pauses the turn rather than ending it.
+  A turn that failed, was cut off or needs a sign-in marks nothing: its row
+  needs you by its own `lastTurn`, opened or not, until it goes on, is ended or
+  archived. One the user stopped never needs you.
 - **Cleared by any client.** `sessionSeen.mark {sessionId}` (triage tier)
   removes the mark; `sessionSeen.get` (view tier) reads the document; every
   change publishes it whole as `sessionSeen.changed`.
-- **Rendering.** A marked session that is not busy reads **Finished** and sits
+- **Rendering.** A marked session that is not busy reads **Finished** (**Limit**
+  after a usage limit, which it keeps reading once opened) and sits
   under the sidebar's Needs you heading. Once seen, an idle session reads
   **Idle**. A decision or a new turn outranks the mark. Native marks the open
   conversation seen when its window is focused, once per finished turn, and

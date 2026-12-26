@@ -666,6 +666,73 @@ async fn run(root: PathBuf) {
     assert_eq!(row["queuedMessages"], json!([]));
     assert_eq!(row["queuePaused"], false);
     assert!(row.get("queueError").is_none(), "{row}");
+    held_by_how_a_turn_ended(&root, &project, &client).await;
     drop(client);
     backend.shutdown().await.unwrap();
+}
+
+/// A stop and a usage limit hold what is queued; the reset lets it go.
+async fn held_by_how_a_turn_ended(root: &Path, project: &Path, client: &Client) {
+    let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
+    let held = async |id: &str, outcome: &str| {
+        until(outcome, async || {
+            snapshot(client, id).await["queueHeld"]["outcome"] == outcome
+        })
+        .await;
+        let row = snapshot(client, id).await;
+        assert_eq!(row["queuePaused"], true, "{row}");
+        assert_eq!(row["mode"], "input", "{row}");
+    };
+    let launch = json!({"cwd":project,"provider":"claude","transport":"stream",
+        "message":"until-stopped"});
+    let receipt = call("launch.spawn", launch).await;
+    let id = receipt["sessionId"].as_str().unwrap().to_owned();
+    let working = async || {
+        until("working", async || {
+            snapshot(client, &id).await["mode"] == "responding"
+        })
+        .await
+    };
+    working().await;
+    let queue = json!({"sessionId":id,"text":"limit:2"});
+    call("sessions.queueAdd", queue).await;
+    let queue = json!({"sessionId":id,"text":"the rest"});
+    call("sessions.queueAdd", queue).await;
+
+    // The user stops the turn: nothing goes out until they say so.
+    let stop = json!({"sessionId":id,"signal":"SIGINT"});
+    call("sessions.signal", stop).await;
+    held(&id, "stopped").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(received(root, &id), ["until-stopped"]);
+
+    // Sent on, it hits a usage limit, and the message after it waits too.
+    call("sessions.queueResume", json!({"sessionId":id})).await;
+    held(&id, "limit").await;
+    assert_eq!(received(root, &id), ["until-stopped", "limit:2"]);
+    let armed = call("sessions.continueAtReset", json!({"sessionId":id})).await;
+    let at = armed["at"].as_i64().unwrap();
+    assert_eq!(snapshot(client, &id).await["continuesAt"], at);
+    until("carried on at the reset", async || {
+        received(root, &id).len() == 3
+    })
+    .await;
+    assert!(chrono::Utc::now().timestamp_millis() >= at);
+    assert_eq!(received(root, &id)[2], "the rest");
+    until("finished", async || {
+        snapshot(client, &id).await["lastTurn"]["outcome"] == "finished"
+    })
+    .await;
+    let row = snapshot(client, &id).await;
+    assert_eq!(row["queuePaused"], false, "{row}");
+    assert!(row["continuedAt"].is_i64(), "{row}");
+    assert!(row.get("continuesAt").is_none(), "{row}");
+    // Nothing left to go on with.
+    let again = json!({"sessionId":id});
+    assert!(
+        client
+            .call("sessions.continueAtReset", again)
+            .await
+            .is_err()
+    );
 }
