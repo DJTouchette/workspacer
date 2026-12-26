@@ -53,7 +53,7 @@ fn a_paused_session_is_told_what_it_waits_for() {
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .process_group(0)
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", &exact_name!(TEST), "--nocapture"])
         .env_clear()
         .env(
             "PATH",
