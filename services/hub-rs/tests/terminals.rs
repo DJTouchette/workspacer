@@ -31,6 +31,7 @@ async fn bytes_until(
 }
 #[tokio::test]
 async fn actual_shell_pty_replay_raw_input_resize_viewer_leases_and_owned_shutdown() {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut options = Options::default();
     options.home_dir = Some(dir.path().into());

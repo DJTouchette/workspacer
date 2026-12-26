@@ -18,6 +18,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 /// path markers. Any other path is refused before the engine is asked.
 #[tokio::test]
 async fn uploaded_images_cross_the_engine_and_other_paths_never_do() {
+    let _engine = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(
         ServeConfig {

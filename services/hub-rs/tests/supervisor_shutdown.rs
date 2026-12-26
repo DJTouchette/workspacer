@@ -42,7 +42,7 @@ fn graceful_stop_drains_shutdown_output() {
                 .into_owned(),
             args: vec![
                 "--exact".into(),
-                "graceful_stop_drains_shutdown_output".into(),
+                exact_name!("graceful_stop_drains_shutdown_output"),
                 "--nocapture".into(),
             ],
             directory: root.path().into(),

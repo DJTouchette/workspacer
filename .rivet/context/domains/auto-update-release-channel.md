@@ -203,7 +203,8 @@ Jobs and what they publish:
 - `native-windows-build` then `native-windows-package`:
   `Workspacer-Setup-<v>-x64.exe` and its `.sha256`, written to
   `apps/native/target/package/`.
-- `native-macos` (arm64 and x64 legs): `Workspacer-<v>-macos-arm64.dmg` and
+- `native-macos` (arm64 and x64 legs, both on Apple silicon; x64 is
+  cross-compiled and smoked with Rosetta): `Workspacer-<v>-macos-arm64.dmg` and
   `Workspacer-<v>-macos-x64.dmg`, each with a `.sha256`. Ad-hoc signed and not
   notarized, except on a stable tag when the gate's `macos_signing` output is
   `developer-id` (see "macOS signing" below).

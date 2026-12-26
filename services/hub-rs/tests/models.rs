@@ -119,7 +119,9 @@ fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() 
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "provider_detection_and_spawn_override_are_isolated_from_parent_environment",
+            &exact_name!(
+                "provider_detection_and_spawn_override_are_isolated_from_parent_environment"
+            ),
             "--nocapture",
         ])
         .env("WKS_PROVIDER_PARITY_CHILD", "1")

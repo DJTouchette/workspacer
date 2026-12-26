@@ -7,6 +7,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Every job on an idle hour's Macs: main leaves out a Mac suite the merged
+  # pull request already passed, and only main writes the Rust caches.
+  schedule:
+    - cron: '20 7 * * *'
   workflow_dispatch:
 
 # A newer push cancels a pull request's older run. Each commit on main has a
@@ -29,6 +33,9 @@ jobs:
   # main and manual runs do everything, so nothing skipped here goes unchecked.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       crates: ${{ steps.parts.outputs.crates }}
       claudemon: ${{ steps.parts.outputs.claudemon }}
@@ -37,6 +44,7 @@ jobs:
       shim_win: ${{ steps.parts.outputs.shim_win }}
       capability: ${{ steps.parts.outputs.capability }}
       latency: ${{ steps.parts.outputs.latency }}
+      hub_macos_tested: ${{ steps.mac.outputs.tested }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,6 +62,10 @@ jobs:
           else
             python3 scripts/ci-changes.py --all | tee -a "$GITHUB_OUTPUT"
           fi
+      - id: mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-tested.py ci.yml hub-macos | tee -a "$GITHUB_OUTPUT"
 
   # Everything that needs no compiler, on every pull request.
   repo-checks:
@@ -74,7 +86,9 @@ jobs:
             exit 1
           fi
       - name: Pull request job selection
-        run: python3 -B -m unittest discover -s scripts -p 'test_ci_changes.py' -v
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_ci_changes.py' -v
+          python3 -B -m unittest discover -s scripts -p 'test_ci_tested.py' -v
       # Generated launch skills/doctrine, MCP catalog, capability reference
       # and the compiled phone client.
       - name: Generated hub assets are current
@@ -355,11 +369,16 @@ jobs:
         working-directory: tools/windows-contract-check
         run: cargo test --locked --no-fail-fast
 
-  # Everything but the native app that needs a Mac, in one job: macOS runners
-  # are the scarce ones, and each extra job waits in their queue again.
+  # Everything but the native app that needs a Mac, in one job. GitHub runs five
+  # Macs at once for the whole repository, so every minute here is a minute of
+  # another pull request's queue: main skips a tree its pull request passed.
   hub-macos:
     needs: changes
-    if: needs.changes.outputs.hub_os == 'true'
+    if: needs.changes.outputs.hub_os == 'true' && needs.changes.outputs.hub_macos_tested != 'true'
+    # On main one runs and the newest waits; a commit in between is dropped,
+    # because the newer one holds it.
+    concurrency:
+      group: hub-macos-${{ github.event_name == 'push' && 'main' || github.run_id }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -376,20 +395,27 @@ jobs:
             services/hub-rs
       - name: Install search engine
         run: command -v rg || brew install ripgrep
+      # The next two build only the shim and the engine, so a change to the hub
+      # alone cannot affect them.
       - name: Agent shim tests and clippy
+        if: needs.changes.outputs.claudemon == 'true'
         working-directory: crates/workspacer-shim
         run: |
           cargo test --locked --no-fail-fast
           cargo clippy --locked --all-targets -- -D warnings
       - name: Unreaped process-group cleanup
+        if: needs.changes.outputs.claudemon == 'true'
         working-directory: services/claudemon
         run: cargo test --locked --no-fail-fast --lib -- child_group::tests pty_owned::macos_tests
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.140
+      # Most tests wait on a process or a socket: on a Mac's three cores this
+      # takes 235 s with 4 at a time and 175 s with 8. With 12, tests that hold a
+      # reply to a time limit began to miss it.
       - name: Shared Rust services and standalone lifecycle
         working-directory: services/hub-rs
-        run: cargo nextest run --locked --test-threads 4
+        run: cargo nextest run --locked --test-threads 8
       - name: Repeat owned-process cleanup regressions
         if: ${{ !cancelled() }}
         working-directory: services/hub-rs

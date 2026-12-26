@@ -79,7 +79,9 @@ fn hub_titles_sessions_with_the_configured_harness_and_never_over_a_user_name() 
     let mut child = command
         .args([
             "--exact",
-            "hub_titles_sessions_with_the_configured_harness_and_never_over_a_user_name",
+            &exact_name!(
+                "hub_titles_sessions_with_the_configured_harness_and_never_over_a_user_name"
+            ),
             "--nocapture",
         ])
         .env_clear()

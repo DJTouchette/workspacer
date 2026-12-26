@@ -57,7 +57,7 @@ fn a_users_message_resumes_only_the_conversation_it_belongs_to() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.process_group(0);
     let mut child = command
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", &exact_name!(TEST), "--nocapture"])
         .env_clear()
         .env(
             "PATH",

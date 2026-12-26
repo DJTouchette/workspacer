@@ -125,6 +125,16 @@ Windows and macOS lints of the native app, and its optimized build. The nightly
 and release tags build and smoke every package. Rust caches are written by main
 only, so a red main also leaves pull requests with an old cache.
 
+GitHub runs five Macs at once for this whole repository, so each Mac minute one
+job spends is a minute another waits. Hence, for the Mac jobs alone:
+
+- Main skips a suite its pull request already passed on the very same tree
+  (`scripts/ci-tested.py`; merge with the latest main in your branch and it
+  applies). New dependencies and workflow changes run again.
+- When main moves on before a commit's Mac job has started, only the newest
+  commit's runs. Closing or merging a pull request stops its jobs.
+- Every morning (07:20 UTC) both workflows run everything on main.
+
 There's a `.git-blame-ignore-revs` at the root — bulk-formatting commits are
 listed there so `git blame` stays useful. If you do a repo-wide reformat, add
 the commit hash to that file.
@@ -134,6 +144,11 @@ the commit hash to that file.
 - `make test` runs the hub, claudemon, TUI, native and kernel suites. CI runs the
   first two and native with [`cargo nextest run`](https://nexte.st), which runs
   tests from all binaries at the same time and each in its own process.
+- The hub's integration tests are one program, `services/hub-rs/tests/all.rs`:
+  linking the backend into one for each file was most of what CI waited for. Add
+  `mod <file>;` there for a new file (a test fails if you forget), and run one
+  file with `cargo test --test all <file>::`. A test that starts an engine in its
+  own process takes `crate::ENGINE` first.
 - Prefer testing behavior end-to-end where a change has a runtime surface, not
   just the happy path.
 - If you're changing a daemon or the hub bus, exercise the affected flow, not

@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
     paths: ['apps/native/**', 'services/hub-rs/**', 'services/claudemon/**', 'crates/workspacer-kernel/**', 'crates/workspacer-shim/**', 'vendor/portable-pty/**', 'vendor/gpui-component/**', 'vendor/gpui/**', 'contracts/**', 'VERSION', '.github/workflows/native-client.yml']
+  # As in ci.yml: every job in full, and the caches kept fresh.
+  schedule:
+    - cron: '20 7 * * *'
   workflow_dispatch:
 
 # A newer push cancels a pull request's older run. Each commit on main has a
@@ -19,11 +22,33 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  # Did the merged pull request's own Mac job pass on this very tree?
+  macos-tested:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.mac.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-tested.py native-client.yml 'native (macos-latest)' | tee -a "$GITHUB_OUTPUT"
+
   native:
+    needs: macos-tested
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+    # Macs are the scarce machines: on main one runs and the newest waits. A
+    # commit in between is dropped, because the newer one holds it.
+    concurrency:
+      group: native-${{ matrix.os }}-${{ github.event_name == 'push' && matrix.os == 'macos-latest' && 'main' || github.run_id }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -35,7 +60,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Not from a Mac run without the tests: it would lack what they build.
+          save-if: ${{ github.ref == 'refs/heads/main' && (runner.os != 'macOS' || needs.macos-tested.outputs.tested != 'true') }}
           workspaces: apps/native
       - name: Linux native libraries
         if: runner.os == 'Linux'
@@ -51,7 +77,9 @@ jobs:
         with:
           tool: nextest@0.9.140
       - name: Reducer, WebSocket and GPUI interaction tests
-        run: cargo nextest run --locked --features ui-tests
+        if: runner.os != 'macOS' || needs.macos-tested.outputs.tested != 'true'
+        # Two a core on a Mac: 125 s, where one a core takes 175 s.
+        run: cargo nextest run --locked --features ui-tests --test-threads ${{ runner.os == 'macOS' && '6' || 'num-cpus' }}
       - name: Windows GPUI crash diagnostics
         # Evidence only: the suite above already failed the job.
         if: failure() && runner.os == 'Windows'

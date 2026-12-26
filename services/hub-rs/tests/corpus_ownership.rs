@@ -158,7 +158,7 @@ const HTTP_SOURCE_REGISTRY: &str = "http-route-registry.json";
 const HTTP_GUARD: &str =
     "services/hub-rs/tests/corpus_ownership.rs::fn verify_architectural_registry(";
 const HTTP_RUNNER: &str =
-    "cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test corpus_ownership";
+    "cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test all corpus_ownership::";
 const HTTP_SOURCES: &[&str] = &[
     "services/hub-rs/src/server.rs",
     "services/hub-rs/src/server/web.rs",

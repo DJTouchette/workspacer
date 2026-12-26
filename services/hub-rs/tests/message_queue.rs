@@ -55,7 +55,7 @@ fn queued_messages_wait_for_turn_ends_and_survive_a_restart() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.process_group(0);
     let mut child = command
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", &exact_name!(TEST), "--nocapture"])
         .env_clear()
         .env(
             "PATH",
