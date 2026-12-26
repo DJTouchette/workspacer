@@ -180,6 +180,18 @@ async fn run(root: PathBuf) {
         receipt["sessionId"].as_str().unwrap().to_owned()
     };
 
+    // 0. A message sent the moment the assistant opens is taken, not refused
+    //    because its CLI is still starting (slowest on a hub's first launch).
+    let opened = client.call("lookout.open", json!({})).await.unwrap();
+    assert_eq!(opened["started"], true, "{opened}");
+    client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId":opened["sessionId"],"text":"what is going on?"}),
+        )
+        .await
+        .unwrap();
+
     // 1. Titled after the first answer, by the configured harness and model,
     //    from the user's own opening request plus the agent's reply.
     let titled = spawn(json!({"message":"please fix the login redirect loop on mobile\nit started yesterday","autoTitle":true})).await;
@@ -337,6 +349,32 @@ async fn run(root: PathBuf) {
             .unwrap()
             .contains("User: audit the billing export")
     );
+
+    // 4b. Claude writes titles without any tool, built-in or MCP: their
+    //     schemas were most of the request, and a title model tried to run
+    //     calls it read in the user's message.
+    client
+        .call(
+            "config.save",
+            json!({"agents":{"autoTitle":{"provider":"claude"}}}),
+        )
+        .await
+        .unwrap();
+    let bare = spawn(json!({"message":"check the export job","autoTitle":true})).await;
+    until("titled by Claude", async || {
+        snapshot(&client, &bare).await["label"] == "Check the export job"
+    })
+    .await;
+    let call = std::fs::read_to_string(root.join("claude-title-calls.jsonl")).unwrap();
+    let call: Value = serde_json::from_str(call.trim()).unwrap();
+    let argv: Vec<&str> = call["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(argv.windows(2).any(|w| w == ["--tools", ""]), "{argv:?}");
+    assert!(argv.contains(&"--strict-mcp-config"), "{argv:?}");
 
     // History (`name`, which every client reads as the row's label) shows
     // the same names.
