@@ -679,7 +679,8 @@ Captured during a real Codex round trip through an isolated backend:
 
 - Virtualized session sidebar with provider, model, workspace paths and status.
 - Selected conversation, selectable Markdown/code, per-message copy.
-- Streaming messages, composer drafts per session, approvals, free-text answers,
+- Streaming messages, composer drafts per session (kept in the private
+  `native-drafts/` folder beside the settings until sent, with half-typed answers), approvals, free-text answers,
   and interrupt controls. Failed/unknown-outcome sends preserve their drafts.
 - Reconnection, snapshot reseeding, delta-gap recovery, and stale-response guards.
 - `Alt+Up/Down` switches sessions; `Ctrl/Cmd+J` opens the next one waiting on
@@ -1268,7 +1269,14 @@ be expanded, and attachment controls share the composer action row.
   [`docs/architecture/boards.md`](../../docs/architecture/boards.md).
 - **Provider setup** is available in Settings, the welcome state and the launch form.
   It reports installed CLIs and allows an explicit connection check (which may use
-  provider allowance). Sign-in stays with each CLI. A setup detour preserves a
+  provider allowance). A missing CLI's card shows its vendor's install command with
+  **Copy**, **Install guide** and **Run in terminal**; a CLI the check finds signed
+  out gets **Sign in**, which runs its own login. Both open a terminal window on
+  the hub's machine, only on a click, and setup is read again when it ends.
+  **Recheck** reads the login shell's `PATH` again and looks in `~/.local/bin`, so a
+  CLI installed while the app is open is found. A start refused for a missing CLI
+  offers **Provider setup**. While no default provider was chosen in Settings, new
+  sessions start with an installed one. A setup detour preserves a
   pending resume. Local mode offers a native project-folder picker; remote paths
   remain paths on the hub machine.
 - **History** browses the server’s retained conversation in pages of 50 chunks.

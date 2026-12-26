@@ -1042,6 +1042,7 @@ impl Workspace {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
                         this.follow_sent_draft(cx);
+                        this.keep_drafts_soon(cx);
                         this.dismiss_suggestion_on_typing(cx);
                         // Typing into a paused session's composer that
                         // stayed focused through the pause asks too.
@@ -1058,6 +1059,14 @@ impl Workspace {
                         this.sync_prewarm();
                     }
                     _ => {}
+                }
+            },
+        ));
+        focus_watch.push(cx.subscribe(
+            &prompt,
+            |this, _, event: &gpui_component::input::InputEvent, cx| {
+                if matches!(event, gpui_component::input::InputEvent::Change) {
+                    this.keep_drafts_soon(cx);
                 }
             },
         ));
@@ -1247,12 +1256,14 @@ impl Workspace {
         }));
         // The background writer does not outlive the app: a turn that ended
         // in the last view before quitting is written here, on the way out.
-        focus_watch.push(cx.on_app_quit(|this, _| {
+        focus_watch.push(cx.on_app_quit(|this, cx| {
             this.flush_turn_saves();
+            this.save_kept_drafts(cx);
             std::future::ready(())
         }));
         focus_watch.push(cx.on_release(|this, cx| {
             this.flush_turn_saves();
+            this.save_kept_drafts(cx);
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
             this.close_terminal_popout(cx);
@@ -2147,7 +2158,18 @@ impl Workspace {
         }
         self.sync_duration_labels(&view);
         self.sync_projects(&view);
+        let default_before = self.default_provider();
         self.view = view;
+        // Which CLIs are installed was read after New session opened: the
+        // default nobody picked moves with it, a pick on the form stays.
+        let default_provider = self.default_provider();
+        if default_provider != default_before
+            && self.provider == default_before
+            && self.model_choice.is_empty()
+            && !self.spawn_pending
+        {
+            self.choose_provider(default_provider, window, cx);
+        }
         // A mark sent on a connection that went down may never have reached
         // the hub: whatever is looked at now is marked again.
         if reconnected {
@@ -2176,6 +2198,8 @@ impl Workspace {
         self.ensure_project_icons(cx);
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
+        // A send that was taken, a session that is gone.
+        self.keep_drafts_soon(cx);
         self.sync_browser(window, cx);
         self.sync_review(window, cx);
         self.finish_pr_action(window, cx);
@@ -2720,7 +2744,7 @@ impl Workspace {
                     cx,
                 );
             }
-            self.choose_provider(self.settings.default_provider.clone(), window, cx);
+            self.choose_provider(self.default_provider(), window, cx);
             self.permission = self.settings.default_access(&self.provider);
             self.model_choice.clear();
             self.context_window = None;
