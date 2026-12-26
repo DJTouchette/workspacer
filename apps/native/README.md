@@ -75,8 +75,8 @@ not launch a provider or verify GPU rendering. The installed `build-stamp.json`
 records the release version and source SHA.
 
 `.github/workflows/rust-native-preview.yml` also builds an isolated artifact on
-relevant PRs or manual dispatch. That validation workflow does not publish a
-release or update the nightly. A successful preview build alone does not establish
+manual dispatch. That validation workflow does not publish a release or update
+the nightly. A successful preview build alone does not establish
 complete migration parity.
 
 ## Linux package

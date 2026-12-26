@@ -1,90 +1,17 @@
 name: Rust backend and native preview
 
-# Validation artifacts only. This workflow never updates a release, tag,
-# Electron feed or rolling nightly. Node is build tooling, not runtime payload.
+# A validated Windows installer of any branch, on request. It never updates a
+# release, tag, Electron feed or rolling nightly. Pull requests and main get
+# the same tests from ci.yml (hub on Linux, Windows and macOS) and
+# native-client.yml; the nightly and every release tag build, install and
+# uninstall this installer in release.yml.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/rust-native-preview.yml'
-      - 'apps/native/**'
-      - 'services/hub-rs/**'
-      - 'services/claudemon/**'
-      - 'crates/workspacer-kernel/**'
-      - 'crates/workspacer-shim/**'
-      - 'vendor/portable-pty/**'
-      - 'vendor/gpui-component/**'
-      - 'vendor/gpui/**'
-      - 'contracts/**'
-      - 'VERSION'
-      - 'tools/windows-contract-check/**'
-      - 'tools/macos-contract-check/**'
-  pull_request:
-    paths:
-      - '.github/workflows/rust-native-preview.yml'
-      - 'apps/native/**'
-      - 'services/hub-rs/**'
-      - 'services/claudemon/**'
-      - 'crates/workspacer-kernel/**'
-      - 'crates/workspacer-shim/**'
-      - 'vendor/portable-pty/**'
-      - 'vendor/gpui-component/**'
-      - 'vendor/gpui/**'
-      - 'contracts/**'
-      - 'VERSION'
-      - 'tools/windows-contract-check/**'
-      - 'tools/macos-contract-check/**'
 
 permissions:
   contents: read
 
-# Only the newest automatic preview for a ref needs an installer. Explicit
-# manual validations keep a unique group so pushes cannot cancel their receipt.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  rust-service:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: services/hub-rs
-          key: rust-service-preview
-      - name: Install search engine (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
-      - name: Install search engine (macOS)
-        if: runner.os == 'macOS'
-        run: command -v rg || brew install ripgrep
-      - name: Verify macOS unreaped process-group cleanup
-        if: runner.os == 'macOS'
-        run: |
-          cargo test --locked --no-fail-fast --manifest-path services/claudemon/Cargo.toml --lib child_group::tests
-          cargo test --locked --no-fail-fast --manifest-path services/claudemon/Cargo.toml --lib pty_owned::macos_tests
-      - name: Test shared Rust services and standalone lifecycle
-        run: cargo test --locked --no-fail-fast --manifest-path services/hub-rs/Cargo.toml
-      - name: Repeat macOS owned-process cleanup regressions
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        shell: bash
-        run: |
-          owned_process_failed=0
-          for attempt in 1 2 3 4 5; do
-            cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::platform::owned_process::tests::json_exchange_owns_multi_step_dialogue_and_kills_after_final_answer -- --exact --nocapture || owned_process_failed=1
-          done
-          exit "$owned_process_failed"
-
   windows-preview:
     runs-on: windows-latest
     timeout-minutes: 90
@@ -99,6 +26,7 @@ jobs:
           node-version: '22'
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             apps/native
             services/hub-rs

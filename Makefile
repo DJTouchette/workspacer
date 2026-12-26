@@ -184,9 +184,11 @@ test-native-rust:
 test-hub-rust:
 	cargo test --locked --manifest-path $(HUB_RUST)/Cargo.toml
 
+# Optimized without the cross-crate pass releases add: that pass is most of the
+# build and only makes the hub faster, so a budget kept here holds in a release.
 .PHONY: test-hub-latency
 test-hub-latency:
-	cargo test --locked --release --manifest-path $(HUB_RUST)/Cargo.toml --test bus_latency -- --ignored --nocapture
+	CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --locked --release --manifest-path $(HUB_RUST)/Cargo.toml --test bus_latency -- --ignored --nocapture
 
 # Optional historical oracle: validation fails before any compiler runs unless
 # WKS_HUB_REFERENCE_ROOT names the pinned, clean historical repository checkout.
