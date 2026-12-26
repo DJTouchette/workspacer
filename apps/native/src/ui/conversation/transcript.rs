@@ -385,7 +385,11 @@ impl Workspace {
                 .find(|i| rows[*i].role == "You")
                 .map_or(0, |i| i + 1);
             let key = format!("{session}\0{}", turn_id(rows, start));
-            let turn = rows.range(start..=ix);
+            // Only finished calls count towards it, so a reply streaming
+            // after them does not derive it again.
+            let turn = rows
+                .range(start..=ix)
+                .filter(|row| row.tool.as_ref().is_some_and(|tool| tool.complete));
             let estimate = self.turn_files.get(&key, turn.clone(), || {
                 content::turn_changes(turn.map(AsRef::as_ref))
             });
@@ -1077,6 +1081,7 @@ impl Workspace {
         if let Some(tool) = &row.tool {
             let live = namespace == "live";
             let input = tool.value();
+            let board = wks_native::conversation::boards::published(tool);
             // Orchestration detail; live cards hold it inside the card body.
             let mut lead: Vec<gpui::AnyElement> = Vec::new();
             let mut trail: Vec<gpui::AnyElement> = Vec::new();
@@ -1197,7 +1202,9 @@ impl Workspace {
                     );
                 }
             }
-            if live {
+            if let Some(board) = &board {
+                body = body.child(self.board_card(row.key, board, cx));
+            } else if live {
                 lead.append(&mut trail);
                 body = body.child(tools::card(
                     row,

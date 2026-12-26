@@ -4,8 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-fn tool_name(name: &str) -> &str {
-    let name = name.strip_prefix("mcp_workspacer_").unwrap_or(name);
+pub fn tool_name(name: &str) -> &str {
+    // Antigravity, Copilot and OpenCode, in that order.
+    let name = ["mcp_workspacer_", "workspacer-", "workspacer_"]
+        .iter()
+        .find_map(|server| name.strip_prefix(server))
+        .unwrap_or(name);
     let name = name.rsplit("__").next().unwrap_or(name);
     let name = name.rsplit(':').next().unwrap_or(name);
     name.rsplit('.').next().unwrap_or(name)
@@ -60,6 +64,7 @@ impl Tool {
             "skill" => "Skill",
             "agent" | "task" | "spawn_agent" | "spawn-agent" | "invoke_subagent" => "Subagent",
             "workflow" | "run_workflow" | "workflow_run" => "Workflow",
+            "publish_board" => "Board",
             "edit" | "edit_file" | "multiedit" | "str_replace_editor" | "write" | "write_file"
             | "create_file" | "notebookedit" | "apply_patch" | "patch" => "Edit",
             "read" | "read_file" => "Read",
@@ -74,6 +79,7 @@ impl Tool {
         let v = self.value();
         let keys: &[&str] = match self.category() {
             "Skill" => &["skill", "name"],
+            "Board" => &["title"],
             "Subagent" | "Workflow" => &[
                 "description",
                 "Role",
@@ -356,7 +362,9 @@ pub fn image_paths(text: &str, user: bool, cwd: &str) -> Vec<(String, String)> {
             '\n', '\r', '\t', ' ', '`', '"', '\'', '(', ')', '[', ']', '<', '>',
         ]) {
             let path = token.trim_end_matches([',', ';', '.', ':']);
-            if raster(path) && absolute(path) && !out.iter().any(|(_, p)| p == path) {
+            // This runs over every word of a drawn reply on every frame, so
+            // the test that fails on its first bytes goes first.
+            if absolute(path) && raster(path) && !out.iter().any(|(_, p)| p == path) {
                 out.push((String::new(), path.into()));
                 if out.len() == 4 {
                     break;
@@ -454,10 +462,9 @@ pub fn sent_parts(text: &str) -> Vec<SentPart<'_>> {
 
 fn raster(path: &str) -> bool {
     path.rsplit('.').next().is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
-        )
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
+            .iter()
+            .any(|image| ext.eq_ignore_ascii_case(image))
     })
 }
 pub fn absolute(path: &str) -> bool {

@@ -38,7 +38,13 @@ struct Lock {
     path: PathBuf,
     owner: String,
 }
+/// How long one writer may hold the lock before those behind it give up, and
+/// how long they wait in all while it passes from writer to writer.
+const HELD: std::time::Duration = std::time::Duration::from_secs(3);
+const QUEUED: std::time::Duration = std::time::Duration::from_secs(15);
 impl Lock {
+    /// A slow disk makes a queue of writers slow, not stuck: the wait starts
+    /// over whenever another writer has taken the lock.
     fn take(path: &Path) -> Result<Self> {
         use std::io::Write;
         let path = path.with_file_name("brief.md.lock");
@@ -48,7 +54,9 @@ impl Lock {
             chrono::Utc::now().to_rfc3339(),
             uuid::Uuid::new_v4()
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let started = std::time::Instant::now();
+        let mut waiting = started;
+        let mut holder = None;
         loop {
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
@@ -72,17 +80,27 @@ impl Lock {
                                 || e.raw_os_error() == Some(32))) => {}
                 Err(e) => return Err(e.into()),
             }
-            if std::fs::symlink_metadata(&path)
+            let taken = std::fs::symlink_metadata(&path)
                 .ok()
-                .and_then(|m| m.modified().ok())
+                .and_then(|m| m.modified().ok());
+            if taken.is_some() && taken != holder {
+                if holder.is_some() {
+                    waiting = std::time::Instant::now();
+                }
+                holder = taken;
+            }
+            if taken
                 .and_then(|m| m.elapsed().ok())
                 .is_some_and(|age| age > std::time::Duration::from_secs(15))
                 && std::fs::remove_file(&path).is_ok()
             {
                 continue;
             }
-            if std::time::Instant::now() >= deadline {
-                bail!("brief.md is locked by another writer (waited 3000ms)");
+            if waiting.elapsed() >= HELD || started.elapsed() >= QUEUED {
+                bail!(
+                    "brief.md is locked by another writer (waited {}ms)",
+                    started.elapsed().as_millis()
+                );
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }

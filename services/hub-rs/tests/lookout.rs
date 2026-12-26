@@ -438,12 +438,13 @@ async fn the_lookout_triages_lineages_through_the_bus() {
                     .unwrap();
             }
             let briefing = client.call("lookout.briefing", json!({})).await.unwrap();
-            if briefing["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["sessionId"] == "worker" && e["rootId"] == "root")
-            {
+            let events = briefing["events"].as_array().unwrap();
+            // Both, or the one still on its way counts as unread below.
+            if ["root", "worker"].iter().all(|id| {
+                events
+                    .iter()
+                    .any(|e| e["sessionId"] == *id && e["rootId"] == "root")
+            }) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

@@ -20,17 +20,18 @@ INPUTS = ('mcp-tools.json', 'mcp-help.json', 'mcp-rust-presentation.json', 'mcp-
 # runs a model (`ask_fork`).
 CHANGES = frozenset("""
     accept_task_outcome add_profile adopt_workers answer approve ask_fork attach_reference
-    brief_append brief_archive browser_act browser_close browser_evaluate browser_logs browser_open
-    browser_screenshot catch_up_lineage clone_workflow close_session comment_pull_request
-    create_pull_request create_terminal create_workflow decide_workflow_step delete_layout
-    delete_saved_session delete_workflow detach_reference disable_workflow dispatch_workflow_step
-    focus_agent link_pull_request lookout_forget lookout_note memory_forget memory_note notify
-    notify_when open_browser open_pane open_spawn_dialog open_terminal propose_job
-    propose_ticket_change react reload_config remove_job remove_library remove_own_job
-    remove_profile remove_skill reply_pull_request report_progress resolve_manager_request
-    resolve_pull_request_thread respawn_with resume_session run_job run_ui_action save_config
-    save_layout save_library save_saved_session select_default_workflow select_project_workflow
-    send_message set_approval_gate set_model signal spawn_agent start_workflow tell_peer_lookout
+    board_image brief_append brief_archive browser_act browser_close browser_evaluate
+    browser_logs browser_open browser_screenshot catch_up_lineage clone_workflow close_session
+    comment_pull_request create_pull_request create_terminal create_workflow
+    decide_workflow_step delete_layout delete_saved_session delete_workflow detach_reference
+    disable_workflow dispatch_workflow_step focus_agent link_pull_request lookout_forget
+    lookout_note memory_forget memory_note notify notify_when open_browser open_pane
+    open_spawn_dialog open_terminal propose_job propose_ticket_change publish_board react
+    reload_config remove_job remove_library remove_own_job remove_profile remove_skill
+    reply_pull_request report_progress resolve_manager_request resolve_pull_request_thread
+    respawn_with resume_session run_job run_ui_action save_config save_layout save_library
+    save_saved_session select_default_workflow select_project_workflow send_message
+    set_approval_gate set_model signal spawn_agent start_workflow tell_peer_lookout
     terminal_input terminal_resize ticket_proposals triage_lineage update_profile
     update_task_references update_workflow write_file write_job write_skill
 """.split())

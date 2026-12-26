@@ -23,8 +23,8 @@ use gpui::{
 // The shared widgets are the UI prelude: every view reaches them by name
 // through `use super::*`.
 use kit::{
-    chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
-    typography, window_destroy,
+    chrome, fixed_rows, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax,
+    tokens, typography, window_destroy,
 };
 use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.
@@ -738,6 +738,7 @@ pub struct Workspace {
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
     browser: browser::BrowserUi,
+    boards: shell::boards::BoardsUi,
     /// Everything but the docked terminal, as a view of its own; see
     /// [`MainView`].
     main: Entity<MainView>,
@@ -1288,6 +1289,7 @@ impl Workspace {
             review: Default::default(),
             terminal: Default::default(),
             browser: Default::default(),
+            boards: Default::default(),
             remote: Default::default(),
             linked,
             chat: transcript::ChatUi::default(),
@@ -1441,6 +1443,7 @@ impl Workspace {
         self.palette_override = None;
         configure_theme(appearance, Some(window), cx);
         self.apply_typography(cx);
+        self.sync_board_theme(cx);
         cx.notify();
     }
 
@@ -2150,6 +2153,7 @@ impl Workspace {
         if reconnected {
             self.seen_sent = None;
             self.seen_failed.1 = None;
+            self.sync_board_theme(cx);
         }
         self.retry_failed_seen();
         // First: a turn of the session looked at is seen before anything
@@ -2176,6 +2180,7 @@ impl Workspace {
         self.sync_review(window, cx);
         self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
+        self.show_asked_board(window, cx);
         self.land_on_latest();
         if self.open_wait.1.pending() {
             let settled = !self.view.conversation.loading
@@ -2212,6 +2217,7 @@ impl Workspace {
                 self.load_titles(cx);
                 self.load_terminal_shell(cx);
                 self.load_provider_clis(cx);
+                self.read_board_design(cx);
             }
         }
         // Project names and icons appear beside every session, so the shared

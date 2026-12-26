@@ -3271,6 +3271,101 @@
       }
     },
     {
+      "name": "board_image",
+      "description": "Add a picture to the board you are making. Without path it takes your session's browser as it is now. Answers with the name to use as src, such as img-3f9a1c07b2.png.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "caption": {
+            "description": "what to notice in it, at most 12 words. Shown on a page of kind screenshots; on others write a figcaption",
+            "type": "string"
+          },
+          "fullPage": {
+            "description": "browser: the whole page, not only the window",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "whole path of a picture file: PNG, JPEG, WebP, GIF or SVG",
+            "type": "string"
+          },
+          "ref": {
+            "description": "browser: only this element, e.g. e12",
+            "type": "string"
+          },
+          "section": {
+            "description": "kind screenshots: the heading it goes under, e.g. Checkout",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "publish_board",
+      "description": "Make a page the user opens from the chat, in their own Workspacer design: a board. For screenshots of your work, reports, comparisons, plans, explainers, dashboards, reviews and prototypes. Read the boards skill first: it has the guide for each kind. For screenshots, add pictures with board_image and pass no html.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "html": {
+            "description": "the content only: no html, head, body or h1, and nothing from the network",
+            "type": "string"
+          },
+          "id": {
+            "description": "the board to replace; leave out for a new one. Send all of its content again; a summary left out stays",
+            "type": "string"
+          },
+          "kind": {
+            "description": "what it is for",
+            "enum": [
+              "screenshots",
+              "report",
+              "comparison",
+              "plan",
+              "explainer",
+              "dashboard",
+              "review",
+              "prototype"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "whole path of a file with the content, instead of html",
+            "type": "string"
+          },
+          "summary": {
+            "description": "the one sentence to remember, shown below the title",
+            "type": "string"
+          },
+          "title": {
+            "description": "what it is about, at most 8 words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "kind"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_board",
+      "description": "Without id: the user's own rules for boards, and the boards there are. Call it before you make one. With id: that board's content, to change it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the board",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
       "name": "memory_note",
       "description": "Save one fact to this project's memory, shared by every agent the user runs in it, whichever provider. To correct or update a saved note, pass its id as supersedes. Never save a password, token or key.",
       "inputSchema": {

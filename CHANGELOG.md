@@ -21,6 +21,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   marked; delete them there, or turn recording off in Settings → Integrations →
   Browser. Needs Chromium, Chrome, Brave or Edge on the machine that runs
   Workspacer. See `docs/architecture/browser.md`.
+- Boards. Any agent, Juno and Fleet Managers included, can make you a page:
+  screenshots side by side, a report, comparison, plan, explainer, dashboard,
+  code review or prototype. A card in the chat opens it in the browser pane. Pages wear your
+  theme; Settings → Integrations → Boards sets font, width and spacing and
+  opens your own stylesheet and rules. "Boards" in the palette lists them all with a
+  small picture of each, to rename, keep or delete. One nobody opened or updated for 30 days expires, unless you keep
+  it; Settings changes how long.
+  Not on the phone page or in the terminal client yet. See
+  `docs/architecture/boards.md`.
 - A card in the chat for each time an agent uses the built-in browser. While it
   works: a small live picture, the site and the current step, with Watch, Join
   in, and Allow when it wants to open a new site. Afterwards it plays the
@@ -36,16 +45,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   (Settings, Chat), because each one is a short extra request that counts toward
   your usage. Needs Claude Code 2.1.321 or newer and a session started or
   resumed after you turn it on.
-
-### Changed
-- Agents on Claude run Workspacer's read-only tools side by side instead of one at
-  a time, so checking several linked machines, pull requests or tickets takes as
-  long as the slowest one.
-- Automatic titles written by Claude send no tools: the request is about a fifth of
-  its size, and the title model can no longer try to run calls it reads in your
-  message.
-- The assistant starts with its everyday tools loaded, without a request to look
-  them up first.
 
 ### Fixed
 - A message sent the moment the assistant, or any new session, opens is no longer
@@ -71,6 +70,21 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   90%), covers macOS and Windows, which report no pressure. A config file that
   still has `maxAgents` loads; the value is ignored. The limit on scripts
   running at once stays.
+
+### Changed
+- Agents on Claude run Workspacer's read-only tools side by side instead of one at
+  a time, so checking several linked machines, pull requests or tickets takes as
+  long as the slowest one.
+- Automatic titles written by Claude send no tools: the request is about a fifth of
+  its size, and the title model can no longer try to run calls it reads in your
+  message.
+- The assistant starts with its everyday tools loaded, without a request to look
+  them up first.
+- Native app: the open file diffs under a finished turn, the Conversation history
+  page and an open subagent transcript draw only what is on screen, so a large
+  one no longer makes the whole window stutter while it is open. A reply that
+  follows hundreds of edits streams in more smoothly. On Linux, new text is laid
+  out about twice as fast, which shows most when resizing.
 
 ## [0.172.0] - 2026-12-25
 

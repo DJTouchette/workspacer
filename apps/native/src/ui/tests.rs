@@ -17,6 +17,7 @@ use wks_native::{
 
 mod archiving;
 mod background_tasks;
+mod boards;
 mod branch_review;
 mod browser;
 mod bus_requests;
@@ -31,6 +32,7 @@ mod create_pr;
 mod decisions;
 mod finished_turns;
 mod first_tidy;
+mod heavy_chat;
 mod history_screen;
 mod history_store;
 mod hosts_view;
