@@ -47,6 +47,8 @@
     "git.numstat",
     "git.push",
     "git.pull",
+    "git.fetch",
+    "worktrees.bases",
     "git.stage",
     "git.status",
     "git.unstage",

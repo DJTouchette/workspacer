@@ -113,6 +113,8 @@ const FULL: &[&str] = &[
     "git.commit",
     "git.push",
     "git.pull",
+    "git.fetch",
+    "worktrees.bases",
     "git.discard",
     "pr.providers",
     "pr.detect",

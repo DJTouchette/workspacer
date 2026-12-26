@@ -189,6 +189,8 @@
     "git.numstat",
     "git.push",
     "git.pull",
+    "git.fetch",
+    "worktrees.bases",
     "git.stage",
     "git.status",
     "git.unstage",
@@ -832,6 +834,14 @@
     "memory.list": {
       "authority": "sessions.references",
       "reason": "Rust read of the notes in the hub's project-memory.json, about the user and by project, for the user to look through (at most 300 a project). An agent's session gets only its own project's and those about the user. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; the project it acts on is the one its launch wrote in that token's stored record, so it cannot name another; a plugin or Peer is refused. No path parameter, network or process access."
+    },
+    "git.fetch": {
+      "authority": "git.pull",
+      "reason": "Rust remote refresh for review: git.pull's authenticated ambient host-path authority without its merge. cwd is canonicalized before git opens it. The hub builds the whole command: a fetch, through the same credential and transport guards as git.push, of the repository's own default and upstream branches from a remote it already has, into refs/remotes/<remote>/<branch> only (--refmap= ignores the configured refspecs; no tags, prune, FETCH_HEAD, submodules or hooks). refresh (boolean) only shortens the hub's rate limit. No caller remote, ref, URL or argv reaches git, and no work tree, index or local branch moves."
+    },
+    "worktrees.bases": {
+      "authority": "git.fetch",
+      "reason": "Rust worktree launch preview: where launch.spawn {worktree, worktreeBase} would start, with git.fetch's fetch of that one branch. cwd is canonicalized before git opens it. base (optional) is a branch, tag or hexadecimal commit name that must pass check_name (no option, revision or wildcard characters); it is resolved with rev-parse under hub-built ref prefixes. Answers names, a commit and up to 40 branch names. No worktree is made and no work tree, index or local branch moves."
     }
   },
   "renamedMethods": {

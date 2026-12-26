@@ -42,6 +42,11 @@ pub struct RunArgs {
     /// Work in a new git worktree and branch. Fails if there can be none
     #[arg(long)]
     pub worktree: bool,
+    /// What the worktree's branch starts from: a branch, tag or commit, or
+    /// HEAD for what the directory has checked out (default: the newest
+    /// default branch when the directory is on it)
+    #[arg(long, value_name = "BRANCH", requires = "worktree")]
+    pub base: Option<String>,
     /// claude, codex, antigravity, copilot, or acp:ID
     #[arg(long, default_value = "claude")]
     pub provider: String,
@@ -495,6 +500,9 @@ pub(super) async fn run(
     if run.worktree {
         params["worktree"] = true.into();
         params["requireWorktree"] = true.into();
+        if let Some(base) = &run.base {
+            params["worktreeBase"] = json!(base);
+        }
     }
     let target = match target::find(args).await? {
         Some(target) => target,
@@ -553,12 +561,17 @@ pub(super) async fn run(
         .session()
         .unwrap_or(&id)
         .to_owned();
-    if run.worktree && receipt["worktree"]["allocated"] != true {
-        // A hub that does not know `requireWorktree`.
+    let allocated = receipt["worktree"]["allocated"] == true;
+    let based = run.base.is_none() || receipt["worktree"]["base"]["commit"].is_string();
+    if run.worktree && !(allocated && based) {
+        // A hub that does not know `requireWorktree`, or `worktreeBase`.
         let stopped = signal(&client, &id, "SIGTERM", None).await;
         let why = receipt["worktree"]["error"]
             .as_str()
-            .unwrap_or("no reason given");
+            .unwrap_or(match allocated {
+                true => "this hub is too old for --base",
+                false => "no reason given",
+            });
         return Err(stop(
             exit::FAILED,
             format!(
@@ -595,13 +608,25 @@ pub(super) async fn run(
     )?;
     if receipt["worktree"]["allocated"] == true {
         writeln!(err, "{cwd}")?;
+        let base = &receipt["worktree"]["base"];
+        if let Some(commit) = base["commit"].as_str() {
+            let commit: String = commit.chars().take(7).collect();
+            let from = match base["name"].as_str() {
+                Some(name) => format!("{name} ({commit})"),
+                None => commit,
+            };
+            writeln!(err, "Starting from {}", transcript::line(&from, 200))?;
+        }
+        if let Some(note) = base["note"].as_str() {
+            writeln!(err, "Note: {}", transcript::line(note, 400))?;
+        }
     }
-    let setup = &receipt["worktree"]["setup"];
-    if setup["ok"] == false {
+    let failed = &receipt["worktree"]["setup"]["failed"];
+    if failed.is_object() {
         writeln!(
             err,
             "The worktree's setup failed: {}",
-            transcript::line(setup["error"].as_str().unwrap_or("see the hub's log"), 400)
+            transcript::line(failed["error"].as_str().unwrap_or("see the hub's log"), 400)
         )?;
     }
     let about = json!({

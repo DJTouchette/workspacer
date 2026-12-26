@@ -755,6 +755,12 @@ fn secondary_views_preserve_drafts_and_only_request_reads(cx: &mut TestAppContex
             wks_native::requests::WorkspaceRequest::BranchChanges { .. }
         ))
     ));
+    assert!(matches!(
+        commands.try_effect().unwrap(),
+        Command::Request(wks_native::requests::ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::Fetch { refresh: false, .. }
+        ))
+    ));
     assert!(commands.try_effect().is_err());
 }
 

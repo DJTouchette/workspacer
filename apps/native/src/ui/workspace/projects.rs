@@ -96,6 +96,14 @@ pub(in crate::ui) struct IdentityEditor {
 const ROW_HEIGHT: f32 = 52.;
 const VISIBLE_ROWS: usize = 5;
 
+/// `main`, or `main · 3 behind` when its upstream has moved on.
+fn on_branch(branch: String, behind: u64) -> String {
+    match behind {
+        0 => branch,
+        n => format!("{branch} · {n} behind"),
+    }
+}
+
 impl Workspace {
     pub(in crate::ui) fn pick_folder(
         &mut self,
@@ -1024,10 +1032,14 @@ impl Workspace {
         let p = self.palette();
         match self.inspection() {
             _ if self.inspecting() => (IconName::LoaderCircle, p.muted, "Checking folder…".into()),
-            Some(Ok(Inspection::Repository { branch, changes })) => (
+            Some(Ok(Inspection::Repository {
+                branch,
+                changes,
+                behind,
+            })) => (
                 IconName::CircleCheck,
                 p.success,
-                match (branch, changes) {
+                match (branch.map(|b| on_branch(b, behind)), changes) {
                     (Some(b), 0) => format!("{b} · clean"),
                     (Some(b), 1) => format!("{b} · 1 uncommitted change"),
                     (Some(b), n) => format!("{b} · {n} uncommitted changes"),

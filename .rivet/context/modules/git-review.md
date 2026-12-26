@@ -40,6 +40,28 @@ Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.
 
+## Fetching, and where a worktree starts
+
+`services/hub-rs/src/services/workspace/git/freshness.rs` is the only code that
+fetches for the user's own branches (`git.rs::fetch_commit` is for reviews).
+
+- It fetches with an explicit `refs/heads/B:refs/remotes/R/B`, so a mirror
+  refspec cannot move a local branch, and it never touches the checkout.
+- Ages: 120 s when a page opens, 5 s for Refresh, 20 s for a launch. The time of
+  the last one is kept per repository, not per worktree.
+- `git.status` never fetches. It is polled; clients call `git.fetch` and re-read.
+- `worktrees.bases` answers what `launch.spawn {worktree:true}` would start from,
+  with the same code (`freshness::start`), so the label and the launch agree.
+- An automatic start falls back to HEAD with a `note`. A base the caller named
+  (`worktreeBase`) that cannot be found refuses the launch.
+
+## Conflicts
+
+`git/conflicts.rs`: an unmerged row carries `conflict` (`markers`, `undecided` for
+a delete/modify or binary one, `resolved`). Stage all skips all but `resolved`;
+staging one file by name still works. Commit reads the staged blobs for markers and
+takes `allowMarkers` for a file that has such lines rightfully.
+
 ## Branch review (Rust hub and native app)
 
 `git.branchChanges` and `git.branchDiff`

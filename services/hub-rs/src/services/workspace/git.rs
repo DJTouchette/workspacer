@@ -11,6 +11,9 @@ use std::{
 use workspacer_kernel::{ProjectPath, methods};
 
 pub(crate) mod branch_review;
+mod conflicts;
+mod freshness;
+pub(crate) use freshness::start;
 
 /// Register one git method: the raw-parameter checks ([`admit`]), then the
 /// typed parameters.
@@ -44,6 +47,8 @@ pub(crate) fn install(registrar: &mut Registrar) {
     route(registrar, methods::GIT_COMMIT, commit);
     route(registrar, methods::GIT_PUSH, push);
     route(registrar, methods::GIT_PULL, pull);
+    route(registrar, methods::GIT_FETCH, freshness::fetch);
+    route(registrar, methods::WORKTREES_BASES, freshness::bases);
     route(registrar, methods::GIT_DISCARD, discard);
 }
 struct Output {
@@ -210,6 +215,10 @@ async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Out
             .downcast_ref::<std::io::Error>()
             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         {
+            // Starting a program in a folder that is gone fails the same way.
+            if !cwd.is_dir() {
+                return anyhow!("the folder {} no longer exists", cwd.display());
+            }
             anyhow!("could not run git (is it installed and on PATH?): {error}")
         } else {
             error
@@ -759,6 +768,7 @@ fn admit(method: &str, params: &Value) -> Result<()> {
         "git.commit" => &["cwd", "message"],
         "git.branchChanges" => &["cwd", "base"],
         "git.branchDiff" => &["cwd", "commit", "path", "oldPath"],
+        "worktrees.bases" => &["cwd", "base"],
         _ => &["cwd"],
     };
     let booleans: &[&str] = if method == "git.diff" {
@@ -767,6 +777,10 @@ fn admit(method: &str, params: &Value) -> Result<()> {
         &["staged"]
     } else if method == "git.branchDiff" {
         &["untracked"]
+    } else if method == "git.fetch" {
+        &["refresh"]
+    } else if method == "git.commit" {
+        &["allowMarkers"]
     } else {
         &[]
     };
@@ -832,6 +846,8 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
         methods::GIT_UNSTAGE => stage(parse(params)?, false).await,
         methods::GIT_COMMIT => commit(parse(params)?).await,
         methods::GIT_PULL => pull(parse(params)?).await,
+        methods::GIT_FETCH => freshness::fetch(parse(params)?).await,
+        methods::WORKTREES_BASES => freshness::bases(parse(params)?).await,
         methods::GIT_PUSH => push(parse(params)?).await,
         _ => bail!("unknown git operation"),
     }
@@ -899,14 +915,17 @@ struct FileTarget {
     #[serde(deserialize_with = "lenient")]
     path: Option<String>,
 }
-/// `git.commit { cwd, message }`.
+/// `git.commit { cwd, message, allowMarkers? }`.
 #[derive(Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct Commit {
     #[serde(deserialize_with = "lenient")]
     cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     message: Option<String>,
+    /// The conflict markers in what is staged are meant to be there.
+    #[serde(deserialize_with = "lenient")]
+    allow_markers: Option<bool>,
 }
 
 /// The requested directory, canonical, and the root of its repository.
@@ -916,7 +935,9 @@ async fn repository(cwd: &Option<ProjectPath>) -> Result<(PathBuf, PathBuf)> {
     Ok((cwd, root))
 }
 
-/// `git.status`.
+/// `git.status`: the branch, its upstream and default branch as last fetched
+/// (`git.fetch`), and the files changed. A file a merge left unresolved says
+/// what is left of it (`conflict`, see [`conflicts`]).
 async fn status(params: Repo) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
     let argv = args(&[
@@ -947,9 +968,29 @@ async fn status(params: Repo) -> Result<Value> {
     let (upstream, ahead, behind) = branch_header(header);
     let branch = header_branch(header);
     let head = head.filter(|hash| !hash.is_empty());
+    let base = match &head {
+        Some(_) => freshness::against_default(&root, branch.as_deref()).await?,
+        None => Value::Null,
+    };
+    let mut files = porcelain(body);
+    conflicts::mark(&root, &mut files);
     Ok(
-        json!({"branch":branch,"files":porcelain(body),"upstream":upstream,"ahead":ahead,"behind":behind,"root":root,"head":head}),
+        json!({"branch":branch,"files":files,"upstream":upstream,"ahead":ahead,"behind":behind,"base":base,"root":root,"head":head}),
     )
+}
+
+/// How many files of the checkout at `cwd` have changes no commit has.
+pub(crate) async fn uncommitted(cwd: &Path) -> Result<usize> {
+    let argv = args(&["status", "--porcelain", "-z", "--untracked-files=all"]);
+    let result = run(cwd, &argv).await?;
+    if !result.ok {
+        return Err(read_error(&result, "git status failed"));
+    }
+    let files = porcelain(&result.stdout);
+    // A file staged in part has a row for each side.
+    let paths: std::collections::BTreeSet<_> =
+        files.iter().filter_map(|f| f["path"].as_str()).collect();
+    Ok(paths.len())
 }
 
 /// `git.log`: the newest commits (5 by default, at most 50).
@@ -1094,7 +1135,9 @@ async fn discard(params: FileTarget) -> Result<Value> {
 }
 
 /// `git.stage` (`add`) or `git.unstage` (`unstage`): one path, or else the
-/// requested directory.
+/// requested directory. Staging a folder leaves out the files whose conflict
+/// is not resolved, and names them (`skipped`): git takes staging such a file
+/// for its resolution. Staging one by name is the caller's decision.
 async fn stage(params: FileTarget, add: bool) -> Result<Value> {
     let (cwd, root) = repository(&params.cwd).await?;
     let path = params.path.as_deref().unwrap_or("");
@@ -1115,16 +1158,34 @@ async fn stage(params: FileTarget, add: bool) -> Result<Value> {
     } else {
         args(&["reset", "-q", "HEAD", "--"])
     };
-    argv.push(target);
-    act(&root, argv).await
+    argv.push(target.clone());
+    if !add {
+        return act(&root, argv).await;
+    }
+    let mut skipped = conflicts::open(&root).await?;
+    skipped.retain(|path| *path != target);
+    argv.extend(
+        skipped
+            .iter()
+            .map(|path| format!(":(top,exclude,literal){path}")),
+    );
+    let mut reply = act(&root, argv).await?;
+    if !skipped.is_empty() {
+        reply["skipped"] = json!(skipped);
+    }
+    Ok(reply)
 }
 
-/// `git.commit`.
+/// `git.commit`. Refused while a conflict is unresolved, or when what is
+/// staged still holds conflict markers.
 async fn commit(params: Commit) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
     let message = params.message.as_deref().unwrap_or("");
     if message.trim().is_empty() {
         bail!("empty commit message");
+    }
+    if !params.allow_markers.unwrap_or(false) {
+        conflicts::refuse_staged(&root).await?;
     }
     let argv = args(&["commit", "-m", message]);
     acted(run_within(&root, &argv, COMMIT_TIMEOUT).await?, &argv)

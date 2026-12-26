@@ -186,6 +186,13 @@ exists, and no common history with the base.
 - The page opens on Branch when the branch has commits its base lacks, otherwise
   on Changed. The view and the base you pick for a folder win while the app runs.
 - The page re-reads after a turn ends and after a git action, as Changed does.
+- Opening the page and Refresh fetch the branch and the default branch, no more
+  often than every two minutes and every five seconds. "3 behind main" counts
+  against the default branch, with **Ask the agent to update from main**.
+- Files in conflict have a group of their own in Changed. Stage all leaves out the
+  unresolved ones, Commit says why it is off, and **Ask the agent to resolve**
+  sends the list. Markers that were staged can still be committed on purpose with
+  **Commit anyway**, since a file may contain such lines rightfully.
 
 A refresh of the diff you are reading keeps it on screen and keeps your place.
 Before this, every refresh scrolled to the top, so an agent finishing a turn threw

@@ -7,6 +7,71 @@
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitDone {
     pub tracking: Option<String>,
+    /// Files staging everything left alone: their conflicts are not resolved.
+    pub skipped: usize,
+}
+
+/// `git.fetch`: the remote asked, and why it could not be.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// None in a repository without one.
+    pub remote: Option<String>,
+    pub error: Option<String>,
+}
+
+/// `worktrees.bases`: where a new worktree would start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeBases {
+    /// None with a [`Self::problem`].
+    pub start: Option<StartsFrom>,
+    /// Why the base asked for cannot be used.
+    pub problem: Option<String>,
+    /// The branches on offer, the one changed last first.
+    pub branches: Vec<String>,
+    /// The branch the project folder is on.
+    pub branch: Option<String>,
+}
+
+/// The commit a worktree starts from (`launch.spawn`'s `worktree.base` too).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartsFrom {
+    /// `origin/main`; None for a commit no branch names.
+    pub name: Option<String>,
+    pub commit: String,
+    /// Why it is not what one would expect.
+    pub note: Option<String>,
+}
+
+impl StartsFrom {
+    /// `origin/main (abc1234)`, or the commit alone.
+    pub fn label(&self) -> String {
+        let short: String = self.commit.chars().take(7).collect();
+        match &self.name {
+            Some(name) => format!("{name} ({short})"),
+            None => short,
+        }
+    }
+}
+
+/// How the checked-out branch stands against the default branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgainstDefault {
+    /// `main`.
+    pub name: String,
+    pub remote: String,
+    /// Commits the default branch has that this one lacks.
+    pub behind: u64,
+}
+
+/// Where a file with a merge conflict stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    /// The markers are still in it.
+    Markers,
+    /// Nobody has chosen a side: one deleted it, or it is not text.
+    Undecided,
+    /// No marker is left; it is not staged yet.
+    Resolved,
 }
 
 /// `git.status`: the work tree's root, branch and changed files.
@@ -20,6 +85,8 @@ pub struct GitStatus {
     pub behind: u64,
     /// The commit checked out; older hubs and unborn branches report none.
     pub head: Option<String>,
+    /// None on the default branch itself, and from older hubs.
+    pub base: Option<AgainstDefault>,
     /// At most 5,000 changed files.
     pub files: Vec<StatusFile>,
 }
@@ -35,6 +102,7 @@ pub struct StatusFile {
     pub staged: String,
     /// The work-tree column (" " when unchanged).
     pub unstaged: String,
+    pub conflict: Option<Conflict>,
 }
 
 /// `git.branchChanges`: everything a branch changes compared with its base,

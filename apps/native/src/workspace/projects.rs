@@ -889,6 +889,8 @@ pub enum Inspection {
     Repository {
         branch: Option<String>,
         changes: usize,
+        /// Commits its upstream has that it lacks, as last fetched.
+        behind: u64,
     },
     NotRepository,
     /// The folder exists but git could not be read (git missing, permissions).
@@ -911,6 +913,7 @@ pub fn parse_inspection(value: &Value) -> Option<Inspection> {
         return Some(Inspection::Repository {
             branch: git["branch"].as_str().map(Into::into),
             changes: git["changes"].as_u64().unwrap_or(0) as usize,
+            behind: git["behind"].as_u64().unwrap_or(0),
         });
     }
     let error = value["gitError"].as_str().unwrap_or_default();
@@ -1525,10 +1528,13 @@ mod tests {
             Some(Inspection::Missing("No such file".into()))
         );
         assert_eq!(
-            parse_inspection(&json!({"exists": true, "git": {"branch": "main", "changes": 2}})),
+            parse_inspection(
+                &json!({"exists": true, "git": {"branch": "main", "changes": 2, "behind": 3}})
+            ),
             Some(Inspection::Repository {
                 branch: Some("main".into()),
-                changes: 2
+                changes: 2,
+                behind: 3
             })
         );
         assert_eq!(

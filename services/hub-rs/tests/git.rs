@@ -1486,3 +1486,189 @@ async fn branch_reads_refuse_options_escapes_and_short_hashes() {
         }
     }
 }
+
+/// `git.status` counts against what was last fetched, so nothing is behind
+/// until `git.fetch` looked.
+#[tokio::test]
+async fn a_fetch_shows_what_a_branch_is_behind_without_moving_it() {
+    if isolated("a_fetch_shows_what_a_branch_is_behind_without_moving_it") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    commit_file(root, "one.txt", "one\n", "base");
+    fixture_git(root, &["branch", "-M", "main"]);
+    let remote = bare_remote(root);
+    let cwd = root.to_str().unwrap();
+    let url = remote.path().to_str().unwrap();
+    fixture_git(root, &["remote", "add", "origin", url]);
+    fixture_git(root, &["push", "-q", "-u", "origin", "main"]);
+    fixture_git(root, &["checkout", "-q", "-b", "topic"]);
+    commit_file(root, "topic.txt", "topic\n", "topic");
+    fixture_git(root, &["push", "-q", "-u", "origin", "topic"]);
+    let other = tempfile::tempdir().unwrap();
+    let theirs = other.path().join("clone");
+    fixture_git(
+        other.path(),
+        &[
+            "clone",
+            "-q",
+            remote.path().to_str().unwrap(),
+            theirs.to_str().unwrap(),
+        ],
+    );
+    for (key, value) in [("user.name", "F"), ("user.email", "f@example.invalid")] {
+        fixture_git(&theirs, &["config", key, value]);
+    }
+    fixture_git(&theirs, &["checkout", "-q", "main"]);
+    for n in 0..3 {
+        commit_file(&theirs, "main.txt", &format!("{n}\n"), "main moves");
+    }
+    fixture_git(&theirs, &["push", "-q", "origin", "main"]);
+    fixture_git(&theirs, &["checkout", "-q", "topic"]);
+    commit_file(&theirs, "review.txt", "fix\n", "a reviewer's fix");
+    fixture_git(&theirs, &["push", "-q", "origin", "topic"]);
+
+    let before = call("git.status", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(before["behind"], 0);
+    assert_eq!(before["base"]["behind"], 0, "{before}");
+    let head = fixture_git(root, &["rev-parse", "HEAD"]);
+    let fetched = call("git.fetch", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(fetched["remote"], "origin");
+    assert!(fetched["error"].is_null(), "{fetched}");
+    let after = call("git.status", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(after["behind"], 1, "{after}");
+    assert_eq!(
+        after["base"],
+        json!({"name":"main","remote":"origin","ahead":1,"behind":3})
+    );
+    assert_eq!(fixture_git(root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fixture_git(root, &["status", "--porcelain"]), "");
+
+    // Rate limited: opening Changes again asks nobody.
+    let gone = remote.path().join("HEAD");
+    let kept = std::fs::read(&gone).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    let again = call("git.fetch", json!({"cwd":cwd})).await.unwrap();
+    assert!(again["error"].is_null(), "{again}");
+    std::fs::write(&gone, kept).unwrap();
+
+    // A branch deleted on the remote after its merge is no failure.
+    fixture_git(&theirs, &["push", "-q", "origin", "--delete", "topic"]);
+    fixture_git(root, &["checkout", "-q", "-b", "second"]);
+    fixture_git(root, &["config", "branch.second.remote", "origin"]);
+    fixture_git(root, &["config", "branch.second.merge", "refs/heads/topic"]);
+    let merged = call("git.fetch", json!({"cwd":cwd,"refresh":true}))
+        .await
+        .unwrap();
+    assert!(merged["error"].is_null(), "{merged}");
+
+    // The default branch is not behind itself.
+    fixture_git(root, &["checkout", "-q", "main"]);
+    let main = call("git.status", json!({"cwd":cwd})).await.unwrap();
+    assert!(main["base"].is_null(), "{main}");
+    assert_eq!(main["behind"], 3);
+}
+
+/// Staging everything takes no unresolved conflict for resolved, and what
+/// was staged with its markers is not committed.
+#[tokio::test]
+async fn conflicts_are_neither_staged_with_everything_nor_committed() {
+    if isolated("conflicts_are_neither_staged_with_everything_nor_committed") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let cwd = root.to_str().unwrap();
+    for name in ["both.txt", "done.txt", "gone.txt"] {
+        std::fs::write(root.join(name), "base\n").unwrap();
+    }
+    commit_file(root, "kept.txt", "kept\n", "base");
+    fixture_git(root, &["branch", "-M", "main"]);
+    fixture_git(root, &["checkout", "-q", "-b", "topic"]);
+    for name in ["both.txt", "done.txt", "gone.txt"] {
+        std::fs::write(root.join(name), "topic\n").unwrap();
+    }
+    fixture_git(root, &["commit", "-qam", "topic"]);
+    fixture_git(root, &["checkout", "-q", "main"]);
+    for name in ["both.txt", "done.txt"] {
+        std::fs::write(root.join(name), "main\n").unwrap();
+    }
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    fixture_git(root, &["commit", "-qam", "main"]);
+    fixture_git(root, &["checkout", "-q", "topic"]);
+    let merge = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["merge", "-q", "main"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    std::fs::write(root.join("done.txt"), "topic and main\n").unwrap();
+    std::fs::write(root.join("new.txt"), "new\n").unwrap();
+
+    let state = |status: &serde_json::Value, path: &str| {
+        let files = status["files"].as_array().unwrap();
+        let row = files.iter().find(|f| f["path"] == path);
+        row.map(|f| f["conflict"].clone()).unwrap_or_default()
+    };
+    let status = call("git.status", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(state(&status, "both.txt"), "markers");
+    assert_eq!(state(&status, "gone.txt"), "undecided");
+    assert_eq!(state(&status, "done.txt"), "resolved");
+    assert!(state(&status, "new.txt").is_null());
+
+    let staged = call("git.stage", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(staged["skipped"], json!(["both.txt", "gone.txt"]));
+    let status = call("git.status", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(state(&status, "both.txt"), "markers", "{status}");
+    assert_eq!(state(&status, "gone.txt"), "undecided");
+    assert!(state(&status, "done.txt").is_null());
+    let index = fixture_git(root, &["diff", "--cached", "--name-only"]);
+    assert!(index.contains("new.txt") && index.contains("done.txt"));
+
+    let head = fixture_git(root, &["rev-parse", "HEAD"]);
+    let refused = async |params| call("git.commit", params).await.unwrap_err().to_string();
+    let error = refused(json!({"cwd":cwd,"message":"merge"})).await;
+    assert!(error.contains("both.txt and gone.txt"), "{error}");
+
+    // An agent that ran `git add -A` itself: nothing is unmerged any more.
+    fixture_git(root, &["add", "-A"]);
+    let error = refused(json!({"cwd":cwd,"message":"merge"})).await;
+    assert!(error.contains("still in both.txt"), "{error}");
+    assert!(!error.contains("gone.txt"), "{error}");
+    assert_eq!(fixture_git(root, &["rev-parse", "HEAD"]), head);
+
+    // Resolved, and a heading underlined with equals signs, are fine.
+    std::fs::write(root.join("both.txt"), "Title\n=======\n").unwrap();
+    call("git.stage", json!({"cwd":cwd,"path":"both.txt"}))
+        .await
+        .unwrap();
+    call("git.commit", json!({"cwd":cwd,"message":"merge"}))
+        .await
+        .unwrap();
+    // Markers that belong there can still be committed, deliberately.
+    std::fs::write(
+        root.join("fixture.txt"),
+        "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n",
+    )
+    .unwrap();
+    call("git.stage", json!({"cwd":cwd})).await.unwrap();
+    refused(json!({"cwd":cwd,"message":"fixture"})).await;
+    call(
+        "git.commit",
+        json!({"cwd":cwd,"message":"fixture","allowMarkers":true}),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_that_is_gone_is_not_a_missing_git() {
+    let gone = std::env::temp_dir().join("workspacer-gone-folder-fixture");
+    let error = call("git.status", json!({"cwd":gone}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("workspacer-gone-folder-fixture"), "{error}");
+    assert!(!error.contains("installed"), "{error}");
+}

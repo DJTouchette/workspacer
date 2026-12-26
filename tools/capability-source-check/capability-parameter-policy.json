@@ -259,7 +259,9 @@
     "memory.note": "key and text are bounded inert text (60 and 600 characters, one line each) that secrets::find refuses when it seems to hold a secret; scope is one of the words user and project; supersedes is only compared with the ids of the notes about the user and the calling session's project in the hub's project-memory.json; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.recall": "query is split into words that are looked for in the notes about the user and the calling session's project; never a pattern, path or argv; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.forget": "id is only compared with stored note ids: the calling session's project's and those about the user, or any for the user's own operator clients; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
-    "memory.list": "no params but the stamp; reads the hub's own project-memory.json, only the notes about the user and the session's project when a session asks; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access"
+    "memory.list": "no params but the stamp; reads the hub's own project-memory.json, only the notes about the user and the session's project when a session asks; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
+    "git.fetch": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "worktrees.bases": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -685,6 +687,10 @@
       "path": {
         "kind": "inert",
         "reason": "The common Rust git dispatcher reads this optional field, but this method does not consult the value or pass it to git. Its repository remains selected only by canonical cwd."
+      },
+      "allowMarkers": {
+        "kind": "inert",
+        "reason": "boolean that skips the hub's own check of the staged text for conflict markers; it reaches no process and git's own refusal of unmerged files stands"
       }
     },
     "git.push": {
@@ -1571,6 +1577,26 @@
         "kind": "id",
         "reason": "names the session whose launch record says which project's notes it may use. admission::sanitize writes a session token's own id over whatever the call says and strips it from every other caller that may not assert a session (an operator token, a Peer); only the hub's own connections, such as the MCP facade that checked the token, may name one. Compared as text with stored labels; never a path or argv"
       }
+    },
+    "git.fetch": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      },
+      "refresh": {
+        "kind": "inert",
+        "reason": "boolean that selects the shorter of two fixed rate limits; it reaches no process"
+      }
+    },
+    "worktrees.bases": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      },
+      "base": {
+        "kind": "argv",
+        "reason": "a name that passes check_name, which refuses a leading '-', revision syntax and wildcards; the hub adds the ref prefix, and an unprefixed value is resolved only when it is 7 or more hexadecimal digits"
+      }
     }
   },
   "dangerousNames": {
@@ -1898,6 +1924,12 @@
     },
     "git.discard": {
       "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd/path/hash and other named reads retain their individual decisions."
+    },
+    "git.fetch": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
+    },
+    "worktrees.bases": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
     }
   }
 }

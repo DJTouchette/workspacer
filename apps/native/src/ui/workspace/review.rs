@@ -9,7 +9,7 @@
 //! reports, never outside it.
 mod branch;
 mod create_pr;
-pub(in crate::ui) use branch::BaseInput;
+pub(in crate::ui) use branch::{BASE_MENU_WIDTH, BaseInput, base_menu_row};
 #[cfg(test)]
 pub(in crate::ui) use create_pr::{LOOKUP_EVERY, PrOffer};
 
@@ -22,7 +22,8 @@ use wks_native::{
     conversation::links,
     requests::Slot,
     requests::WorkspaceRequest,
-    workspace::git::{DiffText, GitStatus},
+    workspace::asks,
+    workspace::git::{AgainstDefault, Conflict, DiffText, GitStatus},
     workspace::requests::GitAction,
 };
 
@@ -62,6 +63,8 @@ pub(in crate::ui) struct ReviewUi {
     seen: u64,
     /// The last `git-action` answer acted on.
     action_seen: u64,
+    /// The last `git-fetch` answer acted on.
+    fetch_seen: u64,
     /// Each folder's commit message.
     messages: super::drafts::Drafts,
     /// The last status the hub answered, parsed once. A refresh keeps showing
@@ -84,6 +87,8 @@ struct Status {
     ahead: u64,
     behind: u64,
     head: Option<String>,
+    /// How it stands against the default branch, unless it is that.
+    base: Option<AgainstDefault>,
     changes: Arc<Vec<Change>>,
 }
 
@@ -96,6 +101,49 @@ struct Change {
     staged: String,
     unstaged: String,
     letter: char,
+    conflict: Option<Conflict>,
+}
+
+/// A line of the change list.
+#[derive(Clone, Copy)]
+enum Listed {
+    Heading(&'static str),
+    Change(usize),
+}
+
+/// The files in conflict come first, under a heading of their own.
+fn listed(changes: &[Change]) -> Vec<Listed> {
+    let conflicts = changes.iter().filter(|c| c.conflict.is_some()).count();
+    let rows = (0..changes.len()).map(Listed::Change);
+    if conflicts == 0 {
+        return rows.collect();
+    }
+    let mut list = vec![Listed::Heading("Conflicts")];
+    list.extend(rows);
+    if conflicts < changes.len() {
+        list.insert(conflicts + 1, Listed::Heading("Other changes"));
+    }
+    list
+}
+
+/// Why nothing can be committed yet, when a conflict is why.
+fn conflict_reason(changes: &[Change]) -> Option<String> {
+    let open = changes.iter().filter(|c| c.conflict.is_some()).count();
+    let marked = changes
+        .iter()
+        .filter(|c| c.conflict == Some(Conflict::Markers))
+        .count();
+    match (open, marked) {
+        (0, _) => None,
+        (1, 1) => Some("Can’t commit: 1 file still has conflict markers.".into()),
+        (_, n) if n > 1 => Some(format!(
+            "Can’t commit: {n} files still have conflict markers."
+        )),
+        (1, _) => Some("Can’t commit: stage the file in conflict once it is resolved.".into()),
+        (n, _) => Some(format!(
+            "Can’t commit: stage the {n} files in conflict once they are resolved."
+        )),
+    }
 }
 
 impl Change {
@@ -105,13 +153,18 @@ impl Change {
     fn has_unstaged(&self) -> bool {
         self.untracked() || !self.unstaged.trim().is_empty()
     }
+    /// Git gives a file in conflict a letter in both columns, and has
+    /// neither side of it.
     fn has_staged(&self) -> bool {
-        !self.untracked() && !self.staged.trim().is_empty()
+        !self.untracked() && self.conflict.is_none() && !self.staged.trim().is_empty()
+    }
+    fn staged_in_part(&self) -> bool {
+        self.has_staged() && self.has_unstaged()
     }
 }
 
 fn review_changes_of(status: &GitStatus, root: &str) -> Vec<Change> {
-    status
+    let mut changes: Vec<Change> = status
         .files
         .iter()
         .map(|file| Change {
@@ -121,8 +174,11 @@ fn review_changes_of(status: &GitStatus, root: &str) -> Vec<Change> {
             old_path: file.old_path.clone(),
             staged: file.staged.clone(),
             unstaged: file.unstaged.clone(),
+            conflict: file.conflict,
         })
-        .collect()
+        .collect();
+    changes.sort_by_key(|change| change.conflict.is_none());
+    changes
 }
 
 /// A diff slot's state, copied out of the view.
@@ -192,7 +248,51 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.git_action(GitAction::Commit { cwd, message }, cx);
+        if let Some(reason) = conflict_reason(&self.review_changes()) {
+            self.extras.notice = reason;
+            cx.notify();
+            return;
+        }
+        self.git_action(
+            GitAction::Commit {
+                cwd,
+                message,
+                allow_markers: false,
+            },
+            cx,
+        );
+    }
+
+    /// The commit the hub refused for the conflict markers staged with it:
+    /// some files are meant to hold them.
+    fn refused_for_markers(&self) -> Option<GitAction> {
+        let state = self.view.workspace.git_action.status()?;
+        let refused = state
+            .error
+            .is_some_and(|error| error.contains("Conflict markers are still in"));
+        match state.request {
+            WorkspaceRequest::Git(GitAction::Commit { cwd, message, .. }) if refused => {
+                Some(GitAction::Commit {
+                    cwd: cwd.clone(),
+                    message: message.clone(),
+                    allow_markers: true,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Ask the session's agent to resolve what is in conflict.
+    fn ask_to_resolve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.review_changes();
+        let open: Vec<&str> = changes
+            .iter()
+            .filter(|c| c.conflict.is_some())
+            .map(|c| c.path.as_str())
+            .collect();
+        if !open.is_empty() {
+            self.ask_agent(&asks::resolve_conflicts(&open), window, cx);
+        }
     }
 
     /// Show `change`'s diff: the working tree when it has one, else staged.
@@ -392,6 +492,21 @@ impl Workspace {
             GitAction::Discard { path, .. } => {
                 self.extras.notice = format!("Discarded changes to {path}.")
             }
+            GitAction::Stage { .. } => {
+                let done = &self.view.workspace.git_action.value;
+                match done.as_deref().map_or(0, |done| done.skipped) {
+                    0 => {}
+                    1 => {
+                        self.extras.notice =
+                            "Staged everything but 1 file whose conflicts are not resolved.".into()
+                    }
+                    n => {
+                        self.extras.notice = format!(
+                            "Staged everything but {n} files whose conflicts are not resolved."
+                        )
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -439,6 +554,7 @@ impl Workspace {
             return;
         }
         self.finish_git_action(window, cx);
+        self.finish_fetch(cx);
         self.finish_pr_create(cx);
         self.finish_pr_write(window, cx);
         self.sync_changes(cx);
@@ -471,6 +587,7 @@ impl Workspace {
             ahead: value.ahead,
             behind: value.behind,
             head: value.head.clone(),
+            base: value.base.clone(),
             changes: changes.clone(),
         });
         self.sync_pr_proposal(cx);
@@ -585,6 +702,7 @@ impl Workspace {
                     .when(self.view.shell.connected, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             this.reread_review(&cwd, cx);
+                            this.fetch_review(&cwd, true, cx);
                             if this.review.mode == Mode::Commits {
                                 this.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
                             }
@@ -671,6 +789,15 @@ impl Workspace {
             .children(notice)
             .child(self.feature_message("changes"))
             .child(self.feature_message("git-action"))
+            .children(self.refused_for_markers().map(|action| {
+                div().flex().child(
+                    self.button("review-commit-anyway", "Commit anyway", !self.git_busy())
+                        .debug_selector(|| "review-commit-anyway".into())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.git_action(action.clone(), cx)),
+                        ),
+                )
+            }))
             .child(self.feature_message("pr-create"))
             .child(body)
     }
@@ -1227,7 +1354,8 @@ impl Workspace {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(toggle);
+            .child(toggle)
+            .children(self.render_behind(cx));
         if opening {
             return card.child(
                 div()
@@ -1252,6 +1380,60 @@ impl Workspace {
             Mode::Commits => card.child(self.render_commit_list(cx)),
             Mode::Changed => self.render_change_list(card, changes, root, window, cx),
         }
+    }
+
+    /// How far the branch is behind the default one, with the agent to ask
+    /// for an update; and that the counts are old, when the remote could not
+    /// be asked.
+    fn render_behind(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette();
+        let status = self.review_status()?;
+        let base = status.base.clone().filter(|base| base.behind > 0);
+        let problem = self.fetch_problem();
+        if base.is_none() && problem.is_none() {
+            return None;
+        }
+        // The conflicts of an update already begun come first.
+        let settled = status.changes.iter().all(|c| c.conflict.is_none());
+        let can_ask = settled && self.can_ask_agent(&status.cwd);
+        let line = |text: String, color: u32| {
+            div()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(color))
+                .child(text)
+        };
+        Some(
+            div()
+                .px_3()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .when_some(base, |d, base| {
+                    d.child(
+                        line(format!("{} behind {}", base.behind, base.name), p.warning)
+                            .debug_selector(|| "review-behind".into()),
+                    )
+                    .when(can_ask, |d| {
+                        let label = format!("Ask the agent to update from {}", base.name);
+                        let text = asks::update_from(&base);
+                        d.child(
+                            self.small_action("review-ask-update", label, true)
+                                .debug_selector(|| "review-ask-update".into())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ask_agent(&text, window, cx)
+                                })),
+                        )
+                    })
+                })
+                .when_some(problem, |d, problem| {
+                    d.child(
+                        line(format!("{problem}. Counted as last fetched."), p.muted)
+                            .debug_selector(|| "review-fetch-problem".into()),
+                    )
+                }),
+        )
     }
 
     fn render_review_tree(
@@ -1378,7 +1560,7 @@ impl Workspace {
     fn small_action(
         &self,
         id: impl Into<SharedString>,
-        label: &'static str,
+        label: impl Into<SharedString>,
         enabled: bool,
     ) -> Stateful<Div> {
         self.button_style(id, label, enabled, false)
@@ -1400,7 +1582,12 @@ impl Workspace {
         let p = self.palette();
         let busy = self.git_busy() || !self.view.shell.connected;
         let staged = changes.iter().filter(|c| c.has_staged()).count();
-        let unstaged = changes.iter().filter(|c| c.has_unstaged()).count();
+        // What Stage all would take: not a conflict nobody resolved.
+        let unstaged = changes
+            .iter()
+            .filter(|c| c.has_unstaged())
+            .filter(|c| matches!(c.conflict, None | Some(Conflict::Resolved)))
+            .count();
         let status = self.review_status();
         let (ahead, behind) = status.map_or((0, 0), |s| (s.ahead, s.behind));
         let unpublished = status.is_some_and(|s| s.upstream.is_none() && s.branch.is_some());
@@ -1421,12 +1608,18 @@ impl Workspace {
                 .into_any_element()
         } else {
             let rows = changes.clone();
+            let list = listed(&rows);
             uniform_list(
                 "review-changes",
-                rows.len(),
+                list.len(),
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .map(|ix| this.change_row(ix, &rows[ix], busy, cx))
+                        .map(|at| match list[at] {
+                            Listed::Heading(text) => this.change_heading(text, cx),
+                            Listed::Change(ix) => {
+                                this.change_row(ix, &rows[ix], busy, cx).into_any_element()
+                            }
+                        })
                         .collect::<Vec<_>>()
                 }),
             )
@@ -1483,7 +1676,8 @@ impl Workspace {
                         }))
                     }),
             );
-        let can_commit = !busy && staged > 0;
+        let conflicts = conflict_reason(changes);
+        let can_commit = !busy && staged > 0 && conflicts.is_none();
         let can_push = !busy && (ahead > 0 || unpublished);
         // The first push of an untracked branch publishes and tracks it.
         let push_label: SharedString = if unpublished {
@@ -1576,7 +1770,16 @@ impl Workspace {
                         )
                     }),
             )
-            .when(staged == 0 && !changes.is_empty(), |d| {
+            .when_some(conflicts.clone(), |d, reason| {
+                d.child(
+                    div()
+                        .debug_selector(|| "review-commit-off".into())
+                        .text_size(px(chrome::scale::CAPTION))
+                        .text_color(rgb(p.warning))
+                        .child(reason),
+                )
+            })
+            .when(staged == 0 && conflicts.is_none() && !changes.is_empty(), |d| {
                 d.child(
                     div()
                         .text_size(px(chrome::scale::CAPTION))
@@ -1596,6 +1799,36 @@ impl Workspace {
             });
         let _ = window;
         card.child(bulk).child(list).child(composer)
+    }
+
+    fn change_heading(&self, text: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
+        let ask = text == "Conflicts" && self.can_ask_agent(&cwd);
+        div()
+            .h(px(CHANGE_ROW_HEIGHT))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(chrome::scale::CAPTION))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.muted))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .when(text == "Conflicts", |d| {
+                d.debug_selector(|| "review-conflicts".into())
+                    .text_color(rgb(p.warning))
+            })
+            .when(ask, |d| {
+                d.child(
+                    self.small_action("review-ask-resolve", "Ask the agent to resolve", true)
+                        .debug_selector(|| "review-ask-resolve".into())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.ask_to_resolve(window, cx)),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 
     fn change_row(
@@ -1652,7 +1885,20 @@ impl Workspace {
             p,
         )
         .on_click(cx.listener(move |this, _, _, cx| this.show_diff(&clicked, None, cx)))
-        .when(change.has_staged() && change.has_unstaged(), |d| {
+        .when_some(change.conflict, |d, conflict| {
+            let (text, color) = match conflict {
+                Conflict::Markers => ("markers left", p.warning),
+                Conflict::Undecided => ("choose a side", p.warning),
+                Conflict::Resolved => ("resolved", p.success),
+            };
+            d.child(
+                div()
+                    .text_size(px(scale::OVERLINE))
+                    .text_color(rgb(color))
+                    .child(text),
+            )
+        })
+        .when(change.staged_in_part(), |d| {
             d.child(
                 div()
                     .text_size(px(scale::OVERLINE))
@@ -1660,14 +1906,17 @@ impl Workspace {
                     .child("partly staged"),
             )
         })
-        .when(change.has_staged() && !change.has_unstaged(), |d| {
-            d.child(
-                div()
-                    .text_size(px(scale::OVERLINE))
-                    .text_color(rgb(p.accent))
-                    .child("staged"),
-            )
-        })
+        .when(
+            change.has_staged() && !change.has_unstaged() && change.conflict.is_none(),
+            |d| {
+                d.child(
+                    div()
+                        .text_size(px(scale::OVERLINE))
+                        .text_color(rgb(p.accent))
+                        .child("staged"),
+                )
+            },
+        )
         .child(file_letter(change.letter, p))
         .child(toggle)
     }

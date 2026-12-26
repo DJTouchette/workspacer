@@ -8,8 +8,9 @@ use super::decode::{lenient, object};
 use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
-    BaseChoice, BranchBase, BranchChanges, BranchFile, CardDiff, Commit, DiffText, GitDone, GitLog,
-    GitStatus, Numstat, StatusFile, TurnChanges,
+    AgainstDefault, BaseChoice, BranchBase, BranchChanges, BranchFile, CardDiff, Commit, Conflict,
+    DiffText, Fetched, GitDone, GitLog, GitStatus, Numstat, StartsFrom, StatusFile, TurnChanges,
+    WorktreeBases,
 };
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
@@ -146,6 +147,11 @@ impl Reply for GitStatus {
             ahead: reply["ahead"].as_u64().unwrap_or(0),
             behind: reply["behind"].as_u64().unwrap_or(0),
             head: text(&reply["head"]).filter(|h| !h.is_empty()),
+            base: text(&reply["base"]["name"]).map(|name| AgainstDefault {
+                name,
+                remote: text(&reply["base"]["remote"]).unwrap_or_default(),
+                behind: reply["base"]["behind"].as_u64().unwrap_or(0),
+            }),
             files: reply["files"]
                 .as_array()
                 .into_iter()
@@ -157,8 +163,53 @@ impl Reply for GitStatus {
                         old_path: text(&file["orig_path"]).filter(|p| !p.is_empty()),
                         staged: text(&file["staged"]).unwrap_or_else(|| " ".into()),
                         unstaged: text(&file["unstaged"]).unwrap_or_else(|| " ".into()),
+                        conflict: match file["conflict"].as_str() {
+                            Some("markers") => Some(Conflict::Markers),
+                            Some("undecided") => Some(Conflict::Undecided),
+                            Some("resolved") => Some(Conflict::Resolved),
+                            _ => None,
+                        },
                     })
                 })
+                .collect(),
+        })
+    }
+}
+
+/// `git.fetch`; no answer unless an object.
+impl Reply for Fetched {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(Fetched {
+            remote: text(&reply["remote"]),
+            error: text(&reply["error"]),
+        })
+    }
+}
+
+/// A worktree's start: `{name?, commit, note?}`; none without a commit.
+pub fn starts_from(value: &Value) -> Option<StartsFrom> {
+    let named = |key: &str| text(&value[key]).filter(|t| !t.is_empty());
+    Some(StartsFrom {
+        commit: named("commit")?,
+        name: named("name"),
+        note: named("note"),
+    })
+}
+
+/// `worktrees.bases`; no answer unless an object.
+impl Reply for WorktreeBases {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(WorktreeBases {
+            start: starts_from(&reply["start"]),
+            problem: text(&reply["problem"]),
+            branch: text(&reply["branch"]),
+            branches: reply["branches"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(text)
                 .collect(),
         })
     }
@@ -310,6 +361,7 @@ impl Reply for GitDone {
     fn parse(reply: &Value) -> Option<Self> {
         Some(GitDone {
             tracking: text(&reply["tracking"]),
+            skipped: reply["skipped"].as_array().map_or(0, Vec::len),
         })
     }
 }

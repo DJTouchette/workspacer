@@ -278,6 +278,8 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         // over what git itself is given (`workspace/git.rs`).
         "git.commit" => 600,
         "git.push" | "git.pull" => 300,
+        // The remote has 45 seconds to answer.
+        "git.fetch" => 60,
         // It may publish the branch first, a push with its hooks, and then
         // asks the provider several times.
         "pr.create" => 420,

@@ -802,6 +802,7 @@ pub(in crate::ui) fn resume_request(session: &Session, text: String) -> NewSessi
         resume_session_id: Some(session.id.to_string()),
         acp_agent: session.acp_agent.clone(),
         worktree: false,
+        worktree_base: None,
         profile_id: None,
         // The hub keeps a resumed session's link from its own record.
         continues_from: None,

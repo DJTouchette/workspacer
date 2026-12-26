@@ -2178,6 +2178,7 @@ impl Workspace {
         self.sync_terminals(window, cx);
         self.sync_browser(window, cx);
         self.sync_review(window, cx);
+        self.sync_worktree_start(cx);
         self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
         self.show_asked_board(window, cx);
@@ -2757,6 +2758,7 @@ impl Workspace {
         }
         self.new_session = true;
         self.screen = Screen::Conversation;
+        self.reset_worktree_start(cx);
         self.load_projects(cx);
         self.watch_launch_targets(cx);
         if self.projects.picker_open {
@@ -2814,6 +2816,7 @@ impl Workspace {
             resume_session_id: self.extras.resume.clone(),
             acp_agent: self.acp_agent.clone(),
             worktree: self.worktree_requested(),
+            worktree_base: self.worktree_base(),
             profile_id: self.launch_profile_id(),
             account_from: None,
             continues_from: None,

@@ -57,6 +57,8 @@ pub enum GitAction {
     Commit {
         cwd: String,
         message: String,
+        /// The user says the conflict markers staged belong there.
+        allow_markers: bool,
     },
     Push {
         cwd: String,
@@ -347,6 +349,19 @@ pub enum Request {
     Changes {
         cwd: String,
     },
+    /// Learn where the reviewed branch and the default one are on the remote
+    /// (`git.fetch`): the hub asks again only after a while, sooner when the
+    /// user said `refresh`.
+    Fetch {
+        cwd: String,
+        refresh: bool,
+    },
+    /// Where a new worktree of `cwd` would start, and what it could start
+    /// from instead (`worktrees.bases`). It may fetch.
+    WorktreeBases {
+        cwd: String,
+        base: Option<String>,
+    },
     Diff {
         cwd: String,
         path: String,
@@ -476,6 +491,8 @@ impl Policy for Request {
             | Self::TicketAttachment { .. }
             | Self::SaveTicketAttachment { .. }
             | Self::Changes { .. }
+            | Self::Fetch { .. }
+            | Self::WorktreeBases { .. }
             | Self::Diff { .. }
             | Self::Log { .. }
             | Self::CommitDiff { .. }
@@ -535,6 +552,8 @@ impl Policy for Request {
             Self::TicketAttachment { .. } => "ticket-attachment",
             Self::SaveTicketAttachment { .. } => "ticket-attachment-save",
             Self::Changes { .. } => "changes",
+            Self::Fetch { .. } => "git-fetch",
+            Self::WorktreeBases { .. } => "worktree-bases",
             Self::BranchChanges { .. } => "branch-changes",
             Self::Diff { .. } | Self::CommitDiff { .. } | Self::BranchDiff { .. } => "diff",
             Self::Log { .. } => "git-log",
@@ -573,6 +592,8 @@ impl Policy for Request {
 
     fn method(&self) -> Option<&'static str> {
         match self {
+            Self::Fetch { .. } => Some(methods::GIT_FETCH),
+            Self::WorktreeBases { .. } => Some(methods::WORKTREES_BASES),
             Self::PrThreads(_) => Some(methods::PR_THREADS),
             Self::PrDetails(_) => Some(methods::PR_GET),
             Self::PrInbox { .. } => Some(methods::PR_INBOX),
@@ -632,6 +653,10 @@ impl Policy for Request {
             // Agent form asks on every open) instead of blanking it.
             (Self::InspectProject { path }, Self::InspectProject { path: was }) => {
                 path == was && !before_failed
+            }
+            // Another base of the same folder: the branches on offer stay.
+            (Self::WorktreeBases { cwd, .. }, Self::WorktreeBases { cwd: was, .. }) => {
+                cwd == was && !before_failed
             }
             // A refresh of the same pull request keeps it on screen.
             (Self::PrThreads(pr), Self::PrThreads(was))
@@ -949,6 +974,18 @@ impl Request {
                     .unwrap_or_else(|e| Err(e.into()))
             }
             Self::Changes { cwd } => backend.call(methods::GIT_STATUS, json!({"cwd":cwd})).await,
+            Self::Fetch { cwd, refresh } => {
+                backend
+                    .call(methods::GIT_FETCH, json!({"cwd":cwd,"refresh":refresh}))
+                    .await
+            }
+            Self::WorktreeBases { cwd, base } => {
+                let mut params = json!({"cwd":cwd});
+                if let Some(base) = base {
+                    params["base"] = json!(base);
+                }
+                backend.call(methods::WORKTREES_BASES, params).await
+            }
             Self::Diff {
                 cwd,
                 path,
@@ -1006,9 +1043,17 @@ impl Request {
                         methods::GIT_UNSTAGE,
                         json!({"cwd":cwd,"path":path.as_deref().unwrap_or("")}),
                     ),
-                    GitAction::Commit { cwd, message } => {
+                    GitAction::Commit {
+                        cwd,
+                        message,
+                        allow_markers,
+                    } => {
                         ensure!(!message.trim().is_empty(), "Write a commit message first.");
-                        (methods::GIT_COMMIT, json!({"cwd":cwd,"message":message}))
+                        let mut params = json!({"cwd":cwd,"message":message});
+                        if *allow_markers {
+                            params["allowMarkers"] = json!(true);
+                        }
+                        (methods::GIT_COMMIT, params)
                     }
                     GitAction::Push { cwd } => (methods::GIT_PUSH, json!({"cwd":cwd})),
                     GitAction::Pull { cwd } => (methods::GIT_PULL, json!({"cwd":cwd})),
@@ -1296,7 +1341,8 @@ async fn inspect_project(backend: &Backend, path: &str) -> Result<Value> {
         match backend.call(methods::GIT_STATUS, json!({"cwd":path})).await {
             Ok(status) => {
                 let (branch, changes) = status_summary(&status);
-                json!({"path":path,"exists":true,"git":{"branch":branch,"changes":changes}})
+                json!({"path":path,"exists":true,
+                    "git":{"branch":branch,"changes":changes,"behind":status["behind"]}})
             }
             Err(error) => json!({"path":path,"exists":true,"gitError":error.to_string()}),
         },
