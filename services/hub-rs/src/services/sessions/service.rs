@@ -1188,6 +1188,16 @@ impl Sessions {
                 .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now)),
         );
         let mut rows: Vec<Value> = rows.into_iter().map(|row| self.enrich(row)).collect();
+        // Not ended by anyone: the closing app stopped it, and its parent is
+        // still waiting (`list_agents` shows it to that parent).
+        if let Some(open) = &self.roster.open {
+            for row in &mut rows {
+                let view = SessionRow::new(row);
+                if view.over() && open.closed_with_app(view.id_str()) {
+                    row["pausedWithApp"] = true.into();
+                }
+            }
+        }
         rows.extend(self.remote_proxies.read().unwrap().values().cloned());
         Value::Array(rows)
     }

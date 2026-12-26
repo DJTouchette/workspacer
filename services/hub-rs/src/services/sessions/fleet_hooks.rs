@@ -200,6 +200,15 @@ pub(crate) trait WakeObserver: Send + Sync {
     fn worked(&self, id: &str);
     fn observe(&self, row: &Value, now_ms: i64);
     fn forget(&self, id: &str);
+    /// `id` is about to be stopped, by the user or (`false`) by an agent.
+    fn stopping(&self, _id: &str, _by_user: bool) {}
+    /// How the children of `id` stand, when the closing app left some of
+    /// their work untold: put before the user's next message to it, whose
+    /// outcome [`WakeObserver::children_told`] reports.
+    fn children_note(&self, _id: &str) -> Option<String> {
+        None
+    }
+    fn children_told(&self, _id: &str, _delivered: bool) {}
 }
 
 /// Held while a manual lineage edit (close, reparent) runs.

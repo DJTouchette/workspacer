@@ -954,7 +954,17 @@ impl Workspace {
             "Turn on Vim navigation"
         };
         let has_session = self.selected_session().is_some();
-        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 12] = [
+        let assistant = format!("Open {}", self.assistant_name());
+        let commands: [(&str, &str, &str, &str, IconName, bool, Command); 13] = [
+            (
+                "open-assistant",
+                &assistant,
+                "juno lookout assistant ask fleet what happened",
+                "",
+                IconName::Bot,
+                self.lookout_reachable(),
+                |this, _, cx| this.click_lookout(cx),
+            ),
             (
                 "toggle-browser",
                 "Toggle browser",

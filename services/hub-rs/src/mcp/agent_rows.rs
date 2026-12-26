@@ -79,13 +79,18 @@ fn camel(key: &str) -> String {
 }
 
 /// `include_ended` keeps stopped sessions, which the hub holds for days after
-/// they end; the overview is of the ones that run or that a message resumes.
-pub(super) fn overview(rows: Value, include_ended: bool) -> Value {
+/// they end; the overview is of the ones that run or that a message resumes,
+/// and of `caller`'s own children that the closing app paused: work it is
+/// still waiting for, though only the user can bring them back.
+pub(super) fn overview(rows: Value, include_ended: bool, caller: &str) -> Value {
+    let paused_child = |row: &Value| {
+        !caller.is_empty() && row["pausedWithApp"] == true && row["parentSessionId"] == caller
+    };
     let Value::Array(rows) = rows else {
         return rows;
     };
     rows.into_iter()
-        .filter(|row| include_ended || !SessionRow::new(row).over())
+        .filter(|row| include_ended || !SessionRow::new(row).over() || paused_child(row))
         .map(|row| {
             let mut row = fleet_view(row);
             compact(&mut row);
@@ -124,7 +129,7 @@ mod tests {
             "not-an-object"
         ]);
         assert_eq!(
-            overview(rows, false),
+            overview(rows, false, ""),
             json!([
                 {
                     "sessionId": "a",
@@ -141,10 +146,10 @@ mod tests {
     #[test]
     fn non_array_results_pass_through() {
         assert_eq!(
-            overview(json!({"error": "x"}), false),
+            overview(json!({"error": "x"}), false, ""),
             json!({"error": "x"})
         );
-        assert_eq!(overview(Value::Null, false), Value::Null);
+        assert_eq!(overview(Value::Null, false, ""), Value::Null);
     }
 
     #[test]
@@ -160,8 +165,22 @@ mod tests {
                 .map(|row| row["sessionId"].as_str().unwrap().to_owned())
                 .collect()
         };
-        assert_eq!(ids(overview(rows.clone(), false)), ["live", "paused"]);
-        assert_eq!(ids(overview(rows, true)), ["live", "paused", "over"]);
+        assert_eq!(ids(overview(rows.clone(), false, "")), ["live", "paused"]);
+        assert_eq!(ids(overview(rows, true, "")), ["live", "paused", "over"]);
+    }
+
+    #[test]
+    fn a_parent_sees_its_own_children_the_closing_app_paused() {
+        let rows = json!([
+            {"sessionId": "mine", "status": "ended", "mode": "stopped", "parentSessionId": "p", "pausedWithApp": true},
+            {"sessionId": "closed", "status": "ended", "mode": "stopped", "parentSessionId": "p"},
+            {"sessionId": "other", "status": "ended", "mode": "stopped", "parentSessionId": "q", "pausedWithApp": true},
+        ]);
+        let listed = overview(rows.clone(), false, "p");
+        assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(listed[0]["sessionId"], "mine");
+        assert_eq!(listed[0]["pausedWithApp"], true);
+        assert_eq!(overview(rows, false, ""), json!([]));
     }
 
     #[test]
@@ -178,7 +197,7 @@ mod tests {
             "pendingQuestions": null, "pendingRequestId": "r1",
         }]);
         assert_eq!(
-            overview(row, false),
+            overview(row, false, ""),
             json!([{
                 "sessionId": "a", "status": "active",
                 "promptCache": {"contextTokens": 5}, "statusLine": {"costUSD": 1},
@@ -193,7 +212,8 @@ mod tests {
         assert_eq!(
             overview(
                 json!([{"sessionId": "a", "new_field": 1, "pending": {"kind": "new"}}]),
-                false
+                false,
+                ""
             ),
             json!([{"sessionId": "a", "new_field": 1, "pending": {"kind": "new"}}])
         );

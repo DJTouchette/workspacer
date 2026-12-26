@@ -9,7 +9,7 @@ fn refresh(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
-fn ready_workspace(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
+pub(super) fn ready_workspace(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
     let mut view = state("a");
     Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
     visual.update(|window, cx| {

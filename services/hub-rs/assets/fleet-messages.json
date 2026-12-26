@@ -10,6 +10,9 @@
   "alternateHeaders": {
     "worker-finished": "[fleet] Worker FAILED — did not complete:"
   },
+  "endedHeaders": {
+    "worker-finished": "[fleet] Worker ended without finishing its turn:"
+  },
   "tails": {
     "worker-finished": "A \"structured result\" block below is the worker's own machine-readable report for a dispatch you gave a resultSchema — prefer its fields verbatim over re-deriving them from the prose. The worker's complete final message (when longer than its bullet excerpt) is included above — read it from this wake instead of fetching the conversation; use get_conversation (lastMessage:true for just the final message, or sinceSeq) only if you need more context. Append one line to that project's .workspacer/brief.md \"## Recently\" (and adjust \"## Now\"), then report the outcome briefly with session:<id> references. If it was not one of your dispatches, a one-line acknowledgement is enough.",
     "worker-escalated": "This is a terminal escalation, NOT a completed outcome. Read the validated \"worker escalation\" block above and do not record the task as landed in a brief's \"## Recently\". Resolve or obtain the named authority/decision, then either answer the worker with send_message or redispatch the remaining work with respawn_with. Keep the dispatch open until the task actually completes.",
@@ -27,5 +30,8 @@
   "failedNote": "A \"FAILED\" entry did NOT complete its task — the agent reported an error (an API failure, an out-of-credits refusal, an overload) and stopped there. Its last reply is that error, NOT a result: do not record it in a brief's \"## Recently\" as work landed. Treat the dispatch as still open — re-dispatch it (respawn_with) or escalate the cause to the user if it is an account/quota problem no retry will fix.",
   "ordinaryFailedNote": "A \"FAILED\" child did not complete its task. Inspect the reported error, then adjust the task or start a focused follow-up with spawn-agent.",
   "creditBalanceNote": "A FAILED entry's reason names the credit-balance refusal: Claude Code reported \"Credit balance is too low\". On a subscription this usually means the Claude Code CLI is signed in with stale or wrong credentials. Open a terminal, run claude, then type /logout and then /login, and sign in with your subscription account. Then retry this agent. If Claude Code is signed in with an API key or console billing rather than a subscription, this is a real empty balance instead: add credits in the Anthropic Console.",
-  "stoppedNote": "A \"stopped/killed\" entry's session ENDED (killed or exited) rather than going idle — treat its last reply as possibly incomplete, not as a clean finish."
+  "stoppedNote": "A \"stopped/killed\" entry's session ENDED (killed or exited) rather than going idle — treat its last reply as possibly incomplete, not as a clean finish.",
+  "endedNote": "An entry says how its session ended: \"stopped by the user\" was the user's own decision, so leave that work alone unless they ask for it. \"its process ended\" was an accident, and \"interrupted when the app closed\" cut the work short. Treat the last reply of each as incomplete, not as a result. A message cannot bring one back that was interrupted: the user can continue it, or respawn_with starts its work again.",
+  "runningNote": "An entry with children still running has only ended its turn. They report to it, not to you, and it usually goes on when they do: you are told again then. Do not treat this reply as its final result.",
+  "childrenTail": "One that was interrupted is not running, and a message from you cannot bring it back: the user can continue it, or respawn_with starts its work again."
 }

@@ -1068,7 +1068,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Preserve remote rows' hub on subsequent calls.",
+      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Your own children that the closing app paused are listed, marked pausedWithApp: only the user can bring them back. Preserve remote rows' hub on subsequent calls.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
@@ -3624,7 +3624,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Preserve remote rows' hub on subsequent calls.",
+      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Your own children that the closing app paused are listed, marked pausedWithApp: only the user can bring them back. Preserve remote rows' hub on subsequent calls.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
@@ -3963,7 +3963,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Preserve remote rows' hub on subsequent calls.",
+      "description": "List the running agents' state and attention needs across local and federated hubs. Ended sessions are left out unless includeEnded is set. Your own children that the closing app paused are listed, marked pausedWithApp: only the user can bring them back. Preserve remote rows' hub on subsequent calls.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
