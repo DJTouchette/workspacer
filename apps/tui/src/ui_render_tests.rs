@@ -230,6 +230,7 @@ fn every_overlay_changes_what_is_drawn() {
 
     let mut rename = app_with_agents();
     rename.rename = Some(crate::app::RenameForm {
+        session: None,
         cwd: "/tmp/alpha".into(),
         input: "renamed".into(),
     });
@@ -497,6 +498,7 @@ fn overlays() -> Vec<Overlay> {
         }),
         ("rename", |a: &mut App| {
             a.rename = Some(crate::app::RenameForm {
+                session: None,
                 cwd: "/tmp/alpha".into(),
                 input: "x".into(),
             })

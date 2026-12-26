@@ -26,9 +26,9 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
     let idle = total.saturating_sub(waiting + busy + offline);
     let cost: f64 = fleet()
         .filter_map(|a| derive_stats(a, app.status_lines.get(a.session_id.as_str())).cost)
-        .sum();
-    // Rate limits are account-wide (identical across sessions) — show the first
-    // session that reports them.
+        .fold(0.0, |total, cost| total + cost); // an empty sum() is -0
+                                                // Rate limits are account-wide (identical across sessions) — show the first
+                                                // session that reports them.
     let rate = app.status_lines.values().find(|s| {
         s.five_hour_pct.is_some() || s.seven_day_pct.is_some() || s.monthly_pct.is_some()
     });
@@ -148,6 +148,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
             Some(h) => format!("{} [{h}]", app.agent_name(a)),
             None => app.agent_name(a),
         };
+        let name = format!("{}{name}", "  ".repeat(a.depth.min(MAX_INDENT)));
         let (state_txt, state_style) = if a.hub_offline {
             ("hub offline", Style::default().fg(t.dim))
         } else {

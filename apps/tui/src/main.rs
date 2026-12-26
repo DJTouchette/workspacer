@@ -54,26 +54,21 @@ use app::{App, AppMsg};
 #[derive(Parser, Debug)]
 #[command(name = "wks-tui", about = "Terminal client for workspacer agents")]
 struct Cli {
-    /// claudemon REST base URL — the daemon the TUI reads and controls.
-    #[arg(
-        long,
-        env = "WKS_CLAUDEMON_URL",
-        default_value = DEFAULT_CLAUDEMON_URL
-    )]
-    claudemon_url: String,
+    /// claudemon's own address, to talk to it without a hub (default:
+    /// http://127.0.0.1:7891). Not used when there is a hub.
+    #[arg(long, env = "WKS_CLAUDEMON_URL", value_name = "URL")]
+    claudemon_url: Option<String>,
 
-    /// Don't auto-launch claudemon if it isn't already listening. By default a
-    /// loopback URL starts it and stops it on exit; pass this to connect only
-    /// to a daemon started elsewhere (e.g. by a `workspacer serve`).
+    /// Never start a hub or claudemon. Without an address, whatever is missing
+    /// on this machine is started, and stopped on exit.
     #[arg(long)]
     no_spawn: bool,
 
-    /// Hub bus URL. The default local bootstrap owns the standalone Rust
-    /// backend; existing or remote servers are only adopted. This overrides the
-    /// address (as does `hubUrl` in tui.json); pass `--direct` to bypass the
-    /// bus entirely.
-    #[arg(long, env = "WKS_HUB_BUS", default_value = DEFAULT_BUS_URL)]
-    bus: String,
+    /// The hub's address, such as wss://hub.example (default: the one running
+    /// on this machine; `hubUrl` in tui.json is another way to give it).
+    /// Nothing is started for an address that is given.
+    #[arg(long, env = "WKS_HUB_BUS", value_name = "URL")]
+    bus: Option<String>,
 
     /// Bypass the hub bus and talk to claudemon directly (the standalone path).
     #[arg(long)]
@@ -84,43 +79,47 @@ struct Cli {
     bus_token: Option<String>,
 }
 
-/// The built-in hub bus address. Also the sentinel for "the user didn't pass
-/// `--bus`": only then may tui.json's `hubUrl` take over.
+/// Where a hub on this machine listens unless told otherwise.
 const DEFAULT_BUS_URL: &str = "ws://127.0.0.1:7895/bus";
-/// The same for `--claudemon-url`.
+/// The same for claudemon.
 const DEFAULT_CLAUDEMON_URL: &str = "http://127.0.0.1:7891";
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut cli = Cli::parse();
+    let cli = Cli::parse();
     // Config is loaded before the daemons come up because it can name the hub
     // (`hubUrl` / `hubToken` in tui.json).
     let config = config::load();
 
+    let given = |address: &Option<String>| {
+        let address = address.as_deref().map(str::trim);
+        address.filter(|a| !a.is_empty()).map(str::to_owned)
+    };
+    // --bus/WKS_HUB_BUS, then tui.json `hubUrl`.
+    let hub = given(&cli.bus)
+        .or_else(|| given(&config.hub_url))
+        .map(|url| daemons::bus_url(&url));
+    let engine = given(&cli.claudemon_url);
+    // An engine's address on its own asks for that engine: a hub found on this
+    // machine would be in front of another one.
+    let direct = cli.direct || (hub.is_none() && engine.is_some());
+
     // With no address or token given anywhere, join the desktop app running on
     // this machine: its hub, engine and token are its own.
-    let running = (cli.bus == DEFAULT_BUS_URL
-        && cli.claudemon_url == DEFAULT_CLAUDEMON_URL
+    let running = (!cli.direct
+        && hub.is_none()
+        && engine.is_none()
         && cli.bus_token.is_none()
-        && config.hub_url.is_none()
         && config.hub_token.is_none())
     .then(running_app::find)
     .flatten();
-    if let Some(app) = &running {
-        cli.bus = app.bus_url.clone();
-        cli.claudemon_url = app.claudemon_url.clone();
-        cli.bus_token = app.token.clone();
-    }
-
-    // Bus by default; `--direct` opts back into talking to claudemon directly.
-    // Address precedence: --bus/WKS_HUB_BUS, then tui.json `hubUrl`, then the
-    // loopback default.
-    let mut bus_url = (!cli.direct).then(|| {
-        if cli.bus == DEFAULT_BUS_URL {
-            config.hub_url.clone().unwrap_or_else(|| cli.bus.clone())
-        } else {
-            cli.bus.clone()
-        }
+    let claudemon_url = engine
+        .or_else(|| running.as_ref().map(|app| app.claudemon_url.clone()))
+        .unwrap_or_else(|| DEFAULT_CLAUDEMON_URL.into());
+    let hub_given = hub.is_some();
+    let mut bus_url = (!direct).then(|| {
+        hub.or_else(|| running.as_ref().map(|app| app.bus_url.clone()))
+            .unwrap_or_else(|| DEFAULT_BUS_URL.into())
     });
 
     // A hub started by `workspacer serve` guards `/bus` with the token it
@@ -132,15 +131,16 @@ async fn main() -> Result<()> {
     let mut bus_token = cli
         .bus_token
         .clone()
+        .or_else(|| running.as_ref().and_then(|app| app.token.clone()))
         .or_else(|| config.hub_token.clone())
         .or_else(config::hub_token);
 
     // Start the shared Rust backend (or direct claudemon) before taking over
     // the screen. The guard stops only resources this TUI started.
     let _daemons = daemons::ensure(
-        &cli.claudemon_url,
+        &claudemon_url,
         bus_url.as_deref(),
-        !cli.no_spawn && running.is_none(),
+        !cli.no_spawn && running.is_none() && (!hub_given || cli.direct),
     );
     // A backend first started above may just have created the pairing token.
     if bus_token.is_none() {
@@ -149,8 +149,9 @@ async fn main() -> Result<()> {
 
     // Robustness: if we'd use a loopback bus but nothing's listening (e.g. the
     // hub binary isn't built), fall back to claudemon-direct so the TUI still
-    // works. An explicitly-remote bus is the user's responsibility — respected.
-    if let Some(url) = bus_url.clone() {
+    // works. An address that was given is respected: the TUI waits for that hub
+    // and says why it cannot reach it, never showing another machine's agents.
+    if let Some(url) = bus_url.clone().filter(|_| !hub_given) {
         if daemons::loopback_bus_unreachable(&url, bus_token.as_deref()) {
             eprintln!(
                 "[wks-tui] hub bus not usable at {url}; using claudemon directly \
@@ -160,15 +161,13 @@ async fn main() -> Result<()> {
         }
     }
 
-    let claudemon = claudemon::Claudemon::new(cli.claudemon_url.clone());
+    let claudemon = claudemon::Claudemon::new(claudemon_url.clone());
     let profiles = profiles::load();
     let library = library::load();
 
-    // In bus mode the TUI is a thin bus client: driving routes through the brain
-    // and terminals stream over pty.bytes. The agent *list* stays claudemon-owned
-    // (the bus serves the desktop's enriched, camelCase shape the TUI can't read),
-    // so sessions.snapshot is just a nudge to re-pull. `--direct` (or an unreachable
-    // bus) keeps the pure claudemon path.
+    // In bus mode the TUI is a client of the hub alone: the list, chats, status
+    // lines and terminals come from it, and everything is driven through it.
+    // `--direct` (or an unusable default bus) talks to claudemon alone.
     let (bus, bus_events) = match bus_url.as_ref() {
         Some(url) => {
             let (client, events) = bus::BusClient::connect(url.clone(), bus_token.clone());
@@ -193,7 +192,7 @@ async fn main() -> Result<()> {
     let mut terminal = setup_terminal()?;
     let res = run(
         &mut terminal,
-        cli.claudemon_url,
+        claudemon_url,
         claudemon,
         bus,
         bus_events,
@@ -221,25 +220,27 @@ async fn run(
 ) -> Result<()> {
     let (msg_tx, msgs) = mpsc::unbounded_channel::<AppMsg>();
     let (pty_tx, pty) = mpsc::unbounded_channel::<claudemon::PtyChunk>();
+    // Without a hub, the engine's own feeds. With one they stay silent, but
+    // open: a closed daemon feed ends the loop.
+    let (_daemon_tx, mut daemon) = mpsc::unbounded_channel();
+    let (_status_tx, mut status) = mpsc::unbounded_channel();
+    let (_conv_tx, mut conv) = mpsc::unbounded_channel();
+    if bus.is_none() {
+        daemon = claudemon::spawn_events(events_url.clone());
+        status = claudemon::spawn_status_lines(events_url.clone());
+        conv = claudemon::spawn_conversation_deltas(events_url);
+    }
     let queues = event_loop::Queues {
-        daemon: claudemon::spawn_events(events_url.clone()),
+        daemon,
         msgs,
         pty,
-        status: claudemon::spawn_status_lines(events_url.clone()),
-        conv: claudemon::spawn_conversation_deltas(events_url),
+        status,
+        conv,
         bus: bus_events,
     };
     let mut app = App::new(claudemon, profiles, library, config, msg_tx, pty_tx);
+    // The list and the rest are read once it is connected (`on_connected`).
     app.set_bus(bus);
-    // Seed the agent list from the bus when in bus mode (works even with no
-    // direct claudemon, e.g. a remote hub). Live updates arrive as events below.
-    if app.has_bus() {
-        app.refresh();
-    }
-    // Project identities are config, and the bus is the only way to reach it —
-    // the call queues until the socket is up. Off-bus this is a no-op and every
-    // mark is derived from its path, which is the design (see `projects.rs`).
-    app.refresh_projects();
 
     event_loop::run(terminal, &mut app, EventStream::new(), queues).await
 }

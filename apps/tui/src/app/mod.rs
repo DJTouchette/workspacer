@@ -467,6 +467,7 @@ impl App {
 
     /// Attach (or clear) the hub-bus client after construction.
     pub fn set_bus(&mut self, bus: Option<crate::bus::BusClient>) {
+        self.claudemon.set_hub(bus.clone());
         self.bus = bus;
     }
 
@@ -490,6 +491,12 @@ impl App {
         let mut drv = self.driver();
         drv.hub = self.hub_of(sid);
         drv
+    }
+
+    /// The title of the open tab if it is a shell, which no agent list has.
+    pub fn open_shell_tab(&self) -> Option<&str> {
+        let tab = self.workspace()?.active_tab()?;
+        (tab.kind == TabKind::Shell).then_some(tab.title.as_str())
     }
 
     /// The peer hub a session lives on, or `None` for local sessions.
@@ -946,12 +953,8 @@ impl App {
         }
     }
 
-    /// Re-pull the agent list from claudemon. The TUI's `Agent` model is
-    /// claudemon's REST shape (snake_case, `mode`/`pending`/`usage`); the hub
-    /// bus instead serves the desktop's enriched, camelCase view, which doesn't
-    /// deserialize here — so even in bus mode the list is owned by claudemon
-    /// (always reachable in the loopback setups). The bus stays the transport
-    /// for driving (the [`Driver`]), PTY bytes, and statuslines.
+    /// Re-pull the agent list: the hub's when there is one, else the engine's
+    /// (see [`Claudemon`]). The hub also publishes each row that changes.
     ///
     /// This one reads at once: for what the user did, and a (re)connect. A
     /// change somebody else made goes through [`App::on_changed`], whose reads
@@ -1002,9 +1005,14 @@ impl App {
             return;
         }
         // Hub-stamped events come from a PEER hub via the federation link; they
-        // feed the remote store only. Unstamped events keep their existing
-        // meaning untouched — the local fleet stays claudemon-sourced, and
-        // double-sourcing it is the bug this branch exists to prevent.
+        // feed the remote store only, and unstamped ones only the local fleet.
+        if let (None, Some(sid)) = (
+            &ev.hub,
+            ev.topic.strip_prefix(events::SESSIONS_CONVERSATION_PREFIX),
+        ) {
+            self.apply_bus_conversation(sid, ev.data);
+            return;
+        }
         if let Some(hub) = ev.hub.clone() {
             self.apply_remote_event(hub.as_str(), ev);
             return;
@@ -1012,7 +1020,14 @@ impl App {
         match ev.topic.as_str() {
             // The bus (re)connected: (re)seed the federated fleet. Quiet no-op
             // against a hub without federation.
+            crate::bus::TOPIC_BUS_DISCONNECTED => {
+                self.on_disconnected();
+                if let Some(error) = ev.data.as_str() {
+                    self.set_toast(format!("cannot reach the hub: {error}"));
+                }
+            }
             crate::bus::TOPIC_BUS_CONNECTED => {
+                self.on_connected();
                 self.seed_federation();
                 // Changes made while we were away have no replay: re-read.
                 self.seed_open_sessions();
@@ -1045,13 +1060,17 @@ impl App {
                     self.apply_node_change(node);
                 }
             }
-            // The list itself is refreshed from claudemon (see `refresh`); a bus
-            // snapshot is just a nudge that something changed, so re-pull.
-            events::SESSIONS_SNAPSHOT => self.on_changed(),
+            // The whole row; one that cannot be read asks for the list.
+            events::SESSIONS_SNAPSHOT => match crate::federation::local_agent(&ev.data) {
+                Some(agent) => self.upsert_local(agent),
+                None => self.on_changed(),
+            },
             events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             crate::open_sessions::TOPIC_CHANGED => {
                 if let Some(set) = crate::open_sessions::OpenSessions::from_document(&ev.data) {
                     self.adopt_open_sessions(set, true);
+                    // Hidden or shown again: which sessions the hub lists.
+                    self.on_changed();
                 }
             }
             events::HUB_PEER_CONNECTED => {

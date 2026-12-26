@@ -3,17 +3,17 @@
 A terminal client for [workspacer](../README.md). It monitors every live Claude
 agent and drives it from a terminal with no Electron window open.
 
-By default it's a thin client of the **hub bus**: driving (message / approve /
-answer / signal / spawn), the agent list (`sessions.snapshot` / `sessions.statusline`),
-and the live terminal (`pty.bytes`) all flow through the hub's headless **brain**
-provider — the same capabilities the native app and `/remote` web client use, so
-every client mirrors one source of truth. For a loopback bus it auto-spawns the
-hub + brain (and claudemon), so it Just Works standalone.
+By default it's a client of the **hub** alone: the agent list, the chats, the
+status lines, the live terminals and everything it drives (message / approve /
+answer / signal / spawn / rename) go through it, as in the desktop app and on the
+phone, so every client shows the same. It never needs claudemon's own address.
+With no hub running on this machine it starts one.
 
 Pass `--direct` to bypass the bus and talk to **claudemon**'s REST + SSE API
 directly (the original standalone path) — useful when the hub binary isn't built
-or you want one fewer process. The TUI also falls back to this automatically if a
-loopback bus isn't reachable.
+or you want one fewer process. `--claudemon-url` without a hub's address does the
+same. The TUI also falls back to this by itself if no address was given and no hub
+could be reached or started here.
 
 The TUI is a working bus client for monitoring, control, spawning, raw PTY
 terminal views, tabs/splits, library insertion, notes, and attention
@@ -148,8 +148,11 @@ analytics and rich browser/editor workflows. See
   answer.
 - **Messaging** — send a prompt to an agent that's at an input prompt.
 - **Signals** — `x` interrupt (SIGINT), `X` stop (SIGTERM).
-- **Rename / respawn** — `e` gives an agent a custom name (per project / cwd,
-  persisted to `~/.config/workspacer/tui-names.json`); `S` respawns a stopped
+- **Needs you** — counts approvals and questions; an agent that finished its turn
+  is idle. An agent started by another is listed under it.
+- **Rename / respawn** — `e` renames an agent. The hub keeps the name and every
+  client shows it; with `--direct` the name is for the directory, persisted to
+  `~/.config/workspacer/tui-names.json`. `S` respawns a stopped
   agent with a fresh Claude in its working directory.
 - **Notes** — `N` opens a per-project markdown scratchpad (`i` to edit, `esc` to
   save), persisted per cwd to `~/.config/workspacer/tui-notes.json`.
@@ -169,7 +172,7 @@ analytics and rich browser/editor workflows. See
 | `m` | jump to the next agent needing attention |
 | `y` / `n` / `a` | approve / deny / always (if it has a pending approval) |
 | `1`–`9` | answer a pending question |
-| `e` | rename (a custom per-project name, persisted) |
+| `e` | rename |
 | `S` | respawn a stopped agent (fresh Claude in its cwd) |
 | `W` | open the runs overlay — workflow runs, subagents + plan |
 | `C` | dock the changes pane — files the agent changed |
@@ -280,10 +283,18 @@ and remain externally owned. Build it with `make build-rust-backend`, or set
 `WKS_RUST_BACKEND_BIN`; discovery also checks the TUI executable's directory and
 PATH. No Go hub or brain is launched.
 
-`--direct` starts only standalone claudemon when needed. Build claudemon in-tree
-or set `WKS_CLAUDEMON_BIN`. `--no-spawn` never starts services. Each configured
-endpoint keeps its own loopback ownership check: a remote bus does not implicitly
-change a separately selected local claudemon URL.
+Nothing is started for an address you give, on this machine or another. The TUI
+waits for that hub, and says why it cannot reach it:
+
+```sh
+wks-tui --bus wss://hub.example --bus-token TOKEN   # or ws://127.0.0.1:7995
+```
+
+`WKS_HUB_BUS` and `hubUrl` in `tui.json` do the same. The `/bus` at the end may be
+left out, and `https://` stands for `wss://`.
+
+`--direct` starts only standalone claudemon, on port 7891, when needed. Build
+claudemon in-tree or set `WKS_CLAUDEMON_BIN`. `--no-spawn` never starts services.
 
 If an external claudemon already owns the engine without a hub, the TUI leaves it
 alone and can use its existing direct-mode fallback. Start a complete Rust backend
@@ -291,16 +302,11 @@ through that engine's owner to use shared bus services. Newly created pairing
 credentials are reread after bootstrap before connecting.
 
 With no address or token given, it joins the desktop app running on this machine,
-read from the app's own data folder. Otherwise it talks to
-`http://127.0.0.1:7891`. Override with:
+read from the app's own data folder, or else the hub at `ws://127.0.0.1:7895/bus`.
 
-```sh
-wks-tui --claudemon-url http://my-host:7891
-```
-
-If you see a persistent **"reconnecting…"** in the header, claudemon isn't
-reachable — either its binary is missing (check the startup diagnostics) or you
-passed `--no-spawn` with nothing running.
+If you see a persistent **"reconnecting…"** in the header, the hub (or, with
+`--direct`, claudemon) isn't reachable: nothing runs at the address, its token is
+another one, or the binary is missing (check the startup diagnostics).
 
 ## Testing
 

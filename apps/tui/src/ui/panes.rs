@@ -8,7 +8,10 @@ pub(super) fn render_terminal(f: &mut Frame, area: Rect, app: &mut App) {
     let title = app
         .chat_agent()
         .map(|a| format!(" {} ", app.agent_name(a)))
-        .unwrap_or_else(|| " session ended ".into());
+        .unwrap_or_else(|| match app.open_shell_tab() {
+            Some(shell) => format!(" {shell} "),
+            None => " session ended ".into(),
+        });
     let border = if app.term_attached() { accent } else { dim };
     let bottom = if app.term_attached() {
         Line::from(Span::styled(

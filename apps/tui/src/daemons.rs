@@ -64,27 +64,49 @@ enum Bootstrap {
     Rust,
 }
 fn bootstrap(bus_url: Option<&str>, enabled: bool) -> Bootstrap {
-    if !enabled {
-        Bootstrap::None
-    } else if bus_url.is_some_and(is_loopback) {
-        Bootstrap::Rust
-    } else {
-        Bootstrap::Direct
+    match bus_url {
+        _ if !enabled => Bootstrap::None,
+        None => Bootstrap::Direct,
+        Some(url) if is_loopback(url) => Bootstrap::Rust,
+        Some(_) => Bootstrap::None,
     }
 }
-/// Only the returned guard owns new children. A remote bus is never bootstrapped;
-/// the separately configured daemon may still be local, matching direct mode.
+/// Only the returned guard owns new children. `enabled` is false for a hub
+/// whose address was given: that one is somebody's to run, and an engine
+/// started beside it would show none of its agents.
 pub fn ensure(claudemon_url: &str, bus_url: Option<&str>, enabled: bool) -> Daemons {
     let mut daemons = Daemons::none();
     match bootstrap(bus_url, enabled) {
         Bootstrap::None => return daemons,
-        Bootstrap::Rust => ensure_rust_backend(&mut daemons, bus_url.unwrap(), claudemon_url),
+        Bootstrap::Rust => {
+            let bus_url = bus_url.unwrap();
+            ensure_rust_backend(&mut daemons, bus_url, claudemon_url);
+            // Its engine is its own, on whichever port.
+            if port_open(parse_bus_addr(bus_url).1) {
+                return daemons;
+            }
+        }
         Bootstrap::Direct => (),
     }
     // This also supports the established direct fallback if the shared backend
     // could not start. It never launches the retired Go hub or brain.
     ensure_claudemon(&mut daemons, claudemon_url);
     daemons
+}
+
+/// A hub address as the bus is dialled: `http` and `https` are its web pages'
+/// spelling of `ws` and `wss`, and one without a path means `/bus`.
+pub fn bus_url(address: &str) -> String {
+    let address = address.trim();
+    let (scheme, rest) = address.split_once("://").unwrap_or(("ws", address));
+    let scheme = match scheme {
+        "http" => "ws",
+        "https" => "wss",
+        other => other,
+    };
+    let rest = rest.trim_end_matches('/');
+    let path = if rest.contains('/') { "" } else { "/bus" };
+    format!("{scheme}://{rest}{path}")
 }
 
 fn rust_backend_bin() -> Option<PathBuf> {
@@ -158,8 +180,12 @@ fn ensure_rust_backend(daemons: &mut Daemons, bus_url: &str, claudemon_url: &str
 }
 
 fn ensure_claudemon(daemons: &mut Daemons, claudemon_url: &str) {
-    if !is_loopback(claudemon_url) || port_open(CLAUDEMON_API_PORT) {
-        return; // remote, or already listening
+    // Remote, on a port this does not start one at, or already listening.
+    if !is_loopback(claudemon_url)
+        || engine_port(claudemon_url) != CLAUDEMON_API_PORT
+        || port_open(CLAUDEMON_API_PORT)
+    {
+        return;
     }
     match claudemon_bin() {
         Some(bin) => match spawn(
@@ -184,6 +210,14 @@ fn ensure_claudemon(daemons: &mut Daemons, claudemon_url: &str) {
              or set WKS_CLAUDEMON_BIN. Staying in reconnect until it's reachable."
         ),
     }
+}
+
+/// The port of a claudemon address, which is plain HTTP.
+fn engine_port(url: &str) -> u16 {
+    let authority = url.split("://").nth(1).unwrap_or(url);
+    let authority = authority.split('/').next().unwrap_or("");
+    let port = authority.rsplit_once(':').map(|(_, port)| port.parse());
+    port.and_then(Result::ok).unwrap_or(80)
 }
 
 /// True when `url` is a loopback bus we'd manage but it isn't usable — the
@@ -357,7 +391,7 @@ mod tests {
         );
         assert_eq!(
             bootstrap(Some("wss://remote.example/bus"), true),
-            Bootstrap::Direct
+            Bootstrap::None
         );
         assert_eq!(bootstrap(None, true), Bootstrap::Direct);
         assert_eq!(
@@ -366,6 +400,33 @@ mod tests {
         );
         assert_eq!(bootstrap(None, false), Bootstrap::None);
     }
+    #[test]
+    fn no_engine_is_started_beside_a_hub_or_at_a_port_nobody_asked_for() {
+        let hub = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hub = format!("ws://{}/bus", hub.local_addr().unwrap());
+        // The hub's engine answers on some other port than the default.
+        let daemons = ensure(super::super::DEFAULT_CLAUDEMON_URL, Some(&hub), true);
+        assert!(daemons.children.is_empty() && daemons.rust_backend.is_none());
+        let daemons = ensure("http://127.0.0.1:1", None, true);
+        assert!(daemons.children.is_empty());
+        assert_eq!(engine_port("http://127.0.0.1:7891"), 7891);
+        assert_eq!(engine_port("http://localhost/x"), 80);
+    }
+
+    #[test]
+    fn a_hub_address_may_leave_out_the_path_or_be_the_web_pages() {
+        for (given, dialled) in [
+            ("ws://den:7995", "ws://den:7995/bus"),
+            ("wss://hub.example/", "wss://hub.example/bus"),
+            ("https://hub.example", "wss://hub.example/bus"),
+            ("http://127.0.0.1:7895/bus", "ws://127.0.0.1:7895/bus"),
+            ("wss://hub.example/team/bus", "wss://hub.example/team/bus"),
+            ("den:7995", "ws://den:7995/bus"),
+        ] {
+            assert_eq!(bus_url(given), dialled);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn rust_owner_closes_parent_pipe_before_resorting_to_kill() {

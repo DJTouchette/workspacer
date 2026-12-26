@@ -46,6 +46,8 @@ struct State {
 pub(crate) struct Shared {
     state: Mutex<State>,
     asked: Notify,
+    /// Read stopped history too, which a hub lists apart.
+    pub(super) history: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -151,7 +153,10 @@ impl Roster {
 
     /// One read; `None` when it failed or took too long.
     async fn read_once(&self, started: Instant) -> Option<Vec<Agent>> {
-        let read = self.claudemon.list();
+        let history = &self.shared.history;
+        let read = self
+            .claudemon
+            .list(history.load(std::sync::atomic::Ordering::Relaxed));
         tokio::pin!(read);
         let mut limit = READ_LIMIT;
         loop {

@@ -45,6 +45,8 @@ pub struct BusEvent {
 /// events alone can't fix restart-blindness, and the bus client is otherwise
 /// silent about its own connection state.
 pub const TOPIC_BUS_CONNECTED: &str = "_bus.connected";
+/// The connection ended, or (with the reason as text) could not be made.
+pub const TOPIC_BUS_DISCONNECTED: &str = "_bus.disconnected";
 
 /// Synthetic topic carrying the hub's `hello` greeting — the TIER this
 /// connection authenticated as (`scope`, plus the method allowlist a scoped
@@ -168,6 +170,14 @@ fn dial_request(
     Ok(request)
 }
 
+fn disconnected(error: Option<&str>) -> BusEvent {
+    BusEvent {
+        topic: TOPIC_BUS_DISCONNECTED.to_string(),
+        data: error.map_or(Value::Null, Value::from),
+        hub: None,
+    }
+}
+
 async fn run(
     url: String,
     token: Option<String>,
@@ -178,6 +188,7 @@ async fn run(
     let mut topics: Vec<String> = Vec::new();
     let mut counter: u64 = 1;
     let mut backoff = Duration::from_secs(1);
+    let mut refused: Option<String> = None;
 
     loop {
         let conn = match dial_request(&url, &token) {
@@ -190,7 +201,14 @@ async fn run(
         };
         let ws = match conn {
             Ok((ws, _)) => ws,
-            Err(_) => {
+            Err(error) => {
+                // Said once per reason: a hub that is down, or one that
+                // refuses the token, answers every try the same.
+                let error = error.to_string();
+                if refused.as_ref() != Some(&error) {
+                    let _ = event_tx.send(disconnected(Some(&error)));
+                    refused = Some(error);
+                }
                 tokio::time::sleep(backoff).await;
                 if backoff < Duration::from_secs(10) {
                     backoff *= 2;
@@ -199,6 +217,7 @@ async fn run(
             }
         };
         backoff = Duration::from_secs(1);
+        refused = None;
         let (mut write, mut read) = ws.split();
 
         // Tell the app the socket is (back) up, so call-seeded state (the
@@ -221,11 +240,18 @@ async fn run(
             tokio::select! {
                 cmd = cmd_rx.recv() => match cmd {
                     None => return, // handle dropped → shut down
-                    Some(Command::Subscribe(t)) => {
+                    Some(Command::Subscribe(mut t)) => {
+                        // Asking again for what is followed already is free.
+                        t.retain(|topic| !topics.contains(topic));
+                        if t.is_empty() {
+                            continue;
+                        }
                         let frame = json!({ "op": "subscribe", "topics": t });
                         let _ = write.send(Message::Text(frame.to_string())).await;
                         topics.extend(t);
                     }
+                    // Queued while the hub was away, and given up since.
+                    Some(Command::Call { reply, .. }) if reply.is_closed() => {}
                     Some(Command::Call { method, params, reply }) => {
                         let id = format!("c{counter}");
                         counter += 1;
@@ -265,6 +291,7 @@ async fn run(
 
         // Disconnected — fail any in-flight calls so callers don't hang, then
         // loop back to reconnect.
+        let _ = event_tx.send(disconnected(None));
         for (_, tx) in pending.drain() {
             let _ = tx.send(Err(OutcomeUnknown("bus disconnected").into()));
         }
@@ -593,6 +620,23 @@ impl Driver {
                 .map(|_| ()),
             None => self.claudemon.resize(sid, cols, rows).await,
         }
+    }
+
+    /// Name a session. The hub keeps the name, so every client shows it;
+    /// without one there is nowhere to keep it.
+    pub async fn rename(&self, sid: &str, name: &str) -> Result<()> {
+        let bus = self
+            .bus
+            .as_ref()
+            .ok_or_else(|| anyhow!("no hub to keep the name"))?;
+        check_ok(
+            bus.call(
+                &self.method(methods::SESSIONS_RENAME),
+                json!({ "sessionId": sid, "name": name }),
+            )
+            .await?,
+        )
+        .map(drop)
     }
 
     /// Live model/effort switch. On the bus this is `sessions.setModel`, qualified

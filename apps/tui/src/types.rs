@@ -438,9 +438,20 @@ pub struct Agent {
     pub lookout: bool,
     /// Stopped, and its id is still in the hub's shared open set
     /// (`sessionOpen`): its app closed rather than it being ended, so it is
-    /// Paused and resumable. Set by the fleet fold, never by the wire.
+    /// Paused and resumable. Set by the fleet fold; a linked machine's row
+    /// says it itself.
     #[serde(skip)]
     pub paused: bool,
+    /// The session that started this one, on the same machine. Known by hubs.
+    #[serde(default, alias = "parentSessionId")]
+    pub parent: Option<SessionId>,
+    /// How far under listed parents its row sits. Set when a list is made.
+    #[serde(skip)]
+    pub depth: usize,
+    /// What the row brought of [`App::status_lines`], for a session whose
+    /// live line has yet to arrive.
+    #[serde(default, deserialize_with = "lenient")]
+    pub status_line: Option<StatusLine>,
     /// A launch this client showed early that failed or was not answered
     /// in time: what its row reads instead of its state (see
     /// `crate::app::LaunchFailure::label`). Set by the fleet fold only.
@@ -564,10 +575,10 @@ impl Agent {
         self.mode == SessionMode::Responding && self.resting_until.is_some_and(|t| t > now_ms)
     }
 
-    /// True when the agent needs the user: an approval, a question, or a chat
-    /// prompt awaiting the next message (matches the `/remote` semantics).
+    /// True when the agent cannot go on without the user: an approval or a
+    /// question. One that finished its turn waits for nothing.
     pub fn is_waiting(&self) -> bool {
-        self.mode.awaits_user()
+        matches!(self.mode, SessionMode::Approval | SessionMode::Question)
     }
 
     /// The window to MEASURE this session's context against, in tokens, or
@@ -597,7 +608,7 @@ impl Agent {
         self.hub.is_some()
     }
 
-    /// `is_waiting`, minus tombstones: a session whose hub is offline can't be
+    /// [`Agent::is_waiting`], minus tombstones: a session whose hub is offline can't be
     /// acted on, so it must not count toward "needs you" or be a `m`-jump stop.
     pub fn needs_you(&self) -> bool {
         self.is_waiting() && !self.hub_offline
@@ -924,6 +935,11 @@ impl ConvFold {
             && field("seq") == Some(self.seq)
             && self.window_first.is_some()
             && self.window_first == field("window_first_seq")
+    }
+
+    /// Whether the fold ends at item `seq` of log life `epoch`.
+    pub fn is_at(&self, seq: Option<u64>, epoch: u64) -> bool {
+        self.epoch == Some(epoch) && seq == Some(self.seq)
     }
 
     /// Record the log life a delta frame counts in. A reset frame starts the
@@ -2738,11 +2754,11 @@ mod tests {
         .unwrap()
     }
 
-    /// "input" — user's turn to type the next message.
+    /// "input" — its turn is over; the user may answer, or not.
     #[test]
-    fn mode_input_is_waiting_not_busy() {
+    fn mode_input_is_neither_waiting_nor_busy() {
         let a = agent_with_mode("input");
-        assert!(a.is_waiting(), "input must be waiting");
+        assert!(!a.is_waiting(), "a finished turn waits for nothing");
         assert!(!a.is_busy(), "input must not be busy");
         assert_eq!(a.state(), "input");
     }
@@ -2820,7 +2836,7 @@ mod tests {
     #[test]
     fn mode_classification_table() {
         let cases: &[(&str, bool, bool)] = &[
-            ("input", true, false),
+            ("input", false, false),
             ("approval", true, false),
             ("question", true, false),
             ("responding", false, true),

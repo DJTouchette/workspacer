@@ -13,6 +13,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use workspacer_kernel::methods;
 
 use crate::types::{Agent, SessionId, SessionMode};
 
@@ -89,20 +90,35 @@ pub enum DaemonEvent {
     Changed,
 }
 
+/// The engine that runs the sessions: spoken to over its own HTTP API, or
+/// through the hub in front of it when there is one. The hub may be on another
+/// machine or another port, where the engine's own address leads nowhere (or
+/// to a different engine), so with a hub nothing here uses `base`.
 #[derive(Clone)]
 pub struct Claudemon {
     /// Base URL, e.g. `http://127.0.0.1:7891`.
     base: String,
+    hub: Option<crate::bus::BusClient>,
 }
 
 impl Claudemon {
     pub fn new(base: String) -> Self {
-        Claudemon { base }
+        Claudemon { base, hub: None }
+    }
+
+    /// Go through `hub` from here on, or straight to the engine.
+    pub fn set_hub(&mut self, hub: Option<crate::bus::BusClient>) {
+        self.hub = hub;
     }
 
     // ── reads ───────────────────────────────────────────────────────────────
 
-    pub async fn list(&self) -> Result<Vec<Agent>> {
+    /// The sessions. The engine lists stopped history too; a hub lists what
+    /// its sidebar has, and the rest only when `history` asks for it.
+    pub async fn list(&self, history: bool) -> Result<Vec<Agent>> {
+        if let Some(hub) = &self.hub {
+            return hub_list(hub, history).await;
+        }
         let v = self.get_json("/sessions").await?;
         // An answer that is not the list (one cut short, say) is a failed
         // read, not an empty fleet.
@@ -112,6 +128,14 @@ impl Claudemon {
     /// Parsed conversation (`{ items: [...] }`) — richer than `/transcript`
     /// (carries tool results / work-log items joined to their calls).
     pub async fn conversation(&self, session_id: &str) -> Result<Value> {
+        if let Some(hub) = &self.hub {
+            return hub
+                .call(
+                    methods::SESSIONS_CONVERSATION,
+                    json!({ "sessionId": session_id }),
+                )
+                .await;
+        }
         self.get_json(&format!("/sessions/{session_id}/conversation"))
             .await
     }
@@ -121,6 +145,14 @@ impl Claudemon {
     /// `first_seq` says older retained items exist; a daemon too old to know
     /// `limit` ignores it and answers whole, which reads as "nothing older".
     pub async fn conversation_window(&self, session_id: &str, limit: usize) -> Result<Value> {
+        if let Some(hub) = &self.hub {
+            return hub
+                .call(
+                    methods::SESSIONS_CONVERSATION,
+                    json!({ "sessionId": session_id, "limit": limit }),
+                )
+                .await;
+        }
         self.get_json(&format!(
             "/sessions/{session_id}/conversation?limit={limit}"
         ))
@@ -134,10 +166,17 @@ impl Claudemon {
         struct Row {
             mode: SessionMode,
         }
-        let v = self
-            .get_json(&format!("/sessions/{session_id}"))
-            .await
-            .ok()?;
+        let read = match &self.hub {
+            Some(hub) => {
+                hub.call(
+                    methods::SESSIONS_SNAPSHOT,
+                    json!({ "sessionId": session_id }),
+                )
+                .await
+            }
+            None => self.get_json(&format!("/sessions/{session_id}")).await,
+        };
+        let v = read.ok()?;
         Row::deserialize(&v).ok().map(|row| row.mode)
     }
 
@@ -194,6 +233,10 @@ impl Claudemon {
     }
 
     pub async fn signal(&self, session_id: &str, signal: &str) -> Result<()> {
+        if let Some(hub) = &self.hub {
+            let params = json!({ "sessionId": session_id, "signal": signal });
+            return hub.call(methods::SESSIONS_SIGNAL, params).await.map(drop);
+        }
         self.post_ok(
             &format!("/sessions/{session_id}/signal"),
             &json!({ "signal": signal }),
@@ -353,6 +396,14 @@ impl Claudemon {
     /// List the models a managed provider can launch with, live-queried from its
     /// CLI (`GET /providers/:provider/models`). An empty list is valid.
     pub async fn provider_models(&self, provider: &str, cwd: &str) -> Result<Vec<ProviderModel>> {
+        if let Some(hub) = &self.hub {
+            let mut params = json!({ "provider": provider });
+            if !cwd.is_empty() {
+                params["cwd"] = json!(cwd);
+            }
+            let rows = hub.call(methods::LAUNCH_MODELS, params).await?;
+            return Ok(serde_json::from_value(rows)?);
+        }
         let mut q = format!("/providers/{provider}/models");
         if !cwd.is_empty() {
             q.push_str(&format!("?cwd={}", encode(cwd)));
@@ -372,6 +423,13 @@ impl Claudemon {
     /// (no newline munging), which is what we want for a live terminal.
     pub async fn input_bytes(&self, session_id: &str, bytes: &[u8]) -> Result<()> {
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        if let Some(hub) = &self.hub {
+            let params = json!({ "sessionId": session_id, "bytesB64": b64 });
+            return hub
+                .call(methods::SESSIONS_TERMINAL_INPUT, params)
+                .await
+                .map(drop);
+        }
         self.post_ok(
             &format!("/sessions/{session_id}/input"),
             &json!({ "bytes_b64": b64, "newline": false }),
@@ -460,6 +518,24 @@ impl Claudemon {
                 }
             }
         }
+    }
+
+    /// Start plain `shell` in `cwd`. Behind a hub it is the default shell of
+    /// the hub's machine: `shell` is this one's.
+    pub async fn open_shell(&self, shell: String, cwd: String) -> Result<SessionId> {
+        if let Some(hub) = &self.hub {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Opened {
+                session_id: SessionId,
+            }
+            let opened = hub
+                .call(methods::TERMINALS_CREATE, json!({ "cwd": cwd }))
+                .await?;
+            return Ok(serde_json::from_value::<Opened>(opened)?.session_id);
+        }
+        self.spawn(vec![shell], cwd, serde_json::Map::new(), "", None)
+            .await
     }
 
     /// Spawn a Claude session in a fresh PTY. Returns the assigned session id.
@@ -587,6 +663,28 @@ pub(crate) fn add_model_wire_fields(body: &mut Value, provider: &str, model: &st
         body["model"] = json!(legacy);
         body["model_identity"] = json!(legacy);
     }
+}
+
+/// A hub's sessions, newest `sessions.recent` rows behind them if asked. A
+/// linked machine's rows are the federated store's (see `crate::federation`).
+async fn hub_list(hub: &crate::bus::BusClient, history: bool) -> Result<Vec<Agent>> {
+    let rows = hub.call(methods::SESSIONS_SNAPSHOTS, json!({})).await?;
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| anyhow!("the hub's answer is not a session list"))?;
+    let mut list: Vec<Agent> = rows
+        .iter()
+        .filter_map(crate::federation::local_agent)
+        .collect();
+    if history {
+        let recent = hub.call(methods::SESSIONS_RECENT, json!({})).await?;
+        for row in recent.as_array().into_iter().flatten() {
+            let past = crate::federation::past_agent(row)
+                .filter(|past| !list.iter().any(|a| a.session_id == past.session_id));
+            list.extend(past);
+        }
+    }
+    Ok(list)
 }
 
 /// The new session's id from a claudemon spawn reply (`{"session_id": …}`).
@@ -1122,7 +1220,7 @@ mod tests {
     #[ignore]
     async fn live_list() {
         let cm = Claudemon::new("http://127.0.0.1:7891".into());
-        let agents = cm.list().await.expect("claudemon GET /sessions");
+        let agents = cm.list(false).await.expect("claudemon GET /sessions");
         eprintln!("claudemon reports {} session(s):", agents.len());
         for a in &agents {
             // Usage is now returned directly by GET /sessions — no transcript

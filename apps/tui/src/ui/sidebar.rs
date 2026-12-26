@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Rows deeper than this are drawn at this depth: names need the room.
+pub(super) const MAX_INDENT: usize = 4;
+
 pub(super) fn render_sidebar(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let title = if app.hidden_count > 0 {
@@ -54,7 +57,9 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, app: &App) {
         } else {
             Span::styled("· ", Style::default().fg(t.dim))
         };
+        let indent = "  ".repeat(a.depth.min(MAX_INDENT));
         let mut name_spans = vec![
+            Span::raw(indent.clone()),
             marker,
             project_mark(app, a),
             Span::styled(
@@ -77,7 +82,7 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, app: &App) {
         let name = Line::from(name_spans);
         let stats = derive_stats(a, app.status_lines.get(a.session_id.as_str()));
         let meta = Line::from(Span::styled(
-            meta_line(a, &stats),
+            format!("{indent}{}", meta_line(a, &stats)),
             Style::default().fg(t.dim),
         ));
         ListItem::new(vec![name, meta])
@@ -160,11 +165,11 @@ pub(super) fn badge(state: &str) -> String {
     s.to_lowercase()
 }
 
-/// Map a session state to a theme role color: waiting/input → warn, error → bad,
-/// everything else → ok.
+/// Map a session state to a theme role color: what the user must answer →
+/// warn, error → bad, everything else → ok.
 pub(super) fn state_color(t: &Theme, state: &str) -> Color {
     match state.to_lowercase().as_str() {
-        "input" | "waiting" => t.warn,
+        "approval" | "question" => t.warn,
         "error" => t.bad,
         _ => t.ok,
     }
@@ -205,22 +210,22 @@ mod tests {
 
     // ── modes that claudemon actually emits ──────────────────────────────────
 
-    /// "input" — user's turn; renders as warn (amber), same as "waiting".
+    /// "input" — its turn is over; nothing waits for the user.
     #[test]
-    fn state_color_input_is_warn() {
-        assert_eq!(sc("input"), warn());
+    fn state_color_input_is_ok() {
+        assert_eq!(sc("input"), ok());
     }
 
-    /// "approval" — tool approval pending; not in an explicit arm, falls to ok.
+    /// "approval" — tool approval pending: the user must answer.
     #[test]
-    fn state_color_approval_is_ok() {
-        assert_eq!(sc("approval"), ok());
+    fn state_color_approval_is_warn() {
+        assert_eq!(sc("approval"), warn());
     }
 
-    /// "question" — structured question; falls to ok.
+    /// "question" — structured question: likewise.
     #[test]
-    fn state_color_question_is_ok() {
-        assert_eq!(sc("question"), ok());
+    fn state_color_question_is_warn() {
+        assert_eq!(sc("question"), warn());
     }
 
     /// "responding" — generating a turn; falls to ok.
@@ -248,14 +253,6 @@ mod tests {
         assert_eq!(sc("other"), ok());
     }
 
-    // ── aliased and legacy strings ───────────────────────────────────────────
-
-    /// "waiting" — alias for "input" in state_color(); also yields warn.
-    #[test]
-    fn state_color_waiting_alias_is_warn() {
-        assert_eq!(sc("waiting"), warn());
-    }
-
     /// "thinking", "running", "streaming" — daemon never emits these; they fall
     /// to the ok catch-all.
     #[test]
@@ -274,7 +271,7 @@ mod tests {
     /// state_color() normalises to lowercase before matching.
     #[test]
     fn state_color_case_insensitive() {
-        assert_eq!(sc("INPUT"), warn(), "uppercase INPUT must also be warn");
+        assert_eq!(sc("APPROVAL"), warn(), "uppercase APPROVAL is warn too");
         assert_eq!(sc("Error"), bad(), "mixed-case Error must also be bad");
         assert_eq!(sc("STOPPED"), ok(), "uppercase STOPPED must also be ok");
     }
@@ -283,14 +280,13 @@ mod tests {
     #[test]
     fn state_color_table() {
         let cases: &[(&str, Color)] = &[
-            ("input", warn()),
-            ("approval", ok()),
-            ("question", ok()),
+            ("input", ok()),
+            ("approval", warn()),
+            ("question", warn()),
             ("responding", ok()),
             ("stopped", ok()),
             ("unknown", ok()),
             ("other", ok()),
-            ("waiting", warn()),
             ("thinking", ok()),
             ("running", ok()),
             ("streaming", ok()),

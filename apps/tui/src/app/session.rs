@@ -38,6 +38,26 @@ impl App {
         }
     }
 
+    /// One event of a conversation this TUI follows on the hub: more items,
+    /// or the hub saying from where on it sends them. What was read before
+    /// that may lack some, so it is read again unless it stands just there.
+    pub(in crate::app) fn apply_bus_conversation(&mut self, sid: &str, data: serde_json::Value) {
+        if data["ready"] != true {
+            if let Ok(delta) = serde_json::from_value(data) {
+                self.apply_conv_delta(delta);
+            }
+            return;
+        }
+        let current = self.folds.get(sid).is_some_and(|fold| {
+            data["epoch"]
+                .as_u64()
+                .is_some_and(|epoch| fold.is_at(data["seq"].as_u64(), epoch))
+        });
+        if !current && self.begin_resync(sid) {
+            self.load_transcript(sid.to_string());
+        }
+    }
+
     /// Drop the optimistic send echo once the real conversation carries it, so
     /// the message isn't shown twice for a beat.
     pub(in crate::app) fn retire_echo(&mut self) {
@@ -185,6 +205,14 @@ impl App {
                 bus, hub, session_id, tx,
             ));
             return;
+        }
+        // What comes after this read. The hub sends a conversation only to who
+        // asks for it; without a hub the engine's feed has them all.
+        if let Some(bus) = &self.bus {
+            let _ = bus.subscribe(vec![format!(
+                "{}{session_id}",
+                events::SESSIONS_CONVERSATION_PREFIX
+            )]);
         }
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();

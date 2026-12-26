@@ -181,6 +181,7 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
     next.tool_calls = next.tool_calls.max(prev.tool_calls);
     // The Lookout mark is the launch's: a state-only row omits it.
     next.lookout = next.lookout || prev.lookout;
+    next.parent = next.parent.or_else(|| prev.parent.clone());
     next
 }
 
@@ -216,6 +217,11 @@ struct SnapshotHead {
     starting: Option<bool>,
     #[serde(default, deserialize_with = "lenient")]
     lookout: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    parent_session_id: Option<SessionId>,
+    /// Its own hub has it as Paused, not ended.
+    #[serde(default, deserialize_with = "lenient")]
+    paused: Option<bool>,
 }
 
 /// Build a TUI [`Agent`] from one hub snapshot row (an `sessions.snapshot` event
@@ -342,7 +348,62 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         // only while the row is Starting, so a later row without it ends it.
         starting: head.starting == Some(true),
         lookout: head.lookout == Some(true),
-        paused: false,
+        paused: head.paused == Some(true),
+        parent: head.parent_session_id.filter(|id| !id.is_empty()),
+        depth: 0,
+        status_line: field("status_line", "status_line")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+    })
+}
+
+/// A row of this TUI's own hub: a session on the hub's machine, which it can
+/// drive like one behind a direct engine. The hub keeps the engine's own keys
+/// on the row, and those say more than the summary a linked machine's row is
+/// read by. `None` for a linked machine's row.
+pub fn local_agent(row: &Value) -> Option<Agent> {
+    #[derive(Deserialize)]
+    struct Own {
+        #[serde(default, deserialize_with = "lenient")]
+        hub: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        mode: Option<SessionMode>,
+        #[serde(default, deserialize_with = "lenient")]
+        pending: Option<Pending>,
+        #[serde(default, deserialize_with = "lenient")]
+        transport: Option<Transport>,
+        #[serde(default, deserialize_with = "lenient")]
+        transport_assumed: Option<bool>,
+        #[serde(default, deserialize_with = "lenient")]
+        last_event: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        transcript_path: Option<String>,
+    }
+    let own = Own::deserialize(row).ok()?;
+    if own.hub.is_some_and(|hub| !hub.is_empty()) {
+        return None;
+    }
+    let mapped = agent_from_snapshot("", row)?;
+    Some(Agent {
+        hub: None,
+        sparse: false,
+        mode: own.mode.unwrap_or(mapped.mode),
+        pending: own.pending.or(mapped.pending),
+        transport: own.transport.unwrap_or_default(),
+        transport_assumed: own.transport_assumed == Some(true),
+        last_event: own.last_event,
+        transcript_path: own.transcript_path,
+        ..mapped
+    })
+}
+
+/// One `sessions.recent` row, if it is a session that has stopped. The rest
+/// are listed anyway, or are plain shells.
+pub fn past_agent(row: &Value) -> Option<Agent> {
+    let agent = local_agent(row).filter(Agent::is_stopped)?;
+    Some(Agent {
+        // These rows say "pty" also where nothing recorded the transport.
+        transport_assumed: !agent.is_stream(),
+        ..agent
     })
 }
 
