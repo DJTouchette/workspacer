@@ -2,7 +2,7 @@
 //!
 //! Owns **Projects** and **Project groups**, files and file watches, git,
 //! **worktrees** (allocation and artifact cleanup), **pull requests** and their
-//! session links, search, the prompt/skill **library**, the **project memory**
+//! session links, search, the prompt/skill **library**, the **shared memory**
 //! agents share and **Project links**
 //! (`projectLinks.*`, registered here over the store the work queue keeps,
 //! see `scheduling::work_queue::install_project_links`).
