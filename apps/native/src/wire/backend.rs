@@ -295,11 +295,10 @@ impl Backend {
             .hub
             .call_with_timeout(method, params, answer_within(method))
             .await?;
-        anyhow::ensure!(
-            value.get("ok") != Some(&Value::Bool(false)),
-            "{}",
-            value["error"].as_str().unwrap_or("Request was refused")
-        );
+        if value.get("ok") == Some(&Value::Bool(false)) {
+            let why = value["error"].as_str().unwrap_or("Request was refused");
+            return Err(crate::wire::bus::Refused(why.to_owned()).into());
+        }
         Ok(value)
     }
     // ---- host work queue (docs/host-work-queue.md) ----------------------
