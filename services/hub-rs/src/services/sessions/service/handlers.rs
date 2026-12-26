@@ -2264,7 +2264,8 @@ mod tests {
                 usage_poll_on_boot: Some(false),
             },
         )?;
-        engine.ready().await?;
+        let ready = engine.ready().await?;
+        let hook = format!("http://{}/hook", ready.hook_addr);
         let (launches, mut launched) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let release = Arc::new(tokio::sync::Notify::new());
         let gate = release.clone();
@@ -2284,6 +2285,13 @@ mod tests {
             while let Some(call) = provider.recv().await {
                 let params = call.params.unwrap_or_default();
                 let slow = params["resumeSessionId"] == "lookout-1";
+                if params["resumeSessionId"] == "manager" {
+                    // This one really runs again.
+                    let start = json!({"hook_event_name": "SessionStart",
+                        "session_id": "manager", "cwd": "/work/project"});
+                    let started = reqwest::Client::new().post(&hook).json(&start).send();
+                    started.await.unwrap().error_for_status().unwrap();
+                }
                 let _ = launches.send(params);
                 if slow {
                     gate.notified().await;
@@ -2332,6 +2340,11 @@ mod tests {
                 )
                 .await
         };
+        // What the hub last heard of the manager: it stopped.
+        service.rows.write().unwrap().insert(
+            "manager".into(),
+            json!({"sessionId": "manager", "mode": "stopped", "status": "ended"}),
+        );
         // The user's own message, an agent's, and the hub's (the queue's).
         for (id, from, typed) in [
             ("manager", None, true),
@@ -2349,6 +2362,13 @@ mod tests {
             assert_eq!(launch["provider"], "claude");
             assert!(launch["message"].as_str().unwrap().ends_with("carry on"));
         }
+        // Once its resume is answered the session reads as running, without
+        // waiting for the engine's update: nothing here listens for it.
+        let row = service
+            .clone()
+            .snapshot(parse(json!({"sessionId": "manager"}))?)
+            .await?;
+        assert_ne!(row["mode"], "stopped", "{row}");
         service
             .close_agent(&parse(json!({"sessionId": "closed"}))?)
             .await?;

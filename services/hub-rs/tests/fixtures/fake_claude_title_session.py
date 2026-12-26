@@ -1,9 +1,18 @@
 # Deterministic stream-json agent for automatic-title tests. Never contacts a
 # model provider: every user turn is answered with a fixed sentence.
+# A `--print` run without stream-json is the titler: its argv is recorded in
+# claude-title-calls.jsonl beside bin/, and it answers with a title.
 import json
+from pathlib import Path
 import sys
 
 args = sys.argv[1:]
+if "--print" in args and "stream-json" not in args:
+    prompt = sys.stdin.read()
+    with (Path(__file__).resolve().parent.parent / "claude-title-calls.jsonl").open("a", encoding="utf-8") as out:
+        out.write(json.dumps({"argv": args, "stdin": prompt}) + "\n")
+    print("Check the export job")
+    sys.exit(0)
 session = args[args.index("--session-id") + 1]
 
 
