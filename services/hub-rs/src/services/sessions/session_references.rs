@@ -583,6 +583,22 @@ impl SessionReferences {
             .collect()
     }
 
+    /// `to` continues `from`: what is attached goes along, before what `to`
+    /// was started with.
+    pub fn hand_over(&self, from: &str, to: &str) -> Result<()> {
+        if self.get(from).is_empty() {
+            return Ok(());
+        }
+        self.update(|sessions| {
+            let mut list = sessions.remove(from).unwrap_or_default();
+            for reference in sessions.remove(to).unwrap_or_default() {
+                place(&mut list, &reference)?;
+            }
+            sessions.insert(to.to_owned(), list);
+            Ok(())
+        })
+    }
+
     /// Drop everything attached to a session deleted for good.
     pub fn forget(&self, session: &str) -> Result<()> {
         self.update(|sessions| {

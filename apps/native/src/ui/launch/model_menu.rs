@@ -492,10 +492,6 @@ impl Workspace {
     /// starts in the same folder with it and `continuesFrom` this one, and
     /// this one's agent ends; the timeline shows both, a divider between.
     fn switch_session_provider(&mut self, session: &Session, row: &Row, cx: &mut Context<Self>) {
-        if self.view.launch.handoff.is_some() || self.view.launch.creating {
-            self.extras.notice = "A switch or launch is already in progress".into();
-            return;
-        }
         let windows = self
             .menu_catalogs()
             .get(&row.harness.slot)
@@ -511,16 +507,9 @@ impl Workspace {
                 ..Default::default()
             },
         );
-        if let Err(error) = request.validate(session) {
-            self.extras.notice = error.to_string();
-            return;
+        if self.send_switch(request, session, cx) {
+            self.model_menu.open = None;
         }
-        match self.controller.command(Command::Handoff(request)) {
-            // The controller's notice says when the new agent is up.
-            Ok(()) => self.model_menu.open = None,
-            Err(error) => self.extras.notice = error.to_string(),
-        }
-        cx.notify();
     }
 
     fn toggle_menu_favorite(&mut self, row: &Row, cx: &mut Context<Self>) {

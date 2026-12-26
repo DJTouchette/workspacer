@@ -5234,7 +5234,8 @@ async fn provider_switch_continues_the_source_sends_the_takeover_and_ends_it() {
         wks_native::launch::handoff::successor_prompt(path)
     );
     spawn
-        .result(json!({"sessionId":"succ","messageQueued":true}))
+        .result(json!({"sessionId":"succ","messageQueued":true,
+            "carryOverError":"disk full"}))
         .await;
     let signal = hub.frame("call", Some("sessions.signal")).await;
     assert_eq!(
@@ -5250,6 +5251,7 @@ async fn provider_switch_continues_the_source_sends_the_takeover_and_ends_it() {
     })
     .await;
     assert_eq!(done.selected_id(), Some("succ"));
+    assert!(done.launch.handoff_receipt.as_ref().unwrap().switched);
     assert!(
         done.launch
             .spawn_receipt
@@ -5260,7 +5262,8 @@ async fn provider_switch_continues_the_source_sends_the_takeover_and_ends_it() {
         "the takeover went with the launch"
     );
     assert!(
-        done.shell.notice.starts_with("Switched to Codex"),
+        done.shell.notice.starts_with("Switched to Codex")
+            && done.shell.notice.contains("disk full"),
         "{}",
         done.shell.notice
     );
