@@ -9,6 +9,7 @@ import { renderMarkdown, assistantBlocks, namedPictures } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
 import { placeTurns } from '../changes.js';
 import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
+import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
 import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf } from '../store.js';
 
@@ -446,6 +447,50 @@ export function switchHtml(s) {
   return `<div class="divider" role="separator"><span>${ic('replace', 's12')}Switched to ${esc(providerName(providerOf(s)))}${model ? ' · ' + esc(model) : ''}</span></div>`;
 }
 
+/** The turns as the day and unseen lines see them (lines.js): what each is,
+ *  when it was said, and whether it is drawn as one with the turn before it.
+ *  Native's `read_places`, by the same folds foldTurn makes below. */
+export function chatRows(turns, { simple, working, waiting, switched } = {}) {
+  const rows = [];
+  for (let start = 0; start <= turns.length;) {
+    let end = start;
+    while (end < turns.length && turns[end].role !== 'user') end++;
+    const group = turns.slice(start, end), quiet = simple && onlyReacted(group);
+    const live = end === turns.length && !!(working || waiting);
+    const said = (t) => !t.decision && !t.notice && !!String(t.content || '').trim();
+    const calls = (t) => (t.toolCalls || []).filter((c) => !(simple && (quiet || isReaction(c))));
+    const folds = (t) => calls(t).some((c) => !isReceipt(c.decision) && !boardOf(c));
+    const lastWork = simple ? group.findLastIndex(folds) : -1, reply = group.findLastIndex(said);
+    let folded = false, run = false;
+    group.forEach((t, i) => {
+      const aside = said(t) && i <= lastWork && isAside(t.content) && (live || i !== reply);
+      const shows = said(t) && !aside;
+      // The first thing folded carries the turn's line.
+      const inFold = i <= lastWork && (aside || folds(t)), work = !said(t) && !t.decision && !t.notice && folds(t);
+      rows.push({
+        kind: shows ? 'message' : 'quiet', at: t.begunAt || t.timestamp || 0,
+        joined: quiet || (simple ? !shows && inFold && folded : work && run),
+      });
+      folded = folded || inFold;
+      run = folds(t);
+    });
+    if (end < turns.length) {
+      const t = turns[end], hidden = switched && isTakeover(t);
+      const told = !t.command && (parseFleetMessage(t.content) || parseLinkUpdate(t.content));
+      rows.push({ kind: hidden ? 'quiet' : told ? 'message' : 'mine', at: t.timestamp || 0, joined: !!hidden });
+    }
+    start = end + 1;
+  }
+  return rows;
+}
+/** The line over a turn: a day, what is unseen, or both in one. */
+function chatLineHtml(line, today) {
+  const [day, unseen] = lineWords(line, today).map(esc);
+  return `<div class="chatline${unseen ? ' new' : ''}" role="separator"><span>${day}${day && unseen ? ' · ' : ''}${unseen ? `<b>${unseen}</b>` : ''}</span></div>`;
+}
+/** Whether a block is the unseen line. */
+export const isNewLine = (html) => html.startsWith('<div class="chatline new"');
+
 /** Render turns as one string. See transcriptBlocks. */
 export function transcriptHtml(turns, ctx) {
   return transcriptBlocks(turns, ctx).join('');
@@ -462,7 +507,9 @@ export function transcriptHtml(turns, ctx) {
  *  carries (reactions.js `byMessage`), `canReact` whether the reader may react
  *  to the agent's, and `picking` the message whose picker is open. `recorded`
  *  is what the engine recorded of each turn's changes (changes.js), or null.
- *  `switched`: the session carries on another in a new provider. */
+ *  `switched`: the session carries on another in a new provider. `lines` are
+ *  the lines over the turns (lines.js `chatLines` of `chatRows`), `today` the
+ *  day they are named from. */
 export function transcriptBlocks(turns, ctx) {
   const { s, open, simple } = ctx;
   const reactions = (id) => (id && ctx.reactions && ctx.reactions.get(id)) || {};
@@ -553,9 +600,10 @@ export function transcriptBlocks(turns, ctx) {
   const keyFor = (i) => (kind) => `${s.sessionId}:${i}:${kind}`;
   for (let i = 0; i < turns.length; i++) {
     for (const r of anchors.get(i) || []) { flushWork(); out.push(traceHtml(r)); }
-    const t = turns[i];
+    const t = turns[i], line = ctx.lines && ctx.lines.get(i);
     if (t.role === 'user') {
       flushGroup(i);
+      if (line) out.push(chatLineHtml(line, ctx.today));
       groupStart = t.timestamp || 0; groupEnd = groupStart;
       // What a provider switch told the new agent: the divider above says it.
       if (ctx.switched && isTakeover(t)) { top = out.length; quiet = isQuiet(i + 1); continue; }
@@ -567,6 +615,12 @@ export function transcriptBlocks(turns, ctx) {
       top = out.length;
       quiet = isQuiet(i + 1);
       continue;
+    }
+    if (line) {
+      flushWork();
+      // Over the line a plain reply gets for its time, too.
+      if (out.length === top) top++;
+      out.push(chatLineHtml(line, ctx.today));
     }
     sawAssistant = true;
     if (t.timestamp) groupEnd = Math.max(groupEnd, t.timestamp);

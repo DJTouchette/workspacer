@@ -286,6 +286,26 @@ approval does. The hub keeps that as shared view state too, in
   `/m-next` the open chat while the page is visible. The older web pages and
   the CLI do not read the marks yet.
 
+### 7a. Looked at up to (`sessionRead`)
+
+`sessionSeen` says a turn *ended* unopened, and opening the chat clears it. The
+chat's unseen line needs something else: up to when anyone last looked, in the
+middle of a turn too. The hub keeps one time per session for that
+(`services/sessions/session_read.rs`), apart from `sessionSeen`.
+
+- `sessionRead.get {sessionId}` (view tier) answers `{sessionId, at}`; `at` is
+  null for a session no client ever marked, and then nothing is shown as new.
+  A client reads it when it opens the chat, **before** it marks anything.
+- `sessionRead.mark {sessionId, at?}` (triage tier) moves it to the hub's now
+  (or `at`, for a linked machine whose clock runs ahead). It only moves
+  forward. Every move publishes `sessionRead.changed {sessionId, at}`: one
+  session's mark, not the document, because a chat being read moves it often.
+- A linked machine's session is kept here, under `hub:<peer>/<id>`: where the
+  reader is belongs to the hub they are connected to.
+- Where the lines go, and when the unseen one moves or ends, is one set of
+  rules written twice: `apps/native/src/conversation/chat_lines.rs` and
+  `m-next/js/lines.js`, both held to `apps/native/tests/fixtures/chat-lines.json`.
+
 ### 8. Pinned, Later and Done (`sessionTriage`)
 
 The **Triage view** (Settings → Sidebar view, native and `/m-next`) lets the

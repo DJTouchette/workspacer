@@ -140,6 +140,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_OPEN_CLEANUP,
     methods::SESSION_OPEN_GET,
     methods::SESSION_OPEN_SNOOZE_CLEANUP,
+    methods::SESSION_READ_GET,
+    methods::SESSION_READ_MARK,
     methods::SESSION_SEEN_GET,
     methods::SESSION_SEEN_MARK,
     methods::SESSION_TRIAGE_DONE,
@@ -327,6 +329,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "jobs.changed",
     "sessionArchive.changed",
     "sessionOpen.changed",
+    "sessionRead.changed",
     "sessionSeen.changed",
     "sidebar.changed",
     "sidebar.settingsChanged",
@@ -612,6 +615,10 @@ pub mod methods {
     pub const SESSION_OPEN_GET: &str = "sessionOpen.get";
     /// `sessionOpen.snoozeCleanup`
     pub const SESSION_OPEN_SNOOZE_CLEANUP: &str = "sessionOpen.snoozeCleanup";
+    /// `sessionRead.get`
+    pub const SESSION_READ_GET: &str = "sessionRead.get";
+    /// `sessionRead.mark`
+    pub const SESSION_READ_MARK: &str = "sessionRead.mark";
     /// `sessionSeen.get`
     pub const SESSION_SEEN_GET: &str = "sessionSeen.get";
     /// `sessionSeen.mark`
@@ -981,6 +988,8 @@ pub mod events {
     pub const SESSION_ARCHIVE_CHANGED: &str = "sessionArchive.changed";
     /// `sessionOpen.changed`
     pub const SESSION_OPEN_CHANGED: &str = "sessionOpen.changed";
+    /// `sessionRead.changed`
+    pub const SESSION_READ_CHANGED: &str = "sessionRead.changed";
     /// `sessionSeen.changed`
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
     /// `sidebar.changed`

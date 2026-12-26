@@ -72,6 +72,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("sessions", Sessions),
     ("sessionArchive", Sessions),
     ("sessionOpen", Sessions),
+    ("sessionRead", Sessions),
     ("sessionSeen", Sessions),
     ("sessionTriage", Sessions),
     ("sidebar", Sessions),

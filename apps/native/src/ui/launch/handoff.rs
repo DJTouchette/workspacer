@@ -703,6 +703,8 @@ mod tests {
                             | ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { .. })
                             | ContextRequest::Sessions(
                                 wks_native::requests::SessionsRequest::Checkpoints { .. }
+                                    | wks_native::requests::SessionsRequest::Read { .. }
+                                    | wks_native::requests::SessionsRequest::MarkRead { .. }
                             )
                     )
             )

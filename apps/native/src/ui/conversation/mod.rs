@@ -6,6 +6,7 @@ pub(super) mod decisions;
 pub(super) mod island;
 pub(super) mod plan;
 pub(super) mod quotes;
+pub(super) mod lines;
 mod reactions;
 pub(super) mod tools;
 pub(super) mod transcript;

@@ -90,6 +90,9 @@ pub(in crate::ui) mod chat {
     /// From a message to the line under it, and from that line to the next.
     pub const META_GAP_ABOVE: f32 = 2.;
     pub const META_GAP_BELOW: f32 = 4.;
+    /// The line where a day, or what is unseen, starts: its rules and words,
+    /// with the gap to the messages on both sides.
+    pub const LINE_HEIGHT: f32 = super::control::HEIGHT;
 }
 
 /// Washes of the palette's text color (see `chrome::tonal`) for tonal
@@ -110,6 +113,8 @@ pub(in crate::ui) mod alpha {
     pub const TONE: f32 = 0.08;
     pub const TONE_HOVER: f32 = 0.14;
     pub const TONE_PRESSED: f32 = 0.2;
+    /// The accent-coloured rules of the unseen line.
+    pub const RULE: f32 = 0.45;
 }
 
 #[cfg(test)]

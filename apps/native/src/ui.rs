@@ -873,6 +873,8 @@ pub struct Workspace {
     groups: Groups,
     /// Which rows Simplified chat folds, likewise.
     folds: std::cell::RefCell<conversation::work::FoldsHeld>,
+    /// Where a day and the unseen messages start.
+    lines: conversation::lines::ChatLines,
     /// The marks at the chat's left edge, one per message sent.
     turn_rail: conversation::turn_rail::TurnRail,
     /// Work-card summaries, step previews and turn file lists, derived from
@@ -1228,6 +1230,7 @@ impl Workspace {
         // Coming back to the window counts as looking at the open session.
         focus_watch.push(cx.observe_window_activation(window, |this, window, cx| {
             this.mark_viewed_seen(window, cx);
+            this.sync_chat_lines(window, cx);
             this.watch_away(window, cx);
             cx.notify()
         }));
@@ -1375,6 +1378,7 @@ impl Workspace {
             loop_ticker: Default::default(),
             groups: Default::default(),
             folds: Default::default(),
+            lines: Default::default(),
             turn_rail: Default::default(),
             work_summaries: Default::default(),
             step_previews: Default::default(),
@@ -1998,6 +2002,7 @@ impl Workspace {
                     self.list.splice(new.len() - 1..new.len(), 1);
                 }
                 if sent {
+                    self.lines.sent = true;
                     self.follow = true;
                     self.chat.restored = true;
                 }
@@ -2206,6 +2211,7 @@ impl Workspace {
         self.hand_off_update(window, cx);
         self.show_asked_board(window, cx);
         self.land_on_latest();
+        self.sync_chat_lines(window, cx);
         if self.open_wait.1.pending() {
             let settled = !self.view.conversation.loading
                 && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref();
@@ -3158,6 +3164,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_browser(window, cx);
+        self.sync_chat_lines(window, cx);
         let terminal = self.render_terminal_overlay(window, cx);
         let browser = self.render_browser_overlay(cx);
         let main = gpui::AnyView::from(self.main.clone());
