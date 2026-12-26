@@ -410,12 +410,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.140
-      # Most tests wait on a process or a socket: 168 s with 4 at a time, 133 s
-      # with 8, on Macs that compile equally fast. With 12, a test that holds
-      # replies to a time limit missed it.
+      # GitHub's Macs differ in speed by more than half. 8 at a time saves half a
+      # minute on a fast one and nothing on a slow one, where tests with a time
+      # limit get close to it.
       - name: Shared Rust services and standalone lifecycle
         working-directory: services/hub-rs
-        run: cargo nextest run --locked --test-threads 8
+        run: cargo nextest run --locked --test-threads 4
       - name: Repeat owned-process cleanup regressions
         if: ${{ !cancelled() }}
         working-directory: services/hub-rs
