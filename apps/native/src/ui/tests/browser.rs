@@ -8,6 +8,7 @@ use wks_native::browser::{
     frame::RawFrame,
     input::{Button, Input, MouseKind},
 };
+use wks_native::conversation::transcript::Row;
 
 const CSS: (f32, f32) = (400., 250.);
 
@@ -855,4 +856,178 @@ fn a_recording_plays_seeks_and_is_deleted(cx: &mut TestAppContext) {
         &pane.sent()[..],
         [B::DeleteRecordings { ids: None }]
     ));
+}
+
+/// A browser call of session `a`'s agent, `at` ms, done after `took`.
+fn call(key: u64, tool: &str, at: i64, took: Option<i64>) -> Arc<Row> {
+    Arc::new(Row {
+        key,
+        role: "Tool".into(),
+        timestamp_ms: Some(at),
+        tool: Some(wks_native::conversation::presentation::Tool {
+            id: format!("call-{key}"),
+            name: format!("mcp__workspacer__{tool}"),
+            input: r#"{"url":"http://localhost:3000/cart"}"#.into(),
+            complete: took.is_some(),
+            completed_at_ms: took.map(|took| at + took),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn words(key: u64, role: &str, text: &str) -> Arc<Row> {
+    Arc::new(Row {
+        key,
+        role: role.into(),
+        text: text.into(),
+        ..Default::default()
+    })
+}
+
+impl Pane {
+    /// Session `a` asked something, and these calls came of it.
+    fn with_calls(cx: &mut TestAppContext, calls: Vec<Arc<Row>>) -> Self {
+        let mut view = state("a");
+        let rows = &mut view.conversation.transcript.rows;
+        rows.push_back(words(1, "You", "Test the checkout"));
+        rows.extend(calls);
+        rows.push_back(words(99, "Assistant", "The checkout works."));
+        Self::with(cx, view)
+    }
+}
+
+#[gpui::test]
+fn a_runs_card_shows_it_live_and_leaves_the_frames_to_the_pane(cx: &mut TestAppContext) {
+    let mut pane = Pane::with_calls(cx, vec![call(2, "browser_open", 1_000, None)]);
+    pane.browser(Browser {
+        driver: Driver::Agent,
+        step: Some(Step {
+            kind: "click".into(),
+            label: "Click “Pay”".into(),
+            at: 1,
+            point: None,
+        }),
+        ..open("a")
+    });
+    assert!(pane.on_screen("browser-card-step"));
+    assert!(pane.on_screen("browser-card-picture"));
+    let sent = pane.sent();
+    let watches = |sent: &[B]| {
+        sent.iter()
+            .filter(|c| matches!(c, B::Watch { session, size: None, .. } if session == "a"))
+            .count()
+    };
+    assert_eq!(watches(&sent), 1, "{sent:?}");
+    pane.show_frame("a", 1);
+    let card = bounds_of(&mut pane.visual, "browser-card-picture");
+    assert!(card.size.width < px(300.), "small: {card:?}");
+
+    // Watching it in the pane takes the frames over: no lease ends.
+    pane.click("browser-card-watch");
+    pane.visual.run_until_parked();
+    assert!(pane.on_screen("browser-pane"));
+    assert!(pane.on_screen("browser-card-beside"));
+    assert!(!pane.on_screen("browser-card-picture"));
+    let sent = pane.sent();
+    assert_eq!(watches(&sent), 1, "{sent:?}");
+    assert!(
+        !sent.iter().any(|c| matches!(c, B::Hide { .. })),
+        "{sent:?}"
+    );
+
+    // The pane closed, the card shows it again: its lease comes last.
+    pane.toggle();
+    assert!(pane.on_screen("browser-card-picture"));
+    let sent = pane.sent();
+    assert!(
+        matches!(&sent[..], [B::Hide { .. }, B::Watch { .. }]),
+        "{sent:?}"
+    );
+
+    // Another session's chat has no use for it.
+    pane.view.sessions.selected = Some("b".into());
+    pane.view.conversation = Default::default();
+    pane.say(|_| {});
+    assert!(matches!(&pane.sent()[..], [B::Hide { session }] if session == "a"));
+}
+
+#[gpui::test]
+fn taking_over_from_the_card_gives_the_page_the_keys(cx: &mut TestAppContext) {
+    let mut pane = Pane::with_calls(cx, vec![call(2, "browser_open", 1_000, None)]);
+    pane.browser(Browser {
+        driver: Driver::Agent,
+        ..open("a")
+    });
+    pane.click("browser-card-drive");
+    pane.visual.run_until_parked();
+    pane.show_frame("a", 1);
+    assert_eq!(pane.input("a"), [], "nothing until the user acts");
+    pane.visual.simulate_keystrokes("x");
+    assert!(!pane.input("a").is_empty());
+}
+
+#[gpui::test]
+fn a_site_question_is_answered_on_the_card(cx: &mut TestAppContext) {
+    let mut pane = Pane::with_calls(cx, vec![call(2, "browser_open", 1_000, None)]);
+    pane.browser(asking("a"));
+    assert!(pane.on_screen("browser-card-title"));
+    assert!(
+        !pane.on_screen("browser-card-watch"),
+        "the answer comes first"
+    );
+    pane.sent();
+    pane.click("browser-card-once");
+    let sent = pane.sent();
+    assert!(
+        matches!(&sent[..], [B::DecideSite { session, allow: true, remember: false, .. }] if session == "a"),
+        "{sent:?}"
+    );
+}
+
+#[gpui::test]
+fn a_finished_run_opens_its_recording(cx: &mut TestAppContext) {
+    let mut pane = Pane::with_calls(
+        cx,
+        vec![
+            call(2, "browser_open", 1_000, Some(500)),
+            call(3, "browser_act", 3_000, Some(500)),
+        ],
+    );
+    assert!(pane.on_screen("browser-card-finished"));
+    assert!(!pane.on_screen("browser-card-play"), "none is known yet");
+    let sent = pane.sent();
+    assert!(matches!(&sent[..], [B::Recordings]), "{sent:?}");
+    // Simplified chat folds the steps, and leaves the card.
+    pane.workspace.update(&mut pane.visual, |ws, cx| {
+        ws.settings.simplified_chat = true;
+        cx.notify();
+    });
+    pane.say(|b| {
+        b.available = Some(true);
+        b.recordings = Some(Arc::new(Recordings {
+            list: vec![recorded("r1")],
+            bytes: 4096,
+            keep_days: 7,
+            on: true,
+        }))
+    });
+    assert!(!pane.on_screen("tool-activity-group"));
+    pane.click("browser-card-play");
+    pane.visual.run_until_parked();
+    let sent = pane.sent();
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, B::Recording { id, from: 0, .. } if id == "r1")),
+        "{sent:?}"
+    );
+    assert!(pane.on_screen("browser-pane"));
+}
+
+#[gpui::test]
+fn a_chat_without_browser_calls_has_no_card(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.browser(open("a"));
+    assert!(!pane.on_screen("browser-card"));
+    assert_eq!(pane.sent().len(), 0);
 }

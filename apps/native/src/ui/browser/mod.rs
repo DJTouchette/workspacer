@@ -2,10 +2,11 @@
 //! conversation, in its place, or in a window of its own
 //! (`docs/architecture/browser.md`).
 //!
-//! `pane` is the pane itself, `page` the live page and the user's input to
+//! `card` is the chat's word on a run, `pane` is the pane itself, `page` the live page and the user's input to
 //! it, `recordings` the list and the player. This file is what the
 //! workspace does with them: open, follow the selected session, pop out,
 //! tell the user about a site the agent waits on.
+mod card;
 mod page;
 mod pane;
 mod recordings;
@@ -54,6 +55,8 @@ pub(in crate::ui) struct BrowserUi {
     pub path: Option<(Entity<gpui_component::input::InputState>, String)>,
     /// Asks already announced.
     announced: HashSet<(String, String)>,
+    /// The chat's cards for browser runs.
+    cards: card::Cards,
 }
 
 impl Workspace {
@@ -184,6 +187,7 @@ impl Workspace {
         {
             self.browser.own_over = None;
         }
+        self.follow_cards(cx);
         let session = self.browser_session();
         let remote = session != browser::OWN && self.selected_remote();
         if !self.browser_showing() || self.browser_popped_out(&session, cx) || remote {

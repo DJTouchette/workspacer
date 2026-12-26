@@ -169,6 +169,27 @@ is `[{at, kind, label, url, x?, y?}]`, with `at` in milliseconds from the start;
 The first page (`from` 0 or absent) carries every step, so a player can mark them
 all at once; later pages carry none.
 
+## In the chat
+
+The native app shows one card for each run, under the run's first call
+(`browser/runs.rs`, `ui/browser/card.rs`). Simplified chat folds the steps and
+leaves the card.
+
+- A **run** here is what the transcript says: the browser calls of one turn,
+  with less than 60 seconds between one's end and the next. It is matched to a
+  recording by session and time, so a second run soon after the first plays the
+  same recording from where it began.
+- **While it goes on**: a small picture, the site, the step, Watch and Join
+  in, or the answers to a site question. It lasts until the recording ends, a
+  minute after the last action; with recording off, until the turn ends.
+- **Afterwards**: one line, which plays the recording if there still is one.
+- **The picture** takes at most five frames a second, shrinks each off the UI
+  thread, and gives its lease back when it has been out of view for 5 seconds.
+  A browser has one lease in this window: the pane takes it over from the card,
+  which then shows no picture.
+- There is none in a subagent's conversation, nor for a session on another
+  machine, whose browser this app cannot show.
+
 ## Settings
 
 `browser: {path: "", record: true, keepRecordingsDays: 7}` in `config.yaml`.
