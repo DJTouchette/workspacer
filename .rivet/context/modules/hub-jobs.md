@@ -19,7 +19,7 @@ last_reviewed: 2026-09-30
 
 The current scheduler/spec/history/execution owner is
 `services/hub-rs/src/services/scheduling/jobs.rs` and its submodules. CLI jobs use
-`src/cli/admin.rs`; MCP is in `src/mcp.rs`. Run the Rust `--test jobs` target
+`src/cli/admin.rs`; MCP is in `src/mcp.rs`. Run the Rust `--test all jobs::` tests
 and the owning library tests. `services/hub-rs/JOBS_MIGRATION.md` records intentional differences
 and real restart/failure evidence. The policy descriptions below are retained;
 Go files, helper names and Go test/harness commands are historical reference
@@ -53,10 +53,17 @@ The desktop Settings → Jobs editor, web backend, MCP facade, and
 `jobs.propose`, `jobs.remove`, `jobs.run`, and `jobs.history`.
 
 All six registrations in `services/hub/cmd/hub/main.go` use `jobsTrusted`,
-which requires **AuthenticatedHost AND Trusted AND scope operator**. A scoped
-operator token alone is refused, as are plugin, view, triage, and provider
-credentials. The error is “requires the server owner.” Do not infer access
-from a full-control pairing or from a tool appearing in an MCP catalog.
+which requires **AuthenticatedHost AND Trusted AND scope operator**. That is
+the historical Go hub; in Rust the same check is `Service::owner`
+(`services/scheduling/jobs.rs`), with one exception. The user's own device
+paired with Full control (`Service::watcher`: its record in the scoped token
+store, read at each call, `Record::is_full_control_device`) may call
+`jobs.list`, `jobs.history` and `jobs.run`, and `jobs.upsert` only to change
+`enabled` of a job that is not a proposal (`Service::switch`). Approving,
+editing, creating, proposing and removing stay the owner's. A session's token
+is operator scope too, so scope alone still says nothing: it is refused, as are
+plugin, view, triage, peer and provider credentials. The error is “requires the
+server owner.” Do not infer access from a tool appearing in an MCP catalog.
 `services/hub/cmd/hub/peersconfig_test.go` pins owner-versus-scoped-operator
 administration; the registration code also gates `jobs.propose`.
 

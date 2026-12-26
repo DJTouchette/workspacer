@@ -88,7 +88,7 @@ set -euo pipefail
 for target in backend_owner shutdown federation; do
   python3 scripts/release-check.py -- \
     cargo test --locked --manifest-path services/hub-rs/Cargo.toml \
-      --test "$target" -j1
+      --test all -j1 "$target::"
 done
 ```
 

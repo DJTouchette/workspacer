@@ -1,10 +1,9 @@
 use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
 use workspacer_hub::{Options, backend::Backend};
-static ENGINE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn cancelling_before_readiness_and_failed_initialization_both_release_the_engine() {
-    let _guard = ENGINE_LOCK.lock().await;
+    let _guard = crate::ENGINE.lock().await;
     let directory = tempfile::tempdir().unwrap();
     let config = || ServeConfig {
         host: "127.0.0.1".into(),
@@ -84,7 +83,7 @@ async fn persistent_database_has_one_cross_process_owner_and_uncertain_drop_keep
         process::{Command, Stdio},
         time::Duration,
     };
-    let _guard = ENGINE_LOCK.lock().await;
+    let _guard = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("state.db");
     let config = || ServeConfig {
@@ -96,7 +95,11 @@ async fn persistent_database_has_one_cross_process_owner_and_uncertain_drop_keep
     let child = |case: &str| {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", "backend_database_lease_child", "--nocapture"])
+            .args([
+                "--exact",
+                &exact_name!("backend_database_lease_child"),
+                "--nocapture",
+            ])
             .env("WKS_BACKEND_OWNER_DB", &database)
             .env("WKS_BACKEND_OWNER_CASE", case);
         command
@@ -175,7 +178,7 @@ async fn an_idle_server_mode_host_goes_to_sleep_and_a_scheduled_job_keeps_it_up(
     use serde_json::{Value, json};
     use std::time::Duration;
     use workspacer_hub::services::topology::idle_host::Config;
-    let _guard = ENGINE_LOCK.lock().await;
+    let _guard = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let (config, data, home) = (
         root.path().join("config"),

@@ -204,17 +204,22 @@ pub fn device_kind(user_agent: &str) -> &'static str {
 }
 
 impl Record {
-    /// Whether the owner may give this record the right to decide ticket
-    /// changes: one person's paired device with Full control. Never a shared
-    /// link, a session's token (`session:`), a provider, a peer's or a
-    /// facade's credential, or a view or triage device.
-    pub fn may_be_ticket_decider(&self) -> bool {
+    /// One person's paired device with Full control. Never a shared link, a
+    /// session's token (`session:`), a provider, a peer's or a facade's
+    /// credential, or a view or triage device.
+    pub fn is_full_control_device(&self) -> bool {
         self.is_session()
             && self.token.is_empty()
             && self.scope() == Some(Scope::Operator)
             && self.label == session_label(Scope::Operator)
             && !self.metadata.contains_key(PEER_LINK)
             && crate::services::topology::remote_admin::is_pairing(self)
+    }
+
+    /// Whether the owner may give this record the right to decide ticket
+    /// changes.
+    pub fn may_be_ticket_decider(&self) -> bool {
+        self.is_full_control_device()
     }
 
     /// Whether this record may decide ticket changes: the one test both the

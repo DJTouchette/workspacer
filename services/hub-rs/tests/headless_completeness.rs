@@ -6,7 +6,7 @@ use workspacer_hub::{Options, backend::Backend, client::Client, services::namesp
 
 #[tokio::test]
 async fn every_shipped_client_literal_has_a_registered_headless_provider() {
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let brief_methods = declared_brief_methods();
     let calls = regex::Regex::new(
         r"(?s)(?:\bclient\s*\.\s*call|\bbusCall|\bcall)(?:<.*?>)?\(\s*'([a-z][\w.]*\.[\w.]+)'",
@@ -113,7 +113,6 @@ async fn full_backend(root: &tempfile::TempDir) -> Backend {
 }
 
 /// One claudemon runtime per process: the full compositions take turns.
-static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Vocabulary methods no Rust owner registers in the standalone composition.
 /// (agents.summarizeStatus and fleet.dispatches, which only the Electron main
@@ -126,7 +125,7 @@ const UNOWNED: &[&str] = &[];
 /// naming both sites), and the vocabulary and the handlers must agree.
 #[tokio::test]
 async fn production_registration_matches_the_vocabulary() {
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let owner = full_backend(&root).await;
     let handlers = owner.handle().registered_handlers().await.unwrap();
@@ -181,7 +180,7 @@ async fn production_registration_matches_the_vocabulary() {
 /// listed exception (`EXCEPTIONS`, which only shrinks).
 #[tokio::test]
 async fn every_registered_method_belongs_to_the_context_that_installed_it() {
-    let _engine = ENGINE.lock().await;
+    let _engine = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let owner = full_backend(&root).await;
     let contexts = owner.handle().registered_contexts().await.unwrap();

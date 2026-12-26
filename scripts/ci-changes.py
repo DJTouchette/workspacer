@@ -49,6 +49,7 @@ RULES = [
     ('.github/workflows/native-windows-quick.yml', NONE),
     ('.github/workflows/railway-image.yml', NONE),
     ('.github/workflows/release.yml', NONE),
+    ('.github/workflows/pr-closed.yml', NONE),
     ('.github/workflows/rust-native-preview.yml', NONE),
     # native-client.yml tests these on all three systems.
     ('apps/native/', NONE),

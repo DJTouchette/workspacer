@@ -31,7 +31,7 @@ fn run_child(attempt: usize) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "visible_terminal_request_refuses_a_stopped_bus",
+            &exact_name!("visible_terminal_request_refuses_a_stopped_bus"),
             "--nocapture",
         ])
         .env("WKS_VISIBLE_STOPPED_BUS_CHILD", "1")

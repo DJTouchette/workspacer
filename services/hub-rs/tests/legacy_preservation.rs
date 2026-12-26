@@ -19,6 +19,7 @@ fn assert_untouched(database: &Path, bytes: &[u8], artifact: &Path) {
 
 #[tokio::test]
 async fn owned_startup_preserves_retired_intent_database_and_refuses_its_method() {
+    let _engine = crate::ENGINE.lock().await;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let config = root.path().join("config");

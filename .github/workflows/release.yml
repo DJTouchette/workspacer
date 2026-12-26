@@ -621,7 +621,7 @@ jobs:
             apps/native/target/package/Workspacer-Setup-*-x64.exe.sha256
           if-no-files-found: error
 
-  # Native macOS: Workspacer.app in a .dmg, built natively per architecture.
+  # Native macOS: Workspacer.app in a .dmg, one per architecture.
   # Ad-hoc signed and not notarized, unless the gate chose Developer ID
   # (stable tag + Apple secrets): then the shim, app and .dmg are signed with
   # the hardened runtime, notarized and stapled by package-macos.sh. The
@@ -639,9 +639,12 @@ jobs:
             runner: macos-15
             arch: arm64
           - name: native-macos-x64
-            runner: macos-15-intel
+            runner: macos-15
             arch: x64
+            target: x86_64-apple-darwin
     name: ${{ matrix.name }}
+    # The Intel package is built on Apple silicon too, in about half the time;
+    # GitHub is retiring its Intel Macs. The smoke below runs it with Rosetta.
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write # Attach to the stable-tag draft.
@@ -650,6 +653,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       # A throwaway keychain holds the certificate and the notarytool
       # profile; package-macos.sh reads them through WKS_MACOS_* (no secret
       # is passed on, only the identity's hash and the keychain path).
@@ -716,7 +721,7 @@ jobs:
           set -euo pipefail
           version=$(tr -d '[:space:]' < VERSION)
           if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
-          apps/native/scripts/package-macos.sh --version "$version"
+          apps/native/scripts/package-macos.sh --version "$version" --arch ${{ matrix.arch }}
       - name: Smoke the .dmg (mount, signature, stamp, launch)
         shell: bash
         run: |

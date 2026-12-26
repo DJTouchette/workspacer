@@ -10,6 +10,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 // transcript fixture under a credential-free account root. No provider CLI/API.
 #[tokio::test]
 async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_polling() {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let account = dir.path().join("fixture-account");
     let project = account.join("projects/project");

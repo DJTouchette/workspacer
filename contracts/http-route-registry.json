@@ -1450,7 +1450,7 @@
     "sourceLanguage": "rust",
     "guardLanguage": "rust",
     "guard": "services/hub-rs/tests/corpus_ownership.rs::fn verify_architectural_registry(",
-    "runner": "cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test corpus_ownership",
+    "runner": "cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test all corpus_ownership::",
     "sourceRoots": [
       "services/hub-rs/src",
       "services/claudemon/src/daemon"

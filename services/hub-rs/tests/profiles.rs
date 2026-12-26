@@ -164,7 +164,9 @@ fn profile_config_directory_respects_platform_override_and_home_fallback() {
         child
             .args([
                 "--exact",
-                "profile_config_directory_respects_platform_override_and_home_fallback",
+                &exact_name!(
+                    "profile_config_directory_respects_platform_override_and_home_fallback"
+                ),
                 "--nocapture",
             ])
             .env("WKS_PROFILE_CONFIG_CHILD", mode)

@@ -20,6 +20,7 @@ async fn event(events: &mut tokio::sync::broadcast::Receiver<Event>, topic: &str
 #[tokio::test]
 async fn real_artifact_producer_emits_transitions_preserves_hook_liveness_and_cannot_resurrect_closed_rows()
  {
+    let _engine = crate::ENGINE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let project = home.join(".claude/projects/project");
