@@ -64,6 +64,8 @@ fn stale_preview(error: &str) -> bool {
 struct TurnPatch {
     diff: diff::Diff,
     files: Vec<Vec<usize>>,
+    /// Which of each file's inline rows is the widest.
+    widest: Vec<usize>,
 }
 
 impl TurnPatch {
@@ -74,7 +76,20 @@ impl TurnPatch {
             .iter()
             .map(|f| (f.old_path.as_deref().unwrap_or(&f.path), f.path.as_str()));
         let files = diff::rows_by_file(&diff, paths);
-        Self { diff, files }
+        let widest = files
+            .iter()
+            .map(|rows| {
+                let shown = rows.iter().take(MAX_INLINE_ROWS).enumerate();
+                shown
+                    .max_by_key(|(_, row)| diff.rows[**row].text.len())
+                    .map_or(0, |(ix, _)| ix)
+            })
+            .collect();
+        Self {
+            diff,
+            files,
+            widest,
+        }
     }
 }
 
@@ -590,32 +605,27 @@ impl Workspace {
                 ),
             );
             if open {
-                let rows = patch
-                    .as_ref()
-                    .and_then(|patch| patch.files.get(ix).map(|rows| (&patch.diff, rows)));
-                list = list.child(self.render_file_diff(ix, rows, p));
+                list = list.child(self.render_file_diff(ix, patch.as_ref(), p));
             }
         }
         list.children(changes_card::more_files(turn.files.len(), p))
     }
 
     /// One file's part of the turn's patch, under its row.
-    fn render_file_diff(
-        &self,
-        file: usize,
-        rows: Option<(&diff::Diff, &Vec<usize>)>,
-        p: Palette,
-    ) -> Div {
+    fn render_file_diff(&self, file: usize, patch: Option<&Arc<TurnPatch>>, p: Palette) -> Div {
         let note = |text: String| {
             div()
                 .px_3()
                 .py_2()
                 .child(chrome::notice_line(text, chrome::Tone::Info, p))
         };
-        let Some((diff, rows)) = rows.filter(|(_, rows)| !rows.is_empty()) else {
+        let Some((patch, total)) = patch
+            .and_then(|patch| Some((patch.clone(), patch.files.get(file)?.len())))
+            .filter(|(_, total)| *total > 0)
+        else {
             return note("This file's diff is not in the recorded patch.".into());
         };
-        let shown = rows.len().min(MAX_INLINE_ROWS);
+        let shown = total.min(MAX_INLINE_ROWS);
         div()
             .flex()
             .flex_col()
@@ -628,18 +638,19 @@ impl Workspace {
                     .bg(rgb(p.code_block))
                     .font_family(mono_font())
                     .text_size(px(scale::META))
-                    .child(
-                        div().flex().flex_col().children(
-                            rows[..shown]
-                                .iter()
-                                .map(|ix| review::diff_row(&diff.rows[*ix], &[], *ix, p)),
-                        ),
-                    ),
+                    .child(fixed_rows::fixed_rows(
+                        shown,
+                        px(review::ROW_HEIGHT),
+                        patch.widest[file],
+                        move |ix| {
+                            let row = patch.files[file][ix];
+                            review::diff_row(&patch.diff.rows[row], &[], row, p).into_any_element()
+                        },
+                    )),
             )
-            .when(rows.len() > shown, |d| {
+            .when(total > shown, |d| {
                 d.child(note(format!(
-                    "Showing the first {shown} of {} diff lines.",
-                    rows.len()
+                    "Showing the first {shown} of {total} diff lines."
                 )))
             })
     }

@@ -332,9 +332,9 @@ fn text_seen_a_moment_ago_is_not_parsed_again(cx: &mut TestAppContext) {
     assert!(column(&mut visual).size.height > short * 5.);
 }
 
-struct Samples(&'static str, Vec<f64>);
+pub(super) struct Samples(pub &'static str, pub Vec<f64>);
 impl Samples {
-    fn report(mut self) {
+    pub(super) fn report(mut self) {
         self.1.sort_by(f64::total_cmp);
         let at = |p: usize| self.1[(self.1.len() - 1) * p / 100];
         println!(

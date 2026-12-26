@@ -53,6 +53,26 @@ struct CosmicTextSystemState {
     /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
     /// for every font face in a family.
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+    /// Bytes of text shaped since the shaped words were last trimmed.
+    shaped_since_trim: usize,
+}
+
+/// Workspacer patch: how much text is shaped between two trims of the shaped
+/// words. A word goes once it was not used for one to two of these.
+const SHAPED_WORDS_TRIM: usize = 128 * 1024;
+
+/// Whether a line may hold text that runs right to left.
+fn may_run_right_to_left(text: &str) -> bool {
+    !text.is_ascii()
+        && text.chars().any(|c| {
+            matches!(c,
+                '\u{0590}'..='\u{08FF}'
+                | '\u{200F}' | '\u{202B}' | '\u{202E}' | '\u{2067}'
+                | '\u{FB1D}'..='\u{FDFF}'
+                | '\u{FE70}'..='\u{FEFF}'
+                | '\u{10800}'..='\u{10FFF}'
+                | '\u{1E800}'..='\u{1EFFF}')
+        })
 }
 
 struct LoadedFont {
@@ -214,6 +234,7 @@ impl CosmicTextSystemState {
             scratch: ShapeBuffer::default(),
             loaded_fonts: Vec::new(),
             font_ids_by_family_cache: HashMap::default(),
+            shaped_since_trim: 0,
         }
     }
 
@@ -221,8 +242,21 @@ impl CosmicTextSystemState {
         &self.loaded_fonts[font_id.0]
     }
 
+    /// Workspacer patch: `cosmic-text` keeps the shape of every word (its
+    /// `shape-run-cache`), since shaping one costs mostly the plan it makes
+    /// for the font each time. It never forgets one by itself.
+    fn trim_shaped_words(&mut self, shaped: usize) {
+        self.shaped_since_trim += shaped;
+        if self.shaped_since_trim >= SHAPED_WORDS_TRIM {
+            self.shaped_since_trim = 0;
+            self.font_system.shape_run_cache.trim(1);
+        }
+    }
+
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        // Words fall back to other fonts than before.
+        self.font_system.shape_run_cache = Default::default();
         let db = self.font_system.db_mut();
         for bytes in fonts {
             match bytes {
@@ -274,6 +308,7 @@ impl CosmicTextSystemState {
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
             {
                 self.font_system.db_mut().remove_face(font.id());
+                self.font_system.shape_run_cache = Default::default();
                 continue;
             };
 
@@ -426,6 +461,12 @@ impl CosmicTextSystemState {
             offs += run.len;
         }
 
+        self.trim_shaped_words(text.len());
+        // The shaped words are kept without their direction, and a bracket
+        // or a number is not the same both ways, so a line that may run right
+        // to left neither uses nor adds any.
+        let kept = may_run_right_to_left(text)
+            .then(|| std::mem::take(&mut self.font_system.shape_run_cache));
         let line = ShapeLine::new(
             &mut self.font_system,
             text,
@@ -433,6 +474,9 @@ impl CosmicTextSystemState {
             cosmic_text::Shaping::Advanced,
             4,
         );
+        if let Some(kept) = kept {
+            self.font_system.shape_run_cache = kept;
+        }
         let mut layout_lines = Vec::with_capacity(1);
         line.layout_to_buffer(
             &mut self.scratch,
