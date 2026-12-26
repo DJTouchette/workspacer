@@ -1,0 +1,1 @@
+- Unsent messages, half-typed answers and a new session's first message are kept when the app quits, crashes or updates.

@@ -1594,9 +1594,9 @@ impl Workspace {
                     (Provider::Codex, "Codex".into()),
                     (Provider::Antigravity, "Antigravity".into()),
                 ],
-                self.settings.default_provider.clone(),
+                self.default_provider(),
                 |this, provider, _, cx| {
-                    this.settings.default_provider = provider;
+                    this.settings.choose_default_provider(provider);
                     this.save_settings(cx);
                 },
                 cx,
@@ -1609,7 +1609,7 @@ impl Workspace {
             SettingsSection::Providers,
             "agent-setup",
             "Provider setup",
-            "Install and connect the provider CLIs on your workspace host.",
+            "Install the provider CLIs on your workspace host and sign in to them.",
             "install claude codex providers agents login connect",
             Layout::Row,
             self.quiet_button("settings-setup", "Set up", IconName::ArrowRight, true)
@@ -1938,8 +1938,7 @@ impl Workspace {
                 .border_color(rgb(p.border))
                 .children(AgentsTab::ALL.into_iter().enumerate().map(|(ix, tab)| {
                     let active = self.settings_agents_tab == tab;
-                    let is_default =
-                        tab.provider().as_ref() == Some(&self.settings.default_provider);
+                    let is_default = tab.provider().as_ref() == Some(&self.default_provider());
                     let icon = match tab.provider() {
                         Some(provider) => chrome::provider_glyph(&provider, icon_size::LG, p),
                         None => Icon::new(IconName::Settings2)
@@ -1993,7 +1992,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let is_default = self.settings.default_provider == provider;
+        let is_default = self.default_provider() == provider;
         let id = tab.id();
         chrome::card(p)
             .debug_selector(move || format!("agents-harness-header-{id}"))
@@ -2060,7 +2059,7 @@ impl Workspace {
                 )
                 .debug_selector(move || format!("set-default-{id}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings.default_provider = provider.clone();
+                    this.settings.choose_default_provider(provider.clone());
                     this.save_settings(cx);
                     cx.notify();
                 }))

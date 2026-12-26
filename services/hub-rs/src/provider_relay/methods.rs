@@ -115,6 +115,7 @@ const FULL: &[&str] = &[
     "git.push",
     "git.pull",
     "git.discard",
+    "git.init",
     "pr.providers",
     "pr.detect",
     "pr.forBranch",

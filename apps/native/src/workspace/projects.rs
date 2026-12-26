@@ -889,6 +889,8 @@ pub enum Inspection {
     Repository {
         branch: Option<String>,
         changes: usize,
+        /// No commit yet: there is nothing for a worktree to start from.
+        unborn: bool,
     },
     NotRepository,
     /// The folder exists but git could not be read (git missing, permissions).
@@ -911,10 +913,11 @@ pub fn parse_inspection(value: &Value) -> Option<Inspection> {
         return Some(Inspection::Repository {
             branch: git["branch"].as_str().map(Into::into),
             changes: git["changes"].as_u64().unwrap_or(0) as usize,
+            unborn: git["unborn"] == true,
         });
     }
     let error = value["gitError"].as_str().unwrap_or_default();
-    Some(if error.contains("not inside a git work tree") {
+    Some(if crate::workspace::git::not_a_repository(error) {
         Inspection::NotRepository
     } else {
         Inspection::GitUnknown(error.to_owned())
@@ -1528,7 +1531,8 @@ mod tests {
             parse_inspection(&json!({"exists": true, "git": {"branch": "main", "changes": 2}})),
             Some(Inspection::Repository {
                 branch: Some("main".into()),
-                changes: 2
+                changes: 2,
+                unborn: false,
             })
         );
         assert_eq!(

@@ -146,6 +146,16 @@ pub(in crate::ui) struct Extras {
     pub queue_receipt: u64,
     /// The job whose Remove was clicked once; the second click removes it.
     pub job_confirm_remove: Option<String>,
+    /// The access the user picked for a proposal, by its id, until they
+    /// approve it.
+    pub job_access_picks: HashMap<String, wks_native::launch::Permission>,
+    /// Unsent text, kept on disk.
+    pub kept: crate::ui::sessions::kept_drafts::KeptDrafts,
+    /// The provider setup terminal this window opened, until it ends and
+    /// setup is read again.
+    pub setup_terminal: Option<String>,
+    /// A one-off terminal whose window is about to open.
+    pub opening_terminal: Option<String>,
     /// The skill whose Delete was clicked once; the second click deletes it.
     pub skill_confirm_remove: Option<String>,
     /// The project whose notes Settings shows; empty for those about the user.
@@ -488,6 +498,10 @@ impl Extras {
             queue_sent: false,
             queue_receipt: 0,
             job_confirm_remove: None,
+            job_access_picks: HashMap::new(),
+            kept: Default::default(),
+            setup_terminal: None,
+            opening_terminal: None,
             skill_confirm_remove: None,
             notes_open: None,
             note_confirm_forget: None,
@@ -1096,6 +1110,14 @@ impl Workspace {
         self.sync_provider_clis(next, window, cx);
         self.sync_attachments(next, window, cx);
         self.sync_questions(next, window, cx);
+        // Deleted for good from History: what was typed for it goes too.
+        if let Some(status) = next.sessions.forget.status()
+            && !status.loading
+            && status.error.is_none()
+            && let SessionsRequest::ForgetSession { session } = status.request
+        {
+            self.forget_kept_drafts(session);
+        }
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
         self.sync_ticket_projects(next);
@@ -2168,25 +2190,10 @@ impl Workspace {
         let busy = state.is_some_and(|s| s.loading);
         let can_check = !busy && self.view.shell.connected;
         let setup = slot.value.as_deref();
-        let (title, subtitle, install, command) = match provider {
-            Provider::Claude => (
-                "Claude",
-                "Claude Code",
-                "Install Claude Code, then sign in by running",
-                "claude",
-            ),
-            Provider::Antigravity => (
-                "Antigravity",
-                "Antigravity CLI",
-                "Install Antigravity CLI, then sign in by running",
-                "agy",
-            ),
-            _ => (
-                "Codex",
-                "Codex CLI",
-                "Install Codex CLI, then sign in by running",
-                "codex login",
-            ),
+        let (title, subtitle, sign_in) = match provider {
+            Provider::Claude => ("Claude", "Claude Code", "claude"),
+            Provider::Antigravity => ("Antigravity", "Antigravity CLI", "agy"),
+            _ => ("Codex", "Codex CLI", "codex login"),
         };
         let found = setup.and_then(|setup| setup.found(provider.as_str()));
         let current = state.is_some_and(|s| {
@@ -2276,29 +2283,12 @@ impl Workspace {
                         None => "Not checked",
                     }),
             );
-        // How to install and sign in, with the terminal command set apart.
-        let instructions = div()
-            .pl(px(52.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_1()
-            .gap_y_1()
-            .text_size(px(chrome::scale::META))
-            .text_color(rgb(p.muted))
-            .child(install)
-            .child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(radius::TAG))
-                    .bg(chrome::tonal(p, alpha::REST))
-                    .font_family(mono_font())
-                    .text_size(px(chrome::scale::CAPTION))
-                    .text_color(rgb(p.text))
-                    .child(command),
-            )
-            .child("in a terminal.");
+        let instructions = match (found, setup.and_then(|s| s.install(provider.as_str()))) {
+            (Some(false), Some(install)) => self.setup_install(&provider, install, cx),
+            (Some(false), None) => setup_note(&format!("Install {subtitle}, then check again."), p),
+            _ if status == "unauthenticated" => self.setup_sign_in(&provider, sign_in, cx),
+            _ => setup_note("", p),
+        };
         let check = div()
             .pt_3()
             .border_t_1()
@@ -2382,6 +2372,109 @@ impl Workspace {
                     },
                 )
             })
+    }
+
+    /// The vendor's install command: copy it, read about it, or run it here.
+    fn setup_install(
+        &self,
+        provider: &Provider,
+        install: &wks_native::launch::state::Install,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let id = |what: &str| format!("setup-{what}-{provider}");
+        let run = self.sign_in_available();
+        let step = wks_native::sessions::terminal::SetupStep::Install;
+        div()
+            .pl(px(52.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(setup_command(&install.command, id("command"), p))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.button(id("run"), "Run in terminal", run)
+                            .debug_selector({
+                                let id = id("run");
+                                move || id
+                            })
+                            .when(run, |d| {
+                                let provider = provider.clone();
+                                d.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_setup_terminal(step, &provider, window, cx)
+                                }))
+                            }),
+                    )
+                    .child(
+                        self.quiet_button(id("copy"), "Copy", IconName::Copy, true)
+                            .debug_selector({
+                                let id = id("copy");
+                                move || id
+                            })
+                            .on_click({
+                                let command = install.command.clone();
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        command.clone(),
+                                    ));
+                                    this.extras.notice = "Install command copied".into();
+                                    cx.notify();
+                                })
+                            }),
+                    )
+                    .when(!install.url.is_empty(), |d| {
+                        let url = install.url.clone();
+                        d.child(
+                            self.quiet_button(
+                                id("page"),
+                                "Install guide",
+                                IconName::ExternalLink,
+                                true,
+                            )
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    }),
+            )
+    }
+
+    /// The check says the CLI is not signed in: do it here, or say how.
+    fn setup_sign_in(&self, provider: &Provider, command: &str, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let run = self.sign_in_available();
+        let step = wks_native::sessions::terminal::SetupStep::SignIn;
+        let id = format!("setup-sign-in-{provider}");
+        div()
+            .pl(px(52.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                self.button(id.clone(), "Sign in", run)
+                    .debug_selector(move || id)
+                    .when(run, |d| {
+                        let provider = provider.clone();
+                        d.on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_setup_terminal(step, &provider, window, cx)
+                        }))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(chrome::scale::META))
+                    .text_color(rgb(p.muted))
+                    .child("Runs in a terminal window:"),
+            )
+            .child(setup_command(
+                command,
+                format!("setup-command-{provider}"),
+                p,
+            ))
     }
 
     fn render_model(&self, cx: &mut Context<Self>) -> Div {
@@ -2813,4 +2906,29 @@ pub(in crate::ui) fn card_heading(
                 .text_color(rgb(p.muted))
                 .child(text)
         }))
+}
+
+/// A provider card's one line of advice; nothing when there is none.
+fn setup_note(text: &str, p: Palette) -> Div {
+    div().when(!text.is_empty(), |d| {
+        d.pl(px(52.))
+            .text_size(px(chrome::scale::META))
+            .text_color(rgb(p.muted))
+            .child(text.to_owned())
+    })
+}
+
+/// A terminal command, set apart from the words around it.
+fn setup_command(command: &str, selector: String, p: Palette) -> Div {
+    div()
+        .debug_selector(move || selector)
+        .max_w_full()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(radius::TAG))
+        .bg(chrome::tonal(p, alpha::REST))
+        .font_family(mono_font())
+        .text_size(px(chrome::scale::CAPTION))
+        .text_color(rgb(p.text))
+        .child(command.to_owned())
 }

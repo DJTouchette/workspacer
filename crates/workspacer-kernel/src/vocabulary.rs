@@ -52,6 +52,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::GIT_COMMIT_DIFF,
     methods::GIT_DIFF,
     methods::GIT_DISCARD,
+    methods::GIT_INIT,
     methods::GIT_LOG,
     methods::GIT_NUMSTAT,
     methods::GIT_PUSH,
@@ -436,6 +437,8 @@ pub mod methods {
     pub const GIT_DIFF: &str = "git.diff";
     /// `git.discard`
     pub const GIT_DISCARD: &str = "git.discard";
+    /// `git.init`
+    pub const GIT_INIT: &str = "git.init";
     /// `git.log`
     pub const GIT_LOG: &str = "git.log";
     /// `git.numstat`

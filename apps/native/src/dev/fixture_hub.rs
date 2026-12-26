@@ -687,7 +687,7 @@ impl Fixture {
             methods::GIT_COMMIT => {
                 json!({"ok": true, "output": "[feature/native-basics 1a2b3c4] fixture commit"})
             }
-            methods::GIT_PUSH | methods::GIT_PULL | methods::GIT_DISCARD => {
+            methods::GIT_PUSH | methods::GIT_PULL | methods::GIT_DISCARD | methods::GIT_INIT => {
                 json!({"ok": true, "output": ""})
             }
             methods::GIT_LOG => json!({"commits": [
@@ -726,7 +726,9 @@ impl Fixture {
                          saved if saved.is_empty() => "/home/dev/.local/bin/claude".to_owned(),
                          saved => saved,
                      }},
-                    {"provider": "codex", "found": false, "customBin": bin("codex")},
+                    {"provider": "codex", "found": false, "customBin": bin("codex"),
+                     "install": {"command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                                 "url": "https://developers.openai.com/codex/cli"}},
                 ])
             }
             methods::LAUNCH_PROVIDER_READINESS => json!({"state": "unchecked"}),

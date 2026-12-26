@@ -76,7 +76,7 @@ impl ControllerLoop {
                 for (agent, id) in known {
                     if self.shells.contains_key(&agent)
                         || id.is_empty()
-                        || crate::sessions::terminal::sign_in_profile(&agent).is_some()
+                        || crate::sessions::terminal::one_off(&agent)
                     {
                         continue;
                     }
@@ -310,8 +310,7 @@ impl ControllerLoop {
         self.set_terminal(agent, |t| t.cwd = shown);
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
-        if let Some(profile) = crate::sessions::terminal::sign_in_profile(&agent) {
-            let params = crate::sessions::terminal::sign_in_params(profile, cols, rows);
+        if let Some((params, _)) = crate::sessions::terminal::one_off_params(&agent, cols, rows) {
             self.push_in_flight(Box::pin(async move {
                 let result = backend.call(methods::TERMINALS_CREATE, params).await;
                 Completion::Terminal(epoch, agent, generation, ShellStep::Created(result))
@@ -541,19 +540,26 @@ impl ControllerLoop {
         }
         match step {
             ShellStep::Created(result) => {
-                // A hub older than sign-in terminals ignores profileId and
-                // starts a login shell; it is ended, not shown as a sign-in.
-                let sign_in = crate::sessions::terminal::sign_in_profile(&agent).map(str::to_owned);
-                let result = result.and_then(|v| match &sign_in {
-                    Some(profile) if v["profileId"] != profile.as_str() => {
+                // A hub older than these terminals ignores what it was asked
+                // to run and starts a login shell; it is ended, not shown.
+                let named = crate::sessions::terminal::one_off_params(&agent, 0, 0);
+                let echoed = |v: &serde_json::Value| {
+                    named.as_ref().is_none_or(|(_, named)| {
+                        named
+                            .as_object()
+                            .is_some_and(|named| named.iter().all(|(key, value)| v[key] == *value))
+                    })
+                };
+                let result = result.and_then(|v| match echoed(&v) {
+                    false => {
                         if let Some(id) = crate::wire::dto::session::named_session(&v) {
                             self.kill_shell(id.into_string());
                         }
                         Err(anyhow!(
-                            "this hub cannot open sign-in terminals; update Workspacer on the hub's machine."
+                            "this hub cannot open sign-in or install terminals; update Workspacer on the hub's machine."
                         ))
                     }
-                    _ => Ok(v),
+                    true => Ok(v),
                 });
                 let id = result.and_then(|v| {
                     crate::wire::dto::session::named_session(&v)

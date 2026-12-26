@@ -92,6 +92,56 @@ fn jobs_page_reviews_a_proposed_change_and_only_writes_owner_actions(cx: &mut Te
     });
 }
 
+/// The card says what the job's sessions may do, in words, and the user picks
+/// it before approving.
+#[gpui::test]
+fn a_proposal_is_approved_with_the_access_the_user_picks(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.open_feature(Screen::Jobs, window, cx);
+        })
+    });
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        serde_json::json!({"jobs":[
+            {"id":"nightly","name":"Nightly","enabled":false,"proposedBy":"helper",
+             "trigger":{"kind":"daily","at":"03:00"},
+             "access":{"mode":"default","source":"job"},
+             "action":{"kind":"spawn","spawn":{"provider":"claude","cwd":"/w","message":"Tidy"}}}
+        ]}),
+    );
+    assert!(visual.debug_bounds("job-access-0").is_some());
+    workspace.read_with(&visual, |this, _| {
+        let words = this.job_rows().unwrap()[0].access.words();
+        assert!(words.contains("will wait for you"), "{words}");
+    });
+    effects(&mut commands);
+    // Ask, Accept edits, …
+    click(&mut visual, "job-access-choice-1");
+    assert!(
+        effects(&mut commands).is_empty(),
+        "nothing is sent until it is approved"
+    );
+    click(&mut visual, "job-approve-0");
+    let approved = effects(&mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Request(ContextRequest::Fleet(FleetRequest::JobAction(JobAction::Save(
+                spec,
+            )))) => Some(spec),
+            _ => None,
+        })
+        .expect("approve saves the proposal");
+    assert_eq!(approved["action"]["spawn"]["permissionMode"], "acceptEdits");
+}
+
 #[gpui::test]
 fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
