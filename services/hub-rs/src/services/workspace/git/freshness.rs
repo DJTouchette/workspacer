@@ -7,6 +7,7 @@
 use super::*;
 use crate::services::workspace::pull_requests::create::check_name;
 use std::{collections::HashMap, sync::Arc, time::Instant};
+use workspacer_kernel::ProjectPath;
 
 /// A launch waits for this, so a remote that is slow or gone costs little.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
