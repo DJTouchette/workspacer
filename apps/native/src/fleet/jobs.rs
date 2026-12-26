@@ -11,13 +11,21 @@
 //! job: clear `proposedBy` and arm it. A proposal that names `replaces` is
 //! applied by the hub to that job in place (keeping its id, history and
 //! on/off state), so the view shows it beside the job it would change.
-use crate::kernel::Provider;
+use crate::kernel::{Provider, SessionMode};
 use crate::launch::{LaunchProvider, Permission};
+use crate::sessions::session::Session;
 use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 
 /// Fields `jobs.list` adds to the spec; never sent back.
-const LIVE_FIELDS: [&str; 5] = ["nextRunAt", "running", "lastRun", "problems", "access"];
+const LIVE_FIELDS: [&str; 6] = [
+    "nextRunAt",
+    "running",
+    "run",
+    "lastRun",
+    "problems",
+    "access",
+];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,9 +34,12 @@ pub struct Run {
     pub job_id: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
-    /// `ok`, `error` or `skipped`.
+    /// `ok`, `error` or `skipped`; `running` or `waiting` while its session
+    /// is at work.
     pub status: String,
     pub detail: String,
+    /// The session it started; empty when it started none.
+    pub session: String,
 }
 
 impl Run {
@@ -39,13 +50,26 @@ impl Run {
             finished_at: value["finishedAt"].as_i64().filter(|&at| at > 0),
             status: value["status"].as_str().unwrap_or("").to_owned(),
             detail: value["detail"].as_str().unwrap_or("").to_owned(),
+            session: value["sessionId"].as_str().unwrap_or("").to_owned(),
         })
+    }
+
+    /// Its session is still at work, or waits for the user.
+    pub fn open(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "waiting")
+    }
+
+    /// Its session waits for the user.
+    pub fn waiting(&self) -> bool {
+        self.status == "waiting"
     }
 
     pub fn label(&self) -> &'static str {
         match self.status.as_str() {
             "ok" => "ok",
             "skipped" => "skipped",
+            "running" => "running",
+            "waiting" => "needs you",
             _ => "failed",
         }
     }
@@ -59,8 +83,12 @@ impl Run {
             .unwrap_or("")
     }
 
-    /// The session a spawn action started (`"spawned <id>"`).
+    /// The session a spawn action started. Runs recorded before the hub
+    /// followed them only say `"spawned <id>"`.
     pub fn spawned(&self) -> Option<&str> {
+        if !self.session.is_empty() {
+            return Some(&self.session);
+        }
         self.detail
             .strip_prefix("spawned ")
             .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
@@ -77,6 +105,15 @@ impl Run {
             1..=59 => format!("{secs}s"),
             _ => format!("{}m {}s", secs / 60, secs % 60),
         }
+    }
+}
+
+/// A session the hub no longer lists: over, and nothing else is known of it.
+pub fn ended_session(id: &str) -> Session {
+    Session {
+        id: id.into(),
+        mode: Some(SessionMode::Stopped),
+        ..Session::default()
     }
 }
 
@@ -138,6 +175,8 @@ pub struct Job {
     pub replaces: String,
     pub next_run_at: Option<i64>,
     pub running: bool,
+    /// The run whose session is at work now.
+    pub run: Option<Run>,
     pub last_run: Option<Run>,
     /// Why it cannot work as written (it calls a method the hub no longer
     /// has).
@@ -164,6 +203,7 @@ impl Job {
             replaces: text("replaces"),
             next_run_at: value["nextRunAt"].as_i64(),
             running: value["running"] == true,
+            run: Run::parse(&value["run"]),
             last_run: Run::parse(&value["lastRun"]),
             problems: value["problems"]
                 .as_array()
@@ -199,6 +239,18 @@ impl Job {
             "" | "default" => Access::Session(Permission::Ask),
             mode => Permission::from_wire(&provider, mode)
                 .map_or_else(|| Access::Unknown(mode.to_owned()), Access::Session),
+        }
+    }
+
+    /// Session `id` this job started, as far as the job tells, for one the hub
+    /// no longer lists.
+    pub fn session(&self, id: &str) -> Session {
+        let spawn = &self.spec["action"]["spawn"];
+        Session {
+            label: self.name.clone(),
+            cwd: spawn["cwd"].as_str().unwrap_or("").into(),
+            provider: spawn_provider(spawn),
+            ..ended_session(id)
         }
     }
 

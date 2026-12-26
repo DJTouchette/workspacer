@@ -36,7 +36,7 @@ pub mod session_read;
 pub mod session_references;
 pub mod session_seen;
 pub mod session_triage;
-mod sidebar;
+pub(crate) mod sidebar;
 pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
