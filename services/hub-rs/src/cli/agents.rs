@@ -1,5 +1,5 @@
 //! The agent commands: `run`, `ps`, `logs`, `send`, `wait`, `approve`,
-//! `deny`, `answer` and `stop`. Design: `docs/background-agents-cli.md`.
+//! `deny`, `answer`, `stop` and `resume`. Design: `docs/background-agents-cli.md`.
 //! Each is a call or two on the hub's bus; what a launch, a message or an
 //! approval may do is decided there.
 use super::{
@@ -103,6 +103,21 @@ pub struct SendArgs {
     pub now: bool,
     /// Wait for it to finish and print its reply
     #[arg(long)]
+    pub wait: bool,
+    /// Stop waiting after this long (90s, 10m, 2h); the agent carries on
+    #[arg(long, value_name = "TIME", value_parser = duration, requires = "wait")]
+    pub timeout: Option<Duration>,
+}
+#[derive(Args, Debug)]
+pub struct ResumeArgs {
+    /// Id, unique id prefix, or name
+    pub agent: String,
+    /// What to tell it. Left out, it waits for its next message; a lone `-`
+    /// reads it from stdin
+    #[arg(value_name = "TEXT")]
+    pub text: Vec<String>,
+    /// Wait for it to finish and print its reply
+    #[arg(long, requires = "text")]
     pub wait: bool,
     /// Stop waiting after this long (90s, 10m, 2h); the agent carries on
     #[arg(long, value_name = "TIME", value_parser = duration, requires = "wait")]
@@ -281,8 +296,27 @@ fn short<'a>(id: &'a str, rows: &[Value]) -> &'a str {
         })
         .unwrap_or(id)
 }
+/// The sessions called `name`, letter case ignored.
+fn named<'a>(name: &str, rows: &'a [Value]) -> Vec<&'a Value> {
+    let lower = name.trim().to_lowercase();
+    rows.iter()
+        .filter(|row| {
+            !lower.is_empty()
+                && row["label"]
+                    .as_str()
+                    .is_some_and(|label| label.trim().to_lowercase() == lower)
+        })
+        .collect()
+}
+/// When `row` was started, to tell the newest.
+fn started(row: &Value) -> Option<i64> {
+    ["startedAt", "started_at", "createdAt"]
+        .iter()
+        .find_map(|key| millis(&row[*key]))
+}
 /// The one session `reference` names: a full id, a unique prefix of one, or a
-/// name. A name goes to a session that has not ended before one that has.
+/// name. A name several have means the running one, else the paused one, and
+/// of several like that the newest.
 fn resolve(reference: &str, rows: &[Value], open: &Value) -> Result<Value> {
     let reference = reference.trim();
     if let Some(row) = rows
@@ -292,21 +326,18 @@ fn resolve(reference: &str, rows: &[Value], open: &Value) -> Result<Value> {
         return Ok(row.clone());
     }
     let lower = reference.to_lowercase();
-    let named: Vec<&Value> = rows
-        .iter()
-        .filter(|row| {
-            !lower.is_empty()
-                && row["label"]
-                    .as_str()
-                    .is_some_and(|label| label.trim().to_lowercase() == lower)
+    let mut found: Vec<&Value> = named(reference, rows)
+        .into_iter()
+        .max_by_key(|row| {
+            let rank = match State::of(row, open) {
+                State::Ended | State::Failed => 0,
+                State::Paused => 1,
+                _ => 2,
+            };
+            (rank, started(row))
         })
+        .into_iter()
         .collect();
-    let live: Vec<&Value> = named
-        .iter()
-        .copied()
-        .filter(|row| !State::of(row, open).over())
-        .collect();
-    let mut found = if live.is_empty() { named } else { live };
     // A name that is also the start of an id is settled as neither.
     if lower.len() >= SHORTEST {
         for row in rows.iter().filter(|row| id_of(row).starts_with(&lower)) {
@@ -471,6 +502,7 @@ pub(super) async fn run(
         return Err(stop(exit::USAGE, "--timeout goes with --wait or --follow"));
     }
     let message = prompt(&run.prompt, "prompt")?;
+    let message_uuid = uuid::Uuid::new_v4().to_string();
     let (provider, acp) = match run.provider.split_once(':') {
         Some(("acp", id)) if !id.is_empty() => ("acp", Some(id)),
         _ => (run.provider.as_str(), None),
@@ -479,7 +511,7 @@ pub(super) async fn run(
     let id = uuid::Uuid::new_v4().to_string();
     let mut params = json!({
         "provider":provider,"transport":"stream","message":message,"sessionId":id,
-        "messageUuid":uuid::Uuid::new_v4().to_string(),
+        "messageUuid":message_uuid,
     });
     if let Some(acp) = acp {
         params["acpAgent"] = acp.into();
@@ -575,7 +607,8 @@ pub(super) async fn run(
             ),
         ));
     }
-    let all = rows(&client).await.unwrap_or_default();
+    let (all, open) = tokio::join!(rows(&client), open_set(&client));
+    let all = all.unwrap_or_default();
     let row = all
         .iter()
         .find(|row| id_of(row) == id)
@@ -600,6 +633,18 @@ pub(super) async fn run(
     if receipt["worktree"]["allocated"] == true {
         writeln!(err, "{cwd}")?;
     }
+    if let Some(name) = &run.name
+        && let Some(other) = named(name, &all)
+            .into_iter()
+            .find(|row| id_of(row) != id && !State::of(row, &open).over())
+    {
+        writeln!(
+            err,
+            "{name:?} is also the name of {} ({}); the name now means this one",
+            self::short(id_of(other), &all),
+            State::of(other, &open).words()
+        )?;
+    }
     let setup = &receipt["worktree"]["setup"];
     if setup["ok"] == false {
         writeln!(
@@ -620,7 +665,7 @@ pub(super) async fn run(
         return finish(
             args,
             &target,
-            Turn::new(&id, None),
+            Turn::new(&id, None).to(&message, &message_uuid),
             &short,
             deadline,
             about,
@@ -694,17 +739,19 @@ async fn find_profile(client: &Client, wanted: &str) -> Result<String> {
     }
 }
 
-/// Seconds since `row` last did something.
-fn quiet_for(row: &Value) -> Option<i64> {
-    let at = &row["lastActivity"];
-    let ms = at
-        .as_i64()
+/// A row's time, in milliseconds: it comes as a number or as text.
+fn millis(at: &Value) -> Option<i64> {
+    at.as_i64()
         .or_else(|| at.as_f64().map(|ms| ms as i64))
         .or_else(|| {
             chrono::DateTime::parse_from_rfc3339(at.as_str()?)
                 .ok()
                 .map(|at| at.timestamp_millis())
-        })?;
+        })
+}
+/// Seconds since `row` last did something.
+fn quiet_for(row: &Value) -> Option<i64> {
+    let ms = millis(&row["lastActivity"])?;
     Some((chrono::Utc::now().timestamp_millis() - ms).max(0) / 1000)
 }
 fn ago(seconds: i64) -> String {
@@ -1003,7 +1050,9 @@ pub(super) async fn send(
         .map_err(|error| {
             let state = State::of(&row, &Value::Null);
             if matches!(state, State::Ended | State::Failed) {
-                error.context(format!("{short} has ended and cannot be messaged"))
+                error.context(format!(
+                    "{short} has ended and cannot be messaged; `workspacer resume {short}` starts it again"
+                ))
             } else {
                 error.context(format!("the message to {short} was not confirmed"))
             }
@@ -1023,6 +1072,67 @@ pub(super) async fn send(
         print_json(out, &about)?;
     } else {
         writeln!(out, "Sent to {short}")?;
+    }
+    Ok(0)
+}
+
+/// Start a paused or ended agent again: the same session, on the settings it
+/// was launched with.
+pub(super) async fn resume(
+    args: &CommandLine,
+    resume: &ResumeArgs,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32> {
+    let text = match resume.text[..] {
+        [] => None,
+        _ => Some(prompt(&resume.text, "message")?),
+    };
+    let target = target::require(args).await?;
+    let Picked { client, row, short } = pick(&target, &resume.agent).await?;
+    let id = id_of(&row).to_owned();
+    if !matches!(
+        State::of(&row, &Value::Null),
+        State::Paused | State::Ended | State::Failed
+    ) {
+        return Err(stop(
+            exit::FAILED,
+            format!("{short} is running; use `workspacer send {short}` to message it"),
+        ));
+    }
+    let deadline = deadline(resume.timeout);
+    let mut params = crate::services::sessions::service::resume_params(&id, &row);
+    let mut turn = Turn::new(&id, None);
+    if let Some(text) = &text {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        params["message"] = text.as_str().into();
+        params["messageUuid"] = uuid.as_str().into();
+        let before = client
+            .call(
+                methods::SESSIONS_CONVERSATION,
+                json!({"sessionId":id,"limit":1}),
+            )
+            .await?["seq"]
+            .as_u64();
+        turn = Turn::new(&id, before).to(text, &uuid);
+    }
+    client
+        .call_with_timeout(
+            methods::LAUNCH_SPAWN,
+            params,
+            crate::protocol::provider_timeout(methods::LAUNCH_SPAWN, crate::protocol::CALL_BUDGET),
+        )
+        .await
+        .map_err(|error| error.context(format!("{short} was not confirmed to have resumed")))?;
+    client.close();
+    let about = json!({"sessionId":id,"shortId":short,"resumed":true});
+    if resume.wait {
+        return finish(args, &target, turn, &short, deadline, about, out, err).await;
+    }
+    if args.json {
+        print_json(out, &about)?;
+    } else {
+        writeln!(out, "Resumed {short}")?;
     }
     Ok(0)
 }
@@ -1299,13 +1409,10 @@ pub(super) async fn stop_all(
             } else {
                 Ok("not working")
             }
-        } else if matches!(state, State::Ended | State::Failed | State::Paused) {
-            Ok(if state == State::Paused {
-                "already paused"
-            } else {
-                "already ended"
-            })
+        } else if state.over() {
+            Ok("already ended")
         } else {
+            // A paused one too: nothing runs, but any message would resume it.
             end(&client, id).await.map(|()| "stopped")
         };
         match result {
@@ -1391,6 +1498,23 @@ mod tests {
         let ambiguous = find("3f2a91c0").unwrap_err();
         assert_eq!(code(&ambiguous), exit::FAILED);
         assert!(ambiguous.to_string().contains("3f2a91c0-a"), "{ambiguous}");
+        // Several like that: the newest.
+        let started = |id: &str, mode: &str, at: Value| {
+            let mut row = row(id, "nightly", mode);
+            row["startedAt"] = at;
+            row
+        };
+        let reused = [
+            started("aaaa0000", "stopped", json!(9_000)),
+            started("bbbb0000", "stopped", json!("1970-01-01T00:00:05Z")),
+            started("cccc0000", "input", json!(1_000)),
+            started("dddd0000", "responding", json!(2_000)),
+        ];
+        let open = json!({"open":{"bbbb0000":1}});
+        let newest = |rows: &[Value]| id_of(&resolve("nightly", rows, &open).unwrap()).to_owned();
+        assert_eq!(newest(&reused), "dddd0000");
+        assert_eq!(newest(&reused[..2]), "bbbb0000", "paused before ended");
+        assert_eq!(newest(&reused[..1]), "aaaa0000");
         // A name that is also the start of ids.
         assert!(find("3f2a").is_err());
         for nothing in ["", "777", "nobody"] {

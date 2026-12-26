@@ -1304,9 +1304,13 @@ impl Sessions {
     }
 
     async fn signal(self: Arc<Self>, params: Signal) -> Result<Value> {
-        let root = root(session(&params.session_id)?);
+        let id = session(&params.session_id)?;
+        let root = root(id);
         let signal = non_empty(&params.signal)
             .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
+        if signal == "SIGTERM" && self.end_paused(id).await? {
+            return Ok(json!({"ok":true}));
+        }
         let mut payload = json!({"signal":signal});
         if let Some(request) = non_empty(&params.request_id) {
             payload["requestId"] = request.into();

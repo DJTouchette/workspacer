@@ -267,7 +267,11 @@ Every hub call passes `federation::route` in `HubClient::call`: a call whose
 peer key goes to `hub:<peer>/<method>` with the bare id, and the reply's ids are
 keyed back. It refuses mixing machines in one call, a key on an already
 qualified method, and any non-`sessions.*` method (plus terminal and pull
-request link methods). Requests that run on this machine's files without a
+request link methods). One launch does pass: `launch.spawn` whose
+`resumeSessionId` is a peer key, which continues that machine's stopped session
+there (a peer does not take our `resumePaused`, so a plain message never wakes
+it, and the link needs `dispatch`). Whether such a session is Paused comes from
+its row's `paused`, never from this hub's `sessionOpen`. Requests that run on this machine's files without a
 session key (turn changes, file preview/save, card diffs, uploads, archive,
 seen marks, fork) are refused in the controller (`remote_runs_here`), and the
 UI turns off Changes/Review, editor, terminal, attachments, archive and

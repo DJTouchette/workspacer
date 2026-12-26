@@ -159,7 +159,18 @@ impl Machine {
     fn token(&self) -> String {
         read(&self.config().join("remote-token")).trim().to_owned()
     }
+    /// Another process may take a free port before the hub does, so then it
+    /// is started on others.
     fn serve_with(&self, more: &[&str]) -> Ran {
+        for _ in 0..5 {
+            let ran = self.serve_once(more);
+            if ran.code == 0 || !ran.err.contains("Address already in use") {
+                return ran;
+            }
+        }
+        self.serve_once(more)
+    }
+    fn serve_once(&self, more: &[&str]) -> Ran {
         let port = || {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().port().to_string()
@@ -303,7 +314,23 @@ fn agents_run_from_the_command_line_without_an_app() {
     assert_eq!(machine.state("slow"), "idle", "one bad name stops none");
     cli(&["stop", "slow", "bad"]).is(0);
     assert_eq!(machine.state("slow"), "ended");
-    cli(&["send", "slow", "hi"]).is(FAILED).says("has ended");
+    cli(&["send", "slow", "hi"])
+        .is(FAILED)
+        .says("workspacer resume");
+    cli(&["resume", "first"]).is(FAILED).says("is running");
+    let back = cli(&["resume", "slow", "--wait", "and", "now"]).is(0);
+    assert_eq!(back.out, "echo: and now\n");
+    cli(&["stop", "slow"]).is(0);
+    // A name used again means the one that runs, then the newest.
+    let old = cli(&["run", "--name", "again", "--wait", "one"]).is(0);
+    assert_eq!(old.out, "echo: one\n");
+    cli(&["run", "--name", "Again", "--wait", "two"])
+        .is(0)
+        .says("is also the name of");
+    assert_eq!(cli(&["logs", "again", "--last"]).is(0).out, "echo: two\n");
+    cli(&["stop", "again"]).is(0);
+    assert_eq!(cli(&["logs", "again", "--last"]).is(0).out, "echo: one\n");
+    cli(&["stop", "again"]).is(0);
 
     // A worktree each, or no agent.
     let tree = cli(&[
@@ -352,7 +379,7 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["ps", "--hub", "ws://127.0.0.1:1"]).is(NO_HUB);
 
     // An agent uses the same commands, as itself.
-    cli(&[
+    let agent = cli(&[
         "run",
         "--name",
         "boss",
@@ -360,9 +387,8 @@ fn agents_run_from_the_command_line_without_an_app() {
         "cli workspacer run --name kid --wait hello && workspacer send boss hi",
     ])
     .is(0);
-    // From the log, not from what --wait printed: that is the newest reply, and
-    // the hub's word that kid finished can start another turn first.
-    let agent = cli(&["logs", "boss"]).is(0);
+    // The hub's word that kid finished can start another turn before the look:
+    // what is printed is still the answer to this prompt.
     assert!(agent.out.contains("echo: hello"), "{}", agent.out);
     assert!(agent.out.contains("cannot message itself"), "{}", agent.out);
     let rows = cli(&["ps", "--json"]).is(0).json();
@@ -402,6 +428,18 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["send", "first", "--wait", "back"])
         .is(0)
         .says("echo: back");
+    cli(&["shutdown"]).is(0);
+
+    // A paused one can be ended without starting it, and started again.
+    machine.serve().is(0);
+    assert_eq!(machine.state("ship"), "paused");
+    cli(&["stop", "ship"]).is(0).says("stopped");
+    assert_eq!(machine.state("ship"), "ended");
+    cli(&["send", "ship", "hi"]).is(FAILED).says("has ended");
+    cli(&["resume", "ship"]).is(0).says("Resumed");
+    cli(&["send", "ship", "--wait", "here"])
+        .is(0)
+        .says("echo: here");
     cli(&["shutdown"]).is(0);
 }
 

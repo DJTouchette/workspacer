@@ -54,7 +54,8 @@ session, under the agent's own credential.
 | `wait AGENT…` | Block until each has finished or needs you |
 | `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval; `approve --always=N` also grants the "always allow" choice `ps` lists as N |
 | `answer AGENT ANSWER…` | Answer a question, one argument per question |
-| `stop AGENT…` | End the agent; `--interrupt` ends only the current turn |
+| `stop AGENT…` | End the agent, paused ones included; `--interrupt` ends only the current turn |
+| `resume AGENT [TEXT…]` | Start a paused or ended agent again on its own settings; `--wait` prints the reply |
 | `serve --detach` / `shutdown` | Start and stop the background hub |
 | `link-app` | Show the background hub's agents in the desktop app |
 
@@ -166,6 +167,10 @@ Interrupting a waiting command stops the waiting, not the agent.
 "Done" means the turn ended, not that the task succeeded. The CLI cannot judge
 that; ask the agent to report it in a form the script can check.
 
+`run --wait`, `send --wait` and `resume --wait` print the answer to the message
+they sent. Another one that reaches the agent meanwhile, from you or from the hub,
+has an answer of its own, which is not printed.
+
 **Prompts** come from the arguments, or stdin when there are none. `-` among the
 arguments appends stdin after them. Stdin is not read otherwise, because in CI it
 is often open and empty and reading it would hang.
@@ -175,8 +180,10 @@ Session rows and transcript items are the hub's own shapes, plus `state` and
 `shortId`. Errors stay on stderr, as text.
 
 **Naming an agent.** Any command takes the full id, a unique prefix of at least
-four characters, or the name from `--name`, letter case ignored. An ambiguous
-reference is refused and lists the candidates; nothing is guessed.
+four characters, or the name from `--name`, letter case ignored. When several
+have the name, it means the running one, else the paused one, and of several like
+that the newest; `run` says so when it reuses a name that is still in use. An id
+prefix that fits several is refused and lists them.
 
 ## Approvals and permissions
 

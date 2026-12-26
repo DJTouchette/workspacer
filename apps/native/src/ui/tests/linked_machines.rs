@@ -418,3 +418,52 @@ fn a_local_lookout_and_a_linked_machines_other_session_keep_their_composer(
     assert!(visual.debug_bounds("chat-composer").is_some());
     assert!(visual.debug_bounds("read-only-notice").is_none());
 }
+
+/// A linked machine that restarted: its row says Paused, and a message
+/// resumes the session there, never here.
+#[gpui::test]
+fn a_linked_machines_paused_session_is_resumed_on_that_machine(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = linked(REMOTE, true);
+    // This machine's open set names another session by the same id.
+    view.sessions
+        .set_open(Some(wks_native::sessions::sets::OpenSet {
+            version: 1,
+            open: [("s1".into(), 1)].into(),
+            ..Default::default()
+        }));
+    let there = &mut Arc::make_mut(&mut view.sessions.roster)[1];
+    there.merge(&serde_json::json!({"sessionId":REMOTE,"provider":"claude","mode":"stopped"}));
+    show(&workspace, &mut visual, view.clone());
+    workspace.read_with(&visual, |this, _| {
+        let there = &this.view.sessions.roster[1];
+        assert_eq!(this.status_of(there, this.palette()).0, "Ended");
+    });
+    let there = &mut Arc::make_mut(&mut view.sessions.roster)[1];
+    there.merge(&serde_json::json!({"sessionId":REMOTE,"mode":"stopped","paused":true}));
+    show(&workspace, &mut visual, view);
+    workspace.read_with(&visual, |this, _| {
+        let there = &this.view.sessions.roster[1];
+        assert_eq!(this.status_of(there, this.palette()).0, "Paused");
+    });
+    visual.simulate_keystrokes("ctrl-l");
+    visual.simulate_input("carry on");
+    visual.simulate_keystrokes("ctrl-enter");
+    visual.run_until_parked();
+    let request = effects(&mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Create(request) => Some(request),
+            _ => None,
+        })
+        .expect("the message resumes it");
+    let routed = fed::route(
+        wks_native::kernel::methods::LAUNCH_SPAWN,
+        request.params().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routed.method, "hub:studio/launch.spawn");
+    assert_eq!(routed.params["resumeSessionId"], "s1");
+    assert_eq!(routed.params["cwd"], "/studio/repo");
+    assert_eq!(routed.params["message"], "carry on");
+}

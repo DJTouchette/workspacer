@@ -189,13 +189,13 @@ fn start_failed(session: &Session) -> bool {
 
 /// Stopped while open and not ended on purpose, with something to resume (a
 /// Claude session that never wrote anything has nothing).
-fn paused(session: &Session, context: &Context) -> bool {
+pub(super) fn paused(session: &Session, context: &Context) -> bool {
     let nothing = session.provider == Provider::Claude
         && !start_failed(session)
         && (session.resume_refused || session.never_written);
     session.life().stopped()
         && session.provider.resumable()
-        && context.paused.contains(&session.key)
+        && (context.paused.contains(&session.key) || session.host.is_some() && session.paused)
         && !nothing
 }
 

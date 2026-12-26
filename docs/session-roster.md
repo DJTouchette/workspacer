@@ -134,7 +134,13 @@ open, unended ids, newest first.
 
 **Paused** (every client) = row is stopped **and** id is in `open` **and**
 id is not in `ended`. Stopped, in `open` and in `ended` = **Ended** (still on
-the sidebar).
+the sidebar). A row that reads Paused also carries `paused: true`, on
+`sessions.snapshots`, `sessions.snapshot` and the event. Clients of a linked
+machine read only that: its open set never crosses the link.
+
+`sessions.signal` with `SIGTERM` for a Paused session adds the `ended` mark and
+starts nothing. After that only the user's own message or an explicit resume
+brings it back.
 
 An `open` id whose row claudemon has evicted from memory (idle more than 7
 days) is still listed: the hub fills it from the history store (section 5) as

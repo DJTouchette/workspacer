@@ -72,6 +72,8 @@ pub enum Command {
     Logs(agents::LogsArgs),
     /// Send an agent a message
     Send(agents::SendArgs),
+    /// Start a paused or ended agent again, with a message or none
+    Resume(agents::ResumeArgs),
     /// Wait until agents finish or need you
     Wait(agents::WaitArgs),
     /// Approve what an agent is waiting to do
@@ -543,6 +545,7 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
         Command::Answer { agent, answers } => {
             settle(agents::answer(args, agent, answers, out).await, err)
         }
+        Command::Resume(resume) => settle(agents::resume(args, resume, out, err).await, err),
         Command::Stop { agents, interrupt } => settle(
             agents::stop_all(args, agents, *interrupt, out, err).await,
             err,

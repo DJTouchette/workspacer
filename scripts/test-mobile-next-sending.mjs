@@ -74,6 +74,9 @@ const as = (scope) => socket.frame({ op: 'hello', scope, methods: SCOPES[scope] 
 const ended = (code) => Object.assign(new Error('session has ended and cannot accept chat input'), code ? { code } : {});
 
 check('the roster is read as meant', store.isPaused(s('paused')) && !store.isPaused(s('ended')) && !store.isLive(s('ended')));
+// A linked machine's row says it itself: the open set above is this hub's own.
+const linked = (extra) => ({ ...row('paused'), hub: 'studio', ...extra });
+check("a linked machine's session is paused as its own hub says", store.isPaused(linked({ paused: true })) && !store.isPaused(linked()));
 // Triage: a paused session goes on, without the right to start agents.
 check('triage may message a paused session', act.cannotSend(s('paused')) === '', act.cannotSend(s('paused')));
 check('a paused session is sent to with resumePaused', await act.send('paused', 'go on') === true && sent().resumePaused === true && sent().text === 'go on', JSON.stringify(sent()));

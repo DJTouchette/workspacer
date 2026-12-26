@@ -334,9 +334,10 @@ export const restingLeft = (s) => {
   const until = s && (s.restingUntil ?? s.resting_until);
   return isWorking(s) && typeof until === 'number' ? Math.max(0, until - Date.now()) : 0;
 };
-/** Stopped by the host closing rather than ended: resumable from the composer. */
+/** Stopped by the host closing rather than ended: resumable from the composer.
+ *  A linked machine's row says so itself: `kept` is this hub's own set. */
 export const isPaused = (s) =>
-  !!s && !isLive(s) && kept.has(s.sessionId) && !ended.has(s.sessionId) && RESUMABLE.has(s.provider || 'claude');
+  !!s && !isLive(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
 const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
 /** A stopped session of one of them can be resumed by sending. */

@@ -143,7 +143,11 @@ impl Workspace {
     fn left_paused(&self, session: &Session) -> bool {
         session.stopped()
             && session.provider.resumable()
-            && self.view.sessions.is_paused(session.id.as_str())
+            && if wks_native::topology::federation::host_of(session.id.as_str()).is_some() {
+                session.status.paused
+            } else {
+                self.view.sessions.is_paused(session.id.as_str())
+            }
             && !self.nothing_to_resume(session)
     }
 

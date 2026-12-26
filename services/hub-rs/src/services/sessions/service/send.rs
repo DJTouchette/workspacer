@@ -232,8 +232,37 @@ impl Sessions {
             .ok()?;
         (crate::services::sessions::roster::ended(&row)
             && (crate::services::sessions::session_open::idle_stopped(&row)
+                && (wake_paused || !self.marked_ended(id))
                 || wake_paused && self.closed_with_app(id)))
         .then_some(row)
+    }
+
+    /// The user ended `id` after it was paused.
+    fn marked_ended(&self, id: &str) -> bool {
+        let open = self.roster.open.as_ref();
+        open.is_some_and(|open| open.marked_ended(id))
+    }
+
+    /// End a paused session: nothing runs, so its mark is all there is to
+    /// change. False when `id` is not one.
+    pub(super) async fn end_paused(&self, id: &str) -> anyhow::Result<bool> {
+        let Some(open) = self.roster.open.clone().filter(|open| open.paused(id)) else {
+            return Ok(false);
+        };
+        // A message may be bringing it back this moment: then it is live.
+        let flight = self.idle_resumes.flight(id);
+        let _flight = flight.lock().await;
+        let row = self.request("GET", format!("/sessions/{id}"), None).await?;
+        if !crate::services::sessions::roster::ended(&row) {
+            return Ok(false);
+        }
+        open.end(id)?;
+        // The row says Paused too; linked machines read only that.
+        let row = self.rows.read().unwrap().get(id).cloned();
+        if let Some(row) = row {
+            self.publish(row).await?;
+        }
+        Ok(true)
     }
 
     /// The hub's open set has `id` paused since before this run.
@@ -601,7 +630,7 @@ mod tests {
 /// record (this hub launched it) supplies everything else; the row covers a
 /// session it did not. A transport the engine only assumed is left out, for
 /// the config to decide.
-fn resume_params(id: &str, row: &Value) -> Value {
+pub(crate) fn resume_params(id: &str, row: &Value) -> Value {
     let mut params = json!({"resumeSessionId": id});
     for key in ["provider", "cwd", "transport"] {
         if key == "transport" && row["transport_assumed"] == true {
