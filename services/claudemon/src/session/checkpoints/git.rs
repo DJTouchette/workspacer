@@ -127,6 +127,10 @@ pub(crate) struct Meta {
     /// message without comparing two clocks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_at: Option<i64>,
+    /// `end`: the other sessions that were at work in this work tree during
+    /// the turn: the snapshot holds what they changed too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_with: Vec<String>,
     /// `restore`: the tree the restore put back, so its Undo can tell what
     /// changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]

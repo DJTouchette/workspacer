@@ -58,7 +58,7 @@ pub mod vocabulary;
 
 pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
 pub use project::ProjectPath;
-pub use protocol::{app_protocol_mismatch, refusal, Refusal, HUB_PROTOCOL};
+pub use protocol::{app_protocol_mismatch, refusal, Refusal, AGENT_TOOL_SECONDS, HUB_PROTOCOL};
 pub use provider::Provider;
 pub use session::{SessionMode, SessionStatus, MODEL_NEXT_START, TAKEOVER_LEAD};
 pub use transport::Transport;

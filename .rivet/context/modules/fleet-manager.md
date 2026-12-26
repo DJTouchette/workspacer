@@ -101,9 +101,21 @@ that ends while it is blocked has no working→idle edge, so `observe` takes
 blocked→ended as its finish.
 
 Delivery follows current worker ownership through the replacement journal.
-A message may be held durably during handoff or sent through
-`claudemonSessionClient.message`. Explicit refusal/throw does not book a delivered
-signature. A successful message acknowledgement proves acceptance for delivery,
+A message may be held durably during handoff. Otherwise every Fleet message
+(wakes, watches, progress notes, a paired worker's results) goes through
+`fleet/delivery.rs::FleetDelivery`, which calls the session service's own send
+(`send_from_hub`, attached through `sessions::fleet_hooks::HubSend`). That send
+resumes a recipient the idle shutdown paused, as a user's message does, and
+refuses one the user or the closing app stopped. Never post to
+`/sessions/{id}/message` directly: the engine refuses a paused session, and the
+wake is lost. The send answers delivered, refused or uncertain. Delivered books
+the finish signature; refused is retried (5 s doubling to 5 min, about 40 min in
+all: `delivery::retry_after`); uncertain is never repeated.
+
+A paused session's row says `ended()` but not `over()` (`SessionRow`). Use
+`over()` when asking whether a parent can still be told or a child was stopped.
+Only a direct parent is brought back: the fleet-wide "blocked" broadcast skips
+paused managers. A successful acknowledgement proves acceptance for delivery,
 not that the parent completed the requested follow-up. Ordinary parents get
 ordinary-parent wording; managers also receive workflow guidance.
 

@@ -1023,3 +1023,36 @@ mod lookout_refusal_tests {
         assert!(error.contains("try again"), "{error}");
     }
 }
+
+#[cfg(test)]
+mod agent_timeout_tests {
+    use super::{catalogs, method, pull_request};
+
+    /// The agent's CLI must outwait the hub, or a launch it was told had
+    /// failed happens anyway. Every tool's own budget, and up to five plain
+    /// calls around it (a respawn reads the old session first), fits in what
+    /// the CLIs are told to wait.
+    #[test]
+    fn an_agents_cli_waits_longer_than_any_tool_takes() {
+        let waits = std::time::Duration::from_secs(workspacer_kernel::AGENT_TOOL_SECONDS);
+        let around = crate::protocol::CALL_BUDGET * 5;
+        let mut names: Vec<_> = catalogs().values().flatten().map(|t| &*t.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert!(names.contains(&"spawn_agent") && names.contains(&"browser_open"));
+        for name in names {
+            let Some(called) = method(name) else { continue };
+            for called in [called.to_owned(), format!("hub:peer/{called}")] {
+                let budget =
+                    crate::protocol::provider_timeout(&called, crate::protocol::CALL_BUDGET);
+                assert!(budget + around <= waits, "{name} ({called}): {budget:?}");
+            }
+        }
+        for own in [
+            pull_request::CREATE_TIMEOUT,
+            crate::services::browser::Tuning::default().ask_wait,
+        ] {
+            assert!(own + around <= waits, "{own:?}");
+        }
+    }
+}

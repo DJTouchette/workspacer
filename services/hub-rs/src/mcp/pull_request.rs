@@ -43,7 +43,7 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
 
 /// `create_pull_request` pushes and asks the provider: more than a plain
 /// call's 30 seconds.
-const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+pub(super) const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// The session's working directory, from its snapshot.
 async fn session_cwd(client: &Client, session: &str) -> Result<String> {

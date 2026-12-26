@@ -137,6 +137,11 @@ pub(super) fn facade_mcp_overrides(session_id: &str, facade: &Facade) -> Vec<(St
             "mcp_servers.workspacer.url".to_string(),
             Value::String(mcp_url.clone()).to_string(),
         ));
+        // Longer than the hub takes to answer any of them.
+        out.push((
+            "mcp_servers.workspacer.tool_timeout_sec".to_string(),
+            workspacer_kernel::AGENT_TOOL_SECONDS.to_string(),
+        ));
     }
     // AskUserQuestion: the daemon serves a per-session MCP endpoint that parks a
     // structured question for the GUI and blocks until /answer resolves it —
@@ -606,6 +611,13 @@ mod tests {
             argv.iter()
                 .any(|a| a == "mcp_servers.workspacer.url=\"http://127.0.0.1:9/mcp?t=tok\""),
             "facade MCP server missing from the fallback TUI argv: {argv:?}"
+        );
+        assert!(
+            argv.contains(&format!(
+                "mcp_servers.workspacer.tool_timeout_sec={}",
+                workspacer_kernel::AGENT_TOOL_SECONDS
+            )),
+            "Codex would give up on a tool before the hub answers: {argv:?}"
         );
         // …and the rest of what the app-server path applies.
         assert!(argv.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));

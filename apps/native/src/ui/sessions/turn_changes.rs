@@ -1,13 +1,18 @@
 //! Turn checkpoints in the chat: under each finished turn that changed files,
 //! a card (`changes_card`) headed "N files changed +a −d". It opens to the
 //! turn's files, each with its own diff (from the engine's git snapshots, for
-//! every provider) and, where the provider has no rewind of its own, "Restore files
-//! to before this turn": a preview first, a warning when later edits would
-//! be lost too, a confirm (refused by the engine if the files changed since
-//! the preview), and Undo. Undo previews too: it goes straight through when
-//! nothing changed since the restore, and otherwise shows what would be lost
-//! and asks. Undo is withdrawn once the agent's next turn starts. Claude
-//! stream keeps "Rewind files to here" and Codex "Undo from here" instead.
+//! every provider) and "Restore files to before this turn": a preview first, a
+//! warning when later edits would be lost too, a confirm (refused by the
+//! engine if the files changed since the preview), and Undo. Undo previews
+//! too: it goes straight through when nothing changed since the restore, and
+//! otherwise shows what would be lost and asks. Undo is withdrawn once the
+//! agent's next turn starts. "Rewind files to here" on a Claude message opens
+//! the same restore under the message ([`Workspace::turn_of_message`]);
+//! Claude's own rewind, which knows only its own edits, is left for a message
+//! with no recorded turn.
+//!
+//! A snapshot is of the whole folder, so the card and the restore name the
+//! other sessions that were at work in it.
 use super::*;
 use crate::ui::{sessions::changes_card, workspace::review};
 use std::collections::BTreeMap;
@@ -16,9 +21,9 @@ use wks_native::{
     conversation::diff,
     requests::SessionsRequest,
     sessions::checkpoints::{
-        CheckpointTurn, RestoreTarget, Segment, place, segments, undo_in_error,
+        CheckpointTurn, RestoreTarget, Segment, place, segments, shared_note, undo_in_error,
     },
-    sessions::session_controls::{GoBack, refusal},
+    sessions::session_controls::{refusal, usable_uuid},
 };
 
 /// Diff lines shown inline under one file.
@@ -27,9 +32,13 @@ pub(in crate::ui) const MAX_INLINE_ROWS: usize = 200;
 pub(in crate::ui) const MAX_LISTED_FILES: usize = 50;
 /// A turn this small (files, changed lines) opens with its diffs showing.
 const SMALL_TURN: (usize, u64) = (3, 40);
-/// The second read after a turn ends: the engine records the end once the
-/// session has been quiet for a moment.
+/// How long after a read the next one comes, while the last turn may not be
+/// recorded yet: the engine does that once the session has been quiet for a
+/// moment.
 pub(in crate::ui) const REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// Reads in a row that may wait for one turn to be recorded. The engine takes
+/// 10 seconds at most to settle, and then as long as the snapshot takes.
+const MAX_REREADS: u8 = 15;
 
 /// What decides the height of the rows that carry turn checkpoints.
 type Fingerprint = (
@@ -113,8 +122,10 @@ pub(in crate::ui) struct TurnChangesUi {
     pub asked: Option<SessionsRequest>,
     /// The open turn's parsed diff, by `turn_diff` answer number.
     parsed: Option<(u64, Arc<TurnPatch>)>,
-    /// The delayed second read after a turn ends.
+    /// The next read, while the last turn is not recorded yet.
     reread: Option<Task<()>>,
+    /// Reads made so since the session was selected or its turn ended.
+    rereads: u8,
     /// The agent started a turn since the last restore: its Undo is gone.
     pub undo_withdrawn: bool,
     /// The last row's card was opened from the end of the chat: where the
@@ -131,9 +142,22 @@ impl Workspace {
         self.command(Command::Request(read.into()), cx);
     }
 
+    /// Read `session`'s checkpoints again a moment from now, if it is still
+    /// the one on screen.
+    fn reread_checkpoints(&mut self, session: String, cx: &mut Context<Self>) {
+        self.turn_changes.reread = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REREAD_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.view.is_selected(&session) && this.view.shell.connected {
+                    this.read_checkpoints(&session, cx);
+                }
+            });
+        }));
+    }
+
     /// Read the selected session's checkpoints when it is selected, when the
-    /// connection comes up, and when its turn ends (then once more a moment
-    /// later); place them on the transcript; close a panel that no longer
+    /// connection comes up, and when its turn ends, then again until its last
+    /// turn is recorded; place them on the transcript; close a panel that no longer
     /// applies. Runs before `next` becomes the view.
     pub(in crate::ui) fn sync_turn_changes(&mut self, next: &View, cx: &mut Context<Self>) {
         let selected = next.sessions.selected.clone();
@@ -168,19 +192,13 @@ impl Workspace {
                 self.extras.notice.clear();
             }
             self.read_checkpoints(&session, cx);
-            self.turn_changes.reread = turn_ended.then(|| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(REREAD_AFTER).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.view.is_selected(&session) && this.view.shell.connected {
-                            this.read_checkpoints(&session, cx);
-                        }
-                    });
-                })
-            });
+            self.turn_changes.reread = None;
+            self.turn_changes.rereads = 0;
+            if turn_ended {
+                self.reread_checkpoints(session, cx);
+            }
         }
         if changed_selection {
-            self.turn_changes.reread = None;
             self.turn_changes.open = None;
             self.turn_changes.asked = None;
         }
@@ -191,6 +209,20 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|id| id.as_str() == list.session)
         });
+        // An answer from before the last turn was recorded, whenever that turn
+        // ended: this window may never have seen it end.
+        let answered = next.sessions.checkpoints.number != self.view.sessions.checkpoints.number;
+        if let Some(list) = list
+            && answered
+            && list.working
+            && readable
+            && self.turn_changes.rereads < MAX_REREADS
+            && let Some(session) = next.sessions.roster.iter().find(|s| s.id == list.session)
+            && !mid_turn(session)
+        {
+            self.turn_changes.rereads += 1;
+            self.reread_checkpoints(list.session.clone(), cx);
+        }
         let rows = &next.conversation.transcript.rows;
         let from = list.map(|_| {
             (
@@ -405,6 +437,10 @@ impl Workspace {
         };
         let open = Some((session.clone(), turn));
         self.turn_changes.reveal = None;
+        // One restore at a time: the one under a message closes.
+        if (self.tools.message_action.as_ref()).is_some_and(|action| action.turn.is_some()) {
+            self.tools.message_action = None;
+        }
         if self.turn_changes.open == open {
             self.turn_changes.open = None;
         } else {
@@ -424,14 +460,14 @@ impl Workspace {
         self.remeasure_turn_changes(cx);
     }
 
-    fn ask_restore(
+    pub(in crate::ui) fn ask_restore(
         &mut self,
         target: RestoreTarget,
         preview: bool,
         confirms: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some((session, _)) = self.turn_changes.open.clone() else {
+        let Some(session) = self.view.sessions.selected.as_ref().map(|s| s.to_string()) else {
             return;
         };
         if matches!(target, RestoreTarget::Turn(_)) {
@@ -448,13 +484,41 @@ impl Workspace {
         self.remeasure_turn_changes(cx);
     }
 
-    /// Restore is offered where the provider has no rewind of its own, the
-    /// connection may call it, and the session is not working.
+    /// Restore is offered for every provider the connection may call it for.
     fn restore_offered(&self) -> bool {
-        self.selected_session().is_some_and(|s| {
-            GoBack::of(&s.provider, &s.transport).is_none()
-                && self.view.may_call(methods::SESSIONS_RESTORE_CHECKPOINT)
-        })
+        self.selected_session().is_some()
+            && self.view.may_call(methods::SESSIONS_RESTORE_CHECKPOINT)
+    }
+
+    /// The recorded turn that began with the user's message `row`: the first
+    /// one placed before the next message that began one (a message steered
+    /// into a running turn has no uuid).
+    pub(in crate::ui) fn turn_of_message(&self, row: u64) -> Option<u64> {
+        if !self.restore_offered() {
+            return None;
+        }
+        let rows = &self.view.conversation.transcript.rows;
+        let at = rows.iter().position(|r| r.key == row)?;
+        let next = rows
+            .iter()
+            .skip(at + 1)
+            .position(|r| r.role == "You" && usable_uuid(&r.uuid))
+            .map_or(rows.len(), |n| at + 1 + n);
+        let turns = self.turn_changes.placed.range(at..next);
+        turns.flat_map(|(_, turns)| turns).map(|t| t.turn).min()
+    }
+
+    /// "may include work by writer", for the sessions `ids` that shared the
+    /// folder.
+    fn shared_with(&self, ids: &[String]) -> Option<String> {
+        let names: Vec<Option<String>> = ids
+            .iter()
+            .map(|id| {
+                let session = self.view.sessions.roster.iter().find(|s| &s.id == id)?;
+                Some(self.session_title(session))
+            })
+            .collect();
+        shared_note(&names)
     }
 
     /// The cards of the turns recorded under transcript row `ix`.
@@ -484,7 +548,7 @@ impl Workspace {
                 files: turn.files,
                 added: turn.insertions,
                 removed: turn.deletions,
-                note: None,
+                note: self.shared_with(&turn.shared_with).map(Into::into),
                 open,
                 enabled: self.view.shell.connected,
                 review: open || last,
@@ -528,6 +592,15 @@ impl Workspace {
                 .debug_selector(|| "turn-changes-head-moved".into()),
             );
         }
+        if let Some(shared) = self.shared_with(&turn.shared_with) {
+            panel = panel.child(
+                line(
+                    format!("This turn's changes {shared}, in the same folder at the time."),
+                    chrome::Tone::Warning,
+                )
+                .debug_selector(|| "turn-changes-shared".into()),
+            );
+        }
         let slot = &self.view.sessions.turn_diff;
         let mine = slot.status().is_some_and(|s| {
             matches!(s.request, SessionsRequest::TurnDiff { session: s1, turn: t }
@@ -549,7 +622,7 @@ impl Workspace {
         };
         if self.restore_offered() {
             panel = panel.child(
-                self.render_turn_restore(session, turn, cx)
+                self.render_turn_restore(session, turn.turn, cx)
                     .p_3()
                     .border_t_1()
                     .border_color(rgb(p.border)),
@@ -655,10 +728,10 @@ impl Workspace {
             })
     }
 
-    fn render_turn_restore(
+    pub(in crate::ui) fn render_turn_restore(
         &self,
         session: &str,
-        turn: &CheckpointTurn,
+        number: u64,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -673,7 +746,6 @@ impl Workspace {
         let line = |text: String, tone: chrome::Tone| {
             chrome::notice_line(text, tone, p).debug_selector(|| "turn-restore-status".into())
         };
-        let number = turn.turn;
         let start = self
             .button(
                 "turn-restore",
@@ -697,6 +769,10 @@ impl Workspace {
                 .debug_selector(|| "turn-restore-close".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.turn_changes.asked = None;
+                    let action = &mut this.tools.message_action;
+                    if action.as_ref().is_some_and(|action| action.turn.is_some()) {
+                        *action = None;
+                    }
                     this.remeasure_turn_changes(cx);
                 }))
         };
@@ -888,6 +964,18 @@ impl Workspace {
                             .debug_selector(|| "turn-restore-outside".into()),
                         )
                     })
+                    .children(
+                        self.shared_with(&plan.shared_with)
+                            .filter(|_| plan.count() > 0)
+                            .map(|shared| {
+                                chrome::notice_line(
+                                    format!("What is taken back {shared}, in the same folder."),
+                                    chrome::Tone::Warning,
+                                    p,
+                                )
+                                .debug_selector(|| "turn-restore-shared".into())
+                            }),
+                    )
                     .children(plan.skipped.iter().take(5).map(|(path, reason)| {
                         line(format!("Left alone: {path} ({reason})"), chrome::Tone::Info)
                     }))

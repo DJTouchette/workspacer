@@ -74,6 +74,7 @@ mod mcp_sse;
 mod message_queue;
 mod models;
 mod no_mcp_spawn;
+mod paused_parents;
 mod paused_sends;
 mod persisted_ts_imports;
 mod plugin_manager;

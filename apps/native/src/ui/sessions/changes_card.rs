@@ -19,8 +19,9 @@ pub(in crate::ui) struct Head {
     pub files: u64,
     pub added: u64,
     pub removed: u64,
-    /// Where the numbers come from, when they are not a recorded turn's.
-    pub note: Option<&'static str>,
+    /// Where the numbers come from when they are not a recorded turn's, or
+    /// whose work else they may count.
+    pub note: Option<SharedString>,
     pub open: bool,
     /// Opening it works now (a recorded turn's diff needs the connection).
     pub enabled: bool,

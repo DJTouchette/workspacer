@@ -817,8 +817,22 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
             Some("r-1")
         );
     });
+    // What was typed for one request is never on another's note, and waits
+    // for its own.
+    visual.simulate_input("not the release build");
     show(&workspace, &mut visual, approval("r-2"));
     workspace.read_with(&visual, |this, _| assert!(!this.extras.deny_open));
+    let note = |workspace: &Entity<Workspace>, visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, cx| {
+            this.extras.deny_note.read(cx).value().to_string()
+        })
+    };
+    tap(&mut visual, "deny-with-note");
+    assert_eq!(note(&workspace, &visual), "");
+    visual.simulate_input("second");
+    show(&workspace, &mut visual, approval("r-1"));
+    tap(&mut visual, "deny-with-note");
+    assert_eq!(note(&workspace, &visual), "not the release build");
 }
 
 #[gpui::test]

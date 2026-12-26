@@ -34,6 +34,7 @@ pub(crate) struct SessionHooks {
     pub lineage: Option<Arc<Lineage>>,
     pub artifacts: Option<Arc<workflow_artifacts::Service>>,
     pub lookout: Option<Arc<super::lookout::Lookout>>,
+    pub delivery: Option<Arc<super::delivery::FleetDelivery>>,
 }
 
 /// Replacement state with the tracker that delivers through it; a configured
@@ -63,6 +64,11 @@ impl FleetHooks for SessionHooks {
         self.artifacts
             .clone()
             .map(|artifacts| artifacts as Arc<dyn WorkflowRows>)
+    }
+    fn attach_send(&self, send: crate::services::sessions::fleet_hooks::HubSend) {
+        if let Some(delivery) = &self.delivery {
+            delivery.attach(send);
+        }
     }
     fn sender_header(&self, from: &str, label: &str) -> String {
         fleet_messages::sender_header(from, label)

@@ -338,6 +338,8 @@ struct TailLog {
     /// TodoWrite plan, carried across batches because task edits are
     /// incremental (unlike TodoWrite's full rewrites).
     tasks: TaskFold,
+    /// The tailer's place in the rows, to tell a message written twice.
+    rows: rows::RowReader,
     main_backlog: bool,
     /// When this session's sub-agent transcripts were last looked over for
     /// their cards.

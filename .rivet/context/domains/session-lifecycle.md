@@ -571,7 +571,15 @@ turn's file changes can be shown as a diff and put back.
 - **Two sessions in one work tree.** A snapshot is of the whole work tree,
   so while two sessions work in it at once, each one's turn also holds what
   the other changed during it, and restoring one turn puts back the other's
-  files too (the preview lists them). The hub prunes a session it hides (`sessionArchive.set`/`setMany`,
+  files too (the preview lists them). Whose change is whose cannot be told
+  from a snapshot, so the turn names the sessions instead: `sharedWith`
+  (ids) in the list, kept in the end snapshot's `meta`, and in a preview,
+  for every turn it goes back over and everyone at work there since. The
+  engine remembers who worked where by session mode (`Spell`), not by
+  recorded turns, so a session whose captures are skipped counts; the
+  preview also reads the other sessions' refs, for what a restarted engine
+  or another one did. A linked worktree inside the checkout is another tree
+  (`Repo::discover` decides, not the path). The hub prunes a session it hides (`sessionArchive.set`/`setMany`,
   `sessionOpen.cleanup`) when it is not live; forgetting a session
   (`sessions.forget`) drops all of its refs, also when its worktree is gone:
   they are then looked for in the repositories other sessions ran in.
@@ -595,8 +603,10 @@ turn's file changes can be shown as a diff and put back.
   maxMegabytes, timeoutSeconds}` (defaults true, 50, 20000, 100, 5), clamped
   by the hub's `checkpoint_settings` (1–500, 100–1,000,000, 1–10,000, 1–120)
   and read live by the engine at each capture.
-- **Native** reads the list when a session is selected, when its turn ends
-  and again 2 s later. Each recorded turn carries `anchorAt`, the timestamp of
+- **Native** reads the list when a session is selected and when its turn
+  ends, then every 2 s while the answer says `working` and the session is at
+  rest: the last turn is stored 1.5 to 10 s after it ends, and a window that
+  opened the chat in between never saw it end (`MAX_REREADS` stops it). Each recorded turn carries `anchorAt`, the timestamp of
   its last conversation item, on the transcript's own clock; native places the
   card "N files changed +a −d" under the last transcript turn
   that started at or before it, and only falls back to the engine's start time
@@ -605,8 +615,12 @@ turn's file changes can be shown as a diff and put back.
   card (`ui/sessions/changes_card.rs`). The card opens the files, each with
   its own diff (`diff::rows_by_file` splits the patch); "Restore
   files to before this turn" (preview, warning, confirm, Undo) is offered
-  only for providers without a rewind of their own. Claude stream keeps
-  "Rewind files to here" and Codex "Undo from here".
+  for every provider. "Rewind files to here" on a Claude message opens the
+  same restore under the message when a recorded turn began there
+  (`turn_of_message`). Without one it is Claude's own `rewind_files`, with a
+  warning: that knows only the edits Claude's tools made, so it drops a later
+  hand edit to those files, leaves what shell commands changed, has no undo,
+  and still reports success.
 
 ## Verification
 

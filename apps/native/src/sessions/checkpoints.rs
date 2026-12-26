@@ -45,6 +45,38 @@ pub fn valid_tree_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The sessions a turn or a restore shares its folder with; none from a hub
+/// that does not say.
+fn session_ids(value: &Value) -> Vec<String> {
+    let ids = value.as_array().into_iter().flatten();
+    ids.filter_map(Value::as_str)
+        .take(20)
+        .map(|id| head(id, 128))
+        .collect()
+}
+
+/// "may include work by writer and tester", from the names those sessions go
+/// by here; `None` for one this app does not know.
+pub fn shared_note(names: &[Option<String>]) -> Option<String> {
+    let mut known: Vec<&str> = names.iter().flatten().map(String::as_str).collect();
+    known.dedup();
+    let unknown = names.iter().filter(|name| name.is_none()).count();
+    let rest = match unknown {
+        0 => None,
+        1 if known.is_empty() => Some("another session".to_owned()),
+        1 => Some("one more session".to_owned()),
+        n if known.is_empty() => Some(format!("{n} other sessions")),
+        n => Some(format!("{n} more sessions")),
+    };
+    let all: Vec<&str> = known.into_iter().chain(rest.as_deref()).collect();
+    let (last, before) = all.split_last()?;
+    Some(if before.is_empty() {
+        format!("may include work by {last}")
+    } else {
+        format!("may include work by {} and {last}", before.join(", "))
+    })
+}
+
 /// One recorded turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckpointTurn {
@@ -59,6 +91,9 @@ pub struct CheckpointTurn {
     pub deletions: u64,
     /// HEAD moved during the turn (a commit, a checkout).
     pub head_moved: bool,
+    /// The other sessions at work in the same folder during the turn: its
+    /// changes may be theirs.
+    pub shared_with: Vec<String>,
     /// Both snapshots exist (an unfinished turn has only its start).
     pub complete: bool,
 }
@@ -74,6 +109,7 @@ impl CheckpointTurn {
             insertions: value["insertions"].as_u64().unwrap_or(0),
             deletions: value["deletions"].as_u64().unwrap_or(0),
             head_moved: value["headMoved"].as_bool().unwrap_or(false),
+            shared_with: session_ids(&value["sharedWith"]),
             complete: value["complete"].as_bool().unwrap_or(false),
         })
     }
@@ -228,6 +264,9 @@ pub struct RestorePlan {
     pub skipped: Vec<(String, String)>,
     /// Files changed after the turn too: restoring loses those edits.
     pub outside_changes: Vec<String>,
+    /// The other sessions at work in the folder since the turn began, whose
+    /// changes a restore may take away too.
+    pub shared_with: Vec<String>,
     pub head_moved: bool,
     /// The safety snapshot an applied restore took: what Undo puts back.
     pub undo: Option<String>,
@@ -270,6 +309,7 @@ impl RestorePlan {
                 })
                 .unwrap_or_default(),
             outside_changes: paths("outsideChanges").unwrap_or_default(),
+            shared_with: session_ids(&reply["sharedWith"]),
             head_moved: reply["headMoved"].as_bool().unwrap_or(false),
             undo: reply["undo"]
                 .as_str()
@@ -407,6 +447,28 @@ mod tests {
         for bad in ["", "-1", "12a", "../x", &"9".repeat(21)] {
             assert!(!valid_restore_id(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_shared_folder_names_who_else_worked_there() {
+        let name = |n: &str| Some(n.to_owned());
+        assert_eq!(shared_note(&[]), None);
+        assert_eq!(
+            shared_note(&[name("writer")]).unwrap(),
+            "may include work by writer"
+        );
+        assert_eq!(
+            shared_note(&[name("writer"), None, name("tester")]).unwrap(),
+            "may include work by writer, tester and one more session"
+        );
+        assert_eq!(
+            shared_note(&[None]).unwrap(),
+            "may include work by another session"
+        );
+        assert_eq!(
+            shared_note(&[None, None]).unwrap(),
+            "may include work by 2 other sessions"
+        );
     }
 
     #[test]

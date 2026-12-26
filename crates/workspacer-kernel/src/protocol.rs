@@ -11,6 +11,13 @@
 ///   `hosts.*`, `notifications.posted`, ...).
 pub const HUB_PROTOCOL: u32 = 2;
 
+/// How long, in seconds, an agent's CLI waits for one call of Workspacer's
+/// own tools. Left to themselves the CLIs give up after a minute (Claude) or
+/// a few, while a launch or a page the user has to allow takes longer: the
+/// agent was told it failed and it happened anyway. The Hub answers every call
+/// within its own budget, which a Hub test holds below this.
+pub const AGENT_TOOL_SECONDS: u64 = 900;
+
 /// Why an app (native, the TUI) of this release cannot work with a hub whose
 /// hello stated `theirs` (`None` or 0 when it stated none, read as 1), or
 /// `None` when they speak the same protocol. The text is what the user sees
