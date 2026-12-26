@@ -211,14 +211,13 @@ async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Out
             error.downcast_ref::<crate::services::platform::owned_process::OutputLimit>()
         {
             anyhow!("git output exceeded the size cap ({} bytes)", limit.0)
+        } else if error.is::<std::io::Error>() && !cwd.is_dir() {
+            // Which error a folder that is gone gives depends on the system.
+            anyhow!("the folder {} no longer exists", cwd.display())
         } else if error
             .downcast_ref::<std::io::Error>()
             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         {
-            // Starting a program in a folder that is gone fails the same way.
-            if !cwd.is_dir() {
-                return anyhow!("the folder {} no longer exists", cwd.display());
-            }
             anyhow!("could not run git (is it installed and on PATH?): {error}")
         } else {
             error
@@ -1164,16 +1163,45 @@ async fn stage(params: FileTarget, add: bool) -> Result<Value> {
     }
     let mut skipped = conflicts::open(&root).await?;
     skipped.retain(|path| *path != target);
-    argv.extend(
-        skipped
-            .iter()
-            .map(|path| format!(":(top,exclude,literal){path}")),
-    );
-    let mut reply = act(&root, argv).await?;
-    if !skipped.is_empty() {
-        reply["skipped"] = json!(skipped);
+    if skipped.is_empty() {
+        return act(&root, argv).await;
     }
-    Ok(reply)
+    stage_others(&root, &target, &skipped).await?;
+    Ok(json!({"ok":true,"skipped":skipped}))
+}
+
+/// Stage what changed under `target`, file by file, but for `skipped`. Newer
+/// gits (2.56) stage every unmerged file in the folder `add -A` is given,
+/// `:(exclude)` or not.
+async fn stage_others(root: &Path, target: &str, skipped: &[String]) -> Result<()> {
+    /// Well inside what Windows takes as one command line.
+    const COMMAND_BYTES: usize = 16 * 1024;
+    let mut argv = args(&["status", "--porcelain", "-z", "--untracked-files=all"]);
+    argv.extend(["--no-renames".into(), "--".into(), target.to_owned()]);
+    let status = run(root, &argv).await?;
+    if !status.ok {
+        return Err(read_error(&status, "git status failed"));
+    }
+    let files = porcelain(&status.stdout);
+    let mut paths: std::collections::VecDeque<String> = files
+        .iter()
+        .filter(|row| row["unstaged"] != " ")
+        .filter_map(|row| row["path"].as_str())
+        .filter(|path| !skipped.iter().any(|skip| skip == path))
+        .map(|path| format!(":(top,literal){path}"))
+        .collect();
+    while !paths.is_empty() {
+        let mut argv = args(&["add", "-A", "--"]);
+        let mut bytes = 0;
+        while let Some(path) =
+            paths.pop_front_if(|path| bytes == 0 || bytes + path.len() < COMMAND_BYTES)
+        {
+            bytes += path.len();
+            argv.push(path);
+        }
+        act(root, argv).await?;
+    }
+    Ok(())
 }
 
 /// `git.commit`. Refused while a conflict is unresolved, or when what is

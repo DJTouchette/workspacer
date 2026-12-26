@@ -1607,6 +1607,9 @@ async fn conflicts_are_neither_staged_with_everything_nor_committed() {
     assert!(!merge.status.success());
     std::fs::write(root.join("done.txt"), "topic and main\n").unwrap();
     std::fs::write(root.join("new.txt"), "new\n").unwrap();
+    std::fs::create_dir(root.join("deep")).unwrap();
+    std::fs::write(root.join("deep/a [b].txt"), "new\n").unwrap();
+    std::fs::remove_file(root.join("kept.txt")).unwrap();
 
     let state = |status: &serde_json::Value, path: &str| {
         let files = status["files"].as_array().unwrap();
@@ -1626,7 +1629,9 @@ async fn conflicts_are_neither_staged_with_everything_nor_committed() {
     assert_eq!(state(&status, "gone.txt"), "undecided");
     assert!(state(&status, "done.txt").is_null());
     let index = fixture_git(root, &["diff", "--cached", "--name-only"]);
-    assert!(index.contains("new.txt") && index.contains("done.txt"));
+    for path in ["new.txt", "done.txt", "deep/a [b].txt", "kept.txt"] {
+        assert!(index.contains(path), "{index}");
+    }
 
     let head = fixture_git(root, &["rev-parse", "HEAD"]);
     let refused = async |params| call("git.commit", params).await.unwrap_err().to_string();

@@ -61,6 +61,8 @@ fetches for the user's own branches (`git.rs::fetch_commit` is for reviews).
 a delete/modify or binary one, `resolved`). Stage all skips all but `resolved`;
 staging one file by name still works. Commit reads the staged blobs for markers and
 takes `allowMarkers` for a file that has such lines rightfully.
+Stage all names the files one by one while something is skipped: git 2.56 ignores
+`:(exclude)` for unmerged files in `add -A`.
 
 ## Branch review (Rust hub and native app)
 
