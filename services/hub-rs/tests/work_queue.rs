@@ -695,14 +695,25 @@ async fn a_job_with_host_local_enqueues_and_records_where_it_went() {
         queued["source"],
         json!({"kind":"job","jobId":job["id"],"origin":""})
     );
-    // While that item waits, another run is refused rather than stacked.
-    let again = client
-        .call("jobs.run", json!({"id":job["id"]}))
-        .await
-        .unwrap();
-    assert_eq!(again["started"], false, "{again}");
-    let why = again["reason"].as_str().unwrap();
-    assert!(why.contains("still working"), "{again}");
+    // While that item waits, another run is refused rather than stacked. The
+    // item shows a moment before its run is followed, and until then the reason
+    // is only that the job is running.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let again = client
+                .call("jobs.run", json!({"id":job["id"]}))
+                .await
+                .unwrap();
+            assert_eq!(again["started"], false, "{again}");
+            if again["reason"].as_str().unwrap().contains("still working") {
+                return;
+            }
+            assert_eq!(again["reason"], "already running");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     // Once it ran to the end, so did the run, and the job may queue again.
     client
         .call("queue.setConfig", json!({"maxShell":2}))
