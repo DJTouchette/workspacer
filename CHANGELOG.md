@@ -52,12 +52,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   resumed after you turn it on.
 
 ### Fixed
-- An agent that finished on a linked machine no longer keeps showing as working
-  when the link is slow. The text of open chats is no longer sent over links,
-  where nothing used it, and a machine whose updates did not fit says so, so its
-  list is read again. Update both machines to get all of it.
-- The hub reads the sessions of linked machines for the phone page's list only
-  while someone looks at it, and then only what changed.
 - The session list no longer waits for usage totals. On the first start after an
   update that changed prices, or after a month, every transcript was read before
   the list showed: seconds with a lot of history. The list now shows at once and
