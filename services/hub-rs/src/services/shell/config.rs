@@ -963,7 +963,34 @@ pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub(crate) struct ConfigLock {
+    #[cfg(not(windows))]
     path: PathBuf,
+    /// Windows removes the file when this handle closes ([`lock_file`]).
+    #[cfg(windows)]
+    _file: fs::File,
+}
+/// Create the lock file, or fail because it exists.
+///
+/// Removing it by name fails on Windows while a scanner has it open, and a
+/// lock left behind refuses every save until it is stale. So the handle itself
+/// carries the removal: it holds the right to delete, which refuses anyone who
+/// would open the file without sharing that, and one who does share it can
+/// only delay the removal until they close. A process that dies releases it too.
+fn lock_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::{
+            Foundation::GENERIC_WRITE,
+            Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE},
+        };
+        options
+            .access_mode(GENERIC_WRITE | DELETE)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    options.open(path)
 }
 const CONFIG_LOCK_SUFFIX: &str = ".lock";
 const CONFIG_LOCK_STALE: Duration = Duration::from_secs(10);
@@ -999,16 +1026,17 @@ impl ConfigLock {
         fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
         let deadline = Instant::now() + max_wait;
         loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock)
-            {
+            match lock_file(&lock) {
                 Ok(mut file) => {
                     // The exclusive file, not its diagnostic text, owns the
                     // lock. Go/TS also ignore a failed PID/timestamp write.
                     let _ = record(&mut file);
-                    return Ok(Self { path: lock });
+                    return Ok(Self {
+                        #[cfg(not(windows))]
+                        path: lock,
+                        #[cfg(windows)]
+                        _file: file,
+                    });
                 }
                 Err(e) if config_lock_contention(&e) => {}
                 Err(e) => return Err(e.into()),
@@ -1029,19 +1057,9 @@ impl ConfigLock {
         }
     }
 }
+#[cfg(not(windows))]
 impl Drop for ConfigLock {
-    /// On Windows a file that a scanner has open for a moment cannot be
-    /// removed, and a lock left behind refuses every save until it is stale.
     fn drop(&mut self) {
-        let retries = if cfg!(windows) { 20 } else { 0 };
-        for _ in 0..retries {
-            match fs::remove_file(&self.path) {
-                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                _ => return,
-            }
-        }
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -1473,23 +1491,32 @@ mod windows_replace_tests {
         assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 
+    /// Scanners open new files as they appear, some without sharing the right
+    /// to delete them.
     #[test]
-    fn a_released_lock_is_gone_though_somebody_has_it_open() {
+    fn a_scanner_cannot_keep_a_released_lock_in_place() {
         use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_WRITE: u32 = 3;
+        const SHARE_ALL: u32 = 7;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        let guard = ConfigLock::take(&path).unwrap();
-        let reader = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1 | 2)
-            .open(dir.path().join("config.yaml.lock"))
-            .unwrap();
-        let reading = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            drop(reader);
-        });
-        drop(guard);
-        reading.join().unwrap();
-        assert!(!dir.path().join("config.yaml.lock").exists());
+        let lock = dir.path().join("config.yaml.lock");
+        for share in [SHARE_READ_WRITE, SHARE_ALL] {
+            let guard = ConfigLock::take(&path).unwrap();
+            let scanner = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(&lock);
+            assert_eq!(scanner.is_ok(), share == SHARE_ALL, "{scanner:?}");
+            drop(guard);
+            // Longer than the hub once kept trying to remove the file.
+            let scan = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                drop(scanner);
+            });
+            drop(ConfigLock::take(&path).unwrap());
+            scan.join().unwrap();
+            assert!(!lock.exists(), "share {share}");
+        }
     }
 }
