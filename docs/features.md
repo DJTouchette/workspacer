@@ -62,7 +62,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Agents test in a real browser | Tools to open a page, click, type, take a screenshot and read the console and network. Each session's cookies and storage are its own. Needs Chromium, Chrome, Brave or Edge on the hub's machine. See [browser.md](architecture/browser.md) | Working |
 | Watch and join in | `Ctrl/Cmd+Shift+B` shows the agent's page beside the chat, live. Use it with mouse and keyboard, or move it to its own window. App only, not on the phone | Working |
 | A card in the chat | Each run has one: a small live picture, the site and the step while the agent works, with Watch, Join in and Allow. Afterwards it plays the recording | Working |
-| Asking before a site opens | Pages of the hub's machine open freely. Any other site an agent opens waits for Allow once, Always allow or Don't allow | Working |
+| Asking before a site opens | Pages of the hub's machine open freely. Any other site an agent opens waits for Allow once, Always allow or Don't allow. Settings → Integrations → Sites can allow all of them | Working |
 | Your own browser | Open any address in a browser no agent can reach, from the palette | Working |
 | Recordings | An agent's run is kept on the hub's machine for 7 days, up to 2 GiB, and plays back with each step marked. It stops while you drive. Delete one or all, or turn it off | Working |
 

@@ -269,6 +269,20 @@ impl Browsers {
         }
     }
 
+    /// The user wants no questions (`browser.allowAllSites`). Anything but
+    /// `true` asks.
+    fn allows_all(&self) -> bool {
+        let config = self.host.config.as_ref();
+        config.is_some_and(|config| config.get()["browser"]["allowAllSites"] == true)
+    }
+    /// The user's answer about a Site: the one they gave for good, or else
+    /// the one they gave for all. What is never loaded does not come here.
+    fn remembered(&self, site: &str) -> Option<bool> {
+        self.sites
+            .answer(site)
+            .or_else(|| self.allows_all().then_some(true))
+    }
+
     fn program(&self) -> Result<PathBuf> {
         let configured = self
             .host
@@ -1119,14 +1133,25 @@ impl Browsers {
                 // A page that asks and waits would hang whoever drives it.
                 let kind = text(&params["type"]);
                 let leaving = kind == "beforeunload";
+                let accepts = browser.accepts.clone();
                 cdp.notify(
                     &session,
                     "Page.handleJavaScriptDialog",
-                    json!({"accept": leaving}),
+                    json!({
+                        "accept": leaving || accepts.is_some(),
+                        "promptText": accepts.as_ref().map_or("", |yes| &yes.text),
+                    }),
                 );
                 note = (!leaving).then(|| {
                     let said = cut(params["message"].as_str().unwrap_or_default(), 300);
-                    format!("The page showed a dialog ({kind}): \"{said}\". It was dismissed.")
+                    let answer = match (accepts.is_some(), kind.as_str()) {
+                        (true, _) => "It was accepted.",
+                        (_, "confirm" | "prompt") => {
+                            "It was dismissed. If it should be accepted, do the same again with `dialog`: accept."
+                        }
+                        _ => "It was dismissed.",
+                    };
+                    format!("The page showed a dialog ({kind}): \"{said}\". {answer}")
                 });
             }
             "Page.fileChooserOpened" => {
@@ -1186,7 +1211,7 @@ impl Browsers {
         }
         let why = match sites::judge(&parsed, &self.own()) {
             Verdict::Open => return,
-            Verdict::Ask(site) if browser.may_show(&site, self.sites.answer(&site)) => return,
+            Verdict::Ask(site) if browser.may_show(&site, self.remembered(&site)) => return,
             Verdict::Ask(site) => {
                 format!("{site} opened without the user's answer, so it was closed.")
             }
@@ -1331,7 +1356,7 @@ impl Browsers {
         };
         let key = key.clone();
         let load = params["networkId"].as_str().unwrap_or_default();
-        let remembered = |site: &str| self.sites.answer(site);
+        let remembered = |site: &str| self.remembered(site);
         match browser.admit(session, url, load, verdict, remembered, Instant::now()) {
             Admission::Go => go(),
             Admission::Stop(why) => {
@@ -1419,6 +1444,18 @@ impl Browsers {
     /// Leases, runs, drivers and Sessions that ended.
     fn sweep(self: &Arc<Self>, now: Instant) {
         let keys: Vec<String> = self.world().browsers.keys().cloned().collect();
+        if self.allows_all() {
+            // Questions from before the user switched them off.
+            for key in &keys {
+                let asks = match self.world().browsers.get(key) {
+                    Some(browser) => browser.asks.clone(),
+                    None => continue,
+                };
+                for ask in asks {
+                    let _ = self.decide(key, &ask.id, true, false);
+                }
+            }
+        }
         for key in keys {
             let listed = self.listed(&key);
             let end = {

@@ -2996,6 +2996,14 @@
             "description": "type: replace what is in the field",
             "type": "boolean"
           },
+          "dialog": {
+            "description": "accept a confirm or prompt this action brings up (value: the prompt's answer). Without it they are dismissed",
+            "enum": [
+              "accept",
+              "dismiss"
+            ],
+            "type": "string"
+          },
           "height": {
             "description": "resize: in pixels",
             "maximum": 4000,
@@ -3021,7 +3029,7 @@
             "type": "boolean"
           },
           "text": {
-            "description": "type: what to type. wait: text that should appear",
+            "description": "type: what to type, a date as 2026-01-31. wait: text that should appear",
             "type": "string"
           },
           "value": {
