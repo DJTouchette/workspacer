@@ -111,6 +111,8 @@ pub struct SpawnCoordinator {
     references: Mutex<Option<Arc<SessionReferences>>>,
     /// Finds and links the pull request a `reviewPullRequest` launch is about.
     reviews: Mutex<Option<Arc<dyn ReviewSource>>>,
+    /// Moves what belongs to a conversation to the session continuing it.
+    carry_over: Mutex<Option<CarryOver>>,
     /// Where a slow launch says what it is doing (`launch.progress`).
     events: Mutex<Option<crate::Handle>>,
     accepting: Mutex<bool>,
@@ -131,6 +133,12 @@ enum Role {
 }
 /// Names the recorded Lookout's session, if there is one.
 pub type LookoutSession = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// A provider switch's new session (second) has started: it takes over what
+/// belongs to the one it continues (first), all of it or nothing (Sessions).
+pub type CarryOver = Arc<
+    dyn Fn(String, String) -> futures_util::future::BoxFuture<'static, Result<()>> + Send + Sync,
+>;
 
 /// Sessions the Lookout starts belong to the user: a launch that names the
 /// Lookout (`lookout`) as its parent or dispatch owner loses that claim.
@@ -158,6 +166,10 @@ impl SpawnCoordinator {
     pub fn set_references(&self, store: Arc<SessionReferences>) {
         *self.references.lock().unwrap() = Some(store);
     }
+    /// Sessions moves what a continued session has through `carry_over`.
+    pub fn set_carry_over(&self, carry_over: CarryOver) {
+        *self.carry_over.lock().unwrap() = Some(carry_over);
+    }
     /// Let launches review pull requests `source` finds.
     pub fn set_reviews(&self, source: Arc<dyn ReviewSource>) {
         *self.reviews.lock().unwrap() = Some(source);
@@ -183,6 +195,7 @@ impl SpawnCoordinator {
             launch_integrations: Mutex::new(None),
             lookout_session: Mutex::new(None),
             references: Mutex::new(None),
+            carry_over: Mutex::new(None),
             reviews: Mutex::new(None),
             events: Mutex::new(None),
             accepting: Mutex::new(true),
@@ -972,6 +985,22 @@ impl SpawnCoordinator {
             }
             resume_selection(&mut params, &previous.metadata);
         }
+        // The session a provider switch continues here. Its schema and its job
+        // describe the work, which goes on; a resume only repeats the link.
+        let continued = (previous.is_none() && fork.is_none() && remote.is_none() && !lookout)
+            .then(|| self.lifecycle.record(text(&params, "continuesFrom")))
+            .flatten()
+            .filter(|source| {
+                source.metadata["isWakeTarget"] != true && source.metadata["lookout"] != true
+            });
+        if let Some(source) = &continued {
+            for key in ["jobId", "resultSchema"] {
+                let value = &source.metadata[key];
+                if params.get(key).is_none_or(Value::is_null) && !value.is_null() {
+                    params[key] = value.clone();
+                }
+            }
+        }
         // The planner's own fallback is stream, so a resume that names no
         // transport asks what the session ran in. One that names it (the
         // native app and the phone pages always say stream) decides.
@@ -1311,6 +1340,11 @@ impl SpawnCoordinator {
                 if let Some(before)=&fork.before{plan.request["fork_before"]=json!(before);}
                 plan.metadata["forkedFrom"]=json!({"sessionId":fork.session,"atMessageId":fork.before});
             }
+            // Its parent is not named to the launch: it comes with what the
+            // session has once this one runs, and grants nothing here.
+            if let Some(source)=&continued&&!text(&source.metadata,"parentSessionId").is_empty(){
+                plan.require_contract(super::result_contracts::ESCALATION_CONTRACT)?;
+            }
             if let Some(remote)=&remote {
                 if plan.session_id != remote.session_id() || plan.provider != remote.provider() || execution != remote.cwd() {bail!("resolved launch differs from the consumed remote lease");}
                 plan.metadata["remoteOrigin"]=remote.origin();
@@ -1342,7 +1376,7 @@ impl SpawnCoordinator {
             }
             plan.metadata["launchOperationId"]=json!(operation);
             if let Some(admission)=&admission { plan.metadata["workflowReservationToken"]=json!(admission.token); }
-            plan.metadata["projectCwd"]=remote.as_ref().map(|r|json!(r.repo_cwd())).or_else(||previous.as_ref().and_then(|prior|prior.metadata.get("projectCwd")).cloned()).or_else(||fork.as_ref().filter(|f|f.cwd==project).and_then(|f|f.project.clone()).map(|p|json!(p))).unwrap_or(json!(project));if let Some(worktree)=&worktree{plan.metadata["worktree"]=worktree.clone();}
+            plan.metadata["projectCwd"]=remote.as_ref().map(|r|json!(r.repo_cwd())).or_else(||previous.as_ref().and_then(|prior|prior.metadata.get("projectCwd")).cloned()).or_else(||fork.as_ref().filter(|f|f.cwd==project).and_then(|f|f.project.clone()).map(|p|json!(p))).or_else(||continued.as_ref().filter(|source|paths::canonicalize(std::path::Path::new(source.cwd.as_str())).is_ok_and(|cwd|cwd.to_string_lossy()==project)).and_then(|source|source.metadata.get("projectCwd")).filter(|p|p.is_string()).cloned()).unwrap_or(json!(project));if let Some(worktree)=&worktree{plan.metadata["worktree"]=worktree.clone();}
             // A pre-warm stops here: nothing is remembered, journaled or
             // published until the launch that adopts it.
             if let Some(owner) = prewarm {
@@ -1369,6 +1403,14 @@ impl SpawnCoordinator {
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;
+            // Only now: a start that failed leaves the session as it was.
+            if let Some(from)=continued.as_ref().map(|_|text(&params,"continuesFrom").to_owned()) {
+                let carry_over=self.carry_over.lock().unwrap().clone();
+                if let Some(carry_over)=carry_over&&let Err(error)=carry_over(from,id.clone()).await{
+                    tracing::warn!(%error,session=%id,"a continued session's queue and links stay with the earlier one");
+                    receipt["carryOverError"]=json!(format!("{error:#}"));
+                }
+            }
             if params["manager"]==true
                 && let Some(state)=&replacements {
                     let mut options=json!({"manager":true,"toolScope":"operator","provider":plan.provider,"transport":plan.metadata["transport"],"cwd":execution,"permissionMode":plan.metadata["settings"]["permissionMode"],"skipPermissions":plan.full_access});

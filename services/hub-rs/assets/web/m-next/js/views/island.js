@@ -373,7 +373,9 @@ const RANK = { default: 0, ask: 0, plan: 0, acceptEdits: 1, bypassPermissions: 2
 export async function openHandoff(s, { fresh, go }) {
   const source = providerOf(s) === 'codex' ? 'codex' : 'claude';
   const other = source === 'codex' ? 'claude' : 'codex';
-  const st = { target: fresh ? source : other, brief: fresh || !isLive(s) ? 'summary' : 'agent', model: null, effort: '', mode: '', models: null, busy: false };
+  // Out of usage, neither the agent nor a model on its account answers.
+  const limited = !!s.lastTurn && s.lastTurn.outcome === 'limit';
+  const st = { target: fresh ? source : other, brief: limited ? 'mechanical' : fresh || !isLive(s) ? 'summary' : 'agent', model: null, effort: '', mode: '', models: null, busy: false };
   const sourceMode = act.accessWire(source, permissionOf(s));
   const accessFor = (target) => {
     const modes = act.modesFor(target === 'claude' ? 'claude' : 'other');

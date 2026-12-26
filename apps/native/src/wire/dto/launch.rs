@@ -25,6 +25,9 @@ pub struct Spawned {
     /// Present when an isolated worktree was asked for.
     #[serde(default, deserialize_with = "lenient")]
     pub worktree: Option<SpawnedWorktree>,
+    /// Why the queue, links and agents of a continued session stayed with it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub carry_over_error: Option<String>,
 }
 
 /// `launch.spawn`'s `worktree`: where the agent actually runs.

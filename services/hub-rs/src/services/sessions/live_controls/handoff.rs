@@ -10,16 +10,21 @@ fn instruction(target: &Path) -> String {
     )
 }
 
-pub(super) async fn authored<S, F, SF, FF>(
+/// `failed` says why the source will not write it any more: its turn ended in
+/// an error, or it stopped.
+pub(super) async fn authored<S, F, E, SF, FF, EF>(
     home: &Path,
     wait: Duration,
     poll: Duration,
     submit: S,
+    failed: E,
     fallback: F,
 ) -> Result<Value>
 where
     S: FnOnce(String) -> SF,
     SF: Future<Output = Result<bool>>,
+    E: Fn() -> EF,
+    EF: Future<Output = Option<String>>,
     F: FnOnce() -> FF,
     FF: Future<Output = Result<Value>>,
 {
@@ -46,13 +51,15 @@ where
             {
                 return Ok(json!({"ok":true,"path":target}));
             }
+            if let Some(why) = failed().await {
+                break format!("Source agent did not write the brief: {why}");
+            }
             if tokio::time::Instant::now() >= deadline {
-                break;
+                break "Source agent did not write the brief before the deadline".into();
             }
         }
-        "Source agent did not write the brief before the deadline"
     } else {
-        "Source agent could not accept the brief request"
+        "Source agent could not accept the brief request".to_owned()
     };
     Ok(match fallback().await {
         Ok(reply) => {
@@ -84,6 +91,30 @@ mod tests {
                 .unwrap(),
         )
     }
+    async fn going_on() -> Option<String> {
+        None
+    }
+    #[tokio::test]
+    async fn a_source_whose_turn_failed_is_not_waited_for() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let started = std::time::Instant::now();
+        let result = authored(
+            dir.path(),
+            Duration::from_secs(150),
+            Duration::from_millis(1),
+            |_| async { Ok(true) },
+            || async { Some("it hit a usage limit".to_owned()) },
+            || async { Ok(json!({"path":"quick.md"})) },
+        )
+        .await?;
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(
+            (&result["ok"], &result["fallback"]),
+            (&json!(true), &json!(true))
+        );
+        assert!(result["error"].as_str().unwrap().contains("usage limit"));
+        Ok(())
+    }
     #[tokio::test]
     async fn authored_regular_file_uses_host_path_and_preserves_instruction_sections() -> Result<()>
     {
@@ -109,6 +140,7 @@ mod tests {
                 std::fs::write(path, "# Actual authored handoff\n")?;
                 Ok(true)
             },
+            going_on,
             || async { anyhow::bail!("authored success must not invoke fallback") },
         )
         .await?;
@@ -151,6 +183,7 @@ mod tests {
                     }
                     Ok(mode != "refused")
                 },
+                going_on,
                 move || async move {
                     seen.fetch_add(1, Ordering::SeqCst);
                     Ok(json!({"path":"mechanical.md","markdown":"mechanical"}))
@@ -181,6 +214,7 @@ mod tests {
             Duration::ZERO,
             Duration::ZERO,
             |_| async { anyhow::bail!("send failed") },
+            going_on,
             || async { anyhow::bail!("mechanical unavailable") },
         )
         .await?;
@@ -199,6 +233,7 @@ mod tests {
                 Duration::ZERO,
                 Duration::ZERO,
                 |_| async { panic!("must not submit") },
+                going_on,
                 || async { panic!("must not fall back") }
             )
             .await
@@ -223,6 +258,7 @@ mod tests {
                     signal.notify_one();
                     Ok(true)
                 },
+                going_on,
                 move || async move {
                     seen.fetch_add(1, Ordering::SeqCst);
                     Ok(json!({}))
@@ -250,6 +286,7 @@ mod tests {
                 std::os::unix::fs::symlink(other, target(&message))?;
                 Ok(true)
             },
+            going_on,
             || async { Ok(json!({"path":"fallback.md"})) },
         )
         .await?;

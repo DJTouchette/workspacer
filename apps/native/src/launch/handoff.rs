@@ -218,6 +218,28 @@ pub struct Request {
     pub switch: bool,
 }
 
+/// Whether the source's account is out of usage: it can neither write its own
+/// brief nor pay for a summary, so its work goes on at once from the hub's.
+pub fn limited(source: &Session, now: i64) -> bool {
+    use crate::kernel::turn::TurnOutcome;
+    if source.limits.exhausted(now).is_some() {
+        return true;
+    }
+    // Idle since the limit reset: nothing has said so but the clock.
+    let resets = [
+        source.limits.five_hour_resets_at,
+        source.limits.seven_day_resets_at,
+    ];
+    let cut_short = |turn: &crate::kernel::turn::TurnEnd| {
+        turn.outcome == TurnOutcome::Limit
+            && !resets
+                .iter()
+                .flatten()
+                .any(|at| *at <= now && at * 1000 > turn.at)
+    };
+    !source.working() && source.last_turn.as_ref().is_some_and(cut_short)
+}
+
 /// The request a model menu's pick on the other provider makes: the
 /// session goes on in `successor`'s provider from the hub's digest of its
 /// conversation (instant, no model call), with its access carried over.
@@ -304,6 +326,9 @@ pub struct HandoffReceipt {
     pub successor: Option<SessionId>,
     pub brief: Option<Written>,
     pub error: Option<String>,
+    /// A provider switch: the conversation goes on in `successor`, and its
+    /// unsent text with it.
+    pub switched: bool,
 }
 
 impl HandoffReceipt {
@@ -595,6 +620,7 @@ mod tests {
             successor: Some("new".into()),
             brief: Some(brief.clone()),
             error: None,
+            switched: false,
         };
         let text = done.summary();
         assert!(text.starts_with("Handoff ready with a fallback brief: Codex started"));
