@@ -91,13 +91,42 @@ stopped, brief again, then spawn
 (`Backend::handoff_brief_ending_source`). The first brief proves one can be
 written before anything is stopped, and stands in if the second fails.
 
+## What moves with a switch
+
+`launch.spawn {continuesFrom}` moves what belongs to the conversation, in the
+hub, for any client (`sessions/service/carry_over.rs`, called by
+`SpawnCoordinator` through `set_carry_over` once the start succeeded): the
+linked pull request, the references, the queue, the recorded tasks, then the
+parent and the children in one write. A start that fails never gets there. A
+store that refuses makes the earlier moves be taken back, and the receipt says
+`carryOverError`; the successor still runs.
+
+- The launch takes `jobId`, `resultSchema` and (same folder) `projectCwd` from
+  the source's record, and the escalation contract when it has a parent. The
+  parent is **not** put in the launch's params: it would apply
+  `childFullAccess`, lineage grants and the account choice of a child.
+- The queue waits for the takeover turn to end, then goes out. An armed
+  "continue at the reset" is dropped; a pause the user set is kept.
+- The parent is told the new id by a hub message (`tell_parent`), retried while
+  it takes none. A source ended mid-turn may have been reported as stopped
+  before that. A resume repeats `continuesFrom` from the record and moves
+  nothing. A source on a linked machine is left alone.
+- A job's run follows the successor; an ended session gets 30 s for one
+  (`jobs/follow.rs`, `SWITCH_MS`).
+- Unsent text and attachments are the app's: `Workspace::carry_draft` moves
+  them on a `handoff_receipt` with `switched`.
+
+A usage limit (`handoff::limited`) makes the limit card switch in place at
+once, and the handoff page default to the mechanical brief and switch.
+
 ## Agent-authored brief
 
 The deleted Electron app's `agentHandoff.ts` and the Rust hub's
 `services/hub-rs/src/services/sessions/live_controls/handoff.rs` (dispatched from
 `live_controls.rs`; the Go `agenthandoff.go` is historical) both ask the source
-to write a six-part brief and poll for up to 150 seconds at one-second intervals. Sending failure
-or deadline triggers the mechanical fallback, with `fallback=true` on success.
+to write a six-part brief and poll for up to 150 seconds at one-second intervals. Sending failure,
+a source whose turn ends in an error (or that stops) after the request, or the
+deadline triggers the mechanical fallback, with `fallback=true` on success.
 Directory creation errors occur before this fallback path and can reject the
 operation. The source needs to accept a turn; the mechanical fallback does not.
 

@@ -189,6 +189,9 @@ pub(crate) trait TaskHistory: Send + Sync {
     fn observe_batch(&self, rows: &[Value]) -> Result<()>;
     /// A manual reparent moves `from`'s records to `to`.
     fn adopt(&self, from: &str, to: &str) -> Result<()>;
+    /// `to` continues `from` in another provider: what `from` owns and what
+    /// it was dispatched to do are `to`'s now.
+    fn continue_as(&self, from: &str, to: &str) -> Result<()>;
 }
 
 /// Wakes watch the rows Sessions publishes.

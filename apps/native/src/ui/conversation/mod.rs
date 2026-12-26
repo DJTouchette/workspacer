@@ -1040,10 +1040,11 @@ impl Workspace {
             })
             .unwrap_or_default();
         let other = if provider == "Codex" {
-            "Continue with Claude…"
+            "Continue with Claude"
         } else {
-            "Continue with Codex…"
+            "Continue with Codex"
         };
+        let source = session.clone();
         let can_hand_off = self.supported_session() && self.view.shell.connected && !self.demo;
         let key = (session.id.clone(), window, resets_at);
         // Only a turn it cut short has something to go on with.
@@ -1082,8 +1083,8 @@ impl Workspace {
                             self.primary_button("limit-handoff", other, can_hand_off)
                                 .debug_selector(|| "limit-handoff".into())
                                 .when(can_hand_off, |d| {
-                                    d.on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_feature(Screen::Handoff, window, cx)
+                                    d.on_click(cx.listener(move |this, _, window, cx| {
+                                        this.continue_past_limit(&source, window, cx)
                                     }))
                                 }),
                         )

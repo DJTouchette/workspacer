@@ -87,6 +87,9 @@ impl TaskHistory for TaskStore {
     fn adopt(&self, from: &str, to: &str) -> Result<()> {
         TaskStore::adopt(self, from, to)
     }
+    fn continue_as(&self, from: &str, to: &str) -> Result<()> {
+        TaskStore::continue_as(self, from, to)
+    }
 }
 
 impl crate::services::launch::fleet_hooks::ReturningParent for Wakes {

@@ -20,6 +20,8 @@ const SETTLE_MS: i64 = 4_000;
 const GONE_MS: i64 = 2 * 60_000;
 /// A linked machine is given longer: it sleeps, or its network drops.
 const PEER_GONE_MS: i64 = 24 * 60 * 60_000;
+/// A provider switch ends a session at work before the next one starts.
+const SWITCH_MS: i64 = 30_000;
 /// How long an agent has to begin its first turn.
 const BEGIN_MS: i64 = 15 * 60_000;
 
@@ -44,6 +46,9 @@ pub(super) struct Followed {
     /// Since when nothing answers for it.
     #[serde(skip_serializing_if = "is_zero")]
     pub missing_since: i64,
+    /// Since when its session is over with the work cut short.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub over_since: i64,
 }
 
 impl Followed {
@@ -110,13 +115,19 @@ impl End {
     }
 }
 
+/// The session itself is over, not only its turn.
+fn over(row: &Value) -> bool {
+    row["mode"].as_str().map(SessionMode::from_wire) == Some(SessionMode::Stopped)
+        || row["status"] == "ended"
+}
+
 /// Read a session's row for the run that started at `started`.
 fn look(row: &Value, started: i64, now: i64) -> Look {
     let turn = TurnEnd::deserialize(&row["lastTurn"])
         .ok()
         .filter(|turn| turn.at >= started);
     let mode = row["mode"].as_str().map(SessionMode::from_wire);
-    if mode == Some(SessionMode::Stopped) || row["status"] == "ended" {
+    if over(row) {
         if let Some(why) = row["startFailed"].as_str().filter(|why| !why.is_empty()) {
             return Look::Failed(format!("the agent did not start: {why}"));
         }
@@ -201,7 +212,7 @@ impl Followed {
             }
             Look::Over(turn) => Some(turn),
             Look::Failed(why) => {
-                if self.moved(client).await {
+                if self.moved(client).await || self.may_move(&row, now) {
                     return None;
                 }
                 return Some(End::failed(why));
@@ -214,7 +225,14 @@ impl Followed {
         if crate::services::sessions::sidebar::agents_working(&self.session, rows(&list)) {
             return None;
         }
-        if turn.outcome != TurnOutcome::Finished && self.moved_in(&list) {
+        // Ending an agent at work reads as stopped or cut off.
+        let cut_short = matches!(
+            turn.outcome,
+            TurnOutcome::Stopped | TurnOutcome::Interrupted
+        );
+        if turn.outcome != TurnOutcome::Finished && self.moved_in(&list)
+            || cut_short && self.may_move(&row, now)
+        {
             return None;
         }
         Some(match turn.outcome {
@@ -239,6 +257,20 @@ impl Followed {
             Err(_) => false,
         }
     }
+    /// Whether an ended session may still go on under another id.
+    fn may_move(&mut self, row: &Value, now: i64) -> bool {
+        if !over(row)
+            || row["startFailed"]
+                .as_str()
+                .is_some_and(|why| !why.is_empty())
+        {
+            return false;
+        }
+        if self.over_since == 0 {
+            self.over_since = now;
+        }
+        now - self.over_since < SWITCH_MS
+    }
     fn moved_in(&mut self, list: &Value) -> bool {
         let next = rows(list)
             .iter()
@@ -246,6 +278,7 @@ impl Followed {
             .and_then(|row| row["sessionId"].as_str());
         let Some(next) = next else { return false };
         self.session = next.to_owned();
+        self.over_since = 0;
         true
     }
 
@@ -577,6 +610,10 @@ mod tests {
                 "reason":(why == "Overloaded").then_some("API Error: Overloaded")});
             fixture.world.set(row);
             service.follow(&fixture.world, started + 60_000).await;
+            if why == "cut off" {
+                assert!(listed(&service)["run"].is_object(), "a switch may follow");
+                service.follow(&fixture.world, started + 100_000).await;
+            }
             let run = &runs(&service)[0];
             assert_eq!(run.status, "error");
             assert!(run.detail.contains(why), "{}", run.detail);
@@ -592,6 +629,8 @@ mod tests {
         let started = fixture.start(&service).await;
         fixture.world.set(at("stopped", None));
         service.follow(&fixture.world, started + 60_000).await;
+        assert!(runs(&service).is_empty(), "a provider switch may follow");
+        service.follow(&fixture.world, started + 100_000).await;
         assert!(runs(&service)[0].detail.contains("ended before"));
 
         let started = fixture.start(&service).await;
