@@ -243,7 +243,7 @@ const PROBE_MS = 2500;
  *  relayed; the budget grows so a genuinely slow link still gets a long try. */
 const STALL_MS = [3000, 5000, 8000, 12000, 20000];
 const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed',
-  'sessionTriage.changed', 'sidebar.changed', 'lookout.changed', 'config.changed', 'tickets.proposalsChanged', 'launch.progress', 'jobs.changed'];
+  'sessionTriage.changed', 'sidebar.changed', 'sessionRead.changed', 'lookout.changed', 'config.changed', 'tickets.proposalsChanged', 'launch.progress', 'jobs.changed'];
 const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
 
 /** How long a `sessions.sendMessage` is waited for. The user's message to

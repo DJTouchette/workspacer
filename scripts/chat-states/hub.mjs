@@ -51,6 +51,8 @@ async function answer(ws, method, p = {}) {
     case 'sessions.react':
       s.reactions = s.reactions.filter((r) => r.message_id !== p.messageId || r.by !== 'user').concat(p.emoji ? [{ message_id: p.messageId, by: 'user', emoji: p.emoji }] : []);
       return { ok: true, emoji: p.emoji };
+    case 'sessionRead.get': return { sessionId: p.sessionId, at: s && s.seen ? now - s.seen * 1000 : null };
+    case 'sessionRead.mark': return { sessionId: p.sessionId, at: Date.now() };
     case 'fs.readImage': return { dataUrl: `data:image/png;base64,${png}` };
     case 'config.get': return { projects: {}, ui: { simpleChat: (states.get(ws.data.only) || {}).simple !== false } };
     case 'sessionOpen.get': return { version: 1, open: Object.fromEntries([...states.keys()].map((id) => [id, now])), ended: {} };

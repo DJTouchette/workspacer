@@ -26,7 +26,7 @@ impl Note {
         format!(
             "{} · {}",
             provider.label(),
-            crate::fleet::jobs::day_label(self.at, now)
+            crate::conversation::timing::day_label(self.at, now)
         )
     }
 }

@@ -294,6 +294,14 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   must call `pin.sync()`, or a render before the scroll event pins it back to
   the end. `node scripts/test-mobile-next-turnnav.mjs` (needs Playwright, so not
   in `make`) covers it.
+- `js/lines.js` says where the day and unseen lines go, `js/readmark.js` keeps
+  the hub's "looked at up to" mark (`sessionRead`, docs/session-roster.md 7a).
+  The mark is read before it is moved: marking on open first would clear what is
+  new. A phone gets what came while it was hidden only after it is back, so a
+  message older than the return was not watched, whatever the page shows by
+  then. A streamed reply's `timestamp` moves with each fragment; the lines use
+  `begunAt`, its first, as native does. `node scripts/test-mobile-next-unseen.mjs`
+  (needs Playwright) covers it in a browser.
 - `scripts/test-mobile-next-tickets.mjs` covers proposed ticket changes
   (`js/tickets.js`, `js/views/tickets.js`; docs/tickets.md). `can()` cannot tell
   whether this device may decide them (an operator hello says `*`), so the

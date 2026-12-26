@@ -262,7 +262,7 @@ impl Workspace {
         let now = now_ms();
         let failed_today = runs.map_or(0, |runs| {
             runs.iter()
-                .filter(|r| r.status == "error" && jobs::day_label(r.started_at, now) == "Today")
+                .filter(|r| r.status == "error" && timing::day_label(r.started_at, now) == "Today")
                 .count()
         });
         let waiting = list.iter().filter(|j| j.proposal()).count();
@@ -419,7 +419,7 @@ impl Workspace {
         // run once and start a group where the label changes.
         let days: Vec<String> = shown
             .iter()
-            .map(|run| jobs::day_label(run.started_at, now))
+            .map(|run| timing::day_label(run.started_at, now))
             .collect();
         let mut ix = 0;
         while ix < shown.len() {

@@ -13,7 +13,7 @@
 //! `sessions.linkPullRequest`, `sessions.unlinkPullRequest` and
 //! `sessions.pullRequest`, and its attached tickets and links,
 //! `sessions.references`, `sessions.attachReference`,
-//! `sessions.detachReference` and `sessions.setReferenceNotify`), `sessionOpen.*`, `sessionSeen.*`,
+//! `sessions.detachReference` and `sessions.setReferenceNotify`), `sessionOpen.*`, `sessionSeen.*`, `sessionRead.*`,
 //! `sessionTriage.*`, `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
@@ -32,6 +32,7 @@ pub mod row;
 pub mod service;
 pub mod session_archive;
 pub mod session_open;
+pub mod session_read;
 pub mod session_references;
 pub mod session_seen;
 pub mod session_triage;
@@ -54,6 +55,8 @@ pub(crate) struct ViewSets {
     pub archive: Arc<session_archive::SessionArchive>,
     pub open: Arc<session_open::SessionOpen>,
     pub unseen: Arc<session_seen::SessionSeen>,
+    /// Up to when each session's chat has been looked at.
+    pub read: Arc<session_read::SessionRead>,
     /// Pinned, Later and Done lineages, and when the hub brought one back.
     pub triage: Arc<session_triage::SessionTriage>,
     /// What clients share about their sidebar beside those sets.
@@ -84,6 +87,10 @@ impl ViewSets {
             Some(handle.clone()),
         ));
         open.set_unseen(unseen.clone());
+        let read = Arc::new(session_read::SessionRead::open(
+            Some(directory.join("session-read.json")),
+            Some(handle.clone()),
+        ));
         // Triage: shared view state, resurfaced from the same observation.
         let triage = Arc::new(session_triage::SessionTriage::open(
             Some(directory.join("session-triage.json")),
@@ -101,6 +108,7 @@ impl ViewSets {
             archive,
             open,
             unseen,
+            read,
             triage,
             sidebar,
             references,
@@ -247,6 +255,22 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
             move |_, params: session_seen::Mark| {
                 let service = unseen.clone();
                 async move { tokio::task::spawn_blocking(move || service.mark(params)).await? }
+            },
+        );
+    let (get_read, mark_read) = (sets.read.clone(), sets.read.clone());
+    registrar
+        .typed(
+            methods::SESSION_READ_GET,
+            move |_, params: session_read::Read| {
+                let service = get_read.clone();
+                async move { service.get(&params) }
+            },
+        )
+        .typed(
+            methods::SESSION_READ_MARK,
+            move |_, params: session_read::Read| {
+                let service = mark_read.clone();
+                async move { tokio::task::spawn_blocking(move || service.mark(&params)).await? }
             },
         );
     install_triage(registrar, sets.triage.clone());
