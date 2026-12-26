@@ -3,6 +3,24 @@
   "expected": {
     "status": {
       "rows": {
+        "again": {
+          "menu": [
+            "open",
+            "rename",
+            "stop",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Working",
+          "title": "Failed, then went on",
+          "tone": "busy",
+          "working": true
+        },
         "ask": {
           "menu": [
             "open",
@@ -35,6 +53,42 @@
           "status": "Idle",
           "title": "Carries on",
           "tone": "muted",
+          "working": false
+        },
+        "crashed": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Failed",
+          "title": "Its process died",
+          "tone": "error",
+          "working": false
+        },
+        "cut": {
+          "menu": [
+            "open",
+            "rename",
+            "resume",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Interrupted",
+          "title": "Cut off by quitting",
+          "tone": "warning",
           "working": false
         },
         "done": {
@@ -73,6 +127,23 @@
           "tone": "muted",
           "working": false
         },
+        "failed": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Failed",
+          "title": "Failed, opened since",
+          "tone": "error",
+          "working": false
+        },
         "fin": {
           "menu": [
             "open",
@@ -88,6 +159,23 @@
           "status": "Finished",
           "title": "Finished, not opened",
           "tone": "success",
+          "working": false
+        },
+        "halted": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Stopped",
+          "title": "Stopped by hand",
+          "tone": "muted",
           "working": false
         },
         "helper": {
@@ -159,6 +247,23 @@
           "title": "Lead",
           "tone": "busy",
           "working": true
+        },
+        "limited": {
+          "menu": [
+            "open",
+            "rename",
+            "new-here",
+            "filter-project",
+            "copy-folder",
+            "copy-id",
+            "archive"
+          ],
+          "model": "",
+          "project": "The Shop",
+          "status": "Limit",
+          "title": "Hit a limit",
+          "tone": "muted",
+          "working": false
         },
         "paused": {
           "menu": [
@@ -382,6 +487,9 @@
           "id": "needsYou",
           "label": "NEEDS YOU",
           "rows": [
+            "crashed 0",
+            "cut 0",
+            "failed 0",
             "fin 0",
             "ask 0"
           ]
@@ -390,6 +498,7 @@
           "id": "working",
           "label": "WORKING",
           "rows": [
+            "again 0",
             "quiet 0",
             "shell 0",
             "lead 0",
@@ -403,6 +512,8 @@
           "id": "inactive",
           "label": "INACTIVE",
           "rows": [
+            "halted 0",
+            "limited 0",
             "resuming 0",
             "untitled 0",
             "carry 0",
@@ -420,6 +531,23 @@
     },
     "triage": {
       "menus": {
+        "again": [
+          "open",
+          "rename",
+          "stop",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
         "ask": [
           "open",
           "rename",
@@ -439,6 +567,40 @@
         "carry": [
           "open",
           "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "crashed": [
+          "open",
+          "rename",
+          "resume",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "cut": [
+          "open",
+          "rename",
+          "resume",
           "new-here",
           "filter-project",
           "copy-folder",
@@ -485,7 +647,39 @@
           "done",
           "archive"
         ],
+        "failed": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
         "fin": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "halted": [
           "open",
           "rename",
           "new-here",
@@ -547,6 +741,22 @@
           "archive"
         ],
         "lead": [
+          "open",
+          "rename",
+          "new-here",
+          "filter-project",
+          "copy-folder",
+          "copy-id",
+          "pin",
+          "later-hour",
+          "later-evening",
+          "later-tomorrow",
+          "later-next-week",
+          "later-open",
+          "done",
+          "archive"
+        ],
+        "limited": [
           "open",
           "rename",
           "new-here",
@@ -761,6 +971,9 @@
           "label": "NEEDS YOU",
           "rows": [
             "fin 0",
+            "crashed 0",
+            "cut 0",
+            "failed 0",
             "ask 0"
           ]
         },
@@ -768,6 +981,7 @@
           "id": "working",
           "label": "WORKING",
           "rows": [
+            "again 0",
             "quiet 0",
             "shell 0",
             "lead 0",
@@ -781,6 +995,8 @@
           "id": "idle",
           "label": "IDLE",
           "rows": [
+            "halted 0",
+            "limited 0",
             "resuming 0",
             "untitled 0",
             "carry 0",
@@ -1100,6 +1316,95 @@
       "startedAt": 1700000000660,
       "starting": true,
       "status": "ended"
+    },
+    {
+      "background_tasks": 1,
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Failed, opened since",
+      "lastActivity": 1700000000670,
+      "lastTurn": {
+        "at": 1700000000670,
+        "outcome": "failed",
+        "reason": "API Error: 529 overloaded"
+      },
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "failed",
+      "startedAt": 1700000000670
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Hit a limit",
+      "lastActivity": 1700000000680,
+      "lastTurn": {
+        "at": 1700000000680,
+        "outcome": "limit",
+        "reason": "You've hit your session limit · resets 3pm"
+      },
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "limited",
+      "startedAt": 1700000000680
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Stopped by hand",
+      "lastActivity": 1700000000690,
+      "lastTurn": {
+        "at": 1700000000690,
+        "outcome": "stopped"
+      },
+      "mode": "input",
+      "provider": "claude",
+      "sessionId": "halted",
+      "startedAt": 1700000000690
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Cut off by quitting",
+      "lastActivity": 1700000000700,
+      "lastTurn": {
+        "at": 1700000000700,
+        "outcome": "interrupted"
+      },
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "cut",
+      "startedAt": 1700000000700,
+      "status": "ended"
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Its process died",
+      "lastActivity": 1700000000710,
+      "lastTurn": {
+        "at": 1700000000710,
+        "outcome": "failed"
+      },
+      "mode": "stopped",
+      "provider": "claude",
+      "sessionId": "crashed",
+      "startedAt": 1700000000710,
+      "status": "ended"
+    },
+    {
+      "compacting": false,
+      "cwd": "/work/shop",
+      "label": "Failed, then went on",
+      "lastActivity": 1700000000720,
+      "lastTurn": {
+        "at": 1700000000720,
+        "outcome": "failed"
+      },
+      "mode": "responding",
+      "provider": "claude",
+      "sessionId": "again",
+      "startedAt": 1700000000720
     }
   ],
   "sets": {
@@ -1127,16 +1432,22 @@
         "old": 1700000000000
       },
       "open": {
+        "again": 1700000000000,
         "ask": 1700000000000,
         "carry": 1700000000000,
+        "crashed": 1700000000000,
+        "cut": 1700000000000,
         "done": 1700000000000,
         "ended": 1700000000000,
+        "failed": 1700000000000,
         "fin": 1700000000000,
+        "halted": 1700000000000,
         "helper": 1700000000000,
         "helper-cleared": 1700000000000,
         "helper-done": 1700000000000,
         "later": 1700000000000,
         "lead": 1700000000000,
+        "limited": 1700000000000,
         "old": 1700000000000,
         "paused": 1700000000000,
         "pin": 1700000000000,

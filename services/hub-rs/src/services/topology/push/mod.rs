@@ -45,6 +45,10 @@ struct TestParams {
 enum Kind {
     Needs,
     Finished,
+    /// A turn that ended on an error, a usage limit or its process dying.
+    Failed,
+    /// Carried on by the hub when its usage limit reset.
+    Resumed,
     Ended,
     Checkpoint,
     /// A ticket change an agent proposes, for devices that may decide it.
@@ -97,6 +101,10 @@ impl Preferences {
                             .filter(|seconds| *seconds >= 0)
                             .unwrap_or(60)
                             .saturating_mul(1000)
+            }
+            // However short it was: nothing goes on until somebody looks.
+            Kind::Failed | Kind::Resumed => {
+                self.needs.unwrap_or(true) || self.finished.unwrap_or(true)
             }
             Kind::Ended => self.ended.unwrap_or(true),
             Kind::Checkpoint => self.checkpoints.unwrap_or(false),

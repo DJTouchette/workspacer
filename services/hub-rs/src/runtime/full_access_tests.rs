@@ -24,6 +24,7 @@ fn messages(session: &str) -> Vec<(&'static str, Value)> {
             json!({"sessionId":session,"id":"q"}),
         ),
         ("sessions.queueResume", json!({"sessionId":session})),
+        ("sessions.continueAtReset", json!({"sessionId":session})),
         (
             "sessions.approve",
             json!({"sessionId":session,"decision":"no","reason":"run it"}),

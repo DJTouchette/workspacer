@@ -1,5 +1,7 @@
 //! The word and colour a sidebar row shows.
 use super::state::{DisplayState, Life, Overlays};
+use crate::turn::TurnOutcome;
+
 use super::{provider_active, provider_running, provider_terminal, provider_waiting, Delegated};
 
 /// The colour role a status word takes; each client maps it to its palette.
@@ -72,6 +74,8 @@ pub struct Facts {
     pub start_failed: bool,
     /// It ended a turn no client has opened since ([`finished_unseen`]).
     pub finished_unseen: bool,
+    /// How its last turn ended.
+    pub turn: Option<TurnOutcome>,
     /// What it still waits on.
     pub delegated: Option<Delegated>,
     /// The open set lists it as stopped without ending on purpose, and it can
@@ -88,16 +92,42 @@ pub fn finished_unseen(life: Life, marked: bool, refused: bool, start_failed: bo
     marked && !life.busy() && !life.starting() && !(life.stopped() && refused) && !start_failed
 }
 
-/// The word a reachable session shows. Agents still at work outrank Finished:
-/// the turn that ended only handed the work off, and their results wake this
+/// How the last turn ended, while that is what the session is at: not once it
+/// is busy again or launching.
+pub fn left(life: Life, turn: Option<TurnOutcome>) -> Option<TurnOutcome> {
+    turn.filter(|_| !life.busy() && !life.starting())
+}
+
+/// The word a turn that did not finish reads as, until the next one begins.
+/// One somebody stopped is worth a word only at its prompt: a session that is
+/// over reads Ended or Paused.
+fn unfinished(life: Life, turn: Option<TurnOutcome>) -> Option<Word<'static>> {
+    match left(life, turn)? {
+        TurnOutcome::Failed | TurnOutcome::SignIn => Some(word("Failed", Tone::Error)),
+        TurnOutcome::Limit => Some(word("Limit", Tone::Muted)),
+        TurnOutcome::Interrupted => Some(word("Interrupted", Tone::Warning)),
+        TurnOutcome::Stopped | TurnOutcome::Finished => None,
+    }
+}
+
+/// The word a reachable session shows. Agents still at work outrank how the
+/// turn ended: it only handed the work off, and their results wake this
 /// session again. A background shell can outlive every turn, so it never hides
 /// one.
 pub fn status<'a>(life: Life<'a>, facts: Facts) -> Word<'a> {
+    if let Some(word) = unfinished(life, facts.turn)
+        .filter(|_| !facts.start_failed && facts.delegated != Some(Delegated::Agents))
+    {
+        return word;
+    }
     match facts.delegated {
         _ if facts.start_failed => word("Couldn’t start", Tone::Error),
         Some(Delegated::Agents) => word(Delegated::Agents.label(), Tone::Busy),
         _ if facts.finished_unseen => word("Finished", Tone::Success),
         Some(tasks) => word(tasks.label(), Tone::Busy),
+        None if life.at_rest() && facts.turn == Some(TurnOutcome::Stopped) => {
+            word("Stopped", Tone::Muted)
+        }
         None => display(life.display_state(Overlays {
             paused: facts.paused,
             archived: facts.archived,

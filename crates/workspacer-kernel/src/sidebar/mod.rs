@@ -21,6 +21,7 @@ pub mod state;
 pub mod status;
 pub mod triage;
 
+use crate::turn::TurnEnd;
 use serde::{Deserialize, Serialize};
 use state::Life;
 use std::collections::BTreeMap;
@@ -59,6 +60,8 @@ pub trait Row {
     fn last_activity(&self) -> Option<i64>;
     /// When it finished (ms).
     fn completed(&self) -> Option<i64>;
+    /// How its last turn ended.
+    fn last_turn(&self) -> Option<&TurnEnd>;
 }
 
 /// Most cleared children remembered per hub; the oldest marks go first.

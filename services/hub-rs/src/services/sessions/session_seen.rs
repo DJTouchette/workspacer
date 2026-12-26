@@ -12,6 +12,10 @@
 //! lights up. `sessionSeen.mark` removes a mark; a session that goes back to
 //! work keeps its mark until it is opened or ends another turn.
 //!
+//! Only a turn that finished, or ran into a usage limit, is marked. One that
+//! failed or was cut off says so on its row (`lastTurn`), and needs somebody
+//! whether or not a client opened it; one that was stopped needs nobody.
+//!
 //! The document is `{version, unseen: {sessionId: finishedAtMs}}`. Every
 //! accepted change bumps `version`, persists, and publishes the whole document
 //! as `sessionSeen.changed`, so a client converges from either the event or a
@@ -22,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 use workspacer_kernel::SessionId;
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 
 /// `sessionSeen.mark` parameters.
 #[derive(Deserialize, Default)]
@@ -128,7 +133,8 @@ impl SessionSeen {
     }
 
     /// Fold one observed session row in: a working → done transition marks
-    /// the session unseen. Returns whether the document changed.
+    /// the session unseen, or drops an older mark when the turn did not
+    /// finish. Returns whether the document changed.
     pub fn observe(&self, row: &Value) -> bool {
         let Some(id) = row_id(row) else {
             return false;
@@ -150,8 +156,15 @@ impl SessionSeen {
         if row["resumeRefused"] == true {
             return false;
         }
+        let turn = TurnEnd::read(&row["lastTurn"]).map(|turn| turn.outcome);
         let at = chrono::Utc::now().timestamp_millis();
         self.change(|unseen| {
+            if !matches!(
+                turn,
+                None | Some(TurnOutcome::Finished | TurnOutcome::Limit)
+            ) {
+                return unseen.remove(id).is_some();
+            }
             if unseen.len() >= MAX_UNSEEN && !unseen.contains_key(id) {
                 let oldest = unseen
                     .iter()
@@ -216,6 +229,34 @@ mod tests {
 
     fn row(id: &str, mode: &str) -> Value {
         json!({"sessionId": id, "mode": mode})
+    }
+
+    #[test]
+    fn a_turn_that_did_not_finish_is_not_marked_finished() {
+        let ended = |outcome: &str| {
+            let mut row = row("a", "input");
+            row["lastTurn"] = json!({"outcome": outcome, "at": 1});
+            row
+        };
+        for (outcome, marked) in [
+            ("finished", true),
+            ("limit", true),
+            // A word a later engine says: as if it said nothing.
+            ("vaporized", true),
+            ("failed", false),
+            ("sign_in", false),
+            ("stopped", false),
+            ("interrupted", false),
+        ] {
+            let seen = SessionSeen::open(None, None);
+            seen.observe(&row("a", "responding"));
+            seen.observe(&row("a", "input"));
+            assert!(seen.get()["unseen"]["a"].is_i64());
+            // It goes on, and that turn ends like this.
+            seen.observe(&row("a", "responding"));
+            seen.observe(&ended(outcome));
+            assert_eq!(seen.get()["unseen"]["a"].is_i64(), marked, "{outcome}");
+        }
     }
 
     #[test]

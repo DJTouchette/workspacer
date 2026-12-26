@@ -117,9 +117,43 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Every job's runs, newest first, once the hub has answered them.
+    /// Every job's runs, newest first, once the hub has answered them. The
+    /// ones still at work come from the jobs themselves.
     pub(in crate::ui) fn job_runs(&self) -> Option<Vec<Run>> {
-        self.view.fleet.runs.ready().map(|runs| runs.0.clone())
+        let ended = &self.view.fleet.runs.ready()?.0;
+        let mut runs: Vec<Run> = self
+            .view
+            .fleet
+            .job_rows()
+            .into_iter()
+            .flatten()
+            .filter_map(|job| job.run.clone())
+            .collect();
+        runs.extend(ended.iter().cloned());
+        runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
+        Some(runs)
+    }
+
+    /// Open the session a run started, archived ones too: the sidebar no
+    /// longer lists those, and their transcript is read as from History.
+    fn open_run_session(
+        &mut self,
+        id: &str,
+        job_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view.sessions.roster.iter().any(|s| s.id == id) {
+            return self.open_alerted_session(id.to_owned(), window, cx);
+        }
+        let job = self
+            .job_rows()
+            .and_then(|jobs| jobs.into_iter().find(|job| job.id == job_id));
+        self.open_recent(
+            job.map_or_else(|| jobs::ended_session(id), |job| job.session(id)),
+            window,
+            cx,
+        );
     }
 
     pub(in crate::ui) fn render_jobs(&self, cx: &mut Context<Self>) -> Div {
@@ -434,14 +468,17 @@ impl Workspace {
         let toggle = key.clone();
         // A spawn run names the session it started, by its title, with a way
         // straight to it; the bare id stays in the opened detail.
-        let session = run
-            .spawned()
-            .and_then(|id| self.view.sessions.roster.iter().find(|s| s.id == id));
-        let summary = match session {
+        let session = run.spawned().map(str::to_owned);
+        let listed = session
+            .as_ref()
+            .and_then(|id| self.view.sessions.roster.iter().find(|s| s.id == *id));
+        let summary = match listed {
+            // What it said is worth more than its name.
+            _ if !run.session.is_empty() && !run.detail.is_empty() => run.summary().to_owned(),
             Some(session) => format!("→ {}", self.session_title(session)),
             None => run.summary().to_owned(),
         };
-        let session = session.map(|s| s.id.clone());
+        let job_id = run.job_id.clone();
         let meta = [run_word(run).to_owned(), run.duration()]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -539,7 +576,7 @@ impl Workspace {
                     .py_1()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.open_alerted_session(id.to_string(), window, cx)
+                        this.open_run_session(&id, &job_id, window, cx)
                     })),
                 )
             })
@@ -570,10 +607,8 @@ impl Workspace {
         if !run.duration().is_empty() {
             when = format!("{when} · took {}", run.duration());
         }
-        let session = run
-            .spawned()
-            .filter(|id| self.view.sessions.roster.iter().any(|s| s.id == *id))
-            .map(str::to_owned);
+        let session = run.spawned().map(str::to_owned);
+        let run_job = run.job_id.clone();
         let job_id = job.map(|j| j.id.clone());
         div()
             .debug_selector(move || format!("job-run-detail-{ix}"))
@@ -601,7 +636,11 @@ impl Workspace {
                     } else {
                         p.prose
                     }))
-                    .child(if run.detail.trim().is_empty() {
+                    .child(if run.waiting() {
+                        "The agent waits for your answer. Open the session to give it.".to_owned()
+                    } else if run.open() {
+                        "The agent is still working.".to_owned()
+                    } else if run.detail.trim().is_empty() {
                         "No output.".to_owned()
                     } else {
                         run.detail.trim_end().to_owned()
@@ -622,7 +661,7 @@ impl Workspace {
                                 .debug_selector(move || format!("job-run-session-{ix}"))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
-                                        this.open_alerted_session(id.clone(), window, cx)
+                                        this.open_run_session(&id, &run_job, window, cx)
                                     },
                                 )),
                             )
@@ -898,6 +937,8 @@ impl Workspace {
         } else if job.proposal() {
             // Its group, rule and wash already say it waits on the user.
             return None;
+        } else if job.run.as_ref().is_some_and(Run::waiting) {
+            ("Needs approval", p.warning)
         } else if job.running {
             ("Running", p.busy)
         } else if !job.enabled {
@@ -918,7 +959,8 @@ impl Workspace {
                 .text_color(rgb(color))
                 .child(text)
         };
-        if job.proposal() {
+        // An open run is the chip's to tell.
+        if job.proposal() || (job.last_run.is_none() && job.running) {
             return div();
         }
         let Some(run) = &job.last_run else {
@@ -1226,6 +1268,8 @@ fn run_color(run: &Run, p: Palette) -> u32 {
     match run.status.as_str() {
         "ok" => p.success,
         "error" => p.error,
+        "running" => p.busy,
+        "waiting" => p.warning,
         _ => p.muted,
     }
 }
@@ -1237,8 +1281,10 @@ fn job_control(action: &str, ix: usize) -> SharedString {
 /// How a run went, as a word a row can lead with.
 fn run_word(run: &Run) -> &'static str {
     match run.status.as_str() {
-        "ok" => "Succeeded",
+        "ok" => "Finished",
         "skipped" => "Skipped",
+        "running" => "Running",
+        "waiting" => "Needs approval",
         _ => "Failed",
     }
 }

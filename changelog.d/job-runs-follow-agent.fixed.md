@@ -1,0 +1,2 @@
+- A job's run now lasts as long as its agent works. It shows Running, Needs approval, Finished with the agent's last reply, or Failed with the reason, instead of Succeeded as soon as the agent started. The next run is skipped meanwhile, a failure notifies you, and a restart does not lose the run.
+- A run in a job's history opens its session, archived ones included.

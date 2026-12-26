@@ -368,11 +368,15 @@ impl Workspace {
             )
             .when(count > 0, |d| {
                 d.child(
-                    self.button("queue-clear", "Clear all", tidy)
-                        .debug_selector(|| "queue-clear".into())
-                        .when(tidy, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| this.queue_op(Op::Clear, cx)))
-                        }),
+                    self.button(
+                        "queue-clear",
+                        if count == 1 { "Clear" } else { "Clear all" },
+                        tidy,
+                    )
+                    .debug_selector(|| "queue-clear".into())
+                    .when(tidy, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| this.queue_op(Op::Clear, cx)))
+                    }),
                 )
             });
         let mut card = div()
@@ -410,27 +414,31 @@ impl Workspace {
 
     fn render_queue_paused(&self, queue: &Queue, tidy: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let reason = queue
-            .error
-            .clone()
-            .unwrap_or_else(|| "Sending is paused.".into());
         div()
             .debug_selector(|| "queue-paused".into())
             .flex()
             .items_start()
             .gap_2()
             .child(div().flex_1().min_w_0().child(chrome::notice_line(
-                format!("Paused: {reason}"),
+                queue.why_paused(),
                 chrome::Tone::Warning,
                 p,
             )))
             // Only an explicit resume (or a send now) lifts a pause.
             .child(
-                self.button("queue-resume", "Resume", tidy)
-                    .debug_selector(|| "queue-resume".into())
-                    .when(tidy, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| this.queue_op(Op::Resume, cx)))
-                    }),
+                self.button(
+                    "queue-resume",
+                    if queue.held.is_some() {
+                        "Send"
+                    } else {
+                        "Resume"
+                    },
+                    tidy,
+                )
+                .debug_selector(|| "queue-resume".into())
+                .when(tidy, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.queue_op(Op::Resume, cx)))
+                }),
             )
     }
 
