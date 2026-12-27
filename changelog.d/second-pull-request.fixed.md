@@ -1,0 +1,1 @@
+- A session whose pull request was merged or closed picks up the next one it opens. A pull request of a session that has ended keeps showing how it went.

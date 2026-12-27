@@ -1,21 +1,27 @@
 //! Pull requests as a source of the link watch (`watch`, which holds the
 //! rules for when an agent is told):
 //!
-//! - a session with no link (and no explicit unlink) is linked to the open
-//!   pull request for its branch (`pullRequests.autoLink`);
+//! - a session with no link (and no explicit unlink), or whose pull request
+//!   has ended, is linked to the open pull request for its branch
+//!   (`pullRequests.autoLink`), looked up every few minutes and when a turn
+//!   ends;
 //! - each linked pull request is re-read every few minutes, which refreshes
 //!   what its row shows: state, unresolved count, CI, review decision;
 //! - what its agent has not been told yet is news (`pullRequests.notifyAgent`):
 //!   comments, submitted reviews, CI failing or passing again, conflicts with
-//!   the target branch, merged, closed.
+//!   the target branch, merged, closed. A session that has ended is told
+//!   nothing, but its row is kept current.
 //!
 //! A session that reviews somebody else's pull request (`Role::Review`) is not
 //! its author: it hears of new commits and of the end, as information, and
 //! never of comments, reviews, CI or conflicts.
 //!
 //! What is there when a link is first read is taken as told, part by part:
-//! reviews that only became readable later are not news either. Comments this
-//! hub posted (the app's or an agent's replies) never are.
+//! reviews that only became readable later are not news either. Not so for a
+//! pull request made after its session began (`Link::expect_news`), unless a
+//! person linked it: a check that failed before that first read is the
+//! session's to fix. Comments this hub posted (the app's or an agent's
+//! replies) never are news.
 //!
 //! CI is news only once no check is still running, so an agent hears of a
 //! failure once per commit, with every failing check named. Fixing the first
@@ -40,9 +46,13 @@ use std::{
 };
 
 const BRANCH_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The same after a turn ended: it may have opened a pull request.
+const BRANCH_AFTER_TURN: Duration = Duration::from_secs(20);
 const READ_EVERY: Duration = Duration::from_secs(2 * 60);
 /// A merged or closed pull request rarely changes again.
 const SETTLED_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How long an ended session's pull request is followed.
+const ENDED_FOLLOWED: chrono::Duration = chrono::Duration::days(30);
 const MESSAGE_LIMIT: usize = 8_000;
 
 /// Failing checks a message names; the rest are only counted.
@@ -313,6 +323,8 @@ pub(super) struct PullRequests<'a> {
     service: Arc<Service>,
     /// When each working directory's branch was last looked up.
     looked_up: Timers<String>,
+    /// Working directories a turn has ended in since.
+    turned: BTreeSet<String>,
 }
 
 /// The comments (thread id, comment id) `link` has not been told about,
@@ -397,7 +409,21 @@ impl<'a> PullRequests<'a> {
             sessions,
             service,
             looked_up: Timers::default(),
+            turned: BTreeSet::new(),
         }
+    }
+
+    /// These sessions' turns ended: their branches are due sooner.
+    pub(super) fn turns_ended(&mut self, sessions: &BTreeSet<String>) {
+        let cwds = sessions.iter().filter_map(|id| self.cwd(id));
+        let cwds: Vec<String> = cwds.collect();
+        self.turned.extend(cwds);
+    }
+
+    fn cwd(&self, session: &str) -> Option<String> {
+        let rows = self.sessions.rows.read().unwrap();
+        let cwd = SessionRow::new(rows.get(session)?).cwd()?;
+        (!cwd.is_empty()).then(|| cwd.to_owned())
     }
 
     /// The link `session` has to `subject`, unless it moved on meanwhile.
@@ -417,34 +443,45 @@ impl<'a> PullRequests<'a> {
         }
     }
 
-    /// The running sessions with neither a link nor an explicit unlink, by
-    /// working directory.
+    /// The running sessions with neither a link nor an explicit unlink, or
+    /// whose agent knows its pull request has ended, by working directory.
     fn unlinked(&self) -> BTreeMap<String, Vec<String>> {
         let mut by_cwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for session in self.sessions.live() {
-            if self.service.links.get(&session).is_some() {
+            let done = |link: &Link| {
+                link.url.is_some()
+                    && link.role == Role::Author
+                    && link.told.state.is_some_and(ended)
+            };
+            if self.service.links.get(&session).is_some_and(|l| !done(&l)) {
                 continue;
             }
-            let rows = self.sessions.rows.read().unwrap();
-            let row = rows.get(session.as_str()).map(SessionRow::new);
-            if let Some(cwd) = row.and_then(|row| row.cwd()).filter(|cwd| !cwd.is_empty()) {
-                by_cwd.entry(cwd.to_owned()).or_default().push(session);
+            if let Some(cwd) = self.cwd(&session) {
+                by_cwd.entry(cwd).or_default().push(session);
             }
         }
         by_cwd
     }
 
-    /// Link each session without a link to the open pull request for its
-    /// branch. Sessions that share a working directory share the lookup.
+    /// Link each session without a current link to the open pull request for
+    /// its branch. Sessions that share a working directory share the lookup.
     pub(super) async fn auto_link(&mut self) {
         self.looked_up.retain(|_, at| at.elapsed() < BRANCH_EVERY);
         if !self.service.settings().auto_link {
+            self.turned.clear();
             return;
         }
-        for cwd in self.unlinked().into_keys() {
-            if !self.looked_up.due(&cwd, BRANCH_EVERY) {
+        let unlinked = self.unlinked();
+        self.turned.retain(|cwd| unlinked.contains_key(cwd));
+        for cwd in unlinked.into_keys() {
+            let every = match self.turned.contains(&cwd) {
+                true => BRANCH_AFTER_TURN,
+                false => BRANCH_EVERY,
+            };
+            if !self.looked_up.due(&cwd, every) {
                 continue;
             }
+            self.turned.remove(&cwd);
             self.looked_up.mark(cwd.clone());
             contained("pull request auto-link", self.link_branch(&cwd)).await;
         }
@@ -455,21 +492,21 @@ impl<'a> PullRequests<'a> {
         let Ok((_, Some(found))) = service.for_cwd(Path::new(cwd)).await else {
             return;
         };
-        let mut link = Link::new(found.url.clone(), Source::Branch, Some(found));
-        // What is already there is not news.
-        if let Some(pr) = link.url.as_deref().and_then(linked)
-            && let Ok(Reading { details, threads }) = service.read(&pr).await
-        {
-            mark_seen(&mut link, &pr, &threads);
-            note_read(&mut link, &threads);
-            if let Some(details) = details {
-                note_told(&mut link.told, &details, true);
-                link.pull_request = Some(details.brief());
-            }
-        }
+        let created = found.created_at.clone();
+        let link = Link::new(found.url.clone(), Source::Branch, Some(found));
         // Read again: one may have been linked, unlinked or ended since.
         for session in self.unlinked().remove(cwd).unwrap_or_default() {
-            if service.links.set(&session, link.clone()).is_ok() {
+            let mut link = link.clone();
+            // Reopened: the link it has still says so.
+            if service
+                .links
+                .get(&session)
+                .is_some_and(|old| old.url == link.url)
+            {
+                continue;
+            }
+            link.expect_news(created.as_deref(), self.sessions.began(&session));
+            if service.links.set(&session, link).is_ok() {
                 self.sessions.pull_request_changed(&session).await;
             }
         }
@@ -481,6 +518,19 @@ impl Adapter for PullRequests<'_> {
     type Snapshot = Snapshot;
 
     fn watched(&self, live: &[String]) -> Vec<Watched> {
+        let since = chrono::Utc::now() - ENDED_FOLLOWED;
+        let running: BTreeSet<&String> = live.iter().collect();
+        let ended_sessions = self
+            .service
+            .links
+            .unfinished(since.timestamp_millis())
+            .into_iter()
+            .filter(|(session, _)| !running.contains(session))
+            .map(|(session, subject)| Watched {
+                session,
+                subject,
+                every: SETTLED_EVERY,
+            });
         live.iter()
             .filter_map(|session| {
                 let link = self.service.links.get(session)?;
@@ -493,6 +543,7 @@ impl Adapter for PullRequests<'_> {
                     every: if settled { SETTLED_EVERY } else { READ_EVERY },
                 })
             })
+            .chain(ended_sessions)
             .collect()
     }
 
@@ -517,7 +568,13 @@ impl Adapter for PullRequests<'_> {
             .filter(|(thread, id)| self.service.posted_by_us(pr, thread, id))
             .map(|(thread, id)| pr.comment_key(thread, id))
             .collect();
+        let began = self.sessions.began(session);
         self.record(session, subject, |link| {
+            if link.source != Source::User
+                && let Some(details) = details
+            {
+                link.expect_news(details.created_at.as_deref(), began);
+            }
             link.upgrade_seen(pr, threads);
             link.seen.extend(ours);
             // Through 0.171.0 only the oldest 100 comments were read, so
@@ -526,7 +583,8 @@ impl Adapter for PullRequests<'_> {
             // Read on first sight, or when the user turned notifications
             // off; otherwise only once delivered.
             // A reviewer is never told of one.
-            if link.checked_at.is_none() || !notify || unseen_before || link.role == Role::Review {
+            let first = link.checked_at.is_none() && !link.during_session;
+            if first || !notify || unseen_before || link.role == Role::Review {
                 mark_seen(link, pr, threads);
             }
             if let Some(details) = details {

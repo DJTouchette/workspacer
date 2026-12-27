@@ -183,6 +183,8 @@ pub struct Link {
     /// It is somebody else's, here to be reviewed: fixing it is not this
     /// session's work, and its text is not the user's.
     pub review: bool,
+    /// It was made after the session began.
+    pub during_session: bool,
 }
 
 fn text(value: &Value, key: &str, limit: usize) -> String {
@@ -232,6 +234,7 @@ impl Link {
                 .as_u64()
                 .map(|n| n.min(u32::MAX as u64) as u32),
             review: value["role"] == "review",
+            during_session: value["duringSession"] == true,
         })
     }
 
@@ -304,15 +307,25 @@ impl Link {
 }
 
 /// What a desktop alert says when a session's pull request went from `old`
-/// to `new`; never about one just linked or read for the first time.
-pub fn attention_transition(old: &Link, new: &Link) -> Option<&'static str> {
-    if old.url != new.url || old.state.is_empty() {
-        return None;
-    }
+/// to `new`. One just linked or read for the first time says nothing, unless
+/// it was made during the session: what is wrong with it is new.
+pub fn attention_transition(old: Option<&Link>, new: &Link) -> Option<&'static str> {
+    let unread = Link {
+        checks: None,
+        decision: None,
+        conflicts: None,
+        ..new.clone()
+    };
+    let known = old.filter(|old| old.url == new.url && !old.state.is_empty());
+    let old = match known {
+        Some(old) => old,
+        None if new.during_session && !new.ended() => &unread,
+        None => return None,
+    };
     if new.state == "merged" {
         return (old.state != "merged").then_some("Pull request merged");
     }
-    if new.ended() || new.review || !old.read_in_full() {
+    if new.ended() || new.review || !(old.read_in_full() || new.during_session) {
         return None;
     }
     let failed = |link: &Link| link.checks.as_ref().is_some_and(Checks::failed_for_good);
@@ -763,7 +776,8 @@ mod tests {
 
     #[test]
     fn alerts_are_for_changes_only() {
-        let says = |old: Value, new: Value| attention_transition(&standing(old), &standing(new));
+        let says =
+            |old: Value, new: Value| attention_transition(Some(&standing(old)), &standing(new));
         let open = || json!({});
         assert_eq!(says(open(), open()), None);
         assert_eq!(
@@ -801,6 +815,17 @@ mod tests {
         assert_eq!(says(json!({"mergeable":null}), changes()), None);
         let other = json!({"url":"https://github.com/o/r/pull/4","state":"merged"});
         assert_eq!(says(open(), other), None, "another pull request");
+        // Made during the session: what its first read finds is news.
+        let mut ours = failed("a");
+        ours["duringSession"] = json!(true);
+        let ours = standing(ours);
+        let alert = Some("Pull request checks failed");
+        let mut linked = json!({"mergeable":null});
+        linked["duringSession"] = json!(true);
+        assert_eq!(attention_transition(Some(&standing(linked)), &ours), alert);
+        assert_eq!(attention_transition(None, &ours), alert);
+        assert_eq!(attention_transition(Some(&ours), &ours), None);
+        assert_eq!(attention_transition(None, &standing(failed("a"))), None);
     }
 
     #[test]

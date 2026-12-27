@@ -233,6 +233,19 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
   a `pr-links.json` written by 0.171.0 announces nothing old. It is separate
   from the stored details, which `pr.get` and every read refresh, so a
   refreshed row never swallows news.
+- Except for a pull request created after its session's `started_at`
+  (`Link::expect_news`, `duringSession` on the wire): its `Told` starts empty but
+  known, so what its first read finds is told, and native alerts. Not for one a
+  person linked by hand, nor for a reviewer. One opened with `pr.create` counts
+  whoever pressed the button.
+- A turn's end (`Sessions::turn_ends`, marked in `refresh`) wakes the watch, which
+  looks the branch up again if it last did 20 s ago or more. Otherwise every 5
+  minutes. Auto-linking runs before the pass, so a new link is read at once.
+- A link whose end the agent was told of no longer blocks auto-linking, and an
+  agent may replace a user's ended link (`Link::ended`). An untold end does block:
+  replacing the link then would lose the news of the merge.
+- Sessions that have ended are followed too, every 30 minutes, for 30 days after
+  the link was made and until the pull request ends. They are never told.
 - A conflict is news once, when `mergeable` turns to conflicting, and again only
   after a read said it was gone. Unknown (GitHub is still working it out) is
   neither.
