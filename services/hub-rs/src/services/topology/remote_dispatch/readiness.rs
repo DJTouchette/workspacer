@@ -302,7 +302,11 @@ impl Execution for Native {
                     .parent()
                     .ok_or_else(|| anyhow!("worktree parent missing"))?,
             )?;
-            if !git(repo, &["worktree", "add", "-b", branch, "--", cwd, "HEAD"])
+            // As for a worktree launched here: from the default branch as it
+            // is on the remote now, where the folder is on that branch.
+            let start = crate::services::workspace::git::start(Path::new(repo), None).await?;
+            let start = start.commit.as_deref().unwrap_or("HEAD");
+            if !git(repo, &["worktree", "add", "-b", branch, "--", cwd, start])
                 .await?
                 .success
             {

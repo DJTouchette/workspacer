@@ -271,6 +271,10 @@ impl Paired {
                     && provider.authenticated == Some(true)),
             "selected provider is not authenticated on the peer"
         );
+        anyhow::ensure!(
+            text(&params, "worktreeBase").is_empty(),
+            "worktreeBase is for a worktree on this machine"
+        );
         let admission = if !text(&params, "workflowStepId").is_empty() {
             Some(self.workflow.admit(&params, &owner_id)?)
         } else {

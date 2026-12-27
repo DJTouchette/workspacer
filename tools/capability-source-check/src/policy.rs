@@ -469,8 +469,8 @@ pub fn check_spawn_keys(
         return vec!["spawn key contract lacks keys".into()];
     };
     let keys: BTreeSet<_> = rows.iter().filter_map(serde_json::Value::as_str).collect();
-    if rows.len() != 65 || keys.len() != 65 {
-        errors.push("spawn key registry must contain exactly 65 unique reviewed keys".into());
+    if rows.len() != 66 || keys.len() != 66 {
+        errors.push("spawn key registry must contain exactly 66 unique reviewed keys".into());
     }
     if keys.iter().any(|key| {
         !key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)

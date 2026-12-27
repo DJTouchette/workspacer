@@ -428,6 +428,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
         Inspection::Repository {
             branch: Some("trunk".into()),
             changes: 1,
+            behind: 0,
             unborn: false,
         }
     );

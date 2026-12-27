@@ -66,6 +66,7 @@
     "workflowReservationToken",
     "workflowStepId",
     "worktree",
+    "worktreeBase",
     "yoloGranted"
   ],
   "reservations": {
@@ -87,7 +88,8 @@
     "messageUuid": "The caller's own UUID for the launch's first message. The launch plan passes it to a managed launch's engine, which stamps it on the message's provider frame where the driver does that and only then names it in the receipt; a string only, it routes and grants nothing.",
     "references": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing.",
     "reviewPullRequest": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do.",
-    "requireWorktree": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority."
+    "requireWorktree": "Turns the worktree fallback into a refusal: a launch that asked for a worktree and could not get one starts nothing. Boolean only; it can only refuse, so it grants no authority.",
+    "worktreeBase": "Where a new worktree's branch starts: a branch, <remote>/<branch>, tag or commit of the project's own repository, or HEAD for what its folder has checked out. It must pass check_name (no option, revision or wildcard characters) and is resolved to a commit before git worktree add sees it; a base that cannot be used refuses the launch. Read only with worktree: true; it selects among commits already in, or fetchable from the remotes of, the project and grants no authority."
   },
   "vocabulary": {
     "blocks": {
@@ -219,6 +221,12 @@
       "key": "reviewPullRequest",
       "alias": "REVIEWPULLREQUEST",
       "why": "Native Review with an agent: the pull request ({url, provider?}) a new session reviews. Its head commit is fetched into a worktree of its own, without setup commands, dependency links, git hooks or filters, and the provider starts there without loading the checkout's settings; the session's link to it is stored with the review role before its process starts. It names no path, ref or command, starts only a new ordinary Claude or Codex session, and can only narrow what the launch may do."
+    },
+    {
+      "name": "worktreeBase canonical spelling",
+      "key": "worktreeBase",
+      "alias": "WORKTREEBASE",
+      "why": "Where a new worktree's branch starts: a branch, <remote>/<branch>, tag or commit of the project's own repository, or HEAD for what its folder has checked out. It must pass check_name (no option, revision or wildcard characters) and is resolved to a commit before git worktree add sees it; a base that cannot be used refuses the launch. Read only with worktree: true; it selects among commits already in, or fetchable from the remotes of, the project and grants no authority."
     }
   ]
 }

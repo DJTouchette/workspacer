@@ -244,13 +244,13 @@ impl Worktrees {
         self.create_from(params, None, report).await
     }
     /// `review`: check out this commit instead of the project's own.
+    /// `params.base` is where the branch starts ([`super::git::start`]).
     async fn create_from(
         &self,
         params: Value,
         review: Option<&str>,
         report: &Report<'_>,
     ) -> Result<Created> {
-        let operation = self.operations.lock().await;
         let cwd = paths::canonicalize(Path::new(
             params["repoCwd"]
                 .as_str()
@@ -272,6 +272,29 @@ impl Worktrees {
             });
         };
         let project = std::fs::canonicalize(project)?;
+        let base = params["base"].as_str().filter(|b| !b.trim().is_empty());
+        // Before the lock: a remote that is slow to answer holds up only the
+        // launch that asked it.
+        let start = if review.is_some() || review_worktree(&project) {
+            if base.is_some() {
+                return Ok(Created {
+                    result: json!({"ok":false,"error":"a pull request under review is the only base its worktrees can have"}),
+                    reservation: None,
+                });
+            }
+            None
+        } else {
+            match super::git::start(&project, base).await {
+                Ok(start) => Some(start),
+                Err(error) => {
+                    return Ok(Created {
+                        result: json!({"ok":false,"error":error.to_string()}),
+                        reservation: None,
+                    });
+                }
+            }
+        };
+        let operation = self.operations.lock().await;
         // The commit of somebody else's to check out, if it is one: a worktree
         // made from a review's holds the same code.
         let foreign = match review {
@@ -342,7 +365,10 @@ impl Worktrees {
             }
             // Registered first, filled after: the files of a large repository
             // take seconds, and other allocations need not wait for them.
-            let argv = ["worktree", "add", "--no-checkout", "-b", &branch, &path];
+            // A commit, never a branch's name: git would follow that branch,
+            // and count and push against it.
+            let mut argv = vec!["worktree", "add", "--no-checkout", "-b", &branch, &path];
+            argv.extend(start.iter().filter_map(|start| start.commit.as_deref()));
             let result = git(&project, &argv).await?;
             if !result.ok {
                 if result.stderr.to_lowercase().contains("already exists") {
@@ -407,6 +433,9 @@ impl Worktrees {
             .await;
             drop(source_lease);
             let mut result = json!({"ok":true,"path":destination,"branch":branch});
+            if let Some(start) = &start {
+                result["base"] = start.wire();
+            }
             if let Some(setup) = setup {
                 result["setup"] = setup;
             }

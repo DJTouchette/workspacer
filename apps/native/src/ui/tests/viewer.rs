@@ -1605,7 +1605,9 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     });
     visual.run_until_parked();
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }))] if cwd == "/repo/sub"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd })),
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::Fetch { refresh: false, .. }))]
+            if cwd == "/repo/sub"));
     request_state(
         &workspace,
         &mut visual,
@@ -1856,7 +1858,8 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
         commit,
         GitAction::Commit {
             cwd: "/repo/sub".into(),
-            message: "Restore the workspace".into()
+            message: "Restore the workspace".into(),
+            allow_markers: false,
         }
     );
     request_state(
@@ -2661,6 +2664,7 @@ fn a_commit_message_belongs_to_its_folder(cx: &mut TestAppContext) {
         ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Commit {
             cwd: "/one".into(),
             message: "For one".into(),
+            allow_markers: false,
         })),
         50,
         serde_json::json!({"ok": true}),

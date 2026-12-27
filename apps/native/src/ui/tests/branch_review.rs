@@ -44,7 +44,9 @@ fn named(command: &Command) -> Option<String> {
             &commit[..7],
             old_path.as_deref().unwrap_or("-")
         ),
-        WorkspaceRequest::PrDraft { .. } | WorkspaceRequest::ReviewPrBranch { .. } => return None,
+        WorkspaceRequest::PrDraft { .. }
+        | WorkspaceRequest::ReviewPrBranch { .. }
+        | WorkspaceRequest::Fetch { .. } => return None,
         other => format!("{other:?}"),
     })
 }

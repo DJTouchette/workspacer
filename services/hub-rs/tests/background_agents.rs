@@ -309,6 +309,20 @@ fn agents_run_from_the_command_line_without_an_app() {
             .join(".git")
             .exists()
     );
+    assert!(tree["worktree"]["base"]["commit"].is_string(), "{tree}");
+    cli(&["run", "--base", "main", "x"]).is(USAGE);
+    cli(&[
+        "run",
+        "--worktree",
+        "--base",
+        "HEAD",
+        "--name",
+        "based",
+        "--wait",
+        "x",
+    ])
+    .is(0)
+    .says("Starting from ");
     let plain = machine.path("plain");
     let before = cli(&["ps", "--all", "--json"])
         .json()
@@ -318,6 +332,9 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["run", "--worktree", "--cwd", plain.to_str().unwrap(), "x"])
         .is(FAILED)
         .says("no worktree could be made");
+    cli(&["run", "--worktree", "--base", "no-such-branch", "x"])
+        .is(FAILED)
+        .says("no-such-branch");
     let after = cli(&["ps", "--all", "--json"])
         .json()
         .as_array()

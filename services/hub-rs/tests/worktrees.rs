@@ -505,3 +505,211 @@ async fn a_new_branch_remembers_the_commit_it_started_from() {
     git(&project, &["branch", "-qD", "wks/fix"]);
     assert!(!git(&project, &["config", "--local", "--list"]).contains("workspacerbase"));
 }
+
+/// A project cloned from a bare remote that has moved on since.
+struct Cloned {
+    dir: tempfile::TempDir,
+    project: std::path::PathBuf,
+    other: std::path::PathBuf,
+}
+impl Cloned {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        repository(&at("seed"));
+        git(&at("seed"), &["branch", "-M", "main"]);
+        git(dir.path(), &["clone", "-q", "--bare", "seed", "remote.git"]);
+        for clone in ["repo", "other"] {
+            git(dir.path(), &["clone", "-q", "remote.git", clone]);
+            git(
+                &at(clone),
+                &["config", "user.email", "fixture@example.test"],
+            );
+            git(&at(clone), &["config", "user.name", "Fixture"]);
+        }
+        Self {
+            project: at("repo"),
+            other: at("other"),
+            dir,
+        }
+    }
+    /// Somebody else pushes a commit to `branch`.
+    fn moves(&self, branch: &str) -> String {
+        git(&self.other, &["checkout", "-q", "-B", branch]);
+        git(&self.other, &["commit", "-qm", "theirs", "--allow-empty"]);
+        git(&self.other, &["push", "-q", "origin", branch]);
+        git(&self.other, &["rev-parse", "HEAD"])
+    }
+    async fn made(&self, name: &str, base: Option<&str>) -> serde_json::Value {
+        plain_service(self.dir.path())
+            .create_reserved(json!({"repoCwd":self.project,"name":name,"base":base}))
+            .await
+            .unwrap()
+            .result
+    }
+    fn starts(&self, made: &serde_json::Value) -> String {
+        assert_eq!(made["ok"], true, "{made}");
+        let tree = Path::new(made["path"].as_str().unwrap());
+        assert_eq!(git(tree, &["status", "--porcelain"]), "");
+        let head = git(tree, &["rev-parse", "HEAD"]);
+        assert_eq!(made["base"]["commit"], json!(head), "{made}");
+        head
+    }
+    /// Everything of the project folder's own: its branch, commit, index,
+    /// files, and every ref but the remote's.
+    fn own(&self) -> Vec<String> {
+        [
+            &["symbolic-ref", "HEAD"][..],
+            &["rev-parse", "HEAD"],
+            &["status", "--porcelain", "--branch"],
+            &["for-each-ref", "refs/heads", "refs/tags"],
+        ]
+        .iter()
+        .map(|args| git(&self.project, args))
+        .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_starts_from_the_default_branch_as_it_is_on_the_remote_now() {
+    let repo = Cloned::new();
+    let old = git(&repo.project, &["rev-parse", "HEAD"]);
+    let new = repo.moves("main");
+    // Half-finished work in the project folder is neither moved nor taken.
+    std::fs::write(repo.project.join("draft.txt"), "mine").unwrap();
+    let before = git(&repo.project, &["symbolic-ref", "HEAD"]);
+    let made = repo.made("fresh", None).await;
+    assert_eq!(repo.starts(&made), new);
+    assert_eq!(made["base"]["name"], "origin/main");
+    assert!(made["base"]["note"].is_null(), "{made}");
+    assert_eq!(git(&repo.project, &["rev-parse", "HEAD"]), old);
+    assert_eq!(git(&repo.project, &["symbolic-ref", "HEAD"]), before);
+    assert!(repo.project.join("draft.txt").is_file());
+    // The branch follows nothing: it is not main's to push to.
+    let upstream = Command::new("git")
+        .current_dir(&repo.project)
+        .args(["config", "branch.wks/fresh.merge"])
+        .output()
+        .unwrap();
+    assert!(!upstream.status.success());
+}
+
+#[tokio::test]
+async fn own_commits_or_another_branch_are_where_a_worktree_starts() {
+    let repo = Cloned::new();
+    repo.moves("main");
+    git(&repo.project, &["commit", "-qm", "mine", "--allow-empty"]);
+    let mine = git(&repo.project, &["rev-parse", "HEAD"]);
+    let before = repo.own();
+    let made = repo.made("ahead", None).await;
+    assert_eq!(repo.starts(&made), mine);
+    assert_eq!(made["base"]["name"], "main");
+    let note = made["base"]["note"].as_str().unwrap();
+    assert!(note.contains("1 commit that origin/main lacks"), "{note}");
+    // Named, the remote's is what is taken.
+    let named = repo.made("named", Some("origin/main")).await;
+    assert_ne!(repo.starts(&named), mine);
+    let kept = |own: Vec<String>| -> Vec<String> {
+        // The new branches are the only difference.
+        own.into_iter()
+            .map(|text| {
+                text.lines()
+                    .filter(|l| !l.contains("refs/heads/wks/"))
+                    .map(|l| l.split(" [").next().unwrap().to_owned() + "\n")
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(kept(repo.own()), kept(before));
+
+    git(&repo.project, &["checkout", "-qb", "feature"]);
+    git(
+        &repo.project,
+        &["commit", "-qm", "feature", "--allow-empty"],
+    );
+    let feature = git(&repo.project, &["rev-parse", "HEAD"]);
+    let made = repo.made("feature", None).await;
+    assert_eq!(repo.starts(&made), feature);
+    assert_eq!(made["base"]["name"], "feature");
+}
+
+#[tokio::test]
+async fn offline_a_worktree_starts_from_the_project_and_says_so() {
+    let repo = Cloned::new();
+    let here = git(&repo.project, &["rev-parse", "HEAD"]);
+    let gone = repo.dir.path().join("gone.git");
+    std::fs::rename(repo.dir.path().join("remote.git"), &gone).unwrap();
+    let made = repo.made("offline", None).await;
+    assert_eq!(repo.starts(&made), here);
+    assert_eq!(made["base"]["name"], "main");
+    let note = made["base"]["note"].as_str().unwrap();
+    assert!(note.starts_with("origin could not be asked"), "{note}");
+}
+
+#[tokio::test]
+async fn a_base_can_be_a_branch_only_the_remote_has_a_tag_a_commit_or_the_folder() {
+    let repo = Cloned::new();
+    let first = git(&repo.project, &["rev-parse", "HEAD"]);
+    git(&repo.project, &["tag", "v1"]);
+    let release = repo.moves("release/2");
+    for (name, base, commit, called) in [
+        ("a", "release/2", &release, Some("origin/release/2")),
+        ("b", "origin/release/2", &release, Some("origin/release/2")),
+        ("c", "v1", &first, Some("v1")),
+        ("d", &first[..10], &first, None),
+        ("e", "HEAD", &first, Some("main")),
+    ] {
+        let made = repo.made(name, Some(base)).await;
+        assert_eq!(repo.starts(&made), *commit, "{base}");
+        assert_eq!(made["base"]["name"], json!(called), "{base}");
+    }
+    for bad in ["nothing-like-it", "--upload-pack=x", "HEAD~1", "origin/no"] {
+        let made = repo.made("bad", Some(bad)).await;
+        assert_eq!(made["ok"], false, "{bad}: {made}");
+        assert!(!repo.dir.path().join("trees/repo/bad").exists());
+    }
+}
+
+/// A mirror's refspecs write the remote's branches over the local ones. The
+/// hub's fetch names its own.
+#[tokio::test]
+async fn a_fetch_never_moves_a_local_branch() {
+    let repo = Cloned::new();
+    git(
+        &repo.project,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/heads/*",
+        ],
+    );
+    let before = git(&repo.project, &["rev-parse", "main"]);
+    let new = repo.moves("main");
+    let made = repo.made("mirror", None).await;
+    assert_eq!(repo.starts(&made), new);
+    assert_eq!(git(&repo.project, &["rev-parse", "main"]), before);
+}
+
+#[tokio::test]
+async fn the_form_is_told_where_a_worktree_would_start() {
+    use workspacer_hub::services::workspace::git::call;
+    let repo = Cloned::new();
+    let new = repo.moves("main");
+    repo.moves("topic");
+    git(&repo.project, &["branch", "local-only"]);
+    let shown = call("worktrees.bases", json!({"cwd":repo.project}))
+        .await
+        .unwrap();
+    assert_eq!(shown["start"]["name"], "origin/main", "{shown}");
+    assert_eq!(shown["start"]["commit"], json!(new));
+    assert_eq!(shown["branch"], "main");
+    let branches = shown["branches"].as_array().unwrap();
+    assert!(branches.contains(&json!("local-only")));
+    assert!(branches.contains(&json!("main")));
+    assert!(!branches.contains(&json!("origin/main")), "{shown}");
+    let bad = call("worktrees.bases", json!({"cwd":repo.project,"base":"nope"}))
+        .await
+        .unwrap();
+    assert!(bad["start"].is_null());
+    assert!(bad["problem"].as_str().unwrap().contains("nope"), "{bad}");
+}

@@ -1,0 +1,1 @@
+- A new worktree starts from the newest commit of the project's default branch on its remote, instead of whatever the project folder was last updated to. The new session page and `workspacer run` say where it starts ("Starting from origin/main (abc1234)"), and you can pick another base there or with `--base`. Offline it starts from the folder as before, and says so.
