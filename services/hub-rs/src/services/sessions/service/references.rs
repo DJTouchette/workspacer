@@ -115,11 +115,11 @@ impl Sessions {
             let (store, id, reference) = (store.clone(), id.clone(), reference.clone());
             tokio::task::spawn_blocking(move || store.attach(&id, reference)).await??
         };
-        // A pull request attached to a session with no linked one becomes
-        // its link too, so the hub watches it.
+        // A pull request attached to a session with no linked one, or whose
+        // linked one has ended, becomes its link too, so the hub watches it.
         if reference.kind == Kind::PullRequest
             && let (Some(url), Some(prs)) = (&reference.url, &self.pull_requests)
-            && prs.links.get(&id).is_none()
+            && prs.links.get(&id).is_none_or(|link| link.ended())
         {
             let service = self.clone();
             let params = super::pull_requests::LinkPullRequest::new(

@@ -76,6 +76,10 @@ pub(crate) struct Link {
     #[serde(default, skip_serializing_if = "Role::is_author")]
     pub role: Role,
     pub linked_at: i64,
+    /// The pull request was made after its session began: nothing on it is
+    /// older than the session, so its first read is news too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub during_session: bool,
     /// The last details read from the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullRequest>,
@@ -136,6 +140,7 @@ impl Link {
             source,
             role: Role::Author,
             linked_at: chrono::Utc::now().timestamp_millis(),
+            during_session: false,
             pull_request: pull_request.map(|pr| pr.brief()),
             unresolved: None,
             checked_at: None,
@@ -158,12 +163,43 @@ impl Link {
         }
     }
 
+    /// Make everything on the pull request news, when it was `created` after
+    /// its session `began` (Unix milliseconds). Only before its first read,
+    /// and never for a reviewer.
+    pub(crate) fn expect_news(&mut self, created: Option<&str>, began: Option<i64>) {
+        let created = created
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp_millis());
+        if self.role == Role::Review
+            || self.checked_at.is_some()
+            || self.told != Told::default()
+            || !matches!((created, began), (Some(created), Some(began)) if created >= began)
+        {
+            return;
+        }
+        self.during_session = true;
+        self.told = Told {
+            state: Some(State::Open),
+            reviews: Some(BTreeSet::new()),
+            ci: Some(ToldCi::default()),
+            conflicts: Some(false),
+            head: None,
+        };
+    }
+
+    /// The pull request was merged or closed, as last read.
+    pub(crate) fn ended(&self) -> bool {
+        let state = self.pull_request.as_ref().map(|pr| pr.state);
+        matches!(state, Some(State::Merged | State::Closed))
+    }
+
     pub(crate) fn unlinked() -> Self {
         Self {
             url: None,
             source: Source::User,
             role: Role::Author,
             linked_at: chrono::Utc::now().timestamp_millis(),
+            during_session: false,
             pull_request: None,
             unresolved: None,
             checked_at: None,
@@ -197,6 +233,9 @@ impl Link {
         let mut value = json!({"url": url, "source": self.source});
         if self.role == Role::Review {
             value["role"] = json!(self.role);
+        }
+        if self.during_session {
+            value["duringSession"] = json!(true);
         }
         if let Some(pr) = &self.pull_request {
             value["provider"] = json!(pr.provider);
@@ -283,6 +322,17 @@ impl Links {
 
     pub(crate) fn get(&self, session: &str) -> Option<Link> {
         self.state().sessions.get(session).cloned()
+    }
+
+    /// The sessions linked to a pull request that was still open when last
+    /// read, and since `since` (Unix milliseconds).
+    pub(crate) fn unfinished(&self, since: i64) -> Vec<(String, String)> {
+        let state = self.state();
+        let open = state.sessions.iter().filter(|(_, link)| {
+            link.role == Role::Author && link.linked_at >= since && !link.ended()
+        });
+        open.filter_map(|(session, link)| Some((session.clone(), link.url.clone()?)))
+            .collect()
     }
 
     pub(crate) fn set(&self, session: &str, link: Link) -> Result<()> {

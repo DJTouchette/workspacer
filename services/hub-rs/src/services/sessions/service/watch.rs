@@ -24,7 +24,7 @@ use claudemon::session::Delivery;
 use futures_util::FutureExt;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     panic::AssertUnwindSafe,
     sync::Arc,
@@ -149,6 +149,24 @@ impl<K: Eq + std::hash::Hash> Timers<K> {
 
     pub(super) fn retain(&mut self, keep: impl Fn(&K, Instant) -> bool) {
         self.0.retain(|key, at| keep(key, *at));
+    }
+}
+
+/// The sessions whose turn ended since the watch last looked.
+#[derive(Default)]
+pub(super) struct TurnEnds {
+    sessions: std::sync::Mutex<BTreeSet<String>>,
+    wake: tokio::sync::Notify,
+}
+
+impl TurnEnds {
+    pub(super) fn mark(&self, session: &str) {
+        self.sessions.lock().unwrap().insert(session.to_owned());
+        self.wake.notify_one();
+    }
+
+    pub(super) fn take(&self) -> BTreeSet<String> {
+        std::mem::take(&mut self.sessions.lock().unwrap())
     }
 }
 
@@ -281,10 +299,21 @@ impl Sessions {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
+            let ticked = tokio::select! {
+                _ = tick.tick() => true,
+                () = self.turn_ends.wake.notified() => false,
+            };
+            let turned = self.turn_ends.take();
             if let Some(pull_requests) = &mut pull_requests {
+                contained("pull request auto-link", async {
+                    pull_requests.turns_ended(&turned);
+                    pull_requests.auto_link().await;
+                })
+                .await;
                 watch.pass(&*self, pull_requests).await;
-                contained("pull request auto-link", pull_requests.auto_link()).await;
+            }
+            if !ticked {
+                continue;
             }
             if let Some(tickets) = &mut tickets {
                 contained("tickets", tickets.look()).await;

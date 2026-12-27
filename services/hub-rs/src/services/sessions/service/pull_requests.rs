@@ -123,6 +123,8 @@ impl Sessions {
             && let Some(existing) = &existing
             && existing.source == Source::User
             && existing.url.as_deref() != Some(url)
+            // One that was merged or closed is behind them both.
+            && !existing.ended()
         {
             return Ok(Err(json!({
                 "ok": false,
@@ -153,6 +155,7 @@ impl Sessions {
         {
             link.seen = existing.seen;
             link.told = existing.told;
+            link.during_session = existing.during_session;
             link.unresolved = existing.unresolved;
             // Already read once: what the agent has not been told is news.
             link.checked_at = existing.checked_at;
@@ -202,7 +205,11 @@ impl Sessions {
             Ok(details) => (Some(details), None),
             Err(error) => (None, Some(error.to_string())),
         };
-        let link = Link::new(pr.url(), source, details);
+        let created = details.as_ref().and_then(|pr| pr.created_at.clone());
+        let mut link = Link::new(pr.url(), source, details);
+        if source == Source::Agent {
+            link.expect_news(created.as_deref(), self.began(&id));
+        }
         let wire = self.store_link(&service, &id, link, existing).await?;
         Ok(json!({"ok": true, "pullRequest": wire, "warning": warning}))
     }
@@ -222,7 +229,10 @@ impl Sessions {
             Ok(admitted) => admitted,
             Err(refusal) => return Ok(refusal),
         };
-        let link = Link::new(pull_request.url.clone(), source, Some(pull_request));
+        let created = pull_request.created_at.clone();
+        let mut link = Link::new(pull_request.url.clone(), source, Some(pull_request));
+        // Opened from here, whoever pressed the button.
+        link.expect_news(created.as_deref(), self.began(&id));
         let wire = self.store_link(&service, &id, link, existing).await?;
         Ok(json!({"ok": true, "pullRequest": wire}))
     }
@@ -259,6 +269,14 @@ impl Sessions {
                 url: reference.url,
             })
             .collect()
+    }
+
+    /// When `session` started, in Unix milliseconds.
+    pub(super) fn began(&self, session: &str) -> Option<i64> {
+        let rows = self.rows.read().unwrap();
+        let at = rows.get(session)?["started_at"].as_str()?;
+        let at = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+        Some(at.timestamp_millis())
     }
 
     pub(super) async fn pull_request_changed(&self, id: &str) {
