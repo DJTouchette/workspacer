@@ -40,6 +40,29 @@ Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.
 
+## What worktrees still hold, and getting one back
+
+- `workspace/git/checkouts.rs` answers `worktrees.list` (a project's worktrees),
+  `worktrees.check` (one session's folder) and `git.updateDefault`. "Merged" is
+  the default branch holding every commit; a branch with no commits of its own
+  is not "merged". A squash merge leaves other commits there, so native also
+  counts a session's merged pull request for the same branch.
+- Nothing here removes a worktree. "Delete for good" in History only deletes the
+  session; the confirmation names what stays in the folder.
+- `worktrees.restore` makes a deleted worktree again, on its own branch and at
+  its own path (Claude finds a conversation by its folder, so another path could
+  not resume it). `worktrees.rs::record_start` writes
+  `branch.<b>.workspacerForeign` for a branch made from somebody else's pull
+  request, and those are never restored: the new folder would lack the review
+  mark. A mark that cannot be read counts as set.
+- `git.updateDefault` only fast-forwards. Where a folder has the branch checked
+  out it runs `merge --ff-only` there; else it moves the ref with
+  `fetch . <remote ref>:<branch>`. The project folder's own branch never changes.
+- Native keeps two `worktrees.check` slots (`worktree-check` for the open
+  session, `worktree-delete-check` for History) so neither replaces the other.
+  The open session's folder is looked at when it stops, when the conversation is
+  shown again, and after a refused launch.
+
 ## Fetching, and where a worktree starts
 
 `services/hub-rs/src/services/workspace/git/freshness.rs` is the only code that

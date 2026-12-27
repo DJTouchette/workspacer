@@ -11,6 +11,7 @@ use std::{
 use workspacer_kernel::{ProjectPath, methods};
 
 pub(crate) mod branch_review;
+pub(in crate::services::workspace) mod checkouts;
 mod conflicts;
 mod freshness;
 pub(crate) use freshness::start;
@@ -49,6 +50,13 @@ pub(crate) fn install(registrar: &mut Registrar) {
     route(registrar, methods::GIT_PULL, pull);
     route(registrar, methods::GIT_FETCH, freshness::fetch);
     route(registrar, methods::WORKTREES_BASES, freshness::bases);
+    route(registrar, methods::WORKTREES_LIST, checkouts::list);
+    route(registrar, methods::WORKTREES_CHECK, checkouts::check);
+    route(
+        registrar,
+        methods::GIT_UPDATE_DEFAULT,
+        checkouts::update_default,
+    );
     route(registrar, methods::GIT_DISCARD, discard);
     route(registrar, methods::GIT_INIT, init);
 }
@@ -769,6 +777,7 @@ fn admit(method: &str, params: &Value) -> Result<()> {
         "git.branchChanges" => &["cwd", "base"],
         "git.branchDiff" => &["cwd", "commit", "path", "oldPath"],
         "worktrees.bases" => &["cwd", "base"],
+        "worktrees.check" => &["cwd", "project"],
         _ => &["cwd"],
     };
     let booleans: &[&str] = if method == "git.diff" {
@@ -849,12 +858,16 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
         methods::GIT_PULL => pull(parse(params)?).await,
         methods::GIT_FETCH => freshness::fetch(parse(params)?).await,
         methods::WORKTREES_BASES => freshness::bases(parse(params)?).await,
+        methods::WORKTREES_LIST => checkouts::list(parse(params)?).await,
+        methods::WORKTREES_CHECK => checkouts::check(parse(params)?).await,
+        methods::GIT_UPDATE_DEFAULT => checkouts::update_default(parse(params)?).await,
         methods::GIT_PUSH => push(parse(params)?).await,
         _ => bail!("unknown git operation"),
     }
 }
 
-/// `{ cwd }`: `git.status`, `git.push`, `git.pull`, `git.init`.
+/// `{ cwd }`: `git.status`, `git.push`, `git.pull`, `git.init`,
+/// `git.updateDefault`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Repo {

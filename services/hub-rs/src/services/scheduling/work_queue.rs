@@ -904,6 +904,10 @@ fn spawn_params(item: &Item) -> Value {
     if spec.full_access {
         params["skipPermissions"] = json!(true);
     }
+    if spec.worktree {
+        params["worktree"] = json!(true);
+        params["requireWorktree"] = json!(true);
+    }
     if let Some(window) = spec.context_window {
         params["contextWindow"] = json!(window);
     }

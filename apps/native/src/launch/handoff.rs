@@ -258,7 +258,8 @@ pub fn switch(source: &Session, mut successor: NewSession) -> Request {
 
 impl Request {
     /// Check the request against the source as the controller knows it.
-    /// The successor must start in the source's exact folder, on the provider
+    /// The successor must start in the source's exact folder (or its
+    /// project, for one whose worktree is gone), on the provider
     /// it continues with, and with no message sent on the user's behalf.
     pub fn validate(&self, source: &Session) -> Result<()> {
         let [other, same] = targets(source)?;
@@ -270,8 +271,9 @@ impl Request {
             same.label()
         );
         ensure!(
-            self.successor.cwd == source.cwd,
-            "The new session must start in the same folder as this one"
+            self.successor.cwd == source.cwd
+                || !source.project_cwd.is_empty() && self.successor.cwd == source.project_cwd,
+            "The new session must start in the same folder as this one, or in its project"
         );
         ensure!(
             self.successor.message.trim().is_empty() && self.successor.resume_session_id.is_none(),

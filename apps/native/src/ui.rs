@@ -138,6 +138,7 @@ bundled_icons!(
     "lucide/smile-plus.svg",
     "lucide/megaphone.svg",
     "lucide/snowflake.svg",
+    "lucide/git-branch.svg",
     "lucide/git-pull-request.svg",
     "lucide/history.svg",
     "lucide/server.svg",
@@ -2212,6 +2213,8 @@ impl Workspace {
         self.sync_browser(window, cx);
         self.sync_review(window, cx);
         self.sync_worktree_start(cx);
+        self.sync_worktrees(cx);
+        self.sync_merged(window, cx);
         self.finish_pr_action(window, cx);
         self.hand_off_update(window, cx);
         self.show_asked_board(window, cx);

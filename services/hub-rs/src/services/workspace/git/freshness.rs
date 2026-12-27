@@ -12,7 +12,7 @@ use workspacer_kernel::ProjectPath;
 /// A launch waits for this, so a remote that is slow or gone costs little.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Nobody waits for Changes' own fetch.
-const REVIEW_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const REVIEW_TIMEOUT: Duration = Duration::from_secs(45);
 /// How old an earlier fetch may be: for a launch, for Changes opening, and
 /// for its Refresh button.
 const LAUNCH_AGE: Duration = Duration::from_secs(20);
@@ -34,11 +34,11 @@ static REMOTES: std::sync::LazyLock<std::sync::Mutex<Remotes>> =
     std::sync::LazyLock::new(Default::default);
 
 /// `<remote>/<branch>` as it is known here.
-fn tracking(remote: &str, branch: &str) -> String {
+pub(super) fn tracking(remote: &str, branch: &str) -> String {
     format!("refs/remotes/{remote}/{branch}")
 }
 
-async fn commit_of(root: &Path, revision: &str) -> Result<Option<String>> {
+pub(super) async fn commit_of(root: &Path, revision: &str) -> Result<Option<String>> {
     Ok(read(
         root,
         &[
@@ -53,7 +53,7 @@ async fn commit_of(root: &Path, revision: &str) -> Result<Option<String>> {
 }
 
 /// Commits only the first has, and commits only the second has.
-async fn apart(root: &Path, one: &str, two: &str) -> Result<Option<(u64, u64)>> {
+pub(super) async fn apart(root: &Path, one: &str, two: &str) -> Result<Option<(u64, u64)>> {
     let range = format!("{one}...{two}");
     Ok(
         read(root, &["rev-list", "--left-right", "--count", &range, "--"])
@@ -73,7 +73,7 @@ async fn checked_out(root: &Path) -> Result<Option<String>> {
         .filter(|branch| !branch.is_empty()))
 }
 
-async fn remotes(root: &Path) -> Result<Vec<String>> {
+pub(super) async fn remotes(root: &Path) -> Result<Vec<String>> {
     let listed = read(root, &["remote"]).await?.unwrap_or_default();
     Ok(listed
         .lines()
@@ -84,7 +84,7 @@ async fn remotes(root: &Path) -> Result<Vec<String>> {
 }
 
 /// The remote `branch` follows, else `origin`, else the only one.
-async fn remote_for(root: &Path, branch: Option<&str>) -> Result<Option<String>> {
+pub(super) async fn remote_for(root: &Path, branch: Option<&str>) -> Result<Option<String>> {
     let remotes = remotes(root).await?;
     if let Some(branch) = branch
         && let Some(own) = config_value(root, &format!("branch.{branch}.remote")).await?
@@ -103,7 +103,7 @@ async fn remote_for(root: &Path, branch: Option<&str>) -> Result<Option<String>>
 
 /// The default branch of `remote`: what its `HEAD` was when it was cloned,
 /// else its `main` or `master`.
-async fn default_of(root: &Path, remote: &str) -> Result<Option<String>> {
+pub(super) async fn default_of(root: &Path, remote: &str) -> Result<Option<String>> {
     let head = tracking(remote, "HEAD");
     if let Some(target) = read(root, &["symbolic-ref", "--quiet", &head]).await?
         && let Some(name) = target.strip_prefix(&tracking(remote, ""))
@@ -122,7 +122,7 @@ async fn default_of(root: &Path, remote: &str) -> Result<Option<String>> {
 /// Bring `<remote>/<branch>` up to date for each of `branches`, unless that
 /// was done within `age`. Answers the branches the remote does not have; an
 /// error says why the remote could not be asked.
-async fn refresh(
+pub(super) async fn refresh(
     root: &Path,
     remote: &str,
     branches: &[&str],
@@ -317,7 +317,7 @@ impl Start {
     }
 }
 
-fn commits(count: u64) -> String {
+pub(super) fn commits(count: u64) -> String {
     match count {
         1 => "1 commit".into(),
         n => format!("{n} commits"),

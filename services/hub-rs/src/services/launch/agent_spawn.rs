@@ -1156,7 +1156,7 @@ impl SpawnCoordinator {
             std::path::Path::new(requested)
         })?;
         if !project.is_dir() {
-            bail!("launch cwd must be an existing directory");
+            bail!("the folder {} does not exist", project.display());
         }
         let project = project.to_string_lossy().into_owned();
         params["cwd"] = json!(project);

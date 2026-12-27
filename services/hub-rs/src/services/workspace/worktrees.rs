@@ -5,6 +5,7 @@ use crate::services::{
 };
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::{WorktreeAdmission, WorktreeMaintenance};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -12,11 +13,15 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use workspacer_kernel::ProjectPath;
 
 #[path = "worktrees/artifact_cleanup.rs"]
 pub mod artifact_cleanup;
 #[path = "worktrees/artifact_cleanup_scheduler.rs"]
 pub mod artifact_cleanup_scheduler;
+
+/// `branch.<name>.<this>`: made from a pull request under review.
+const FOREIGN_KEY: &str = "workspacerForeign";
 
 /// The folder of the main checkout that `folder`, inside a linked worktree,
 /// is a copy of; `None` outside a linked worktree.
@@ -174,6 +179,15 @@ pub struct Reservation {
 pub struct Created {
     pub result: Value,
     pub reservation: Option<Reservation>,
+}
+/// `worktrees.restore { cwd, path, branch }`.
+#[derive(Deserialize)]
+pub struct Restore {
+    /// The project the worktree is of.
+    pub cwd: ProjectPath,
+    /// Where it was.
+    pub path: ProjectPath,
+    pub branch: String,
 }
 pub struct Worktrees {
     home: PathBuf,
@@ -374,7 +388,7 @@ impl Worktrees {
                 // A review starts at its author's last commit, so comparing
                 // with that would show nothing of the pull request.
                 if review.is_none() {
-                    record_start(&project, &branch).await;
+                    record_start(&project, &branch, true).await;
                 }
                 let mut result = json!({"ok":true,"path":destination,"branch":branch});
                 if let Some(commit) = review {
@@ -403,7 +417,7 @@ impl Worktrees {
             }
             // Before the allocation lock goes: git refuses, rather than waits
             // for, a config another worktree is being recorded in.
-            record_start(&project, &branch).await;
+            record_start(&project, &branch, false).await;
             let (own, reservation) = reserve(&destination).await?;
             // The path now exists and has the daemon-shared reservation. Slow
             // checkouts and setup hooks need not serialize allocations in
@@ -470,6 +484,80 @@ impl Worktrees {
             result: json!({"ok":false,"error":"could not find a free worktree name (tried 3 candidates)"}),
             reservation: None,
         })
+    }
+
+    /// Make the worktree at `params.path` again, on the `params.branch` it
+    /// had: a session whose folder was deleted continues there. Its commits
+    /// are what the branch has; what was uncommitted is gone. Nothing is made
+    /// unless [`branch_of_missing`] names that branch for that folder.
+    pub async fn restore(&self, params: Restore) -> Result<Value> {
+        let (path, branch) = (params.path.as_str(), params.branch.as_str());
+        if !Path::new(path).is_absolute() || branch.is_empty() {
+            bail!("worktrees.restore needs cwd, path and branch");
+        }
+        let destination = paths::canonicalize(Path::new(path))?;
+        let cwd = paths::canonicalize(Path::new(params.cwd.as_str()))?;
+        let project = paths::canonicalize(Path::new(
+            &git_text(&cwd, &["rev-parse", "--show-toplevel"]).await?,
+        ))?;
+        let _operation = self.operations.lock().await;
+        if std::fs::symlink_metadata(&destination).is_ok() {
+            bail!("{path} is there already");
+        }
+        if branch_of_missing(&project, &destination).await?.as_deref() != Some(branch) {
+            bail!("{path} was not a worktree of {branch} that can be made again");
+        }
+        let all = super::git::checkouts::every(&project).await?;
+        if let Some(other) = all
+            .iter()
+            .find(|c| c.branch.as_deref() == Some(branch) && c.path != destination)
+        {
+            bail!("{branch} is checked out in {}", other.path.display());
+        }
+        let root = self.root()?;
+        let registered = all.iter().any(|c| c.path == destination);
+        if !registered && !paths::contained(&destination, &root) {
+            bail!("{path} is outside the worktree folder {}", root.display());
+        }
+        let argument = paths::git_argument(&destination)?;
+        // Only the record of the folder that is gone; git asks for no less
+        // before it takes the path again.
+        if registered {
+            let gone = git(&project, &["worktree", "remove", "--force", &argument]).await?;
+            if !gone.ok {
+                bail!("{}", gone.stderr.trim());
+            }
+        }
+        std::fs::create_dir_all(destination.parent().unwrap_or(&root))?;
+        let argv = ["worktree", "add", "--quiet", &argument, branch];
+        let added = git_with(&project, &[], &argv, CHECKOUT_TIMEOUT).await?;
+        if !added.ok {
+            bail!("{}", added.stderr.trim());
+        }
+        let (own, reservation) = reserve(&destination).await?;
+        let record = own.join(artifact_cleanup::WORKTREE_ALLOCATION);
+        let mut allocation = allocation(&destination, &root)?;
+        allocation["dependencyLinks"] = json!(
+            link_dependencies(&project, &destination)
+                .await
+                .unwrap_or_default()
+        );
+        if paths::contained(&destination, &root) {
+            atomic_json(&record, &allocation, true)?;
+        }
+        let setup = run_setup(
+            &resolve_setup(&self.config.get(), &[&cwd, &project]),
+            &project,
+            &destination,
+            Duration::from_secs(300),
+        )
+        .await;
+        drop(reservation);
+        let mut result = json!({"ok":true,"path":destination,"branch":branch});
+        if let Some(setup) = setup {
+            result["setup"] = setup;
+        }
+        Ok(result)
     }
 
     /// A worktree at somebody else's `commit`, on the new `branch`. It starts
@@ -564,6 +652,85 @@ enum Added {
 
 /// The new worktree's own Git directory, and the reservation that keeps
 /// cleanup away from it.
+/// The branch the worktree of `project` at `path`, now gone, can be made
+/// again from. Git still knows a folder that was only deleted; one removed
+/// with `git worktree remove` is known by its name, if this hub made it. None
+/// when the branch is gone too, and for a pull request under review: the mark
+/// that says whose code that is went with the folder.
+pub(super) async fn branch_of_missing(project: &Path, path: &Path) -> Result<Option<String>> {
+    let branch_exists = async |branch: &str| -> Result<bool> {
+        let reference = format!("refs/heads/{branch}");
+        Ok(
+            git(project, &["show-ref", "--verify", "--quiet", &reference])
+                .await?
+                .ok,
+        )
+    };
+    let path = &paths::canonicalize(path)?;
+    let listed = super::git::checkouts::every(project).await?;
+    if let Some(known) = listed.into_iter().find(|c| c.path == *path) {
+        let Some(branch) = known.branch.filter(|_| !known.main) else {
+            return Ok(None);
+        };
+        let common = PathBuf::from(common_dir(project).await?);
+        let ours = !registered_review(&common, path)?;
+        return Ok((ours && branch_exists(&branch).await?).then_some(branch));
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    let branch = format!("wks/{name}");
+    let recorded = async |key: &str| -> Result<bool> {
+        let key = format!("branch.{branch}.{key}");
+        Ok(git(project, &["config", "--local", "--get", &key])
+            .await?
+            .ok)
+    };
+    // A review's own branch records neither.
+    let made =
+        recorded(super::git::branch_review::START_KEY).await? && !recorded(FOREIGN_KEY).await?;
+    Ok((made && branch_exists(&branch).await?).then_some(branch))
+}
+
+/// Whether git's record of the worktree at `path` carries the mark of a pull
+/// request under review. A record that cannot be found or read counts.
+fn registered_review(common: &Path, path: &Path) -> Result<bool> {
+    for entry in std::fs::read_dir(common.join("worktrees"))?.flatten() {
+        let own = entry.path();
+        let Ok(marker) = std::fs::read_to_string(own.join("gitdir")) else {
+            continue;
+        };
+        let marker = PathBuf::from(marker.trim());
+        let of = marker.parent().and_then(|of| paths::canonicalize(of).ok());
+        if of.as_deref() != Some(path) {
+            continue;
+        }
+        return Ok(
+            match std::fs::read(own.join(artifact_cleanup::WORKTREE_ALLOCATION)) {
+                Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+                    .map_or(true, |record| record["review"] == true),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            },
+        );
+    }
+    Ok(true)
+}
+
+/// Register `worktrees.restore`.
+pub(crate) fn install(worktrees: Arc<Worktrees>, registrar: &mut crate::Registrar) {
+    registrar.handler(
+        workspacer_kernel::methods::WORKTREES_RESTORE,
+        move |_, params: Value| {
+            let worktrees = worktrees.clone();
+            async move {
+                worktrees
+                    .restore(crate::runtime::params::parse::<Restore>(params)?)
+                    .await
+            }
+        },
+    );
+}
+
 async fn reserve(destination: &Path) -> Result<(PathBuf, Reservation)> {
     let (own, _) = linked(destination)
         .await?
@@ -622,8 +789,14 @@ async fn empty_commit(project: &Path, guard: &[String]) -> Result<String> {
 /// Remember the commit the new `branch` starts from, which nothing else does:
 /// a project can have any branch checked out. Review compares with it
 /// (`git.branchChanges`). Not being able to is no reason to fail a launch.
-async fn record_start(project: &Path, branch: &str) {
+/// `foreign` is recorded first: a start alone says the branch is this hub's
+/// own (see [`branch_of_missing`]).
+async fn record_start(project: &Path, branch: &str, foreign: bool) {
     let recorded = async {
+        if foreign {
+            let key = format!("branch.{branch}.{FOREIGN_KEY}");
+            git_text(project, &["config", "--local", &key, "true"]).await?;
+        }
         let reference = format!("refs/heads/{branch}^{{commit}}");
         let commit = git_text(project, &["rev-parse", "--verify", &reference]).await?;
         let key = format!("branch.{branch}.{}", super::git::branch_review::START_KEY);

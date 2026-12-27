@@ -1513,6 +1513,8 @@ pub struct SpawnSubmit {
     pub effort: String,
     pub permission_mode: String,
     pub label: String,
+    /// On a branch of its own, in a new worktree on the host that runs it.
+    pub worktree: bool,
 }
 
 impl SpawnSubmit {
@@ -1552,6 +1554,10 @@ impl SpawnSubmit {
             if !value.trim().is_empty() {
                 spawn[key] = json!(value.trim());
             }
+        }
+        // Left out when off: an older hub refuses a field it does not know.
+        if self.worktree {
+            spawn["worktree"] = json!(true);
         }
         let mut params = json!({
             "host": self.host.wire(),
@@ -2185,6 +2191,7 @@ mod tests {
             effort: String::new(),
             permission_mode: "default".into(),
             label: "flaky".into(),
+            worktree: false,
         };
         assert_eq!(
             submit.params().unwrap(),
@@ -2196,9 +2203,11 @@ mod tests {
         let best = SpawnSubmit {
             host: HostChoice::Best,
             label: String::new(),
+            worktree: true,
             ..submit.clone()
         };
         assert_eq!(best.params().unwrap()["host"], "any");
+        assert_eq!(best.params().unwrap()["spawn"]["worktree"], true);
         assert!(best.params().unwrap().get("label").is_none());
         assert!(
             SpawnSubmit {

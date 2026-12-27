@@ -9,8 +9,8 @@ use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
     AgainstDefault, BaseChoice, BranchBase, BranchChanges, BranchFile, CardDiff, Commit, Conflict,
-    DiffText, Fetched, GitDone, GitLog, GitStatus, Numstat, StartsFrom, StatusFile, TurnChanges,
-    WorktreeBases,
+    DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus, Numstat, StartsFrom, StatusFile,
+    TurnChanges, Worktree, WorktreeBases, Worktrees,
 };
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
@@ -211,6 +211,55 @@ impl Reply for WorktreeBases {
                 .flatten()
                 .filter_map(text)
                 .collect(),
+        })
+    }
+}
+
+fn worktree(value: &Value) -> Worktree {
+    Worktree {
+        path: text(&value["path"]).unwrap_or_default(),
+        branch: text(&value["branch"]).filter(|b| !b.is_empty()),
+        main: value["main"] == true,
+        exists: value["exists"] == true,
+        project: value["project"] == true,
+        changes: value["changes"].as_u64().unwrap_or(0),
+        ahead: value["ahead"].as_u64(),
+        unpushed: value["unpushed"].as_u64(),
+        merged: value["merged"] == true,
+        error: text(&value["error"]),
+    }
+}
+
+/// `worktrees.check`; no answer without the folder it is about.
+impl Reply for Worktree {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(worktree(reply)).filter(|w| !w.path.is_empty())
+    }
+}
+
+/// `worktrees.list`; no answer without its rows.
+impl Reply for Worktrees {
+    fn parse(reply: &Value) -> Option<Self> {
+        let rows = |key: &str| -> Vec<Worktree> {
+            let list = reply[key].as_array().into_iter().flatten();
+            list.map(worktree).collect()
+        };
+        reply["worktrees"].as_array()?;
+        Some(Worktrees {
+            worktrees: rows("worktrees"),
+            more: reply["more"].as_u64().unwrap_or(0),
+            branches: rows("branches"),
+        })
+    }
+}
+
+/// `git.updateDefault`; no answer without the branch.
+impl Reply for DefaultUpdated {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(DefaultUpdated {
+            branch: text(&reply["branch"])?,
+            remote: text(&reply["remote"]).unwrap_or_default(),
+            commits: reply["commits"].as_u64().unwrap_or(0),
         })
     }
 }

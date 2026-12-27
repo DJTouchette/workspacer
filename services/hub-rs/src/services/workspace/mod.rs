@@ -130,6 +130,9 @@ pub(crate) fn install(
     if let Some(home) = host.home_dir.clone().filter(|_| !host.control_plane_only) {
         files::install(registrar, home);
         git::install(registrar);
+        if let Some(worktrees) = services.worktrees.clone() {
+            worktrees::install(worktrees, registrar);
+        }
         search::install(registrar);
     }
     let (watches, task) = filewatch::install(registrar, host.home_dir.as_deref(), handle.clone());

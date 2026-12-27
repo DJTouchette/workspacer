@@ -267,7 +267,11 @@
     "memory.forget": "id is only compared with stored note ids: the calling session's project's and those about the user, or any for the user's own operator clients; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "memory.list": "no params but the stamp; reads the hub's own project-memory.json, only the notes about the user and the session's project when a session asks; callerSessionId is overwritten from the session's own token by admission::sanitize, and the project comes from that token's stored record. No path, network or process access",
     "git.fetch": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
-    "worktrees.bases": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient"
+    "worktrees.bases": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "worktrees.list": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "worktrees.check": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "worktrees.restore": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient",
+    "git.updateDefault": "guardGitCwd canonicalizes cwd before git opens it; authenticated agent/plugin path access is ambient"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -1614,6 +1618,42 @@
         "kind": "argv",
         "reason": "a name that passes check_name, which refuses a leading '-', revision syntax and wildcards; the hub adds the ref prefix, and an unprefixed value is resolved only when it is 7 or more hexadecimal digits"
       }
+    },
+    "worktrees.list": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      }
+    },
+    "worktrees.check": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      },
+      "project": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      }
+    },
+    "worktrees.restore": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      },
+      "path": {
+        "kind": "path",
+        "reason": "made only when absent and only for the folder git records for that branch, or inside agents.worktreeRoot; handed to git as one operand after canonicalization"
+      },
+      "branch": {
+        "kind": "argv",
+        "reason": "compared with the branch the hub itself found for that folder; anything else is refused, so no caller text reaches git"
+      }
+    },
+    "git.updateDefault": {
+      "cwd": {
+        "kind": "path",
+        "reason": "canonicalized before git runs, as for git.status; authenticated agent/plugin path access is ambient"
+      }
     }
   },
   "dangerousNames": {
@@ -1949,6 +1989,15 @@
       "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
     },
     "worktrees.bases": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
+    },
+    "worktrees.list": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
+    },
+    "worktrees.check": {
+      "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
+    },
+    "git.updateDefault": {
       "$": "services::git::call inspects object keys only to reject noncanonical spellings of method-specific consumed fields before Git runs. This review permits key validation, not serialization, storage, or forwarding of the whole payload; cwd and other named reads retain their individual decisions."
     }
   }

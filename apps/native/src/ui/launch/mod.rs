@@ -1690,6 +1690,7 @@ impl Workspace {
             && !self.projects.cwd.is_empty()
             && self.targets_asked_cwd().as_deref() != Some(self.projects.cwd.as_str());
         self.extras.launch_host = choice;
+        self.sync_worktree_start(cx);
         self.spawn_error.clear();
         if ask {
             self.refresh_launch_targets(cx);
@@ -1851,6 +1852,7 @@ impl Workspace {
                                             |this, _, _, cx| {
                                                 this.extras.launch_queue =
                                                     !this.extras.launch_queue;
+                                                this.sync_worktree_start(cx);
                                                 cx.notify();
                                             },
                                         ))
@@ -2110,6 +2112,7 @@ impl Workspace {
                 .map(str::to_owned)
                 .unwrap_or_default(),
             label: self.label.read(cx).value().to_string(),
+            worktree: self.worktree_requested(),
         };
         match submit.params() {
             Ok(params) => {

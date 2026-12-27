@@ -544,10 +544,20 @@ fn spawn_parameters_carry_only_ordinary_launch_fields() {
     let params = spawn_params(&item);
     assert_eq!(params["skipPermissions"], true);
     assert!(params.get("permissionMode").is_none());
+    // A worktree of its own, or no agent: never quietly the project folder.
+    let item = model::parse_submit(
+        &json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","worktree":true}}),
+    )
+    .unwrap();
+    assert_eq!(item.wire()["spawn"]["worktree"], true);
+    let params = spawn_params(&item);
+    assert_eq!(params["worktree"], true);
+    assert_eq!(params["requireWorktree"], true);
     for bad in [
         json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","contextWindow":0}}),
         json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","contextWindow":"big"}}),
         json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","fullAccess":"yes"}}),
+        json!({"kind":"spawn","spawn":{"cwd":ABS,"prompt":"go","worktree":"yes"}}),
     ] {
         assert!(model::parse_submit(&bad).is_err(), "{bad}");
     }

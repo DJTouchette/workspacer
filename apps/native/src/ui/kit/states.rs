@@ -257,7 +257,14 @@ impl Workspace {
         } else if let Some(stopped) = self.selected_session().filter(|s| s.stopped()) {
             // The pane says what the list says: Paused, Ended, or that it
             // could not start.
-            if self.start_failed(stopped).is_some() {
+            if self.lost_folder(stopped).is_some() {
+                (
+                    "state-session-folder-gone",
+                    "This session’s folder is gone",
+                    "Choose below how to carry on.",
+                    false,
+                )
+            } else if self.start_failed(stopped).is_some() {
                 (
                     "state-session-not-started",
                     "This session couldn’t start",

@@ -416,6 +416,9 @@ impl Workspace {
     /// What the composer of this stopped session says a message does, on
     /// its hint line; a refused send says the first of these too.
     pub(in crate::ui) fn stopped_hint(&self, session: &Session) -> String {
+        if self.lost_folder(session).is_some() {
+            return "Ended · its folder is gone".into();
+        }
         if let Some(why) = self.start_failed(session) {
             return format!("{} · sending tries again", couldnt_start(session, why));
         }
