@@ -7,7 +7,7 @@
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
 //   #/tickets[/<id>]      Ticket changes agents propose
 import { bus, start, on as onBus } from './bus.js';
-import { onChange, changed, seeded, sessions, peers, isBlocked, isLive, hubDown } from './store.js';
+import { onChange, changed, seeded, sessions, peers, isBlocked, siteAsk, isLive, hubDown } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate, closeSettled } from './push.js';
 import { closeSheet, closeOverlay, popped, backSteps } from './ui.js';
@@ -93,7 +93,7 @@ function settled(id) {
   if (!bus.connected || !seeded) return false;
   const s = sessions.get(id);
   if (!s) return !peers.length;
-  return !hubDown(s) && !(isLive(s) && (isBlocked(s) || String(s.ambientState || '').startsWith('waiting')));
+  return !hubDown(s) && !(isLive(s) && (isBlocked(s) || siteAsk(s) || String(s.ambientState || '').startsWith('waiting')));
 }
 onChange(() => { if (bus.connected && seeded) closeSettled(settled); });
 onBus('unauthorized', route);

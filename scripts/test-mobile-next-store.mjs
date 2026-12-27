@@ -375,6 +375,13 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   check('a partial row keeps the queue and the pull request', s.queuePaused === true && s.queueError === 'refused' && !!s.pullRequest, JSON.stringify(s));
   event({ sessionId: id, sparse: true, queuedMessages: [], queuePaused: false }); await settle(300);
   s = S.sessions.get(id);
+  // A site its browser asked for: kept by a partial row, gone with a full one.
+  event({ sessionId: id, sparse: true, compacting: false, browserAsk: { id: 'b1', site: 'https://a.example' } }); await settle(300);
+  event({ sessionId: id, sparse: true, title: 'x' }); await settle(300);
+  const asking = S.sessions.get(id);
+  check('a partial row keeps the site that waits', (S.siteAsk(asking) || {}).id === 'b1' && S.needsYou(asking) && !S.isBlocked(asking) && S.status(asking).label === 'Allow a site?');
+  event({ sessionId: id, sparse: true, compacting: false }); await settle(300);
+  check('and a full one without it says it is answered', !S.siteAsk(S.sessions.get(id)) && !S.needsYou(S.sessions.get(id)));
   check('a row with the queue is all of it', s.queuedMessages.length === 0 && s.queuePaused === false && !('queueError' in s) && !!s.pullRequest);
   held = row({});
   S.refresh(); await settle(300);

@@ -2,7 +2,7 @@
 use crate::runtime::params::{lenient, parse};
 use crate::{
     Caller, Options,
-    auth::{self, Record, Scope},
+    auth::{self, DecisionRight, Record, Scope},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::BoxFuture;
@@ -62,19 +62,28 @@ impl Pairings {
             methods::REMOTE_TOKEN_GET_OR_CREATE => self.token(caller, parse(params.clone())?),
             methods::REMOTE_TOKEN_REVOKE => self.revoke(caller, parse(params.clone())?),
             methods::REMOTE_PAIRING_CODE => self.code(caller, parse(params.clone())?),
-            methods::REMOTE_SET_TICKET_APPROVALS => {
-                self.ticket_approvals(caller, serde_json::from_value(params.clone())?)
-            }
+            methods::REMOTE_SET_TICKET_APPROVALS => self.approvals(
+                caller,
+                DecisionRight::Tickets,
+                serde_json::from_value(params.clone())?,
+            ),
+            methods::REMOTE_SET_SITE_APPROVALS => self.approvals(
+                caller,
+                DecisionRight::Sites,
+                serde_json::from_value(params.clone())?,
+            ),
             _ => {
                 self.store(caller, method)?;
                 bail!("unknown remote pairing method")
             }
         }
     }
-    /// `remote.pairingInfo`: the caller's scope and whether it may manage
-    /// pairing tokens here.
+    /// `remote.pairingInfo`: the caller's scope, whether it may manage pairing
+    /// tokens here, and whether it may answer for agents' browsers
+    /// (`browser.decideSite`).
     pub fn info(&self, caller: &Caller) -> Value {
-        json!({"scope":caller.scope,"canManageTokens":self.path.is_some()&&trusted(caller)})
+        json!({"scope":caller.scope,"canManageTokens":self.path.is_some()&&trusted(caller),
+            "decidesSites":trusted(caller)||caller.decider.is_some()})
     }
     /// The token store, for the server owner.
     fn store(&self, caller: &Caller, method: &str) -> Result<&PathBuf> {
@@ -100,9 +109,11 @@ impl Pairings {
                 row["id"] = id.into();
                 row["deviceName"] = record.device_name().into();
                 // What holds, not what is written: an odd value is no right.
-                row["approvesTickets"] = record.decides_ticket_changes().into();
+                row["approvesTickets"] = record.decides(DecisionRight::Tickets).into();
+                row["decidesSites"] = record.decides(DecisionRight::Sites).into();
                 row["drivesFullAccess"] = record.drives_full_access().into();
-                row["mayApproveTickets"] = record.may_be_ticket_decider().into();
+                row["mayApproveTickets"] = record.may_be_decider().into();
+                row["mayDecideSites"] = record.may_be_decider().into();
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()
@@ -155,10 +166,21 @@ impl Pairings {
     }
     /// `remote.setTicketApprovals { id, enabled }`: let one paired device
     /// approve and reject the ticket changes agents propose, or stop it.
-    pub fn ticket_approvals(&self, caller: &Caller, params: TicketApprovals) -> Result<Value> {
-        let path = self.store(caller, methods::REMOTE_SET_TICKET_APPROVALS)?;
-        let record = auth::set_ticket_decider(path, &params.id, params.enabled)?;
-        Ok(json!({"id": record.id(), "enabled": record.decides_ticket_changes()}))
+    /// `remote.setSiteApprovals`: the same for the sites agents' browsers ask
+    /// to open.
+    pub fn approvals(
+        &self,
+        caller: &Caller,
+        right: DecisionRight,
+        params: Approvals,
+    ) -> Result<Value> {
+        let method = match right {
+            DecisionRight::Tickets => methods::REMOTE_SET_TICKET_APPROVALS,
+            DecisionRight::Sites => methods::REMOTE_SET_SITE_APPROVALS,
+        };
+        let path = self.store(caller, method)?;
+        let record = auth::set_decider(path, &params.id, right, params.enabled)?;
+        Ok(json!({"id": record.id(), "enabled": record.decides(right)}))
     }
     /// `remote.tokenRevoke { token } | { id }`: revoke one pairing token or
     /// paired-device session, and every device session exchanged from it.
@@ -186,10 +208,10 @@ impl Pairings {
         })
     }
 }
-/// `remote.setTicketApprovals { id, enabled }`.
+/// `remote.setTicketApprovals` and `remote.setSiteApprovals { id, enabled }`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TicketApprovals {
+pub struct Approvals {
     pub id: String,
     pub enabled: bool,
 }
@@ -665,15 +687,18 @@ pub(crate) fn install(
     blocking(registrar, methods::REMOTE_TOKEN_GET_OR_CREATE, |p, c, v| {
         p.token(c, parse(v)?)
     });
-    // A device that gained or lost the right to decide ticket changes reads
-    // again what it may do; the calls themselves are refused at once.
+    // A device that gained or lost a right to decide reads again what it may
+    // do, on the one topic for both; the calls themselves are refused at once.
     for (method, run) in [
         (
             methods::REMOTE_TOKEN_REVOKE,
             (|p, c, v| p.revoke(c, parse(v)?)) as fn(&Pairings, &Caller, Value) -> Result<Value>,
         ),
         (methods::REMOTE_SET_TICKET_APPROVALS, |p, c, v| {
-            p.ticket_approvals(c, serde_json::from_value(v)?)
+            p.approvals(c, DecisionRight::Tickets, serde_json::from_value(v)?)
+        }),
+        (methods::REMOTE_SET_SITE_APPROVALS, |p, c, v| {
+            p.approvals(c, DecisionRight::Sites, serde_json::from_value(v)?)
         }),
     ] {
         let (pairings, hub) = (pairings.clone(), hub.clone());
@@ -712,7 +737,7 @@ mod tests {
             token_id: String::new(),
             federated: false,
             relay_scope: None,
-            ticket_decider: None,
+            decider: None,
             hub_service: false,
         }
     }

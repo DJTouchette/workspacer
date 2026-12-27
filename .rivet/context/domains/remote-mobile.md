@@ -309,6 +309,13 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   tier) and reads `tickets.proposals` only when `mayDecide`. A decision is sent
   once; after a lost answer `stale` blocks deciding until a re-read. Decision
   buttons are held for 700 ms after they appear or move (`settler`).
+- "Allow this site?" (`js/sites.js`, `siteAsk` in `js/store.js`) is on the row
+  as `browserAsk`. It is not in `isBlocked`: the agent's call is answered after
+  45 s and it goes on, so the chat keeps Stop and the composer. Whether this
+  device may answer is `decidesSites` of `remote.pairingInfo`; a change of
+  either device right is told on `tickets.proposalsChanged`. A row is full, and
+  so says the question is gone by leaving it out, only when `compacting` is a
+  boolean. `scripts/test-mobile-next-pairings.mjs` covers the card.
 - `scripts/test-mobile-next-fleet.mjs` runs `js/fleet.js` against
   `contracts/fleet-message-cases.json`.
 

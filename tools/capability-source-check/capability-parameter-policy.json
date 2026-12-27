@@ -23,7 +23,8 @@
     "remote.tokensList": "remotePairingTrusted requires authenticated host authority; lists only Remote Control pairings and the paired-device sessions exchanged from them, each with its non-secret id (the token hash); excludes worker/provider/agent-session credentials and never returns a device session secret.",
     "remote.tokenGetOrCreate": "remotePairingTrusted requires authenticated host authority; scope is an enum of view/triage/operator. Label and path are host-owned. No caller privilege grants, provider scope or paths accepted.",
     "remote.pairingCode": "remotePairingTrusted requires authenticated host authority; scope is an enum of view/triage/operator. The code is hub-generated random, stored hashed in the hub-owned code store beside the token store, single use and expires after ten minutes; it is redeemed only at /auth/pair for a device session of that scope. No caller privilege grants, labels, provider scope or paths accepted.",
-    "remote.setTicketApprovals": "remotePairingTrusted requires authenticated host authority and the bus owner gate; id is compared in constant time with the token hashes of live paired-device sessions in the configured store, and only one with Full control can be given the right (auth::Record::may_be_ticket_decider). enabled is a strict boolean. Grants nothing but deciding the ticket changes agents propose; no scope, label, provider or path accepted.",
+    "remote.setTicketApprovals": "remotePairingTrusted requires authenticated host authority and the bus owner gate; id is compared in constant time with the token hashes of live paired-device sessions in the configured store, and only one with Full control can be given the right (auth::Record::may_be_decider). enabled is a strict boolean. Grants nothing but deciding the ticket changes agents propose; no scope, label, provider or path accepted.",
+    "remote.setSiteApprovals": "remotePairingTrusted requires authenticated host authority and the bus owner gate; id is compared in constant time with the token hashes of live paired-device sessions in the configured store, and only one with Full control can be given the right (auth::Record::may_be_decider). enabled is a strict boolean. Grants nothing but answering once whether an agent's browser may open the site it asks for (browser.decideSite); no scope, label, provider or path accepted.",
     "remote.tokenRevoke": "remotePairingTrusted requires authenticated host authority; an exact token or the id remote.tokensList returned selects only a Remote Control pairing or paired-device session in the configured store, and revoking a pairing also removes the device sessions exchanged from it. Host, provider and agent-session credentials cannot be revoked here.",
     "machine.stop": "Operator-only self stop through a configured power provider. No caller coordinates, paths, tokens or commands; external HTTP wake must be configured by the host.",
     "agents.dispatchPrepare": "Operator-only remote admission: cwd must exactly match this host discovery and canonical filesystem, provider must be authenticated here. Allocates a fresh isolated worktree under this host config root with no repository clone or setup hook. The authenticated origin credential and nonce bind its expiring, single-use lease.",
@@ -250,7 +251,7 @@
     "browser.watch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; takes a lease for the calling connection, width/height/scale are bounded numbers",
     "browser.unwatch": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; ends the calling connection's lease",
     "browser.input": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input",
-    "browser.decideSite": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory and in person (auth::PERSONAL_METHODS); id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded",
+    "browser.decideSite": "the server owner's in person (bus owner gate, auth::PERSONAL_METHODS), and besides that only a paired device's the owner has given the right to answer for sites (auth::Record::decides, read from the stored record for each call; off for every device until remote.setSiteApprovals), which may not remember an answer nor answer for the owner's own browser: sessionId selects a browser the hub holds in memory; id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded",
     "browser.forgetSite": "the server owner's alone (bus owner gate): site is only compared with the stored answers and removed",
     "browser.end": "the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; closes it",
     "browser.recordings": "the server owner's alone (bus owner gate): lists recordings the hub made; sessionId is only compared",
@@ -287,7 +288,7 @@
     "analytics.recent": "the only params are a row limit and a time window, both coerced to numbers before they reach the store; nothing composes a path, an argv or a query the host runs",
     "analytics.summary": "same as analytics.recent — numeric window only",
     "app.getCwd": "no params; returns the provider's own working directory",
-    "remote.pairingInfo": "No params; returns caller scope and whether authenticated host pairing administration is available. No credentials.",
+    "remote.pairingInfo": "No params; returns caller scope, whether authenticated host pairing administration is available, and whether the caller may answer browser.decideSite. No credentials.",
     "machine.power": "No parameters; reports this host power capabilities without credentials or infrastructure coordinates.",
     "brain.info": "no params. It returns the brain's own registration scope, plus — on a REMOTE NODE only — the node id that brain was started with (WKS_NODE_ID) and the node's own record of how its PREVIOUS run ended (reason, exit code, timestamp, read from a file the node's entrypoint writes; the record's bootId and machine id are projected out). It exists so `workspacer status` can ask whether a brain is on the bus at all — a question the previous probe (app.getCwd, which the DESKTOP registers) answered wrong whenever the desktop was running — and so the hub's node registry can ask the same question on a timer. Nothing in the answer comes from the caller, and nothing in it is a credential: the node id names a row in the hub's OWN nodes.json and grants nothing (an unrecognised name is ignored rather than trusted), and the exit record is a process exit status and a reason string. All three fields are absent everywhere that is not a node",
     "app.supervisorHome": "no params. It DOES create ~/.workspacer and a README there, but both are fixed literals the provider composes — no part of the location comes from the caller",
@@ -1487,11 +1488,11 @@
     "browser.decideSite": {
       "sessionId": {
         "kind": "id",
-        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner alone. Never a path, a URL or argv"
+        "reason": "compared with the ids of the hub's own browsers and recordings, by the server owner, or a paired device they gave that right. Never a path, a URL or argv"
       },
       "id": {
         "kind": "id",
-        "reason": "looked up among the ids the hub itself made, by the server owner alone; an unknown one is refused before anything is opened. Never a path, a URL or argv"
+        "reason": "looked up among the ids the hub itself made, by the server owner, or a paired device they gave that right; an unknown one is refused before anything is opened. Never a path, a URL or argv"
       }
     },
     "browser.end": {

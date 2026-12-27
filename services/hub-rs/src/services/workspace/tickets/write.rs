@@ -153,7 +153,7 @@ pub(super) fn decider(caller: &Caller, method: &str) -> Result<Decider> {
     if owns(caller) {
         return Ok(Decider::Computer);
     }
-    let device = caller.ticket_decider.as_deref();
+    let device = caller.decider.as_deref();
     match device {
         Some(name)
             if crate::auth::may_decide_tickets(method, device)

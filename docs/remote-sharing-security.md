@@ -153,8 +153,8 @@ Revoking takes effect on the open connection within seconds (the broker's
 revalidation sweep). A device session exchanged from an old long-lived link
 is that link's child: revoking the link signs those devices out too.
 
-**Ticket changes.** Approving what agents propose to change in Jira is the one
-owner decision a device can be given. `remote.setTicketApprovals {id, enabled}`
+**Ticket changes.** Approving what agents propose to change in Jira is one of
+two owner decisions a device can be given. `remote.setTicketApprovals {id, enabled}`
 (owner only; Settings → Remote → Paired devices) sets it on one device session
 of operator scope; every device starts without it. The broker reads the stored
 record for each call, so turning it off or revoking the device acts on open
@@ -165,6 +165,18 @@ view or triage devices never have it, whatever their record says, and nothing
 a device starts inherits it. A provider node relies on the central hub for the
 name of the device, as it does for the owner's connection. Without the right a
 device can read `tickets.proposalStatus`: how many wait and in which sessions.
+
+**Sites for agents.** The other is answering "Allow this site?" for an agent's
+browser. `remote.setSiteApprovals {id, enabled}` sets it, separately and under
+the same rules: owner only, one Full control device at a time, off until then,
+read from the stored record for each call. It covers `browser.decideSite` and
+nothing else of `browser.*`, whose other methods and topics stay the owner's:
+such a device never sees the page. It answers for one browser until that
+closes: `remember: true` and the owner's own browser (`_you`) are refused, so a
+lost phone cannot leave a site allowed for good. Ids of questions are random,
+so an answer never lands on a later one. A device learns whether it has the
+right from `decidesSites` in `remote.pairingInfo`. A linked hub's sessions are
+answered on that hub's computer.
 
 **Old links.** A `?token=` link (from before pairing codes, or `serve`'s old
 banner) still works by default: the hub logs a warning that names the route

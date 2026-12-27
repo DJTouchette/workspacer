@@ -1451,17 +1451,18 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
         ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(id))) if id == "id-view")));
 }
 
-/// Only a device the hub says could hold it is offered the right to decide
-/// ticket changes, off until the owner turns it on for that one.
+/// Only a device the hub says could hold them is offered the rights to decide
+/// ticket changes and sites, each its own and off until the owner turns it on for that one.
 #[gpui::test]
-fn the_owner_lets_one_paired_device_approve_ticket_changes(cx: &mut TestAppContext) {
+fn the_owner_lets_one_paired_device_decide_tickets_and_sites(cx: &mut TestAppContext) {
     use wks_native::requests::TopologyRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1000.), px(1400.)));
     let device = |id: &str, scope: &str, may: bool| {
         serde_json::json!({"id": id, "scope": scope, "label": format!("Remote Control: {scope} device"),
             "created": "2026-12-03T10:00:00Z", "expires": "2027-03-03T10:00:00Z",
-            "deviceName": "iPhone (paired 3 Dec 2026)", "mayApproveTickets": may, "approvesTickets": false})
+            "deviceName": "iPhone (paired 3 Dec 2026)", "mayApproveTickets": may, "approvesTickets": false,
+            "mayDecideSites": may, "decidesSites": false})
     };
     let value = serde_json::json!({
         "tailscale":{"available":true,"magicName":"node.tailnet.ts.net","serveActive":true,"canServe":true},
@@ -1485,23 +1486,38 @@ fn the_owner_lets_one_paired_device_approve_ticket_changes(cx: &mut TestAppConte
         })
     });
     visual.run_until_parked();
-    assert!(visual.debug_bounds("pairing-tickets-0").is_none());
-    let row = visual.debug_bounds("pairing-tickets-1").unwrap();
-    while commands.try_effect().is_ok() {}
-    visual.simulate_click(
-        gpui::point(row.left() + px(12.), row.center().y),
-        gpui::Modifiers::default(),
-    );
-    visual.run_until_parked();
-    let sent: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok()).collect();
-    assert!(
-        sent.iter().any(|c| matches!(c,
-            Command::Request(ContextRequest::Topology(TopologyRequest::RemoteAction(
-                wks_native::topology::remote::Action::TicketApprovals { id, enabled: true }
-            ))) if id == "phone")),
-        "{} other commands",
-        sent.len()
-    );
+    use wks_native::topology::remote::Action;
+    let wanted: [(&str, &str, fn(&Action) -> bool); 2] = [
+        (
+            "pairing-tickets-0",
+            "pairing-tickets-1",
+            |a| matches!(a, Action::TicketApprovals { id, enabled: true } if id == "phone"),
+        ),
+        (
+            "pairing-sites-0",
+            "pairing-sites-1",
+            |a| matches!(a, Action::SiteApprovals { id, enabled: true } if id == "phone"),
+        ),
+    ];
+    for (tablet, phone, right) in wanted {
+        assert!(visual.debug_bounds(tablet).is_none());
+        let row = visual.debug_bounds(phone).unwrap();
+        while commands.try_effect().is_ok() {}
+        visual.simulate_click(
+            gpui::point(row.left() + px(12.), row.center().y),
+            gpui::Modifiers::default(),
+        );
+        visual.run_until_parked();
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok())
+            .filter_map(|command| match command {
+                Command::Request(ContextRequest::Topology(TopologyRequest::RemoteAction(
+                    action,
+                ))) => Some(action),
+                _ => None,
+            })
+            .collect();
+        assert!(sent.len() == 1 && right(&sent[0]), "{phone}: {sent:?}");
+    }
 }
 
 /// Settings → Custom themes: a new theme forks the one in use, a typed hex

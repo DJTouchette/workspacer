@@ -471,12 +471,53 @@ impl Workspace {
             .child(pairing)
     }
 
-    /// Off until the owner turns it on here, for this one device.
-    fn render_ticket_right(
+    /// What the owner may let this one device decide, each off until they turn
+    /// it on here.
+    fn render_device_rights(
         &self,
         ix: usize,
         pairing: &wks_native::topology::remote::Pairing,
         busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let mut rights = Vec::new();
+        if pairing.may_approve_tickets {
+            rights.push(self.render_device_right(
+                ("pairing-tickets", ix),
+                pairing,
+                pairing.approves_tickets,
+                busy,
+                "Can approve ticket changes",
+                "Whoever holds this device can approve or reject what agents want to change in Jira, as you.",
+                |id, enabled| RemoteAction::TicketApprovals { id, enabled },
+                cx,
+            ));
+        }
+        if pairing.may_decide_sites {
+            rights.push(self.render_device_right(
+                ("pairing-sites", ix),
+                pairing,
+                pairing.decides_sites,
+                busy,
+                "Can allow sites for agents",
+                "Whoever holds this device can let an agent’s browser open a site it asks for, until that browser closes. Always allowing a site stays here.",
+                |id, enabled| RemoteAction::SiteApprovals { id, enabled },
+                cx,
+            ));
+        }
+        rights
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_device_right(
+        &self,
+        (name, ix): (&'static str, usize),
+        pairing: &wks_native::topology::remote::Pairing,
+        on: bool,
+        busy: bool,
+        label: &'static str,
+        about: &'static str,
+        action: fn(String, bool) -> RemoteAction,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -487,36 +528,18 @@ impl Workspace {
             .gap_1()
             .child(
                 div()
-                    .debug_selector(move || format!("pairing-tickets-{ix}"))
+                    .debug_selector(move || format!("{name}-{ix}"))
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        Switch::new(("pairing-tickets", ix))
-                            .checked(pairing.approves_tickets)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
-                                this.remote_action(
-                                    RemoteAction::TicketApprovals {
-                                        id: id.clone(),
-                                        enabled: *enabled,
-                                    },
-                                    cx,
-                                )
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(scale::META))
-                            .child("Can approve ticket changes"),
-                    ),
+                    .child(Switch::new((name, ix)).checked(on).disabled(busy).on_click(
+                        cx.listener(move |this, enabled: &bool, _, cx| {
+                            this.remote_action(action(id.clone(), *enabled), cx)
+                        }),
+                    ))
+                    .child(div().text_size(px(scale::META)).child(label)),
             )
-            .when(pairing.approves_tickets, |d| {
-                d.child(self.note(
-                    "Whoever holds this device can approve or reject what agents want to change in Jira, as you.",
-                    p.muted,
-                ))
-            })
+            .when(on, |d| d.child(self.note(about, p.muted)))
     }
 
     /// Whether the next Triage phone may message agents that run without
@@ -605,9 +628,7 @@ impl Workspace {
                 } else {
                     detail
                 };
-                let approvals = pairing
-                    .may_approve_tickets
-                    .then(|| self.render_ticket_right(ix, &pairing, busy, cx));
+                let approvals = self.render_device_rights(ix, &pairing, busy, cx);
                 div().flex().flex_col().gap_1().child(
                 div()
                     .flex()

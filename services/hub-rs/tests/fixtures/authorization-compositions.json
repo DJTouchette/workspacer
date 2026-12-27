@@ -90,6 +90,7 @@
     "queue.submit",
     "remote.pairingCode",
     "remote.setTicketApprovals",
+    "remote.setSiteApprovals",
     "remote.setSharing",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",

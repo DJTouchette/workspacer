@@ -86,6 +86,7 @@
     "remote.pairingInfo",
     "remote.pairingCode",
     "remote.setTicketApprovals",
+    "remote.setSiteApprovals",
     "remote.setSharing",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",
@@ -645,7 +646,7 @@
     },
     "tickets.proposals": {
       "authority": "sessions.references",
-      "reason": "Rust read of every ticket change agents propose, from the hub's ticket-proposals.json (bounded: 40 open, 50 decided, 100 KB each). Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides_ticket_changes, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. No path, network or process access."
+      "reason": "Rust read of every ticket change agents propose, from the hub's ticket-proposals.json (bounded: 40 open, 50 decided, 100 KB each). Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. No path, network or process access."
     },
     "tickets.proposalStatus": {
       "authority": "sessions.references",
@@ -657,15 +658,15 @@
     },
     "tickets.approveProposal": {
       "authority": "git.push",
-      "reason": "Rust ticket proposal approval: an external write as the signed-in user, comparable to git.push. Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides_ticket_changes, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. revision is the hash of the change exactly as it was shown; a proposal that changed since is refused. Sent at most once through tickets::Service::apply under a request id derived from the proposal: stored as applying before anything is sent, uncertain after a lost answer or a restart, never retried. Jira is reached with the API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile, sent only to the configured tickets.jira.site (host-trusted config); acli is refused. The token is never held after the call, persisted or returned."
+      "reason": "Rust ticket proposal approval: an external write as the signed-in user, comparable to git.push. Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. revision is the hash of the change exactly as it was shown; a proposal that changed since is refused. Sent at most once through tickets::Service::apply under a request id derived from the proposal: stored as applying before anything is sent, uncertain after a lost answer or a restart, never retried. Jira is reached with the API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile, sent only to the configured tickets.jira.site (host-trusted config); acli is refused. The token is never held after the call, persisted or returned."
     },
     "tickets.rejectProposal": {
       "authority": "sessions.rename",
-      "reason": "Rust ticket proposal rejection: marks an undecided proposal in the hub's ticket-proposals.json with an optional reason of at most 1,000 characters, which its session is told, quoted. Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides_ticket_changes, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. No path, network or process access."
+      "reason": "Rust ticket proposal rejection: marks an undecided proposal in the hub's ticket-proposals.json with an optional reason of at most 1,000 characters, which its session is told, quoted. Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. No path, network or process access."
     },
     "tickets.resolveProposal": {
       "authority": "sessions.rename",
-      "reason": "Rust ticket proposal settlement: the owner, having looked in Jira, says whether a proposal of unknown outcome was made. Changes only the hub's ticket-proposals.json. Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides_ticket_changes, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. No path, network or process access."
+      "reason": "Rust ticket proposal settlement: the owner, having looked in Jira, says whether a proposal of unknown outcome was made. Changes only the hub's ticket-proposals.json. Listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection, and besides that only to a paired device the owner has given the right to decide ticket changes (auth::Record::decides, read from the stored record for each call; off for every device until remote.setTicketApprovals). tickets::write::decider checks the caller again; a session token, plugin, provider, peer, view or triage device is refused whatever its record says. No path, network or process access."
     },
     "pr.reply": {
       "authority": "git.push",
@@ -781,7 +782,7 @@
     },
     "browser.decideSite": {
       "authority": "fs.write",
-      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory and in person (auth::PERSONAL_METHODS); id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded."
+      "reason": "Rust built-in browser: the server owner's in person (bus owner gate, auth::PERSONAL_METHODS), and besides that only a paired device's the owner has given the right to answer for sites (auth::Record::decides, read from the stored record for each call; off for every device until remote.setSiteApprovals), which may not remember an answer nor answer for the owner's own browser. browser::handlers::site_decider checks the caller again. sessionId selects a browser the hub holds in memory; id must be an ask the hub made, allow and remember are strict booleans, and what is stored is the site the hub itself recorded."
     },
     "browser.forgetSite": {
       "authority": "fs.write",

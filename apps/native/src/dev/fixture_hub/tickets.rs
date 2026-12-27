@@ -142,7 +142,7 @@ impl Default for Tickets {
                 {"id": "phone", "scope": "operator", "label": "Remote Control: operator device",
                     "created": "2026-12-03T10:00:00Z", "expires": "2027-03-03T10:00:00Z",
                     "deviceName": "iPhone (paired 3 Dec 2026)", "mayApproveTickets": true,
-                    "approvesTickets": false},
+                    "approvesTickets": false, "mayDecideSites": true, "decidesSites": false},
                 {"id": "tablet", "scope": "triage", "label": "Remote Control: triage device",
                     "created": "2026-12-05T10:00:00Z", "expires": "2027-03-05T10:00:00Z",
                     "deviceName": "iPad (paired 5 Dec 2026)", "mayApproveTickets": false,
@@ -334,6 +334,14 @@ impl Tickets {
                 for device in self.devices.as_array_mut().expect("a list") {
                     if device["id"] == params["id"] {
                         device["approvesTickets"] = params["enabled"].clone();
+                    }
+                }
+                Ok(json!({"ok": true}))
+            }
+            methods::REMOTE_SET_SITE_APPROVALS => {
+                for device in self.devices.as_array_mut().expect("a list") {
+                    if device["id"] == params["id"] {
+                        device["decidesSites"] = params["enabled"].clone();
                     }
                 }
                 Ok(json!({"ok": true}))

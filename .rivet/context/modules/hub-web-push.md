@@ -102,7 +102,7 @@ every row, so a missed transition still notifies (tested by
 - **Ticket change** (kind `ticket`, pref `tickets`, default on): a new pending
   proposal, read from the proposals file on `tickets.proposalsChanged`
   (`push/tickets.rs`). Sent only to subscriptions whose credential may decide
-  it at that moment (`auth::Record::decides_ticket_changes`), so a revoked
+  it at that moment (`auth::Record::decides`), so a revoked
   right ends the pushes too. Text is the session and the ticket key, never the
   title, comment or reason. The payload adds `proposalId`; the workers give it
   its own tag (`ticket-<id>`), no action button, and a tap opens

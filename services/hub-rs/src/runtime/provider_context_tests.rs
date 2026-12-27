@@ -274,7 +274,8 @@ async fn a_relayed_ticket_decision_carries_the_device_the_central_hub_verified()
     // Without the right the call never leaves the central hub.
     device.send(call(method)).unwrap();
     assert_eq!(device.recv().await.unwrap().op, "error");
-    crate::auth::set_ticket_decider(&tokens, &phone.id(), true).unwrap();
+    let right = crate::auth::DecisionRight::Tickets;
+    crate::auth::set_decider(&tokens, &phone.id(), right, true).unwrap();
     device.send(call(method)).unwrap();
     let decision = provider.recv().await.unwrap().provider_caller.unwrap();
     assert!(!decision.authenticated_host);
@@ -287,7 +288,7 @@ async fn a_relayed_ticket_decision_carries_the_device_the_central_hub_verified()
     assert!(frame.get("ticketDecider").is_none(), "{frame}");
 
     let node = Hub::start(Options::default().handler(method, |caller, _| async move {
-        Ok(json!({"decider": caller.ticket_decider, "owner": caller.authenticated_host}))
+        Ok(json!({"decider": caller.decider, "owner": caller.authenticated_host}))
     }))
     .unwrap();
     node.ready().await.unwrap();

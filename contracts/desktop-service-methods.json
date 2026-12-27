@@ -14,6 +14,7 @@
     "tickets.rejectProposal",
     "tickets.resolveProposal",
     "remote.setTicketApprovals",
+    "remote.setSiteApprovals",
     "ui.downloadProjectIcon",
     "browser.list",
     "browser.navigate",
