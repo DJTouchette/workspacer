@@ -89,12 +89,15 @@ export function parseFleetMessage(text) {
   return null;
 }
 
-// A message another agent sent, as { session, from, text }: the hub names who
-// wrote it on the line above it. The grammar is workspacer-kernel's
+// A message another agent sent, as { session, from, assistant, text }: the hub
+// names who wrote it on the line above it, and whether that is the user's
+// assistant (Juno, by default). The grammar is workspacer-kernel's
 // agent_message.rs, pinned by contracts/agent-message-cases.json.
 export function parseAgentMessage(text) {
   const m = /^\s*\[fleet\] session:([\w-]+)(?: \(([^\n]*)\))? says:\r?\n([\s\S]*\S[\s\S]*)$/.exec(String(text || ''));
-  return m && { session: m[1], from: m[2] || 'another agent', text: m[3] };
+  if (!m) return null;
+  const name = (m[2] || '').replace(/, the user's assistant$/, '');
+  return { session: m[1], from: name || 'another agent', assistant: name !== (m[2] || ''), text: m[3] };
 }
 
 // ── a worker's structured result (structuredResultFields.ts) ──────────────

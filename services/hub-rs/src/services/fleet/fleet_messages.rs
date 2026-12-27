@@ -15,6 +15,10 @@ fn assets() -> &'static Value {
 pub fn sender_header(session: &str, label: &str) -> String {
     workspacer_kernel::agent_message::agent_message_header(session, label)
 }
+/// The same for the assistant, which goes by the name the user gave it.
+pub fn assistant_header(session: &str, name: &str) -> String {
+    workspacer_kernel::agent_message::assistant_message_header(session, name)
+}
 
 pub fn clip(text: &str, max: usize, suffix: &str) -> String {
     if text.encode_utf16().count() <= max {

@@ -1794,7 +1794,7 @@ fn malformed_link_updates_keep_the_ordinary_bubble(cx: &mut TestAppContext) {
 #[gpui::test]
 fn another_agents_message_names_its_sender(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);
-    let text = "[fleet] session:juno-1 (Juno) says:\nRun it again.";
+    let text = "[fleet] session:juno-1 (Juno, the user's assistant) says:\nRun it again.";
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = fleet_wake_view(text, false);
@@ -1816,6 +1816,24 @@ fn another_agents_message_names_its_sender(cx: &mut TestAppContext) {
     assert!(sender.bottom() <= bubble.top() && sender.right() <= bubble.right() + px(1.));
     // One line of words: the header is not in the bubble.
     assert!(bubble.size.height < px(60.), "{bubble:?}");
+    // The assistant's mark goes before its name.
+    let mark = visual.debug_bounds("assistant-mark").unwrap();
+    assert!(mark.left() >= sender.left() && mark.bottom() <= bubble.top());
+}
+
+/// The mark is the assistant's alone, whatever another agent is called.
+#[gpui::test]
+fn another_agent_named_juno_has_no_assistant_mark(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let text = "[fleet] session:w1 (Juno) says:\nRun it again.";
+            this.update_view(Arc::new(fleet_wake_view(text, false)), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("agent-message-sender").is_some());
+    assert!(visual.debug_bounds("assistant-mark").is_none());
 }
 
 #[gpui::test]

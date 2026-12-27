@@ -720,10 +720,23 @@ impl Workspace {
                     .debug_selector(|| "agent-message-sender".into())
                     .max_w_full()
                     .pb_1()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child(format!("From {}", message.sender()))
+                    .children(message.assistant.then(|| {
+                        div()
+                            .debug_selector(|| "assistant-mark".into())
+                            .flex_shrink_0()
+                            .child(chrome::assistant_mark(icon_size::SM, p))
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("From {}", message.sender())),
+                    )
             }))
             .child(
                 sent_bubble(p)

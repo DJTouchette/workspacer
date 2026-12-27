@@ -3764,12 +3764,17 @@
     return out;
   }
 
-  // A message another agent sent, as { session, from, text }: the hub names who
+  // Juno's mark (apps/native/assets/icons/brand/juno.svg).
+  const JUNO_MARK = '<svg class="juno" width="12" height="12" aria-hidden="true" style="vertical-align:-2px;margin-right:4px" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M13.5 1.5C18 4 20.5 7.3 20.5 10.7a7 7 0 0 1-6 6.93V18a5 5 0 0 1-9.5 2.2l2.4-1.2A2.3 2.3 0 0 0 11.8 18v-.45A7 7 0 0 1 6.5 10.7C6.5 7.3 9 4 13.5 1.5Zm0 5.6a3.7 3.7 0 1 0 0 7.4 3.7 3.7 0 0 0 0-7.4Z"/><circle cx="13.5" cy="10.8" r="1.7"/></svg>';
+
+  // A message another agent sent, as { session, from, assistant, text }: the hub names who
   // wrote it on the line above it. The grammar is workspacer-kernel's
   // agent_message.rs, pinned by contracts/agent-message-cases.json.
   function parseAgentMessage(text) {
     const m = /^\s*\[fleet\] session:([\w-]+)(?: \(([^\n]*)\))? says:\r?\n([\s\S]*\S[\s\S]*)$/.exec(String(text || ''));
-    return m && { session: m[1], from: m[2] || 'another agent', text: m[3] };
+    if (!m) return null;
+    const name = (m[2] || '').replace(/, the user's assistant$/, '');
+    return { session: m[1], from: name || 'another agent', assistant: name !== (m[2] || ''), text: m[3] };
   }
 
   function userTurnHtml(t) {
@@ -3789,7 +3794,7 @@
     }).trim();
     const tagRow = tags.length
       ? `<div style="display:flex;flex-wrap:wrap;gap:5px;${stripped ? 'margin-bottom:6px' : ''}">${tags.join('')}</div>` : '';
-    const from = agent ? `<div style="margin-bottom:4px;font-size:11px;opacity:.7">From ${esc(agent.from)}</div>` : '';
+    const from = agent ? `<div style="margin-bottom:4px;font-size:11px;opacity:.7">${agent.assistant ? JUNO_MARK : ''}From ${esc(agent.from)}</div>` : '';
     return `<div class="msg user"><div class="b">${from}${tagRow}${esc(stripped)}</div></div>`;
   }
 

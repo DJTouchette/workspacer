@@ -150,14 +150,14 @@ function sentParts(text) {
   return parts;
 }
 /** Your message: a bubble as wide as its words, and a quiet line under it.
- *  `under`: what that line says, as markup. `from`: the agent that wrote it,
- *  when you did not. */
-export function sentHtml(content, under = '', pending = false, from = '') {
+ *  `under`: what that line says, as markup. `from`: the agent message it is
+ *  (parseAgentMessage), when you did not write it. */
+export function sentHtml(content, under = '', pending = false, from = null) {
   const { text, files } = splitAttachments(content);
   const { quotes, own } = splitQuotes(text);
   const chips = files.map((f) => `<span class="att">${ic(f.kind === 'Image' ? 'image' : 'file', 's12')}${esc(f.name)}</span>`);
   const said = own ? sentParts(own).map((p) => (p.code === undefined ? `<div class="tx">${esc(p.text)}</div>` : `<pre class="uc">${esc(p.code)}</pre>`)) : [];
-  return `<div class="you${pending ? ' pending' : ''}">${from ? `<div class="from">From ${esc(from)}</div>` : ''}<div class="bub">${chips.length ? `<div class="atts">${chips.join('')}</div>` : ''}` +
+  return `<div class="you${pending ? ' pending' : ''}">${from ? `<div class="from">${from.assistant ? mark('juno', 's12') : ''}From ${esc(from.from)}</div>` : ''}<div class="bub">${chips.length ? `<div class="atts">${chips.join('')}</div>` : ''}` +
     `${quotes.map((q) => `<div class="uq">${esc(q)}</div>`).join('')}${said.join('')}</div>${under ? `<div class="under">${under}</div>` : ''}</div>`;
 }
 function userHtml(t, badge = '', agent = null) {
@@ -167,7 +167,7 @@ function userHtml(t, badge = '', agent = null) {
     return `<div class="cmd"><div class="you"><div class="bub mono">${ic('square-terminal', 's14 t-accent')}<span>/${esc(c.name)}${c.args ? ' ' + esc(c.args) : ''}</span></div>${under ? `<div class="under">${under}</div>` : ''}</div>` +
       (c.output ? `<div class="cmdout"><span>Command output</span><pre class="${c.outputIsError ? 't-error' : ''}">${esc(String(c.output).slice(0, 2000))}</pre></div>` : '') + '</div>';
   }
-  return agent ? sentHtml(agent.text, under, false, agent.from) : sentHtml(t.content, under);
+  return agent ? sentHtml(agent.text, under, false, agent) : sentHtml(t.content, under);
 }
 
 // Markdown is the costly part of a render and a turn's text rarely changes

@@ -756,7 +756,7 @@ async fn the_assistants_message_to_a_linked_machine_names_it() {
     let there = send(json!({"sessionId":"w1","text":"Run it again.","hub":"worker"})).await;
     assert_eq!(
         there["text"],
-        "[fleet] session:juno (Iris on a linked machine) says:\nRun it again."
+        "[fleet] session:juno (Iris on a linked machine, the user's assistant) says:\nRun it again."
     );
     let here = send(json!({"sessionId":"w1","text":"Run it again."})).await;
     assert_eq!(here["text"], "Run it again.");

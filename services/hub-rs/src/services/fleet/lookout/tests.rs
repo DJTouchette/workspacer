@@ -119,7 +119,7 @@ fn status_carries_the_assistants_name_and_a_rename_is_published() {
     use crate::services::sessions::fleet_hooks::FleetHooks;
     assert_eq!(
         hooks.sender_header("lookout-1", "Juno"),
-        "[fleet] session:lookout-1 (Iris) says:\n"
+        "[fleet] session:lookout-1 (Iris, the user's assistant) says:\n"
     );
     assert_eq!(
         hooks.sender_header("w1", "Tests"),
@@ -2412,7 +2412,7 @@ async fn an_ended_thread_resumes_as_itself_under_its_parent_with_the_message() {
         reviver.resumes.lock().unwrap()[0],
         json!({
             "resumeSessionId": "harbor-review",
-            "message": "[fleet] session:lookout-1 (Juno) says:\nFinish the review.",
+            "message": "[fleet] session:lookout-1 (Juno, the user's assistant) says:\nFinish the review.",
         })
     );
     assert!(reviver.sends.lock().unwrap().is_empty());

@@ -837,7 +837,7 @@ impl ServerHandler for Adapter {
                 {
                     params["text"] = format!(
                         "{}{text}",
-                        workspacer_kernel::agent_message::agent_message_header(
+                        workspacer_kernel::agent_message::assistant_message_header(
                             &identity.session_id,
                             &format!("{name} on a linked machine"),
                         )

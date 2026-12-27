@@ -3002,7 +3002,7 @@ mod tests {
         let turns = turns_from_conversation(
             &serde_json::json!({"items": [
                 {"kind": "user_message", "text": "go on"},
-                {"kind": "user_message", "text": "[fleet] session:j1 (Juno) says:\nRun it again."},
+                {"kind": "user_message", "text": "[fleet] session:j1 (Juno, the user's assistant) says:\nRun it again."},
             ]}),
             &Transport::Pty,
         );

@@ -381,7 +381,7 @@ impl Lookout {
         // (a send below is attributed on its way).
         let attributed = format!(
             "{}{message}",
-            super::super::fleet_messages::sender_header(&record.session_id, &self.name())
+            super::super::fleet_messages::assistant_header(&record.session_id, &self.name())
         );
         let mut spawn = json!({"resumeSessionId": id, "message": attributed});
         if !idle && launched.is_none() {

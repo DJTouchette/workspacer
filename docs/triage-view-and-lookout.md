@@ -938,8 +938,10 @@ cover that; none needs a model unless asked.
   ago`), the rest counted. It is sent even when nothing has happened yet.
   Once that message is delivered the record says `baselined: true`.
 - **Its messages to other agents** (`send_message`) open with
-  `[fleet] session:<id> (<assistant name>) says:`, with the name as it is now
-  and not as the session was labelled. Clients show "From Juno" in its place
+  `[fleet] session:<id> (<assistant name>, the user's assistant) says:`,
+  with the name as it is now and not as the session was labelled. Clients show
+  its mark and "From Juno" in its place; another agent that calls itself Juno
+  gets no mark
   (`workspacer_kernel::agent_message`, pinned by
   `contracts/agent-message-cases.json`). A linked machine drops the sender's
   stamp, so the facade writes the line for a message sent to one:

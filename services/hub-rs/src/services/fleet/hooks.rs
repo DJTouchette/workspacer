@@ -75,7 +75,7 @@ impl FleetHooks for SessionHooks {
         // session was labelled when it started.
         match &self.lookout {
             Some(lookout) if lookout.was_lookout(from) => {
-                fleet_messages::sender_header(from, &lookout.name())
+                fleet_messages::assistant_header(from, &lookout.name())
             }
             _ => fleet_messages::sender_header(from, label),
         }

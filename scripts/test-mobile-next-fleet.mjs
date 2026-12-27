@@ -19,7 +19,7 @@ const older = /\n  function parseAgentMessage[\s\S]*?\n  }\n/.exec(fs.readFileSy
 for (const parse of [parseAgentMessage, new Function(`${older}; return parseAgentMessage;`)()]) {
   for (const c of agents.messages) {
     const got = parse(c.wire);
-    if (!got || got.session !== c.session || got.from !== c.sender || got.text !== c.text) failures.push(`agent message ${JSON.stringify(c.wire)}: ${JSON.stringify(got)}`);
+    if (!got || got.session !== c.session || got.from !== c.sender || got.assistant !== c.assistant || got.text !== c.text) failures.push(`agent message ${JSON.stringify(c.wire)}: ${JSON.stringify(got)}`);
   }
   for (const text of agents.others) if (parse(text)) failures.push(`${JSON.stringify(text)} read as an agent's message`);
 }
