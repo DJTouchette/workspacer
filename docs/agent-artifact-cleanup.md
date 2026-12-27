@@ -71,11 +71,12 @@ Apply the eligible removals explicitly:
 workspacer cleanup-agents --apply
 ```
 
-The command asks a running engine which sessions are live, at `--daemon-url`
-(default `http://127.0.0.1:7891`). The native app's embedded engine listens on
-a port the OS hands out, so against it the command finds no engine at the
-default address and skips every worktree; the automatic pass inside the app
-covers that case. Cleanup does not run on Windows, automatic or manual: the
+The command asks a running engine which sessions are live. It finds the hub the
+way every command does (`--hub`, the background hub, then the desktop app) and
+uses that hub's engine and cleanup settings; the app's engine listens on a port
+the OS hands out, which its hub reports. `--daemon-url` names an engine
+directly. With no hub it tries `http://127.0.0.1:7891`. A hub on another machine
+is refused: run the command there. Cleanup does not run on Windows, automatic or manual: the
 rules need a directory identity the hub records only on Unix, and the command
 reports each worktree as skipped there.
 

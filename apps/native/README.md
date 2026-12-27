@@ -313,6 +313,11 @@ make run-native     # build and launch the release GUI against an existing hub
 make test-native    # native UI/protocol and embedded-engine lifecycle tests
 ```
 
+Without `--bus` or `--local` the app joins a running copy, else the hub on
+`127.0.0.1:7895`. While neither answers, the window offers **Start Workspacer on
+this computer**, which opens the app again with `--local`, and connects by itself
+if a hub starts meanwhile.
+
 Use **New session** (`Ctrl/Cmd+N`). It opens a conversation that has not
 started yet, laid out like a live one rather than as a form:
 

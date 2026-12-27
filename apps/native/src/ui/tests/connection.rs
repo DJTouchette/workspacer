@@ -249,3 +249,50 @@ fn a_local_backend_that_failed_to_start_shows_its_reason(cx: &mut TestAppContext
         assert_eq!(this.connection_copy().title, "Workspace unavailable");
     });
 }
+
+/// Started with no address and no hub here: the window says so and offers to
+/// start one, until something answers.
+#[gpui::test]
+fn a_window_with_no_hub_offers_to_start_one_here(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let started = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = started.clone();
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            assert_eq!(this.connection_copy().title, "Connecting to your workspace");
+            this.configure_start_local(
+                address,
+                std::rc::Rc::new(move |_: &mut App| {
+                    count.set(count.get() + 1);
+                    anyhow::bail!("no display")
+                }),
+                cx,
+            );
+        })
+    });
+    visual.run_until_parked();
+    let button = visual.debug_bounds("start-local").expect("the offer");
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(started.get(), 1);
+    assert!(visual.debug_bounds("start-local-failed").is_some());
+    // A hub that starts meanwhile is connected to as before.
+    let _hub = std::net::TcpListener::bind(address).unwrap();
+    visual
+        .background_executor
+        .advance_clock(std::time::Duration::from_secs(3));
+    visual.run_until_parked();
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("start-local").is_none());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.connection_copy().title, "Connecting to your workspace");
+    });
+}

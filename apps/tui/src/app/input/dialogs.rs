@@ -6,13 +6,26 @@ use super::*;
 
 impl App {
     /// Open the rename overlay for the targeted agent, prefilled with its
-    /// current custom name (if any).
+    /// current name (if it has one).
     pub(in crate::app) fn open_rename(&mut self) {
         let Some(agent) = self.target_agent() else {
             return;
         };
-        // Names are keyed by cwd in a LOCAL file; a remote cwd names the peer's
-        // filesystem (and its home hub already owns the session's label).
+        // The agent's own hub keeps its name. Only without a hub is there the
+        // local file, whose names are per directory.
+        if self.has_bus() {
+            let form = RenameForm {
+                session: Some(agent.session_id.clone()),
+                cwd: agent.cwd.clone().unwrap_or_default(),
+                input: agent.label.clone().unwrap_or_default(),
+            };
+            let sid = form.session.clone().unwrap_or_default();
+            if self.blocked_by_launch(sid.as_str()) || self.blocked_by_offline_hub(sid.as_str()) {
+                return;
+            }
+            self.rename = Some(form);
+            return;
+        }
         if agent.is_remote() {
             self.set_toast("remote session — rename it on its own machine");
             return;
@@ -22,7 +35,11 @@ impl App {
             return;
         };
         let input = self.names.get(&cwd).cloned().unwrap_or_default();
-        self.rename = Some(RenameForm { cwd, input });
+        self.rename = Some(RenameForm {
+            session: None,
+            cwd,
+            input,
+        });
     }
 
     pub(in crate::app) fn handle_rename_key(&mut self, key: KeyEvent) {
@@ -43,13 +60,25 @@ impl App {
         }
     }
 
-    /// Save the rename: store (or clear, when blank) the cwd's custom name and
-    /// persist the map.
+    /// Save the rename: with the hub, or by storing (or clearing, when blank)
+    /// the cwd's custom name and persisting the map.
     pub(in crate::app) fn submit_rename(&mut self) {
         let Some(form) = self.rename.take() else {
             return;
         };
         let name = form.input.trim().to_string();
+        if let Some(sid) = form.session {
+            if name.is_empty() {
+                self.set_toast("a name cannot be empty");
+                return;
+            }
+            let drv = self.driver_for(sid.as_str());
+            self.dispatch(
+                "Renamed",
+                async move { drv.rename(sid.as_str(), &name).await },
+            );
+            return;
+        }
         if name.is_empty() {
             self.names.remove(&form.cwd);
         } else {

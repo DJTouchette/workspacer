@@ -1679,8 +1679,8 @@ fn history_resume_and_a_linked_machines_manager_resume_by_name(cx: &mut TestAppC
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut linked = session("hub:box/m", "stopped");
     linked.wake_target = true;
+    linked.status.paused = true;
     let mut view = fleet(vec![linked], "hub:box/m");
-    view.sessions.set_open(Some(open_set(&["hub:box/m"], &[])));
     read_conversation(&mut view, &["Done."]);
     show(&workspace, &mut visual, view);
     send_text(&workspace, &mut visual, "carry on");

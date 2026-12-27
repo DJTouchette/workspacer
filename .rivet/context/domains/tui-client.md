@@ -5,7 +5,7 @@ related_paths:
   - "apps/tui/src/**/*.rs"
   - "apps/tui/Cargo.toml"
 owner: Damien Touchette
-last_reviewed: 2026-09-26
+last_reviewed: 2026-12-26
 ---
 
 # Standalone wks-tui client
@@ -14,17 +14,20 @@ last_reviewed: 2026-09-26
 
 `apps/tui` is the standalone ratatui client, separate from embedded
 `claudemon watch`. `main.rs` selects bus mode by default; `--direct` bypasses
-it. A nondefault CLI/environment bus URL wins; when it equals the compiled
-default, `tui.json` can supply `hubUrl`. Thus an explicitly supplied default
-URL is not distinguished from an omitted default. Token precedence is explicit
-CLI/environment, config, then the local saved hub token. When none of those
+it, and so does `--claudemon-url` without a hub address. A CLI/environment bus
+URL wins over `hubUrl` in `tui.json`; either one is a *given* address, also when
+it equals the default. `daemons::bus_url` adds a missing `/bus` and turns
+http(s) into ws(s). Token precedence is explicit CLI/environment, config, then
+the local saved hub token. When none of those
 names a hub, engine or token, `running_app.rs` first looks for the desktop app:
 it keeps its token and ports in its own data folder (`config/remote-token`,
 `config/running-ports.json`), not in `~/.config/workspacer`, which is
 `workspacer serve`'s.
 
-`daemons.rs` optionally starts `workspacer-rust serve` for a missing loopback
-bus. `--no-spawn` disables bootstrap. The Rust binary comes from an explicit
+For a given hub address nothing is ever started, hub or engine, and there is no
+fallback: the TUI keeps trying and shows why it cannot connect
+(`_bus.disconnected` carries the reason, such as a refused token). Otherwise
+`daemons.rs` starts `workspacer-rust serve` for a missing loopback bus. `--no-spawn` disables bootstrap. The Rust binary comes from an explicit
 `WKS_RUST_BACKEND_BIN`, beside the TUI, the repository release directory or
 PATH. The TUI passes its parent PID and holds the child's stdin open. Dropping
 the owner closes stdin, waits up to five seconds, then kills/waits if necessary.
@@ -32,14 +35,12 @@ A pre-existing bus or daemon stays externally owned; an already-running daemon
 prevents the TUI from starting a competing shared backend. No Go hub or brain
 is launched.
 
-Each URL's loopback status is checked separately. Direct mode, a failed local
-Rust bootstrap, or a separately selected local daemon with a remote bus may
-still bootstrap standalone claudemon on fixed API/hook ports 7891/7890. This
-is not a general custom-port daemon launcher. The guard kills/waits only for
+Direct mode or a failed local Rust bootstrap may still start standalone
+claudemon, only for a loopback address on port 7891 (hook port 7890). A hub that
+answers has its own engine, on whichever port, so none is started beside it. The guard kills/waits only for
 children it started. Port availability alone is not provider health proof.
 
-An unusable loopback bus can cause startup fallback to direct claudemon. An
-explicit remote bus does not fall back to a different local machine. This is
+An unusable default bus can cause startup fallback to direct claudemon. This is
 a startup choice, not per-call silent failover. Executable bootstrap and the ownership distinction above are authoritative.
 
 ## Transports and state
@@ -52,6 +53,11 @@ wrapper. Event/statusline/conversation SSE loops reconnect with backoff from
 transport disconnection is retriable. Do not treat every missing PTY as a daemon
 failure.
 
+With a hub, `Claudemon` holds the `BusClient` (`Claudemon::set_hub`) and every
+read and terminal write of it goes over the bus; its own `base` address is not
+used, and the engine's SSE feeds are not started. So a new method there needs both
+routes. `App::connected` then follows the bus (`_bus.connected`/`_bus.disconnected`).
+
 `bus.rs` contains the reconnecting WebSocket client and `Driver`. Local methods
 use bus when a BusClient is configured, otherwise direct REST. A disconnected
 configured bus returns failure; it does not automatically retry via REST.
@@ -59,14 +65,22 @@ Remote-owned drivers qualify methods and explicitly refuse local fallback.
 Pending calls fail on a dropped connection. A returned error does not guarantee
 the remote side effect was absent.
 
-The local agent list remains a direct claudemon fetch, even in bus mode, with one reader
-(`apps/tui/src/app/roster.rs`): daemon events and bus snapshots go through
-`App::on_changed` and are read at most every 500 ms, one read at a time, with
+The local agent list has one reader (`apps/tui/src/app/roster.rs`): the hub's
+`sessions.snapshots` (its live and sidebar sessions; `sessions.recent` is added when
+stopped history is shown) or the engine's `/sessions`. An unstamped
+`sessions.snapshot` event is a whole row and is folded in without a read
+(`App::upsert_local`, `federation::local_agent`). The hub's row has both the
+engine's snake_case keys and camelCase ones, some of them twice, so map it by hand:
+deserializing it as `Agent` fails on the duplicates. A hub does not list plain
+shells, so `fold_fleet` keeps shell tabs itself. Daemon events and changes of the
+hub's open set go through `App::on_changed` and are read at most every 500 ms, one read at a time, with
 a last read after the last change and retries when one fails or hangs. What the
 user does and a (re)connect use `App::refresh` or `Roster::read`, which do not
-wait. Never fetch the list beside the reader; federation has its own row adapter and remote store. Consequently
-an arbitrary remote bus URL alone does not make every local-data path a pure
-remote client. `event_loop.rs` merges keys, daemon events/statuslines/conversation,
+wait. Never fetch the list beside the reader; federation has its own row adapter and remote store. Conversation
+events are sent only to who subscribes to `sessions.conversation.<id>`, which
+`load_transcript` does; the hub's `ready` frame says from where on it sends, and
+the transcript is read again unless it stands just there
+(`App::apply_bus_conversation`). `event_loop.rs` merges keys, daemon events/statuslines/conversation,
 bus messages and PTY bytes into App reducers: everything queued is applied
 together and drawn at most 30 times a second, but keys, resizes and terminal
 output soon after a key (its echo) are drawn at once. Base64 PTY payloads from direct

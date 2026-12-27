@@ -139,6 +139,15 @@ pub fn remote_method(method: &str) -> bool {
         )
 }
 
+/// Whether `method` continues the peer's stopped session that `params` names.
+/// Its own hub starts it again; every other launch runs on this machine.
+fn resumes_there(method: &str, params: &Value) -> bool {
+    method == methods::LAUNCH_SPAWN
+        && params["resumeSessionId"]
+            .as_str()
+            .is_some_and(|id| host_of(id).is_some())
+}
+
 /// A call as it goes on the wire.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Routed {
@@ -152,7 +161,7 @@ pub struct Routed {
 /// goes to `hub:<peer>/<method>` with their bare ids; one naming none is sent
 /// as it is. Refused: sessions of two machines in one call, a call already
 /// addressed to a peer that names a key, and a method a peer's session cannot
-/// take (see [`remote_method`]).
+/// take (see [`remote_method`]; resuming it is the one launch it can).
 pub fn route(method: &str, mut params: Value) -> Result<Routed> {
     // Where the reader is in a chat is kept by the hub they are connected to,
     // under the key it goes by here: it never goes to the session's machine.
@@ -201,7 +210,7 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
     if method.starts_with(PREFIX) {
         bail!("A call to another hub cannot also name a session key; nothing was sent");
     }
-    if !remote_method(method) {
+    if !remote_method(method) && !resumes_there(method, &params) {
         return Err(anyhow!(
             "Not available for a session on another machine ({host}): {method} runs on this machine"
         ));
@@ -576,6 +585,14 @@ mod tests {
         );
         assert_eq!(routed.host.as_deref(), Some("box"));
 
+        let resumed = route(
+            methods::LAUNCH_SPAWN,
+            json!({"resumeSessionId":"hub:box/s-1","cwd":"/w"}),
+        )
+        .unwrap();
+        assert_eq!(resumed.method, "hub:box/launch.spawn");
+        assert_eq!(resumed.params, json!({"resumeSessionId":"s-1","cwd":"/w"}));
+
         let local = route(methods::SESSIONS_SIGNAL, json!({"sessionId":"s-1"})).unwrap();
         assert_eq!(local.method, "sessions.signal");
         assert_eq!(local.host, None);
@@ -594,7 +611,7 @@ mod tests {
             (methods::UI_HTML_CARD_DIFF, json!({"ownerId":"hub:box/s"})),
             (
                 methods::LAUNCH_SPAWN,
-                json!({"resumeSessionId":"hub:box/s","cwd":"/w"}),
+                json!({"parentSessionId":"hub:box/s","cwd":"/w"}),
             ),
             (methods::LAUNCH_FORK, json!({"sessionId":"hub:box/s"})),
             (

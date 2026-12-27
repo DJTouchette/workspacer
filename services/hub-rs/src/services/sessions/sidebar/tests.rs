@@ -168,6 +168,25 @@ fn what_events_said_during_a_read_outlives_its_answer() {
     assert_eq!(known, ["b"]);
 }
 
+/// Only its own hub knows whether a linked machine's stopped session is
+/// Paused; the same id here says nothing of it.
+#[test]
+fn a_linked_machines_row_says_whether_it_is_paused() {
+    let mut row = Session::new("hub:box/a".into(), "a", Some("box"));
+    let context = Context {
+        paused: ["a".to_owned()].into(),
+        ..Context::default()
+    };
+    row.merge(&json!({"sessionId":"a","provider":"claude","mode":"stopped"}));
+    assert!(!document::paused(&row, &context));
+    row.merge(&json!({"sessionId":"a","mode":"stopped","paused":true}));
+    assert!(document::paused(&row, &context));
+    row.merge(&json!({"sessionId":"a","label":"renamed"}));
+    assert!(document::paused(&row, &context), "a partial row keeps it");
+    row.merge(&json!({"sessionId":"a","mode":"stopped"}));
+    assert!(!document::paused(&row, &context));
+}
+
 /// Reads wait for a client that looks, or a clear that names the machine; one
 /// at a time per machine; and none that is unreachable.
 #[test]

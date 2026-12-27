@@ -308,6 +308,13 @@ impl SessionOpen {
             && !self.seen.lock().unwrap().contains(id)
     }
 
+    /// Whether `id`, once stopped, reads Paused: on the sidebar and not
+    /// marked ended.
+    pub(crate) fn paused(&self, id: &str) -> bool {
+        let document = self.document.lock().unwrap();
+        document["open"].get(id).is_some() && document["ended"].get(id).is_none()
+    }
+
     /// Whether `id` is on the sidebar marked ended.
     pub(crate) fn marked_ended(&self, id: &str) -> bool {
         self.document.lock().unwrap()["ended"].get(id).is_some()
@@ -473,6 +480,16 @@ impl SessionOpen {
             );
         }
         Ok((document.clone(), true))
+    }
+
+    /// End a paused session: it stays on the sidebar, marked ended.
+    pub(crate) fn end(&self, id: &str) -> Result<()> {
+        self.change(true, |doc| {
+            if doc["open"].get(id).is_some() && doc["ended"].get(id).is_none() {
+                doc["ended"][id] = json!(now_ms());
+            }
+        })
+        .map(drop)
     }
 
     /// Test fixture: pin a session open (true) or unpin it (false, also

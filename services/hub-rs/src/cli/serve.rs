@@ -317,9 +317,7 @@ pub(super) async fn run(
     let token = if supplied.is_empty() {
         super::load_or_create_host_token_after(
             &plan.config,
-            serve.allow_new_token.unwrap_or_else(|| {
-                std::env::var("WORKSPACER_ALLOW_NEW_TOKEN").is_ok_and(|v| v == "1")
-            }),
+            super::identity::allow_new_token(serve.allow_new_token),
             &config_before,
         )?
     } else {

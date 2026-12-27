@@ -64,6 +64,7 @@ async fn ask(client: &reqwest::Client, address: &str, token: &str) -> Answer {
 /// command's output.
 pub(super) async fn choose(
     args: &CommandLine,
+    port: u16,
     candidates: &[PathBuf],
     err: &mut dyn Write,
 ) -> PathBuf {
@@ -80,14 +81,14 @@ pub(super) async fn choose(
     let mut stranger = None;
     for directory in candidates {
         let token = std::fs::read_to_string(directory.join("remote-token")).unwrap_or_default();
-        let mut ports = vec![args.hub_port];
+        let mut ports = vec![port];
         // The desktop app writes down the port it listens on.
-        if let Some(port) = std::fs::read_to_string(directory.join("hub-port"))
+        if let Some(recorded) = std::fs::read_to_string(directory.join("hub-port"))
             .ok()
             .and_then(|port| port.trim().parse::<u16>().ok())
-            .filter(|port| *port != args.hub_port)
+            .filter(|recorded| *recorded != port)
         {
-            ports.insert(0, port);
+            ports.insert(0, recorded);
         }
         for port in ports {
             let address = args.authority(port);
@@ -131,14 +132,28 @@ pub(super) async fn choose(
 pub(super) async fn locate(args: &CommandLine, err: &mut dyn Write) -> anyhow::Result<PathBuf> {
     let own = args.directory()?;
     let named = args.config_dir.is_some() || args.tokens_file.is_some();
-    let here = args
-        .authority(args.hub_port)
+    let mut port = args.hub_port;
+    let mut here = args
+        .authority(port)
         .parse::<std::net::SocketAddr>()
         .is_ok_and(|address| address.ip().is_loopback());
+    if args.hub.is_some()
+        && let Some(url) = super::target::named(args)?
+    {
+        // A hub reads its credentials from its own disk.
+        anyhow::ensure!(
+            named || super::target::loopback(&url),
+            "the hub at {url} keeps its credentials on its own machine: run `workspacer token` there"
+        );
+        here = true;
+        port = url::Url::parse(&url)?
+            .port_or_known_default()
+            .unwrap_or(port);
+    }
     if named || !here {
         return Ok(own);
     }
-    Ok(choose(args, &candidates(own), err).await)
+    Ok(choose(args, port, &candidates(own), err).await)
 }
 
 #[cfg(test)]
@@ -173,7 +188,7 @@ mod tests {
                 "list",
             ]);
             let mut err = Vec::new();
-            let chosen = choose(&args, candidates, &mut err).await;
+            let chosen = choose(&args, port, candidates, &mut err).await;
             (chosen, String::from_utf8(err).unwrap())
         };
         // The desktop's hub, found by the port the app wrote down.

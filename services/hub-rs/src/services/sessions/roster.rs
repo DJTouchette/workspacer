@@ -171,12 +171,30 @@ impl Sources {
         listed(row, &self.ctx_for(row), now)
     }
     pub fn mark(&self, row: Value) -> Value {
-        if row["mode"] == "unknown" || row.get("starting").is_some() {
+        let row = if row["mode"] == "unknown" || row.get("starting").is_some() {
             let ctx = self.ctx_for(&row);
             mark(row, &ctx)
         } else {
             row
+        };
+        self.mark_paused(row)
+    }
+    /// Say on a stopped row that the sidebar has it as Paused, for a linked
+    /// machine's clients: they read this hub's rows, not its `sessionOpen`.
+    pub fn mark_paused(&self, mut row: Value) -> Value {
+        let session = SessionRow::new(&row);
+        let paused = !session.is_remote()
+            && ended(&row)
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.paused(session.id_str()));
+        if paused {
+            row["paused"] = Value::Bool(true);
+        } else if let Some(fields) = row.as_object_mut() {
+            fields.remove("paused");
         }
+        row
     }
 }
 
@@ -192,6 +210,36 @@ mod tests {
             .flatten()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect()
+    }
+
+    #[test]
+    fn a_stopped_row_says_whether_the_sidebar_has_it_paused() {
+        let open =
+            crate::services::sessions::session_open::SessionOpen::open(None, None, None, None);
+        for id in ["left", "over"] {
+            open.set(json!({"sessionId":id,"open":true})).unwrap();
+        }
+        open.end("over").unwrap();
+        let sources = Sources {
+            open: Some(Arc::new(open)),
+            ..Sources::default()
+        };
+        let paused = |row: Value| sources.mark(row).get("paused").cloned();
+        assert_eq!(
+            paused(json!({"sessionId":"left","mode":"stopped"})),
+            Some(json!(true))
+        );
+        assert_eq!(paused(json!({"sessionId":"over","mode":"stopped"})), None);
+        assert_eq!(paused(json!({"sessionId":"gone","mode":"stopped"})), None);
+        // Resumed: what its row said before is not kept.
+        assert_eq!(
+            paused(json!({"sessionId":"left","mode":"input","paused":true})),
+            None
+        );
+        assert_eq!(
+            paused(json!({"sessionId":"left","mode":"stopped","hub":"box"})),
+            None
+        );
     }
 
     #[test]

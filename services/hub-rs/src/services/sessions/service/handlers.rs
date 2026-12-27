@@ -1353,6 +1353,9 @@ impl Sessions {
         let root = root(id);
         let signal = non_empty(&params.signal)
             .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
+        if signal == "SIGTERM" && self.end_paused(id).await? {
+            return Ok(json!({"ok":true}));
+        }
         // Whoever waits for this session is told who ended it.
         if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP")
             && let Some(wakes) = &self.wakes

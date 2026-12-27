@@ -185,7 +185,9 @@ pub(crate) async fn install(
     })
 }
 
-/// `brain.info`: this hub's scope (with or without an engine) and node id.
+/// `brain.info`: this hub's scope (with or without an engine) and node id, and
+/// `engineApi`, the loopback port its engine's own API answers on, so a
+/// command on this machine asks that engine and not another hub's.
 fn install_info(registrar: &mut Registrar, options: &Options) {
     let scope = if options.engine.is_some() {
         "full"
@@ -202,12 +204,19 @@ fn install_info(registrar: &mut Registrar, options: &Options) {
                 .trim()
                 .to_owned()
         });
+    let engine = options.engine.clone();
     registrar.handler(methods::BRAIN_INFO, move |_, _| {
         let node = node.clone();
+        let engine = engine
+            .as_ref()
+            .map(|engine| engine.status().borrow().clone());
         async move {
             let mut info = serde_json::json!({"scope":scope,"provider":"brain"});
             if !node.is_empty() {
                 info["node"] = node.into();
+            }
+            if let Some(claudemon::daemon::embedded::Status::Ready(ready)) = engine {
+                info["engineApi"] = ready.api_addr.port().into();
             }
             Ok(info)
         }

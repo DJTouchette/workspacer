@@ -102,6 +102,9 @@ pub struct Status {
     /// The engine proved the stopped session was never used: there is no
     /// conversation to resume. False from an engine that does not say.
     pub never_written: bool,
+    /// Its own hub has the stopped session as Paused. Read for a linked
+    /// machine's session only: this hub's are in its open set.
+    pub paused: bool,
     /// The request the provider is waiting to send again, after a failure.
     pub api_retry: Option<ApiRetry>,
     /// Why the stopped session's process ended, when nobody here ended it.
@@ -269,6 +272,11 @@ impl Status {
         match field(row, &["neverWritten", "never_written"]) {
             Some(unused) => self.never_written = *unused == true,
             None if full => self.never_written = false,
+            None => {}
+        }
+        match row.get("paused") {
+            Some(paused) => self.paused = *paused == true,
+            None if full || row.get("mode").is_some() => self.paused = false,
             None => {}
         }
         match field(row, &["messageReceipts", "message_receipts"]) {

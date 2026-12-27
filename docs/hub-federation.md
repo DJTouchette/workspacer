@@ -272,7 +272,8 @@ The original Go component exposed a repeatable `-peer` development flag. The
 Rust server uses `workspacer serve --peers-file /absolute/path/peers.json`
 (default: the Workspacer configuration directory). The file is a JSON array of
 `{ "name": "work", "url": "ws://host:7895/bus", "token": "…", "dispatch": false }`;
-omitted `dispatch` means false. Adding or removing a link in Settings → Remote →
+omitted `dispatch` means false. The address may be `ws`, `wss`, `http` or `https`,
+and `/bus` is added when it has no path. Adding or removing a link in Settings → Remote →
 Linked machines (`federation.addPeer` / `federation.removePeer`) writes the file
 and changes the running links at once, without a restart. The file is read at
 start, so an edit made to it by hand takes effect at the next hub start, or with

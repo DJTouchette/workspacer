@@ -10,6 +10,7 @@ mod pull_requests;
 mod queue;
 mod references;
 mod send;
+pub(crate) use send::resume_params;
 mod sidebar_fill;
 mod ticket_decisions;
 mod ticket_watch;
@@ -693,6 +694,8 @@ impl Sessions {
                 eprintln!("session sidebar observation failed: {error}");
             }
         }
+        // That may have marked it ended.
+        let row = self.roster.mark_paused(row);
         let id = crate::services::sessions::row::SessionRow::new(&row)
             .id_str()
             .to_owned();

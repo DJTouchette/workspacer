@@ -12,6 +12,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// What the desktop app and `wks-tui` keep for themselves in the config folder
+/// they share with `workspacer serve` (`~/.config/workspacer`, on Windows
+/// `%APPDATA%\\workspacer`): settings, themes, window-side histories. They are
+/// there whether or not a hub ever ran from this folder, so they are evidence
+/// of nothing. Never add a file a hub writes.
+const CLIENT_FILES: &[&str] = &[
+    // apps/native: `shell::appearance`, `shell::navigation`,
+    // `launch::model_catalog`, `conversation::timing`, `sessions::terminal`.
+    "native-settings.json",
+    "native-theme.json",
+    "native-custom-themes.json",
+    "native-model-versions.json",
+    "native-turn-timings",
+    "native-terminals",
+    // apps/tui.
+    "tui.json",
+    "tui-names.json",
+    "tui-notes.json",
+    "tui-pins.json",
+];
+/// One of [`CLIENT_FILES`], or a copy its client set aside or was writing
+/// (`<name>.unreadable`, `<name>.corrupt-<time>`, `<name>.<pid>.tmp`).
+fn clients_own(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        CLIENT_FILES.iter().any(|own| {
+            name.strip_prefix(own)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    })
+}
+
 /// What a state directory held at one moment: the entries that count as
 /// evidence of an established install. Take it before this process writes
 /// into the directory.
@@ -36,6 +67,7 @@ impl Snapshot {
                                 .is_ok_and(|mut children| children.next().is_none()))
                     })
                     .map(|entry| entry.file_name())
+                    .filter(|name| !clients_own(name))
                     .collect()
             })
             .unwrap_or_default();
@@ -242,6 +274,32 @@ mod tests {
             OsStr::new("remote-token"),
             &[OsStr::new(".remote-token.lock")]
         ));
+    }
+
+    #[test]
+    fn a_clients_own_files_are_no_evidence_of_a_hub() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = OsStr::new("remote-token");
+        for name in CLIENT_FILES {
+            std::fs::write(root.path().join(name), b"x").unwrap();
+        }
+        for copy in [
+            "native-settings.json.unreadable",
+            "native-model-versions.json.corrupt-1766700000",
+            "native-settings.json.4242.tmp",
+        ] {
+            std::fs::write(root.path().join(copy), b"x").unwrap();
+        }
+        assert!(!suspected_ignoring(root.path(), missing, &[]));
+        // The hub's own state beside them still tells, and only it is named.
+        for hub in ["tokens.json", "native-settings.jsonl"] {
+            std::fs::write(root.path().join(hub), b"x").unwrap();
+            assert_eq!(
+                evidence_before(None, root.path(), missing, &[]),
+                [OsString::from(hub)]
+            );
+            std::fs::remove_file(root.path().join(hub)).unwrap();
+        }
     }
 
     #[test]

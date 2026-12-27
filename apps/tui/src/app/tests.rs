@@ -508,15 +508,12 @@ async fn a_hub_stamped_snapshot_becomes_a_remote_row_beside_the_local_fleet() {
 #[tokio::test]
 async fn a_held_site_marks_its_local_row_until_it_is_answered() {
     let mut app = test_app();
-    let mut busy = agent("s1");
-    busy.mode = crate::types::SessionMode::Responding;
     let mut told = |ask: serde_json::Value| {
         app.apply_bus_event(crate::bus::BusEvent {
             topic: "sessions.snapshot".into(),
             data: serde_json::json!({"sessionId":"s1","ambientState":"streaming","browserAsk":ask}),
             hub: None,
         });
-        app.set_agents(vec![busy.clone()]);
         app.all_agents[0].needs_you()
     };
     assert!(told(serde_json::json!({"id":"1","site":"https://a.test"})));
@@ -524,7 +521,7 @@ async fn a_held_site_marks_its_local_row_until_it_is_answered() {
 }
 
 #[tokio::test]
-async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
+async fn stamped_sparse_rows_join_the_fleet_and_unstamped_ones_are_local() {
     let mut app = test_app();
     // A sparse row from a headless-brain peer IS a live session — it must join
     // the fleet (skipping these made a `workspacer serve` peer invisible while
@@ -546,8 +543,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
         }),
         hub: Some("work".into()),
     });
-    // …and an UNSTAMPED snapshot is a local nudge, never a fleet row (locals
-    // are claudemon-sourced only; the dead test port answers nothing).
+    // …and an UNSTAMPED snapshot is a session of this TUI's own hub.
     app.apply_bus_event(crate::bus::BusEvent {
         topic: "sessions.snapshot".into(),
         data: serde_json::json!({ "sessionId": "x1", "ambientState": "streaming" }),
@@ -570,10 +566,8 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
         app.hidden_count, 1,
         "…but is counted as hidden, not dropped"
     );
-    assert!(
-        !app.all_agents.iter().any(|a| a.session_id == "x1"),
-        "unstamped events must not create fleet rows"
-    );
+    let x1 = app.all_agents.iter().find(|a| a.session_id == "x1");
+    assert!(x1.is_some_and(|a| !a.is_remote() && !a.sparse && a.is_busy()));
 }
 
 #[tokio::test]
@@ -581,14 +575,16 @@ async fn peer_disconnect_tombstones_its_sessions_and_reconnect_revives_them() {
     let mut app = test_app();
     app.apply_msg(AppMsg::RemoteSeed {
         hub: "work".into(),
-        agents: vec![remote_agent("work", "r1", "waiting_input")],
+        agents: vec![
+            remote_agent("work", "r1", "waiting_approval"),
+            remote_agent("work", "r2", "waiting_input"),
+        ],
     });
-    assert!(
-        app.all_agents
-            .iter()
-            .any(|a| a.session_id == "r1" && a.needs_you()),
-        "a live remote session at its prompt needs you"
-    );
+    let waiting: Vec<&str> = (app.all_agents.iter())
+        .filter(|a| a.needs_you())
+        .map(|a| a.session_id.as_str())
+        .collect();
+    assert_eq!(waiting, ["r1"], "one at its prompt needs nothing");
 
     app.apply_bus_event(crate::bus::BusEvent {
         topic: "hub.peer.disconnected".into(),
@@ -3779,4 +3775,212 @@ async fn a_burst_of_change_events_does_not_read_the_list_for_each() {
     // Well inside the gap after that read.
     app.refresh();
     assert_eq!(reads(requests(&mut rx).await), 1);
+}
+
+// ── a hub in front: everything comes from it ────────────────────────────────
+
+/// A hub that answers `method` with `answer(method, params)`, hands on every
+/// frame it is sent, and sends the events it is given.
+#[allow(clippy::type_complexity)]
+async fn scripted_hub(
+    answer: impl Fn(&str, &serde_json::Value) -> serde_json::Value + Send + 'static,
+) -> (
+    crate::bus::BusClient,
+    tokio::sync::mpsc::UnboundedReceiver<crate::bus::BusEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (frames_tx, frames) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let (mut write, mut read) = ws.split();
+        loop {
+            let reply = tokio::select! {
+                Some(event) = events.recv() => serde_json::json!({"op": "event", "event": event}),
+                frame = read.next() => {
+                    let Some(Ok(Message::Text(text))) = frame else { return };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    let _ = frames_tx.send(v.clone());
+                    if v["op"] != "call" {
+                        continue;
+                    }
+                    let result = answer(v["method"].as_str().unwrap(), &v["params"]);
+                    serde_json::json!({"op": "result", "id": v["id"], "result": result})
+                }
+            };
+            let _ = write.send(Message::Text(reply.to_string())).await;
+        }
+    });
+    let (client, delivered) = crate::bus::BusClient::connect(format!("ws://{addr}/bus"), None);
+    (client, delivered, frames, events_tx)
+}
+
+#[tokio::test]
+async fn with_a_hub_the_list_chats_and_names_are_the_hubs() {
+    let (bus, mut delivered, mut frames, events) = scripted_hub(|method, params| match method {
+        "sessions.snapshots" => serde_json::json!([
+            {"session_id": "kid", "sessionId": "kid", "sparse": true, "cwd": "/w/app",
+             "mode": "approval", "transport": "stream", "parentSessionId": "boss",
+             "pending": {"kind": "approval", "tool": "Bash", "raw": {"tool_input": {}}}},
+            {"session_id": "other", "sessionId": "other", "sparse": true, "cwd": "/w/app",
+             "mode": "input", "transport": "pty", "label": "Docs",
+             "usage": {"model": "opus", "contextTokens": 5, "costUSD": 1.0},
+             "requested_selection": {"model": "opus", "context_window": 1000000},
+             "requestedSelection": {"model": "opus", "contextWindow": 1000000}},
+            {"session_id": "boss", "sessionId": "boss", "sparse": true, "cwd": "/w/app",
+             "mode": "responding", "transport": "stream", "label": "Release",
+             "status_line": {"cost_usd": 2.5}},
+            {"sessionId": "far", "hub": "studio", "mode": "input"},
+        ]),
+        "sessions.conversation" => {
+            assert_eq!(params["sessionId"], "boss");
+            serde_json::json!({"seq": 1, "epoch": 7, "first_seq": 1, "window_first_seq": 1,
+                "items": [{"kind": "user_message", "text": "ship it"}]})
+        }
+        _ => serde_json::json!({"ok": true}),
+    })
+    .await;
+    let (tx, mut msgs) = tokio::sync::mpsc::unbounded_channel();
+    let (ptx, _prx) = tokio::sync::mpsc::unbounded_channel();
+    isolate_config();
+    // Nothing listens there: with a hub the engine's own address is not used.
+    let engine = Claudemon::new("http://127.0.0.1:1".into());
+    let mut app = App::new(engine, Vec::new(), Vec::new(), Config::default(), tx, ptx);
+    app.set_bus(Some(bus));
+    assert!(!app.connected);
+
+    // Run the app on what arrives until `done`.
+    macro_rules! until {
+        ($done:expr) => {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                #[allow(clippy::redundant_closure_call)]
+                while !$done(&app) {
+                    tokio::select! {
+                        Some(msg) = msgs.recv() => app.apply_msg(msg),
+                        Some(ev) = delivered.recv() => app.apply_bus_event(ev),
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        };
+    }
+    until!(|app: &App| app.agents.len() == 3);
+    assert!(app.connected);
+    let shown: Vec<(String, usize)> = app
+        .agents
+        .iter()
+        .map(|a| (app.agent_name(a), a.depth))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Docs".to_string(), 0),
+            ("Release".to_string(), 0),
+            ("/w/app".to_string(), 1)
+        ]
+    );
+    let by = |app: &App, id: &str| {
+        let found = app.all_agents.iter().find(|a| a.session_id == id);
+        found.cloned().unwrap()
+    };
+    assert!(by(&app, "kid").needs_you() && by(&app, "kid").approval().is_some());
+    assert!(!by(&app, "other").needs_you(), "its turn is over");
+    assert!(!by(&app, "other").is_stream(), "its terminal can be opened");
+    assert_eq!(app.status_lines["boss"].cost_usd, Some(2.5));
+
+    // A row that changed comes whole; the list is not read for it.
+    while frames.try_recv().is_ok() {}
+    events
+        .send(serde_json::json!({"type": "sessions.snapshot", "data":
+            {"session_id": "kid", "sessionId": "kid", "sparse": true, "cwd": "/w/app",
+             "mode": "input", "transport": "stream", "label": "Tests"}}))
+        .unwrap();
+    until!(|app: &App| app.agents.iter().any(|a| app.agent_name(a) == "Tests"));
+    assert_eq!(by(&app, "kid").depth, 1, "still under its parent");
+    let read = |v: &serde_json::Value| v["method"] == "sessions.snapshots";
+    assert!(!std::iter::from_fn(|| frames.try_recv().ok()).any(|v| read(&v)));
+
+    // Its conversation is followed on the hub.
+    app.focus_agent("boss".into());
+    until!(|app: &App| app.turns().len() == 1);
+    let asked: Vec<_> = std::iter::from_fn(|| frames.try_recv().ok()).collect();
+    let followed = asked
+        .iter()
+        .any(|v| v["op"] == "subscribe" && v["topics"][0] == "sessions.conversation.boss");
+    assert!(followed);
+    let say = |data: serde_json::Value| {
+        events
+            .send(serde_json::json!({"type": "sessions.conversation.boss", "data": data}))
+            .unwrap();
+    };
+    say(serde_json::json!({"session_id": "boss", "ready": true, "seq": 1, "epoch": 7}));
+    say(
+        serde_json::json!({"session_id": "boss", "seq": 2, "epoch": 7, "items":
+        [{"kind": "assistant_text", "text": "Shipped."}]}),
+    );
+    until!(|app: &App| app.pending_text() == Some("Shipped.") || app.turns().len() == 2);
+    let read = |v: &serde_json::Value| v["method"] == "sessions.conversation";
+    assert!(
+        !std::iter::from_fn(|| frames.try_recv().ok()).any(|v| read(&v)),
+        "what was read stands where the hub starts"
+    );
+    // One that may lack something is read again.
+    say(serde_json::json!({"session_id": "boss", "ready": true}));
+    until!(|app: &App| app.pending_text().is_none() && app.turns().len() == 1);
+
+    // A shell tab stays, though the hub does not list its session.
+    app.apply_msg(AppMsg::ShellSpawned {
+        agent_id: "boss".into(),
+        session_id: "sh".into(),
+    });
+    app.fold_fleet();
+    assert_eq!(app.open_shell_tab(), Some("sh1"));
+    assert!(app.terms.contains_key("sh"));
+    app.close_tab();
+
+    // A rename goes to the hub, for that agent alone.
+    app.open_rename();
+    assert_eq!(app.rename.as_ref().unwrap().input, "Release");
+    app.rename.as_mut().unwrap().input = "Release 2".into();
+    app.submit_rename();
+    until!(|app: &App| app.toast() == Some("Renamed"));
+    let renamed = std::iter::from_fn(|| frames.try_recv().ok())
+        .find(|v| v["method"] == "sessions.rename")
+        .unwrap();
+    assert_eq!(
+        renamed["params"],
+        serde_json::json!({"sessionId": "boss", "name": "Release 2"})
+    );
+    assert!(!app.names.contains_key("/w/app"), "not for the directory");
+}
+
+#[tokio::test]
+async fn an_unreachable_hub_says_why_and_nothing_else_is_shown() {
+    let (bus, mut delivered) = crate::bus::BusClient::connect("ws://127.0.0.1:1/bus".into(), None);
+    let mut app = test_app();
+    app.set_bus(Some(bus));
+    let event = delivered.recv().await.unwrap();
+    assert_eq!(event.topic, crate::bus::TOPIC_BUS_DISCONNECTED);
+    app.apply_bus_event(event);
+    assert!(!app.connected);
+    assert!(app.toast().unwrap().starts_with("cannot reach the hub:"));
+}
+
+/// The hub lists history apart, and its shell tabs not at all.
+#[test]
+fn past_sessions_are_read_from_recent_rows() {
+    let row = serde_json::json!({"sessionId": "old", "provider": "claude", "cwd": "/w",
+        "mode": "stopped", "transport": "stream", "name": "Last week", "title": ""});
+    let past = crate::federation::past_agent(&row).unwrap();
+    assert!(past.is_stopped() && past.is_stream() && !past.transport_assumed);
+    assert_eq!(past.label.as_deref(), Some("Last week"));
+    let shell = serde_json::json!({"sessionId": "sh", "mode": "unknown", "transport": "pty"});
+    assert!(crate::federation::past_agent(&shell).is_none());
 }

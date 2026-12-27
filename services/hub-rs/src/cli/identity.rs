@@ -140,6 +140,11 @@ fn host_token(
     file.persist(path).map_err(|e| e.error)?;
     Ok(token)
 }
+/// Whether a command may make a new identity where one was lost: its own
+/// `--allow-new-token`, else the environment.
+pub(super) fn allow_new_token(flag: Option<bool>) -> bool {
+    flag.unwrap_or_else(|| std::env::var("WORKSPACER_ALLOW_NEW_TOKEN").is_ok_and(|v| v == "1"))
+}
 /// The binding to this hub's link named `name`: the fingerprint of the
 /// credential that link presents, so a renamed link still matches and a
 /// different machine later given the same name does not.

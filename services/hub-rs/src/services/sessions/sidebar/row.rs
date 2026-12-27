@@ -57,6 +57,8 @@ pub(super) struct Session {
     pub start_failed: bool,
     pub resume_refused: bool,
     pub never_written: bool,
+    /// A Peer's row: its own hub has it as Paused.
+    pub paused: bool,
     pub job: bool,
     pub lookout: bool,
     /// When its prompt cache goes cold.
@@ -183,6 +185,12 @@ impl Session {
                 None if full => *target = false,
                 None => {}
             }
+        }
+        match row.get("paused") {
+            Some(paused) => self.paused = *paused == true,
+            // Said on every whole row, and by one that says what it does.
+            None if full || row.get("mode").is_some() => self.paused = false,
+            None => {}
         }
         match field(row, &["startFailed", "start_failed"]) {
             Some(why) => self.start_failed = why.as_str().is_some_and(|w| !w.trim().is_empty()),

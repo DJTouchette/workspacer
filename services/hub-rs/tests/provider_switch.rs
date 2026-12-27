@@ -291,8 +291,9 @@ async fn run(root: PathBuf) {
 
     // The parent is told of the new id, and not that the earlier one ended.
     let told = |text: &str| {
+        // No file until the parent's agent has started and read something.
         std::fs::read_to_string(root.join(format!("received-{parent}.jsonl")))
-            .unwrap()
+            .unwrap_or_default()
             .lines()
             .filter(|line| line.contains(text))
             .count()

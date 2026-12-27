@@ -114,8 +114,9 @@ pub fn same_path(a: &str, b: &str) -> bool {
 /// 1. `link`, while that path is still among the choices (a vanished one is
 ///    noted and resolution continues);
 /// 2. `exact`: `cwd` itself is a choice;
-/// 3. `remote`: exactly one choice has the same remote (two or more are
-///    ambiguous: none is used, all become suggestions);
+/// 3. `remote`: exactly one choice has the same remote, counting folders of
+///    stopped sessions only when no other has it (two or more are ambiguous:
+///    none is used, all become suggestions);
 /// 4. nothing, with same-`name` choices as suggestions. A name match is never
 ///    used without a saved link.
 pub fn resolve(
@@ -142,13 +143,21 @@ pub fn resolve(
         return out;
     }
     let remote = remote.filter(|r| !r.is_empty());
-    let by_remote: Vec<&Directory> = match remote {
+    let mut by_remote: Vec<&Directory> = match remote {
         Some(remote) => choices
             .iter()
             .filter(|c| c.remote.as_deref() == Some(remote))
             .collect(),
         None => Vec::new(),
     };
+    // A clone somebody once worked in never puts a project, or a folder in
+    // use, in doubt.
+    if by_remote.len() > 1 {
+        let current = |c: &&Directory| c.source != Directory::RECENT;
+        if by_remote.iter().filter(|c| current(c)).count() == 1 {
+            by_remote.retain(current);
+        }
+    }
     if let [only] = by_remote.as_slice() {
         out.path = Some(only.path.clone());
         out.via = Some(Via::Remote);
@@ -516,6 +525,35 @@ mod tests {
             r.no_match("/a/unrelated", "mac"),
             "cwd /a/unrelated has no match on mac"
         );
+    }
+
+    #[test]
+    fn a_folder_of_a_stopped_session_matches_only_when_no_current_one_does() {
+        let clone = |path: &str, source: &str| Directory {
+            path: path.into(),
+            name: "app".into(),
+            remote: GH.map(str::to_owned),
+            source: source.into(),
+            git: true,
+        };
+        let old = clone("/srv/old/app", Directory::RECENT);
+        let r = resolve("/home/dj/app", GH, None, std::slice::from_ref(&old));
+        assert_eq!(r.path.as_ref().unwrap().as_str(), "/srv/old/app");
+        let r = resolve(
+            "/home/dj/app",
+            GH,
+            None,
+            &[old.clone(), clone("/srv/app", "project")],
+        );
+        assert_eq!(r.path.as_ref().unwrap().as_str(), "/srv/app");
+        // Two of them are as ambiguous as two projects.
+        let r = resolve(
+            "/home/dj/app",
+            GH,
+            None,
+            &[old, clone("/srv/older/app", Directory::RECENT)],
+        );
+        assert_eq!((r.path, r.suggestions.len()), (None, 2));
     }
 
     #[test]

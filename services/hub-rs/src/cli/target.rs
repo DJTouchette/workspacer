@@ -85,7 +85,7 @@ impl Target {
         }
     }
 }
-fn loopback(url: &str) -> bool {
+pub(super) fn loopback(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| match url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -101,12 +101,9 @@ pub(super) enum Answer {
     Refused,
     Down(String),
 }
-/// Ask a hub's `/health`, which counts its methods only for a credential it
-/// accepts.
-pub(super) async fn probe(bus: &str, token: &str) -> Answer {
-    let Ok(mut url) = url::Url::parse(bus) else {
-        return Answer::Down("not a valid address".into());
-    };
+/// The web address of the hub whose bus is at `bus`, with no slash at its end.
+pub(super) fn web(bus: &str) -> Option<String> {
+    let mut url = url::Url::parse(bus).ok()?;
     let scheme = if url.scheme() == "wss" {
         "https"
     } else {
@@ -115,7 +112,15 @@ pub(super) async fn probe(bus: &str, token: &str) -> Answer {
     // Both special schemes, so the change is always allowed.
     let _ = url.set_scheme(scheme);
     let path = url.path().trim_end_matches("/bus").to_owned();
-    url.set_path(&format!("{}/health", path.trim_end_matches('/')));
+    url.set_path(path.trim_end_matches('/'));
+    Some(url.to_string().trim_end_matches('/').to_owned())
+}
+/// Ask a hub's `/health`, which counts its methods only for a credential it
+/// accepts.
+pub(super) async fn probe(bus: &str, token: &str) -> Answer {
+    let Some(web) = web(bus) else {
+        return Answer::Down("not a valid address".into());
+    };
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5));
@@ -123,7 +128,12 @@ pub(super) async fn probe(bus: &str, token: &str) -> Answer {
         builder = builder.no_proxy();
     }
     let answer = async {
-        let response = builder.build()?.get(url).bearer_auth(token).send().await?;
+        let response = builder
+            .build()?
+            .get(format!("{web}/health"))
+            .bearer_auth(token)
+            .send()
+            .await?;
         let status = response.status();
         anyhow::Ok((status, response.json::<Value>().await.unwrap_or_default()))
     };
@@ -170,14 +180,9 @@ fn session_token(id: &str) -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 /// The bus address the command line names, if it names one.
-fn named(args: &CommandLine) -> Result<Option<String>> {
+pub(super) fn named(args: &CommandLine) -> Result<Option<String>> {
     if let Some(hub) = &args.hub {
         return crate::federation::config::normalize_url(hub)
-            // A bare address means its bus whichever scheme it is given with.
-            .map(|url| match url.strip_suffix('/') {
-                Some(bare) if !bare.contains("/bus") => format!("{bare}/bus"),
-                _ => url,
-            })
             .map(Some)
             .map_err(|error| stop(exit::USAGE, format!("--hub: {error:#}")));
     }
@@ -209,12 +214,15 @@ pub(super) async fn desktop() -> Option<Target> {
         session: None,
     })
 }
+fn machine_url(args: &CommandLine) -> Result<String> {
+    Ok(super::background::Recorded::read(&args.directory()?)
+        .map(|hub| hub.bus_url)
+        .unwrap_or_else(|| format!("ws://{DEFAULT_HOST}:{DEFAULT_PORT}/bus")))
+}
 /// `serve` on this machine: the background hub's recorded address, else the
 /// standard port. `Err` holds why there is none.
 pub(super) async fn machine(args: &CommandLine) -> Result<std::result::Result<Target, Answer>> {
-    let url = super::background::Recorded::read(&args.directory()?)
-        .map(|hub| hub.bus_url)
-        .unwrap_or_else(|| format!("ws://{DEFAULT_HOST}:{DEFAULT_PORT}/bus"));
+    let url = machine_url(args)?;
     let token = args.credential()?;
     Ok(match probe(&url, &token).await {
         Answer::Ready => Ok(Target {
@@ -268,6 +276,14 @@ pub(super) async fn find(args: &CommandLine) -> Result<Option<Target>> {
             if args.config_dir.is_none()
                 && let Some(desktop) = desktop().await
             {
+                if let Some(gone) = super::background::Recorded::last(&args.directory()?) {
+                    // Its agents are not the app's: an answer from the app
+                    // must not read as one about them.
+                    eprintln!(
+                        "The background hub at {} is not answering, so this used the desktop app's hub, which has other agents. Start it again with `workspacer serve --detach`, or forget it with `workspacer shutdown`",
+                        gone.bus_url
+                    );
+                }
                 return Ok(Some(desktop));
             }
             if refused {
@@ -302,6 +318,29 @@ pub(super) async fn find(args: &CommandLine) -> Result<Option<Target>> {
         )),
         Answer::Down(why) => Err(stop(exit::NO_HUB, format!("no hub at {url}: {why}"))),
     }
+}
+/// Where [`find`] looks, for a command that reports on a hub that may be down
+/// or refuse the credential.
+pub(super) async fn whereabouts(args: &CommandLine) -> Result<Target> {
+    if let Ok(Some(target)) = find(args).await {
+        return Ok(target);
+    }
+    let session = current_session(args);
+    let (url, kind) = match (named(args)?, &session) {
+        (Some(url), _) => (url, Kind::Named),
+        (None, Some(_)) => (variable(HUB_URL_ENV).unwrap_or_default(), Kind::Session),
+        (None, None) => (machine_url(args)?, Kind::Machine),
+    };
+    let token = match &session {
+        Some(id) => chosen_token(args).or_else(|| session_token(id)),
+        None => args.credential().ok(),
+    };
+    Ok(Target {
+        url,
+        token: token.unwrap_or_default(),
+        kind,
+        session,
+    })
 }
 /// [`find`], for a command that needs a hub already running.
 pub(super) async fn require(args: &CommandLine) -> Result<Target> {
@@ -370,6 +409,8 @@ mod tests {
         let hub = crate::Hub::start(options).unwrap();
         let address = hub.ready().await.unwrap().unwrap();
         let url = format!("ws://{address}/bus");
+        assert_eq!(web(&url).unwrap(), format!("http://{address}"));
+        assert_eq!(web("wss://box/hub/bus").unwrap(), "https://box/hub");
         assert_eq!(probe(&url, "owner").await, Answer::Ready);
         assert_eq!(probe(&url, "someone else").await, Answer::Refused);
         hub.shutdown().unwrap();

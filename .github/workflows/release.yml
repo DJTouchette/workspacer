@@ -261,7 +261,16 @@ jobs:
 
               ./workspacer status
               ./workspacer install-cli
-              ./workspacer --host 0.0.0.0 serve
+              ./workspacer serve --detach      # in the background; `shutdown` stops it
+
+          It listens on this machine alone. To reach it from others, put
+          `tailscale serve` (or another TLS proxy) in front of it, or give it a
+          certificate of its own:
+
+              ./workspacer --host 0.0.0.0 serve --tls-cert cert.pem --tls-key key.pem
+
+          Plain HTTP on another address is refused, because it would send
+          credentials unencrypted.
 
           The build-stamp file records the source commit and release tag.
 

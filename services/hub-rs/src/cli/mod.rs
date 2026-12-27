@@ -37,7 +37,7 @@ pub struct CommandLine {
     #[arg(long, global = true)]
     pub config_dir: Option<PathBuf>,
     /// The hub to use, by the address it is shared at (ws, wss, http or
-    /// https). For the agent commands
+    /// https)
     #[arg(long, global = true, value_name = "URL")]
     pub hub: Option<String>,
     /// The hub's host: where to listen (serve) or connect
@@ -72,6 +72,8 @@ pub enum Command {
     Logs(agents::LogsArgs),
     /// Send an agent a message
     Send(agents::SendArgs),
+    /// Start a paused or ended agent again, with a message or none
+    Resume(agents::ResumeArgs),
     /// Wait until agents finish or need you
     Wait(agents::WaitArgs),
     /// Approve what an agent is waiting to do
@@ -116,8 +118,9 @@ pub enum Command {
     CleanupAgents(cleanup::CleanupArgs),
     /// Check whether the hub and the session engine answer
     Status {
-        #[arg(long, default_value_t = 7891)]
-        claudemon_api_port: u16,
+        /// The session engine's port (default: what the hub says, else 7891)
+        #[arg(long)]
+        claudemon_api_port: Option<u16>,
     },
     /// Manage credentials for the hub
     Token {
@@ -542,6 +545,7 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
         Command::Answer { agent, answers } => {
             settle(agents::answer(args, agent, answers, out).await, err)
         }
+        Command::Resume(resume) => settle(agents::resume(args, resume, out, err).await, err),
         Command::Stop { agents, interrupt } => settle(
             agents::stop_all(args, agents, *interrupt, out, err).await,
             err,
@@ -602,7 +606,9 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
             Ok(code) => Ok(code),
             Err(error) => {
                 writeln!(err, "workspacer cleanup-agents: {error:#}")?;
-                Ok(1)
+                Ok(error
+                    .downcast_ref::<target::Stop>()
+                    .map_or(target::exit::FAILED, |stop| stop.code))
             }
         },
         Command::Token { command } => {
@@ -616,7 +622,10 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
         Command::Status { claudemon_api_port } => {
             admin::status(args, *claudemon_api_port, out).await
         }
-        Command::Jobs { command } => admin::jobs(args, command, out).await,
+        Command::Jobs { command } => match admin::jobs(args, command, out).await {
+            Err(error) if error.is::<target::Stop>() => settle(Err(error), err),
+            result => result,
+        },
         Command::Fleet { command } => match admin::fleet(args, command, out).await {
             Ok(code) => Ok(code),
             Err(error) => {

@@ -54,7 +54,8 @@ session, under the agent's own credential.
 | `wait AGENT…` | Block until each has finished or needs you |
 | `approve AGENT` / `deny AGENT [REASON…]` | Settle an approval; `approve --always=N` also grants the "always allow" choice `ps` lists as N |
 | `answer AGENT ANSWER…` | Answer a question, one argument per question |
-| `stop AGENT…` | End the agent; `--interrupt` ends only the current turn |
+| `stop AGENT…` | End the agent, paused ones included; `--interrupt` ends only the current turn |
+| `resume AGENT [TEXT…]` | Start a paused or ended agent again on its own settings; `--wait` prints the reply |
 | `serve --detach` / `shutdown` | Start and stop the background hub |
 | `link-app` | Show the background hub's agents in the desktop app |
 
@@ -65,18 +66,27 @@ waited for later. `deny` is a command rather than a flag so that a mistyped
 
 ## Which hub
 
-One rule decides, and every command uses it:
+One rule decides, and every command uses it, `status`, `jobs`, `fleet`, `token` and
+`cleanup-agents` included:
 
-1. `--hub URL`, or `--host`/`--hub-port`, if given. Nothing else is tried.
+1. `--hub URL`, or `--host`/`--hub-port`, if given. Nothing else is tried. The URL is
+   the hub's `https`, `http`, `wss` or `ws` address; `/bus` may be left out.
 2. Inside an agent's session: the hub that runs that session.
 3. The hub on `127.0.0.1:7895`, with the credential in the Workspacer config folder.
-4. The desktop app's hub, if the app is running.
+4. The desktop app's hub, if the app is running. If a background hub was started and
+   has stopped answering, the CLI says so on stderr and names the command that starts
+   it, because the app's agents are other ones.
 5. Otherwise there is none.
 
 With no hub, `run` starts one in the background (`--no-start` turns that off)
 and says so. Two `run`s at once start one hub between them. Every other command fails with exit code 3: listing or messaging
 agents on a hub started a moment ago would answer "none" and hide the mistake.
 Nothing is started for an explicit `--hub`, nor inside a session.
+
+Two commands work on files, so they refuse a hub on another machine and say to run
+them there: `token`, which edits the credentials next to the hub, and
+`cleanup-agents`, which deletes build output. `status` shows `-` for the session
+engine of a hub that does not say where its engine listens.
 
 A second hub is never started beside a running one, so there is one list of
 agents and one owner of the ports and the database.
@@ -89,7 +99,13 @@ errors to `background-hub.log` in the config folder, and runs until `shutdown`, 
 or a crash. `shutdown` refuses while agents are working unless given `--force`;
 agents it stops read Paused and carry on with the next `send`. It only stops a
 hub started with `--detach`: a `serve` in a terminal or under systemd belongs to
-whoever started it.
+whoever started it. After a crash or a reboot it only forgets the hub that is gone.
+
+A config folder that has a hub's files but no `remote-token` has lost its identity:
+starting a hub there would drop every paired device. `serve`, `serve --detach` and
+`run` refuse it. `--allow-new-token` on any of them (or `WORKSPACER_ALLOW_NEW_TOKEN=1`)
+accepts a new identity. The files the desktop app and `wks-tui` keep in the same
+folder, such as their window settings, are no sign of a lost hub.
 
 For a hub that survives reboots, let the service manager own `serve` in the
 foreground:
@@ -151,6 +167,10 @@ Interrupting a waiting command stops the waiting, not the agent.
 "Done" means the turn ended, not that the task succeeded. The CLI cannot judge
 that; ask the agent to report it in a form the script can check.
 
+`run --wait`, `send --wait` and `resume --wait` print the answer to the message
+they sent. Another one that reaches the agent meanwhile, from you or from the hub,
+has an answer of its own, which is not printed.
+
 **Prompts** come from the arguments, or stdin when there are none. `-` among the
 arguments appends stdin after them. Stdin is not read otherwise, because in CI it
 is often open and empty and reading it would hang.
@@ -160,8 +180,10 @@ Session rows and transcript items are the hub's own shapes, plus `state` and
 `shortId`. Errors stay on stderr, as text.
 
 **Naming an agent.** Any command takes the full id, a unique prefix of at least
-four characters, or the name from `--name`, letter case ignored. An ambiguous
-reference is refused and lists the candidates; nothing is guessed.
+four characters, or the name from `--name`, letter case ignored. When several
+have the name, it means the running one, else the paused one, and of several like
+that the newest; `run` says so when it reuses a name that is still in use. An id
+prefix that fits several is refused and lists them.
 
 ## How a turn ended
 

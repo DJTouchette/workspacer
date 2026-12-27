@@ -48,8 +48,9 @@ impl State {
         if row["mode"] == "stopped" || row["status"] == "ended" {
             return if said("startFailed") || row["resumeRefused"] == true {
                 Self::Failed
-            } else if crate::services::sessions::session_open::idle_stopped(row)
-                || (!open["open"][id].is_null() && open["ended"][id].is_null())
+            } else if open["ended"][id].is_null()
+                && (crate::services::sessions::session_open::idle_stopped(row)
+                    || !open["open"][id].is_null())
             {
                 Self::Paused
             } else {
@@ -315,6 +316,14 @@ fn reached(items: &[Value], text: &str) -> bool {
     })
 }
 
+/// Whether the message is among those in `items`, by its uuid or its words.
+fn shown(items: &[Value], (text, uuid): &(String, String)) -> bool {
+    items
+        .iter()
+        .any(|item| item["uuid"] == **uuid || item["receipt_uuid"] == **uuid)
+        || reached(items, text)
+}
+
 /// Whether the agent has yet to finish with message `uuid`, by the receipts
 /// it reports: held, begun, or not reported by an agent that reports others.
 fn outstanding(row: &Value, uuid: &str) -> bool {
@@ -451,7 +460,7 @@ impl Turn {
         // only its receipt tells whose reply that is.
         let ours = self.message.as_ref();
         let waiting = state == State::Idle && ours.is_some_and(|(_, uuid)| outstanding(&row, uuid));
-        let reached = ours.is_none_or(|(text, _)| reached(items, text));
+        let reached = ours.is_none_or(|ours| shown(items, ours));
         // The engine's own word on the last turn, when that is this one: no
         // other message had a turn since, and it ended after ours was sent.
         let last = items.last() == all.last() && !waiting;
@@ -522,6 +531,8 @@ mod tests {
         let mut idle = row.clone();
         idle["stop_reason"] = "idle".into();
         assert_eq!(of(&idle, Value::Null), State::Paused);
+        let ended = json!({"open":{"a":1},"ended":{"a":2}});
+        assert_eq!(of(&idle, ended), State::Ended);
         let mut failed = row.clone();
         failed["startFailed"] = "unknown option".into();
         assert_eq!(of(&failed, json!({"open":{"a":1}})), State::Failed);

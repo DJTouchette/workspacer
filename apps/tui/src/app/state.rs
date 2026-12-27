@@ -285,6 +285,8 @@ impl LaunchFailure {
 /// State of the rename overlay: a single text field editing the custom display
 /// name for an agent's cwd.
 pub struct RenameForm {
+    /// The session to name with its hub; `None` names the directory here.
+    pub session: Option<SessionId>,
     pub cwd: ProjectPath,
     pub input: String,
 }

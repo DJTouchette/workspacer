@@ -4,12 +4,42 @@
 use super::*;
 
 impl App {
-    /// Adopt a fresh LOCAL roster from claudemon and re-fold the fleet.
-    pub(in crate::app) fn set_agents(&mut self, list: Vec<Agent>) {
+    /// Adopt a fresh LOCAL roster and re-fold the fleet.
+    pub(in crate::app) fn set_agents(&mut self, mut list: Vec<Agent>) {
+        for agent in &mut list {
+            self.seed_status_line(agent);
+        }
         self.local_agents = list;
         // A launch that failed or timed out may be in it after all.
         self.resolve_late_launches();
         self.fold_fleet();
+    }
+
+    /// Adopt one row the hub published: the whole row, so nothing is read.
+    pub(in crate::app) fn upsert_local(&mut self, mut agent: Agent) {
+        self.seed_status_line(&mut agent);
+        let held = self
+            .local_agents
+            .iter_mut()
+            .find(|a| a.session_id == agent.session_id);
+        match held {
+            Some(held) => {
+                agent.parent = agent.parent.or_else(|| held.parent.take());
+                *held = agent;
+            }
+            None => self.local_agents.push(agent),
+        }
+        self.resolve_late_launches();
+        self.fold_fleet();
+    }
+
+    /// The row's status line stands in until the live feed has one.
+    fn seed_status_line(&mut self, agent: &mut Agent) {
+        if let Some(line) = agent.status_line.take() {
+            self.status_lines
+                .entry(agent.session_id.clone())
+                .or_insert(line);
+        }
     }
 
     /// Rebuild `all_agents` from the local roster + the remote (federated)
@@ -65,12 +95,12 @@ impl App {
             if !a.is_stopped() {
                 self.seen_live.insert(a.session_id.clone());
             }
-            if !a.is_remote() {
-                a.site = self.sites.get(a.session_id.as_str()).cloned();
-            }
+            // A linked machine's open set stays there; its row says it.
             a.paused = a.is_stopped()
-                && !a.is_remote()
-                && open.is_some_and(|o| o.is_paused(a.session_id.as_str()));
+                && match a.hub {
+                    Some(_) => a.paused,
+                    None => open.is_some_and(|o| o.is_paused(a.session_id.as_str())),
+                };
         }
         let total = list.len();
         // A chat's draft goes only with its session: not when the session is
@@ -86,6 +116,7 @@ impl App {
             });
         }
         self.hidden_count = total - list.len();
+        nest(&mut list);
 
         // `all_agents` is the live source of truth (lifecycle, by-id lookups);
         // `agents` is the text-filtered view the sidebar/selection use.
@@ -95,11 +126,19 @@ impl App {
         // Drop warm terminals (and no-PTY marks) for sessions that have gone
         // away — keyed off the full live set, NOT the filtered view (a session
         // merely hidden by the `/` filter is still alive).
-        let live: HashSet<SessionId> = self
+        let mut live: HashSet<SessionId> = self
             .all_agents
             .iter()
             .map(|a| a.session_id.clone())
             .collect();
+        // A hub does not list plain shells: a shell tab is there until closed.
+        if self.has_bus() {
+            let tabs = self.workspaces.values().flat_map(|ws| &ws.tabs);
+            live.extend(
+                tabs.filter(|tab| tab.kind == TabKind::Shell)
+                    .map(|tab| SessionId::from(tab.session_id.as_str())),
+            );
+        }
         self.prune_terminals(&live);
         self.no_terminal.retain(|sid| live.contains(sid));
         self.status_lines.retain(|sid, _| live.contains(sid));
@@ -168,6 +207,7 @@ impl App {
             })
             .cloned()
             .collect();
+        nest(&mut self.agents);
         self.selected = match sel_id {
             Some(id) => self
                 .agents
@@ -220,21 +260,15 @@ impl App {
 
     // ── daemon reactions ──────────────────────────────────────────────────
 
-    /// The display name for an agent: a user-set custom name for its cwd, else
-    /// (for remote sessions) the label its home hub assigned, else the short
-    /// cwd. Remote cwds name a peer's filesystem, so their label — when the
-    /// peer set one — says more than a truncated foreign path.
+    /// The display name for an agent: its own name, which its hub keeps and
+    /// every client shows, else the user's name for its directory, else the
+    /// short directory. The last two are the same for all agents in one place.
     pub fn agent_name(&self, a: &Agent) -> String {
-        self.names
-            .get(a.cwd_str())
-            .filter(|s| !s.is_empty())
+        a.label
+            .as_ref()
+            .or_else(|| self.names.get(a.cwd_str()))
+            .filter(|name| !name.is_empty())
             .cloned()
-            .or_else(|| {
-                a.is_remote()
-                    .then(|| a.label.clone())
-                    .flatten()
-                    .filter(|l| !l.is_empty())
-            })
             .unwrap_or_else(|| a.short_cwd())
     }
 
@@ -287,4 +321,46 @@ impl App {
     pub fn dashboard_selected(&self) -> bool {
         self.selected == 0
     }
+}
+
+/// Put every agent under the one that started it, where that is listed too,
+/// and say how deep it sits. The order is otherwise kept.
+fn nest(list: &mut Vec<Agent>) {
+    let at: HashMap<(Option<&HostName>, &str), usize> = list
+        .iter()
+        .enumerate()
+        .map(|(i, a)| ((a.hub.as_ref(), a.session_id.as_str()), i))
+        .collect();
+    let parents: Vec<Option<usize>> = list
+        .iter()
+        .map(|a| {
+            let parent = a.parent.as_ref()?;
+            at.get(&(a.hub.as_ref(), parent.as_str())).copied()
+        })
+        .collect();
+    let mut children = vec![Vec::new(); list.len()];
+    for (i, parent) in parents.iter().enumerate() {
+        if let Some(parent) = parent {
+            children[*parent].push(i);
+        }
+    }
+    let mut placed = vec![false; list.len()];
+    let mut order = Vec::with_capacity(list.len());
+    let roots = (0..list.len()).filter(|i| parents[*i].is_none());
+    // The second pass is for rows that name each other as parents.
+    for root in roots.chain(0..list.len()) {
+        let mut next = vec![(root, 0)];
+        while let Some((i, depth)) = next.pop() {
+            if !std::mem::replace(&mut placed[i], true) {
+                order.push((i, depth));
+                next.extend(children[i].iter().rev().map(|child| (*child, depth + 1)));
+            }
+        }
+    }
+    let mut rows: Vec<Option<Agent>> = std::mem::take(list).into_iter().map(Some).collect();
+    list.extend(order.into_iter().filter_map(|(i, depth)| {
+        let mut agent = rows[i].take()?;
+        agent.depth = depth;
+        Some(agent)
+    }));
 }

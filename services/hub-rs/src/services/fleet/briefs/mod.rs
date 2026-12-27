@@ -308,28 +308,9 @@ fn project(project: &Option<ProjectPath>) -> PathBuf {
 /// goes when the worktree does. A brief the worktree has checked out from Git
 /// stays there, where its branch carries it to the others.
 fn brief_home(project: PathBuf) -> PathBuf {
-    main_checkout(&project).unwrap_or(project)
-}
-fn main_checkout(project: &Path) -> Option<PathBuf> {
-    let (worktree, git_dir) =
-        crate::services::workspace::worktrees::artifact_cleanup::linked_worktree(project)
-            .ok()??;
-    // Git's own two links must agree, so a `.git` file cannot send a brief
-    // to a repository this folder is not a worktree of. A submodule has none.
-    let link = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
-    let common = std::fs::canonicalize(git_dir.join(link("commondir")?.trim())).ok()?;
-    let marker = std::fs::canonicalize(git_dir.join(link("gitdir")?.trim())).ok()?;
-    if marker != std::fs::canonicalize(worktree.join(".git")).ok()? || common.file_name()? != ".git"
-    {
-        return None;
-    }
-    let inside = paths::canonicalize(project).ok()?;
-    let home = common.parent()?.join(
-        inside
-            .strip_prefix(paths::canonicalize(&worktree).ok()?)
-            .ok()?,
-    );
-    (home.is_dir() && !tracked_brief(&inside)).then_some(home)
+    crate::services::workspace::worktrees::main_checkout(&project)
+        .filter(|_| !paths::canonicalize(&project).is_ok_and(|inside| tracked_brief(&inside)))
+        .unwrap_or(project)
 }
 /// Whether Git tracks `project`'s brief there. When Git cannot say, it does:
 /// the brief then stays where it is.

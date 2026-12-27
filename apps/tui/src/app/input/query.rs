@@ -120,6 +120,9 @@ impl App {
     /// re-pull so the change takes effect immediately.
     pub(in crate::app) fn toggle_stopped(&mut self) {
         self.show_all_sessions = !self.show_all_sessions;
+        self.roster_reads
+            .history
+            .store(self.show_all_sessions, std::sync::atomic::Ordering::Relaxed);
         self.set_toast(if self.show_all_sessions {
             "Showing stopped sessions"
         } else {
@@ -189,20 +192,11 @@ impl App {
             "rename" => {
                 if arg.is_empty() {
                     self.open_rename();
-                } else if let Some(cwd) = self
-                    .target_agent()
-                    .map(|a| a.cwd.clone().unwrap_or_default())
-                {
-                    if cwd.is_empty() {
-                        self.set_toast("no working directory to name");
-                    } else {
-                        self.names.insert(cwd, arg.to_string());
-                        let msg = crate::store::save_toast(
-                            "Renamed",
-                            "rename",
-                            crate::names::save(&self.names),
-                        );
-                        self.set_toast(msg);
+                } else {
+                    self.open_rename();
+                    if let Some(form) = self.rename.as_mut() {
+                        form.input = arg.to_string();
+                        self.submit_rename();
                     }
                 }
             }

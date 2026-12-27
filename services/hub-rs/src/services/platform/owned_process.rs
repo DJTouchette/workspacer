@@ -10,6 +10,10 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
 };
+/// How long a killed command has to be seen gone. Exits take milliseconds,
+/// but a busy machine can take seconds over one, and giving up early reports
+/// an unknown cleanup in place of what went wrong.
+const EXIT_CONFIRMATION: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 pub(crate) struct OutputLimit(pub usize);
 impl std::fmt::Display for OutputLimit {
@@ -342,7 +346,7 @@ async fn capture_inner(
             if may_kill {
                 let _ = child.start_kill();
             }
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            let _ = tokio::time::timeout(EXIT_CONFIRMATION, child.wait()).await;
             return Err(error);
         }
     };
@@ -385,7 +389,7 @@ async fn capture_inner(
         Ok(Ok(output)) => Ok(output),
         result => {
             let cleanup = owner.kill();
-            let reaped = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            let reaped = tokio::time::timeout(EXIT_CONFIRMATION, child.wait()).await;
             if let Err(error) = cleanup {
                 return Err(error.context("command cleanup outcome is unknown"));
             }
@@ -442,7 +446,7 @@ pub(crate) async fn json_exchange(
             if may_kill {
                 let _ = child.start_kill();
             }
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            let _ = tokio::time::timeout(EXIT_CONFIRMATION, child.wait()).await;
             return Err(error);
         }
     };
@@ -497,7 +501,7 @@ pub(crate) async fn json_exchange(
     })
     .await;
     let cleanup = owner.kill();
-    let reaped = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    let reaped = tokio::time::timeout(EXIT_CONFIRMATION, child.wait()).await;
     cleanup.context("metadata process cleanup outcome is unknown")?;
     if !matches!(reaped, Ok(Ok(_))) {
         bail!("metadata process cleanup did not confirm child exit");

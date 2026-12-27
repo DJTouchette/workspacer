@@ -110,6 +110,8 @@ impl Peer {
     pub fn link_url(&self) -> Result<String> {
         self.validate()?;
         let mut url = url::Url::parse(&self.url).map_err(|_| anyhow!("invalid peer URL"))?;
+        // A row written by hand, or before the editor filled this in.
+        config::default_path(&mut url);
         // Replace existing peer flags: Go's query decoder uses the first value.
         let pairs: Vec<_> = url
             .query_pairs()

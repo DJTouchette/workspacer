@@ -175,7 +175,9 @@ impl Origin {
             bail!("remote worker dispatch is one hop and unavailable to plugins")
         }
         if !self.link.dispatch_enabled(peer) {
-            bail!("peer is not enabled for worker dispatch")
+            bail!(
+                "peer is not enabled for worker dispatch: allow {peer} to run work this hub sends it (Settings › Remote › Linked machines)"
+            )
         }
         anyhow::ensure!(params.is_object(), "spawn parameters must be an object");
         let map = params
