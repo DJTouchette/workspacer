@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "vocabulary": {
+    "blocks": {
+      "messages": {
+        "why": "A message one agent sends another is stored with a line naming its sender: the hub writes it, the receiving agent reads it, and every client shows `sender` in its place. `label` is the recorded name, empty when there is none. `assistant` is true for the user's own assistant (Juno by default), which the line says after its name because the user can rename it; clients draw its mark. `others` are texts that are not such a message.",
+        "required": [
+          "wire",
+          "session",
+          "label",
+          "assistant",
+          "sender",
+          "text"
+        ],
+        "loaders": [
+          "crates/workspacer-kernel/src/agent_message.rs::every_contract_case_reads_back",
+          "scripts/test-mobile-next-fleet.mjs::agent-message-cases"
+        ]
+      }
+    }
+  },
+  "messages": [
+    {
+      "wire": "[fleet] session:juno-1 (Juno, the user's assistant) says:\nRun the tests again.\n\nThen push.",
+      "session": "juno-1",
+      "label": "Juno",
+      "assistant": true,
+      "sender": "Juno",
+      "text": "Run the tests again.\n\nThen push."
+    },
+    {
+      "wire": "[fleet] session:w_3 (Juno) says:\nAll green.",
+      "session": "w_3",
+      "label": "Juno",
+      "assistant": false,
+      "sender": "Juno",
+      "text": "All green."
+    },
+    {
+      "wire": "[fleet] session:w_2 (Review (second pass)) says:\nLooks good.",
+      "session": "w_2",
+      "label": "Review (second pass)",
+      "assistant": false,
+      "sender": "Review (second pass)",
+      "text": "Looks good."
+    },
+    {
+      "wire": "[fleet] session:worker2 says:\nDone: 3 files.",
+      "session": "worker2",
+      "label": "",
+      "assistant": false,
+      "sender": "another agent",
+      "text": "Done: 3 files."
+    }
+  ],
+  "others": [
+    "Run the tests again.",
+    "[fleet] Worker finished:\n- Tests (session:w1, cwd /repo) — last reply: ok",
+    "[fleet] session:w1 (Tests) says:",
+    "[fleet] session:w1 (Tests) says:\n",
+    "[fleet] session:w1 (Tests says:\nhi",
+    "[fleet] session: says:\nhi",
+    "[fleet] session:w1 (Tests) wrote:\nhi",
+    "Why does it say [fleet] session:w1 (Tests) says:\nhi"
+  ]
+}

@@ -350,7 +350,7 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
         }
         flush_tool_run(&mut out, &mut run, t, w);
 
-        push_role_label(&mut out, t, turn.role, &agent_label);
+        push_role_label(&mut out, t, turn.role, turn.from.as_deref(), &agent_label);
         for part in &turn.parts {
             match part {
                 Part::Text(text) => {
@@ -404,7 +404,7 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
     // shape at the end.
     if let Some(partial) = app.pending_text() {
         if !matches!(app.turns().last().map(|t| t.role), Some(Role::Assistant)) {
-            push_role_label(&mut out, t, Role::Assistant, &agent_label);
+            push_role_label(&mut out, t, Role::Assistant, None, &agent_label);
         }
         out.extend(crate::render::markdown_lines(partial, t, w));
         out.push(Line::raw(""));
@@ -423,7 +423,7 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
 
     // Optimistic echo: the just-sent message, until a refold carries it.
     if let Some(echo) = app.pending_echo.as_deref() {
-        push_role_label(&mut out, t, Role::User, &agent_label);
+        push_role_label(&mut out, t, Role::User, None, &agent_label);
         out.extend(crate::render::markdown_lines(echo, t, w));
         out.push(Line::from(Span::styled(
             "…sending",
@@ -435,10 +435,20 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
 }
 
 /// The `▍ you` / `▍ <agent>` turn header, where `<agent>` is the session's
-/// actual provider (claude / codex / copilot / opencode / pi).
-pub(super) fn push_role_label(out: &mut Vec<Line<'static>>, t: &Theme, role: Role, agent: &str) {
+/// actual provider (claude / codex / copilot / opencode / pi). A user turn
+/// another agent wrote is headed `▍ from <its name>`.
+pub(super) fn push_role_label(
+    out: &mut Vec<Line<'static>>,
+    t: &Theme,
+    role: Role,
+    from: Option<&str>,
+    agent: &str,
+) {
     let (label, color) = match role {
-        Role::User => ("▍ you".to_string(), t.accent),
+        Role::User => match from {
+            Some(from) => (format!("▍ from {from}"), t.accent),
+            None => ("▍ you".to_string(), t.accent),
+        },
         Role::Assistant => (format!("▍ {agent}"), t.ok),
     };
     out.push(Line::from(Span::styled(
@@ -712,10 +722,11 @@ mod tests {
         // (also the optimistic-echo path) stays a fixed "▍ you" regardless.
         let t = Theme::default();
         let mut out = Vec::new();
-        push_role_label(&mut out, &t, Role::Assistant, "codex");
-        push_role_label(&mut out, &t, Role::User, "codex");
+        push_role_label(&mut out, &t, Role::Assistant, None, "codex");
+        push_role_label(&mut out, &t, Role::User, None, "codex");
+        push_role_label(&mut out, &t, Role::User, Some("Juno"), "codex");
         let texts = line_texts(&out);
-        assert_eq!(texts, vec!["▍ codex", "▍ you"]);
+        assert_eq!(texts, vec!["▍ codex", "▍ you", "▍ from Juno"]);
         assert_eq!(out[0].spans[0].style.fg, Some(t.ok), "assistant in ok");
         assert!(out[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
         assert_eq!(out[1].spans[0].style.fg, Some(t.accent), "user in accent");

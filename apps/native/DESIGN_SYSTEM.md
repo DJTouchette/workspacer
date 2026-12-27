@@ -62,7 +62,8 @@ Chat prose is the exception: it follows Settings → Appearance → Conversation
 Pair an icon with the text beside it: `XS` 11 (captions/chips) · `SM` 12 (quiet buttons,
 metadata) · `MD` 13 (button icons, notice tones) · `LG` 14 (navigation rows, title
 actions) · `XL` 16 (standalone header icons) · `HERO` 20 (empty states). Brand marks use
-`provider_mark` / `provider_glyph` / `brand_badge`.
+`provider_mark` / `provider_glyph` / `brand_badge`. The assistant's own mark is
+`assistant_mark`: a peacock feather whose quill curls into a J.
 
 ## 4. Shape
 

@@ -131,6 +131,7 @@ bundled_icons!(
     "brand/claude.svg",
     "brand/openai.svg",
     "brand/antigravity.svg",
+    "brand/juno.svg",
     "lucide/file-diff.svg",
     "lucide/message-square-plus.svg",
     "lucide/user-round.svg",

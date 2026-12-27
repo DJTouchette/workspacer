@@ -110,6 +110,21 @@ fn status_carries_the_assistants_name_and_a_rename_is_published() {
         .save(json!({"agents":{"lookout":{"name":"Iris"}}}), false)
         .unwrap();
     assert_eq!(published(&lookout).unwrap()["name"], "Iris");
+    // What it sends another agent is from that name, whatever its session is
+    // labelled; another agent goes by its own label.
+    let hooks = crate::services::fleet::hooks::SessionHooks {
+        lookout: Some(lookout.clone()),
+        ..Default::default()
+    };
+    use crate::services::sessions::fleet_hooks::FleetHooks;
+    assert_eq!(
+        hooks.sender_header("lookout-1", "Juno"),
+        "[fleet] session:lookout-1 (Iris, the user's assistant) says:\n"
+    );
+    assert_eq!(
+        hooks.sender_header("w1", "Tests"),
+        "[fleet] session:w1 (Tests) says:\n"
+    );
     assert_eq!(lookout.status()["name"], "Iris");
     // Another writer of the file: read when the status is.
     std::fs::write(&path, "agents:\n  lookout:\n    name: Ada  Byron\n").unwrap();
@@ -2395,7 +2410,10 @@ async fn an_ended_thread_resumes_as_itself_under_its_parent_with_the_message() {
     assert_eq!(reply["delivered"], true);
     assert_eq!(
         reviver.resumes.lock().unwrap()[0],
-        json!({"resumeSessionId": "harbor-review", "message": "Finish the review."})
+        json!({
+            "resumeSessionId": "harbor-review",
+            "message": "[fleet] session:lookout-1 (Juno, the user's assistant) says:\nFinish the review.",
+        })
     );
     assert!(reviver.sends.lock().unwrap().is_empty());
     // The resumed session's first row may name no parent: the lineage holds.
