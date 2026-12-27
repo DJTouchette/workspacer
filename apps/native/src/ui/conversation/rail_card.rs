@@ -18,7 +18,6 @@ const CARD_WIDTH: f32 = 252.;
 const LIVE_WIDTH: f32 = 50.;
 /// From the chat's edge to the card, and from the card to the column.
 const GAPS: f32 = 20.;
-const RING: f32 = 24.;
 const BAR: f32 = 4.;
 /// Rows of one list a card shows before it says how many more there are.
 const ROWS: usize = 3;
@@ -134,49 +133,6 @@ fn limit(label: &'static str, window: Limit, p: Palette) -> Option<Div> {
             .child(heading(label, format!("{}%{left}", pct.round()), p))
             .child(bar((pct / 100.) as f32, color, p)),
     )
-}
-
-/// The context gauge as a ring, for the live rail.
-fn ring(pct: Option<f64>, p: Palette) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let line = px(3.);
-            let center = bounds.center();
-            let radius = (bounds.size.width - line) / 2.;
-            let at = |share: f32| {
-                let turn = share * std::f32::consts::TAU;
-                gpui::point(
-                    center.x + radius * turn.sin(),
-                    center.y - radius * turn.cos(),
-                )
-            };
-            let mut arc = |share: f32, color: gpui::Hsla| {
-                let mut path = gpui::PathBuilder::stroke(line);
-                path.move_to(at(0.));
-                // Two halves: an arc of a whole turn has no direction.
-                for to in [share.min(0.5), share] {
-                    path.arc_to(
-                        gpui::point(radius, radius),
-                        gpui::px(0.),
-                        false,
-                        true,
-                        at(to),
-                    );
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            };
-            arc(0.999, chrome::tonal(p, alpha::HOVER));
-            if let Some(pct) = pct {
-                let share = (pct / 100.).clamp(0.02, 0.999) as f32;
-                arc(share, rgb(gauge::gauge_color(Some(pct), p)).into());
-            }
-        },
-    )
-    .w(px(RING))
-    .h(px(RING))
 }
 
 impl Workspace {
@@ -772,13 +728,16 @@ impl Workspace {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         };
         let icon = |icon: Icon, color: u32| icon.size(px(icon_size::XL)).text_color(rgb(color));
-        let pct = session.context.reading().map(|r| r.pct.clamp(0., 100.));
         let running = bg::running(&session.tasks);
+        // Context stays out: the title's gauge has it.
+        let figures =
+            running > 0 || session.pull_request.is_some() || self.rail_changes(session).is_some();
         div()
             .debug_selector(|| "rail-live".into())
             .occlude()
             .w(px(LIVE_WIDTH))
-            .p_1()
+            .px_1()
+            .py_2()
             .rounded(px(LIVE_WIDTH / 2.))
             .bg(rgb(p.surface))
             .border_1()
@@ -788,16 +747,6 @@ impl Workspace {
             .flex_col()
             .items_center()
             .gap_1()
-            .child(
-                cell("rail-live-context", "Context in use".into())
-                    .rounded_t(px(LIVE_WIDTH / 2.))
-                    .pt_2()
-                    .child(ring(pct, p))
-                    .child(pct.map_or("—".into(), |pct| format!("{}%", pct.round())))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_feature(Screen::Session, window, cx)
-                    })),
-            )
             .when_some(self.rail_changes(session), |d, (all, _, turns)| {
                 d.child(
                     cell("rail-live-changes", format!("Changes over {turns} turns"))
@@ -835,7 +784,9 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_tasks(window, cx))),
                 )
             })
-            .child(div().w(px(20.)).h(px(1.)).bg(rgb(p.border)))
+            .when(figures, |d| {
+                d.child(div().w(px(20.)).h(px(1.)).bg(rgb(p.border)))
+            })
             .child(self.chat_actions(enabled, true, cx))
     }
 }
