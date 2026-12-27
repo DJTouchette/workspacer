@@ -1487,7 +1487,8 @@ fn the_owner_lets_one_paired_device_decide_tickets_and_sites(cx: &mut TestAppCon
     });
     visual.run_until_parked();
     use wks_native::topology::remote::Action;
-    let wanted: [(&str, &str, fn(&Action) -> bool); 2] = [
+    type Right = fn(&Action) -> bool;
+    let wanted: [(&str, &str, Right); 2] = [
         (
             "pairing-tickets-0",
             "pairing-tickets-1",
