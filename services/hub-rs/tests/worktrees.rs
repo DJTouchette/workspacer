@@ -61,7 +61,8 @@ async fn setup_timeout_kills_the_process_group_and_skips_successors() {
         report["failed"]["error"]
             .as_str()
             .unwrap()
-            .contains("timed out")
+            .contains("timed out"),
+        "{report}"
     );
     assert_eq!(report["skipped"], json!([skipped]));
     assert!(!dir.path().join("skipped").exists());
