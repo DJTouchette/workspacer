@@ -3,7 +3,7 @@ use std::{path::Path, process::Command, sync::Arc, time::Duration};
 use workspacer_hub::services::{
     shell::config::Config,
     workspace::worktrees::{
-        PullRequestHead, Worktrees, info, resolve_setup, review_worktree, run_setup, slug,
+        PullRequestHead, Restore, Worktrees, info, resolve_setup, review_worktree, run_setup, slug,
     },
 };
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -347,7 +347,42 @@ async fn a_review_checks_out_the_head_and_runs_nothing_of_it() {
     assert!(review_worktree(&child));
     assert!(!child.join("setup-ran").exists() && !fixture.ran.exists());
 
-    // An unreadable mark is not a reason to trust it.
+    // Deleted, they are never made again: the mark went with the folder.
+    for (gone, branch) in [(&child, "wks/child"), (&tree, "wks/review-7")] {
+        let check = async || {
+            let params = json!({"cwd":gone,"project":fixture.project});
+            workspacer_hub::services::workspace::git::call("worktrees.check", params)
+                .await
+                .unwrap()
+        };
+        let kept = fixture.dir.path().join("kept");
+        std::fs::rename(gone, &kept).unwrap();
+        let checked = check().await;
+        assert_eq!(checked["exists"], false, "{checked}");
+        assert!(checked["branch"].is_null(), "{checked}");
+        // Nor when git has forgotten the folder too.
+        git(&fixture.project, &["worktree", "prune"]);
+        assert!(check().await["branch"].is_null());
+        let restore = Restore {
+            cwd: fixture.project.to_str().unwrap().into(),
+            path: gone.to_str().unwrap().into(),
+            branch: branch.into(),
+        };
+        assert!(fixture.service.restore(restore).await.is_err());
+        assert!(!gone.exists());
+        std::fs::remove_dir_all(&kept).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_review_mark_is_not_trusted() {
+    let fixture = ReviewFixture::new();
+    let created = fixture
+        .service
+        .create_review(&fixture.project, "Review #7", &fixture.pull())
+        .await
+        .unwrap();
+    let tree = std::path::PathBuf::from(created.result["path"].as_str().unwrap());
     let own = git(
         &tree,
         &[&NO_HOOKS[..], &["rev-parse", "--absolute-git-dir"]].concat(),
@@ -712,4 +747,201 @@ async fn the_form_is_told_where_a_worktree_would_start() {
         .unwrap();
     assert!(bad["start"].is_null());
     assert!(bad["problem"].as_str().unwrap().contains("nope"), "{bad}");
+}
+
+async fn ask(method: &str, params: serde_json::Value) -> serde_json::Value {
+    workspacer_hub::services::workspace::git::call(method, params)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_projects_worktrees_say_what_each_still_holds() {
+    let repo = Cloned::new();
+    let at = |made: &serde_json::Value| std::path::PathBuf::from(made["path"].as_str().unwrap());
+    let own = |tree: &Path, args: &[&str]| {
+        let who = ["-c", "user.name=A", "-c", "user.email=a@example.test"];
+        git(tree, &[&who[..], args].concat())
+    };
+    let busy = at(&repo.made("busy", None).await);
+    let merged = at(&repo.made("merged", None).await);
+    let fresh = at(&repo.made("fresh", None).await);
+    let gone = at(&repo.made("gone", None).await);
+    let removed = at(&repo.made("removed", None).await);
+    let landed = at(&repo.made("landed", None).await);
+
+    own(&busy, &["commit", "-qm", "one", "--allow-empty"]);
+    std::fs::write(busy.join("draft.txt"), "draft").unwrap();
+    std::fs::write(busy.join(".gitignore"), "changed\n").unwrap();
+    for tree in [&merged, &landed] {
+        own(tree, &["commit", "-qm", "done", "--allow-empty"]);
+        git(tree, &["push", "-q", "origin", "HEAD:main"]);
+        git(&repo.project, &["fetch", "-q", "origin"]);
+        if tree == &merged {
+            own(&landed, &["rebase", "-q", "origin/main"]);
+        }
+    }
+    own(&removed, &["commit", "-qm", "unfinished", "--allow-empty"]);
+    // Deleted by hand, which git does not know; and the way git has.
+    std::fs::remove_dir_all(&gone).unwrap();
+    for tree in [&removed, &landed] {
+        git(
+            &repo.project,
+            &["worktree", "remove", tree.to_str().unwrap()],
+        );
+    }
+
+    // Asked from inside any of them, the answer is the same.
+    let listed = ask("worktrees.list", json!({"cwd":fresh})).await;
+    let rows = listed["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{listed}");
+    let row = |tree: &Path| {
+        let name = tree.file_name().unwrap().to_str().unwrap();
+        let ends = |r: &&serde_json::Value| Path::new(r["path"].as_str().unwrap()).ends_with(name);
+        rows.iter().find(ends).unwrap()
+    };
+    assert_eq!(rows[0]["main"], true);
+    assert!(Path::new(listed["root"].as_str().unwrap()).ends_with("repo"));
+    let busy_row = row(&busy);
+    assert_eq!(busy_row["branch"], "wks/busy");
+    assert_eq!(busy_row["changes"], 2, "{busy_row}");
+    assert_eq!(busy_row["unpushed"], 1);
+    assert_eq!(busy_row["ahead"], 1);
+    assert_eq!(busy_row["merged"], false);
+    assert_eq!(busy_row["default"], "main");
+    assert_eq!(row(&merged)["merged"], true, "{listed}");
+    assert_eq!(row(&merged)["unpushed"], 0);
+    assert_eq!(row(&fresh)["merged"], false, "nothing was ever done there");
+    assert_eq!(row(&fresh)["changes"], 0);
+    assert_eq!(row(&gone)["exists"], false);
+    // A branch whose folder is gone is named while it holds something.
+    let left = listed["branches"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{listed}");
+    assert_eq!(left[0]["branch"], "wks/removed");
+    assert_eq!(left[0]["ahead"], 1);
+    assert_eq!(left[0]["unpushed"], 1);
+
+    let checked = ask("worktrees.check", json!({"cwd":busy.join("apps")})).await;
+    assert_eq!(checked["changes"], 2, "{checked}");
+    assert_eq!(checked["unpushed"], 1);
+    let plain = ask("worktrees.check", json!({"cwd":repo.dir.path()})).await;
+    assert_eq!(plain["exists"], true);
+    assert!(plain["branch"].is_null());
+}
+
+#[tokio::test]
+async fn a_deleted_worktree_is_made_again_from_its_branch() {
+    let repo = Cloned::new();
+    let service = plain_service(repo.dir.path());
+    let restore = async |path: &Path, branch: &str| {
+        let params = Restore {
+            cwd: repo.project.to_str().unwrap().into(),
+            path: path.to_str().unwrap().into(),
+            branch: branch.into(),
+        };
+        service.restore(params).await
+    };
+    for (name, by_git) in [("by-hand", false), ("by-git", true)] {
+        let made = repo.made(name, None).await;
+        let tree = std::path::PathBuf::from(made["path"].as_str().unwrap());
+        let branch = made["branch"].as_str().unwrap();
+        git(&tree, &["config", "user.name", "Fixture"]);
+        git(&tree, &["config", "user.email", "fixture@example.test"]);
+        std::fs::write(tree.join("work.txt"), name).unwrap();
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-qm", "work"]);
+        let head = git(&tree, &["rev-parse", "HEAD"]);
+        assert!(restore(&tree, branch).await.is_err(), "it is still there");
+        if by_git {
+            git(
+                &repo.project,
+                &["worktree", "remove", tree.to_str().unwrap()],
+            );
+        } else {
+            std::fs::remove_dir_all(&tree).unwrap();
+        }
+        let before = repo.own();
+        let checked = ask(
+            "worktrees.check",
+            json!({"cwd":tree,"project":repo.project}),
+        )
+        .await;
+        assert_eq!(checked["exists"], false);
+        assert_eq!(checked["project"], true);
+        assert_eq!(checked["branch"], branch, "{checked}");
+        assert!(restore(&tree, "main").await.is_err());
+        assert!(!tree.exists());
+        let again = restore(&tree, branch).await.unwrap();
+        assert_eq!(again["branch"], branch);
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        assert_eq!(
+            std::fs::read_to_string(tree.join("work.txt")).unwrap(),
+            name
+        );
+        assert_eq!(repo.own(), before, "the project folder is as it was");
+    }
+
+    // Another folder has the branch now, or the branch is gone: no.
+    let made = repo.made("taken", None).await;
+    let tree = std::path::PathBuf::from(made["path"].as_str().unwrap());
+    std::fs::remove_dir_all(&tree).unwrap();
+    git(&repo.project, &["worktree", "prune"]);
+    git(&repo.project, &["checkout", "-q", "wks/taken"]);
+    let error = restore(&tree, "wks/taken").await.unwrap_err().to_string();
+    assert!(error.contains("is checked out in"), "{error}");
+    git(&repo.project, &["checkout", "-q", "main"]);
+    git(&repo.project, &["branch", "-qD", "wks/taken"]);
+    let checked = ask(
+        "worktrees.check",
+        json!({"cwd":tree,"project":repo.project}),
+    )
+    .await;
+    assert!(checked["branch"].is_null(), "{checked}");
+    // Not a folder this hub ever had.
+    let outside = repo.dir.path().join("elsewhere/by-hand");
+    assert!(restore(&outside, "wks/by-hand").await.is_err());
+    assert!(!outside.exists());
+}
+
+#[tokio::test]
+async fn updating_main_moves_only_main_and_only_forward() {
+    let repo = Cloned::new();
+    let tree = repo.made("done", None).await;
+    let tree = Path::new(tree["path"].as_str().unwrap());
+    let head = git(tree, &["rev-parse", "HEAD"]);
+    let new = repo.moves("main");
+    std::fs::write(repo.project.join("draft.txt"), "mine").unwrap();
+    // Checked out in the project folder: moved there, as a pull would.
+    let updated = ask("git.updateDefault", json!({"cwd":tree})).await;
+    assert_eq!(updated["branch"], "main");
+    assert_eq!(updated["commits"], 1, "{updated}");
+    assert!(Path::new(updated["path"].as_str().unwrap()).ends_with("repo"));
+    assert_eq!(git(&repo.project, &["rev-parse", "HEAD"]), new);
+    assert!(repo.project.join("draft.txt").is_file());
+    assert_eq!(git(tree, &["rev-parse", "HEAD"]), head, "not the worktree");
+
+    // Checked out nowhere: only the branch moves.
+    git(&repo.project, &["checkout", "-q", "-b", "mine"]);
+    let newer = repo.moves("main");
+    let updated = ask("git.updateDefault", json!({"cwd":repo.project})).await;
+    assert!(updated["path"].is_null(), "{updated}");
+    assert_eq!(git(&repo.project, &["rev-parse", "main"]), newer);
+    assert_eq!(git(&repo.project, &["rev-parse", "HEAD"]), new);
+
+    // Commits of its own on both sides: refused, and nothing moves.
+    git(&repo.project, &["checkout", "-q", "main"]);
+    git(&repo.project, &["commit", "-qm", "own", "--allow-empty"]);
+    let own = git(&repo.project, &["rev-parse", "HEAD"]);
+    repo.moves("main");
+    git(&repo.project, &["fetch", "-q", "origin"]);
+    let refused = workspacer_hub::services::workspace::git::call(
+        "git.updateDefault",
+        json!({"cwd":repo.project}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("1 commit"), "{refused}");
+    assert_eq!(git(&repo.project, &["rev-parse", "HEAD"]), own);
 }

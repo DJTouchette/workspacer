@@ -598,6 +598,7 @@ mod tests {
             effort: String::new(),
             permission_mode: String::new(),
             label: String::new(),
+            worktree: false,
         };
         assert!(submit.params().unwrap_err().contains("cannot be queued"));
         // The hub's rows: built-ins by provider, agents by id.

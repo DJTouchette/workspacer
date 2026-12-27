@@ -305,6 +305,18 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
                 .update(cx, |input, cx| input.set_value("Run the evals", window, cx));
         })
     });
+    // Its own worktree is remembered for that folder on that machine. Where
+    // it starts is decided there, so nothing is asked here.
+    click(&mut visual, "launch-worktree");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("launch-worktree-base").is_none());
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_requested());
+        assert!(
+            this.settings
+                .isolated_worktree(&this.project_scope, "gpu-box:/srv/models")
+        );
+    });
     effects(&mut commands);
     click(&mut visual, "launch-start");
     let sent = effects(&mut commands);
@@ -324,6 +336,7 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
     assert_eq!(params["host"], "gpu-box");
     assert_eq!(params["kind"], "spawn");
     assert_eq!(params["spawn"]["cwd"], "/srv/models");
+    assert_eq!(params["spawn"]["worktree"], true);
     assert_eq!(params["spawn"]["prompt"], "Run the evals");
     assert_eq!(params["spawn"]["provider"], "claude");
 

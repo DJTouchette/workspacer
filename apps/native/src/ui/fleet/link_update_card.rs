@@ -195,6 +195,12 @@ impl Workspace {
                     .child(face.rest),
             );
         }
+        let mut events = update.entries.iter().filter_map(|e| e.event.as_deref());
+        if events.any(|event| event == "merged")
+            && let Some(offers) = self.render_merged_offers(key, &update.url, cx)
+        {
+            card = card.child(div().pl_4().pr_3().pb_2().child(offers));
+        }
         // What the agent read, one quiet disclosure away, as on a wake.
         let original = format!("{key}-original");
         let expanded = self.chat.open.get(&original).copied().unwrap_or(false);

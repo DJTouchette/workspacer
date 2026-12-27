@@ -337,8 +337,14 @@ impl Workspace {
         {
             let (write, _) = self.tickets.writes.launch.take().expect("checked above");
             if let Change::Move { key, status, .. } = &write.change
+                && note(&outcome).is_none()
+                && self.extras.merged.moved(key)
+            {
+                self.extras.notice = format!("{key} moved to {status}.");
+            } else if let Change::Move { key, status, .. } = &write.change
                 && let Some(note) = note(&outcome)
             {
+                self.extras.merged.not_moved(key);
                 // The session is running whatever became of the ticket.
                 self.extras.notice = match outcome {
                     Outcome::Uncertain { .. } => {

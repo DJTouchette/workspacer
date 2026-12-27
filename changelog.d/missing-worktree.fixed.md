@@ -1,0 +1,1 @@
+- A session whose worktree was deleted says which folder is gone. Recreate the worktree from its branch and resume, or continue in the project.

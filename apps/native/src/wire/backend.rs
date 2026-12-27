@@ -48,7 +48,9 @@ const PEER_HISTORY_WITHIN: Duration = Duration::from_secs(3);
 fn answer_within(method: &str) -> Duration {
     match method {
         methods::GIT_COMMIT => COMMIT_ANSWER_WITHIN,
-        methods::GIT_PUSH | methods::GIT_PULL => TRANSFER_ANSWER_WITHIN,
+        methods::GIT_PUSH | methods::GIT_PULL | methods::GIT_UPDATE_DEFAULT => {
+            TRANSFER_ANSWER_WITHIN
+        }
         methods::GIT_FETCH => FETCH_ANSWER_WITHIN,
         methods::PR_CREATE => CREATE_ANSWER_WITHIN,
         methods::PR_DRAFT => DRAFT_ANSWER_WITHIN,
@@ -57,9 +59,11 @@ fn answer_within(method: &str) -> Duration {
         | methods::TICKETS_CREATE
         | methods::TICKETS_APPROVE_PROPOSAL
         | methods::TICKETS_EDIT_PROPOSAL => TICKET_ANSWER_WITHIN,
+        // A worktree's setup commands may run (300 s) after its checkout.
         methods::SESSIONS_SEND_MESSAGE
         | methods::SESSIONS_END_AND_RESUME
-        | methods::LOOKOUT_OPEN => LAUNCH_ANSWER_WITHIN,
+        | methods::LOOKOUT_OPEN
+        | methods::WORKTREES_RESTORE => LAUNCH_ANSWER_WITHIN,
         _ => ANSWER_WITHIN,
     }
 }

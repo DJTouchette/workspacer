@@ -295,6 +295,12 @@ pub(in crate::ui) fn notice_tone(text: &str) -> Tone {
         || lower.starts_with("removed from ")
         || lower == "pulled."
         || lower.starts_with("discarded changes to ")
+        || lower.starts_with("the worktree of ") && lower.ends_with(" is back.")
+        || lower.contains(" forward, to ")
+        || lower.contains(" moved to ")
+            && !lower.contains("not moved")
+            && !lower.contains("may not")
+        || lower.contains(" is up to date with ")
         || lower.contains(" change accepted:")
     {
         Tone::Success

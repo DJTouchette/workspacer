@@ -57,23 +57,36 @@ impl WorktreeUi {
 }
 
 impl Workspace {
-    /// The switch applies: a direct local launch (not a resume, not
-    /// queued) into a folder the hub says is a git repository.
+    /// The switch applies: a new session, here or queued, in a folder the hub
+    /// says is a git repository. A peer's folder cannot be asked about from
+    /// here: its hub refuses the work when it is none.
     pub(in crate::ui) fn worktree_offered(&self) -> bool {
         self.extras.resume.is_none()
             // A review always has one of its own.
             && self.reviews.start.is_none()
-            && self.queued_launch().is_none()
-            && matches!(self.inspection(), Some(Ok(Inspection::Repository { .. })))
+            && match self.launch_peer() {
+                Some(_) => !self.extras.launch_host_cwd.is_empty(),
+                None => matches!(self.inspection(), Some(Ok(Inspection::Repository { .. }))),
+            }
+    }
+
+    /// The folder the choice is remembered for: a peer's by its name.
+    fn worktree_project(&self) -> String {
+        match self.launch_peer() {
+            Some(peer) => format!("{peer}:{}", self.extras.launch_host_cwd),
+            None => self.projects.cwd.clone(),
+        }
     }
 
     /// The folder's repository has no commit yet: a worktree has nothing to
     /// start from.
     fn no_commits(&self) -> bool {
-        matches!(
-            self.inspection(),
-            Some(Ok(Inspection::Repository { unborn: true, .. }))
-        )
+        // The folder looked at is this machine's.
+        self.launch_peer().is_none()
+            && matches!(
+                self.inspection(),
+                Some(Ok(Inspection::Repository { unborn: true, .. }))
+            )
     }
 
     /// This launch asks for an isolated worktree.
@@ -84,14 +97,20 @@ impl Workspace {
                 Some(start) => start.worktree,
                 None => self
                     .settings
-                    .isolated_worktree(&self.project_scope, &self.projects.cwd),
+                    .isolated_worktree(&self.project_scope, &self.worktree_project()),
             }
+    }
+
+    /// Where it starts can be said and chosen: it is made now, on this hub.
+    /// Queued work gets its worktree when its turn comes.
+    fn worktree_starts_now(&self) -> bool {
+        self.worktree_requested() && self.queued_launch().is_none()
     }
 
     /// The base the user chose for this launch; none leaves it to the hub.
     pub(in crate::ui) fn worktree_base(&self) -> Option<String> {
         let (project, base) = self.extras.worktree.base.as_ref()?;
-        (self.worktree_requested() && same_dir(project, &self.projects.cwd)).then(|| base.clone())
+        (self.worktree_starts_now() && same_dir(project, &self.projects.cwd)).then(|| base.clone())
     }
 
     /// The form opened: what the remote has may have changed.
@@ -109,7 +128,7 @@ impl Workspace {
             self.extras.worktree.asked = None;
             return;
         }
-        if !self.worktree_requested() || !self.view.may_call(methods::WORKTREES_BASES) {
+        if !self.worktree_starts_now() || !self.view.may_call(methods::WORKTREES_BASES) {
             self.extras.worktree.menu = None;
             return;
         }
@@ -161,7 +180,7 @@ impl Workspace {
     /// bases to choose from. Nothing on a hub that does not say.
     fn render_worktree_start(&self, busy: bool, cx: &mut Context<Self>) -> Option<Div> {
         let slot = &self.view.workspace.worktree_bases;
-        if !self.worktree_requested()
+        if !self.worktree_starts_now()
             || !self.view.may_call(methods::WORKTREES_BASES)
             || slot.failure().is_some_and(hosts::unsupported)
         {
@@ -310,7 +329,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let (scope, project) = (self.project_scope.clone(), self.projects.cwd.clone());
+        let (scope, project) = (self.project_scope.clone(), self.worktree_project());
         self.settings.set_isolated_worktree(&scope, &project, on);
         self.save_settings(cx);
         self.sync_worktree_start(cx);
@@ -331,6 +350,9 @@ impl Workspace {
         let busy = busy || no_commits;
         let detail: SharedString = if no_commits {
             "Needs a first commit".into()
+        } else if on && self.queued_launch().is_some() {
+            "The agent gets a branch of its own in a separate folder, made from the newest default branch when its turn comes."
+                .into()
         } else if on {
             "The agent works on a branch of its own in a separate folder; the project folder stays as it is."
                 .into()

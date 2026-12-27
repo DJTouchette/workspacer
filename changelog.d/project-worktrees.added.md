@@ -1,0 +1,1 @@
+- Projects lists each folder's worktrees with their branch, session, uncommitted files, unpushed commits and whether they are merged. Open a session or start a new one there. Deleting a session for good names the work its worktree still holds.

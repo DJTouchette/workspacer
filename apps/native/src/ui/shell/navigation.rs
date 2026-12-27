@@ -390,6 +390,9 @@ impl Workspace {
         if screen == Screen::Projects {
             self.load_projects(cx);
         }
+        if screen == Screen::Conversation {
+            self.recheck_folder(cx);
+        }
         // The hub's child-agent access setting is shown fresh each visit.
         if screen == Screen::Settings
             && !self.demo
@@ -1060,6 +1063,7 @@ impl Workspace {
                             .child(header)
                             .children(self.render_project_notices(cx))
                             .children(self.render_identity_editor(cx))
+                            .children(self.render_worktrees(cx))
                             .when_some(self.projects.registry_error.clone(), |d, error| {
                                 d.child(chrome::notice_line(
                                     projects::registry_error_notice(&error),
@@ -1305,6 +1309,7 @@ impl Workspace {
         let path = project.path.to_string();
         let new_path = path.clone();
         let edit_path = path.clone();
+        let worktrees_path = path.clone();
         let pin_path = path.clone();
         let forget = project.clone();
         let groups = self.project_groups();
@@ -1423,6 +1428,23 @@ impl Workspace {
                         }))
                     }),
             )
+            .when(self.can_list_worktrees(), |d| {
+                let shown = self.worktrees_open(&worktrees_path);
+                d.child(
+                    self.icon_button(
+                        SharedString::from(format!("project-worktrees-{ix}")),
+                        "Worktrees of this folder and what they hold",
+                        Icon::empty().path("lucide/git-branch.svg"),
+                        true,
+                    )
+                    .debug_selector(move || format!("project-worktrees-{ix}"))
+                    .when(shown, |d| d.text_color(rgb(p.accent)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_worktrees(worktrees_path.clone(), cx);
+                    })),
+                )
+            })
             .child(
                 self.icon_button(
                     SharedString::from(format!("edit-project-{ix}")),

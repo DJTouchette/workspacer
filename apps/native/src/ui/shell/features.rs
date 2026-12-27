@@ -18,7 +18,7 @@ use wks_native::requests::TopologyRequest;
 use wks_native::requests::WorkspaceRequest;
 use wks_native::sessions::session::{attention_transition, one_line, wanted};
 
-const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
+const HANDOFF_DESCRIPTION: &str = "Start a new session with a brief of this one’s work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
 const MODEL_APPLY_NOTE: &str =
     "Applies to the session’s next work. A busy agent may queue the change.";
@@ -58,6 +58,8 @@ pub(in crate::ui) struct Extras {
     pub review_base: super::super::workspace::review::BaseInput,
     /// Where the New session form's worktree starts.
     pub worktree: super::super::launch::worktree::WorktreeUi,
+    pub worktrees: crate::ui::workspace::worktrees::WorktreesUi,
+    pub merged: crate::ui::workspace::merged::MergedUi,
     /// Review's Create pull request form: title, description and base.
     pub pr_title: Entity<InputState>,
     pub pr_body: Entity<InputState>,
@@ -473,6 +475,8 @@ impl Extras {
                 Workspace::typed_base,
             ),
             worktree: super::super::launch::worktree::WorktreeUi::new(window, cx),
+            worktrees: Default::default(),
+            merged: Default::default(),
             pr_title: cx.new(|cx| InputState::new(window, cx).placeholder("Title")),
             pr_body: cx.new(|cx| {
                 InputState::new(window, cx)

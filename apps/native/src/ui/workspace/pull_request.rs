@@ -715,6 +715,9 @@ impl Workspace {
         let asks = linked
             .then(|| self.render_pr_asks(link, details, cx))
             .flatten();
+        let offers = linked
+            .then(|| self.render_merged_offers("pr", &link.url, cx))
+            .flatten();
         let standing = standing(link, p);
         let facts = (!standing.is_empty()).then(|| {
             let mut facts = div()
@@ -805,6 +808,7 @@ impl Workspace {
             )
             .children(facts)
             .children(asks)
+            .children(offers)
             .child(
                 div()
                     .flex()
