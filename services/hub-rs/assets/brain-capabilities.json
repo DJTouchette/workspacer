@@ -148,6 +148,7 @@
     "git.commitDiff",
     "git.diff",
     "git.discard",
+    "git.fetch",
     "git.init",
     "git.log",
     "git.numstat",
@@ -282,7 +283,8 @@
     "ui.downloadProjectIcon",
     "ui.htmlCardDiff",
     "usage.refresh",
-    "workflows.request"
+    "workflows.request",
+    "worktrees.bases"
   ],
   "catalog": [
     "brain.info",

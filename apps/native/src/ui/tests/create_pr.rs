@@ -120,6 +120,8 @@ fn offer(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Option<Pr
 #[gpui::test]
 fn review_opens_a_pull_request_for_the_branch(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = review(cx, None);
+    // Room for the whole form in any system's font.
+    visual.simulate_resize(size(px(1400.), px(1100.)));
     // The branch is asked about once per checkout state, not per file
     // count: the same branch, upstream and commit ask nothing new.
     status(&workspace, &mut visual, 1, "feature/login", None, "abc1");
@@ -726,4 +728,36 @@ fn the_model_writes_the_description_when_asked(cx: &mut TestAppContext) {
     // Written over meanwhile: the user's words stay.
     ask(&mut visual, 6, written("Let people log in"));
     assert_eq!(title(&workspace, &visual), "Mine");
+}
+
+/// Only commits are proposed: the form says what stays behind, and goes to
+/// it without losing what was written.
+#[gpui::test]
+fn uncommitted_files_are_said_to_be_left_out(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = form(cx);
+    assert!(visual.debug_bounds("review-pr-uncommitted").is_none());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Changes { cwd: CWD.into() }),
+        60,
+        serde_json::json!({"branch": "feature/login", "ahead": 0, "behind": 0, "head": "abc1",
+            "root": CWD, "files": [{"path": "a.rs", "staged": " ", "unstaged": "M"},
+                {"path": "b.rs", "staged": "?", "unstaged": "?"}]}),
+    );
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("review-pr-uncommitted").is_some());
+    set_title(&workspace, &mut visual, "My words");
+    click(&mut visual, "review-pr-commit-first");
+    effects(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            assert!(!this.pr_form_open());
+            let message = this.extras.commit_message.read(cx).focus_handle(cx);
+            assert!(message.is_focused(window));
+        })
+    });
+    click(&mut visual, "review-create-pr");
+    assert_eq!(title(&workspace, &visual), "My words");
 }

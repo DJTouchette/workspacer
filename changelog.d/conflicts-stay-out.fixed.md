@@ -1,0 +1,1 @@
+- Stage all no longer stages files that still have merge conflicts, and a commit with conflict markers in it is refused. Changes lists conflicts first, says why Commit is off, and can ask the agent to resolve them.

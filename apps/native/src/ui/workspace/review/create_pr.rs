@@ -345,6 +345,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Put the form away, with its words, and go to the uncommitted files.
+    fn commit_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_pr_form(cx);
+        self.pick_review_mode(Mode::Changed, cx);
+        if !self.settings.review_panel {
+            self.settings.review_panel = true;
+            self.save_settings(cx);
+        }
+        self.extras
+            .commit_message
+            .update(cx, |input, cx| input.focus(window, cx));
+    }
+
     fn submit_pr(&mut self, cx: &mut Context<Self>) {
         if self.view.loading("pr-create") {
             return;
@@ -536,6 +549,7 @@ impl Workspace {
         let publishes = self
             .review_status()
             .is_some_and(|s| s.upstream.is_none() || s.ahead > 0);
+        let left_out = self.review_changes().len();
         let draft_on = self.review.pr.draft;
         let can_submit = self.view.shell.connected && !creating;
         self.diff_panel_shell()
@@ -651,6 +665,43 @@ impl Workspace {
                                 }))
                             }),
                     )
+                    .when(left_out > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "review-pr-uncommitted".into())
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    chrome::notice_line(
+                                        match left_out {
+                                            1 => "1 uncommitted file will not be included."
+                                                .to_owned(),
+                                            n => format!(
+                                                "{n} uncommitted files will not be included."
+                                            ),
+                                        },
+                                        chrome::Tone::Warning,
+                                        p,
+                                    )
+                                    .flex_1()
+                                    .min_w_0(),
+                                )
+                                .child(
+                                    self.small_action(
+                                        "review-pr-commit-first",
+                                        "Commit them first",
+                                        !creating,
+                                    )
+                                    .debug_selector(|| "review-pr-commit-first".into())
+                                    .when(!creating, |d| {
+                                        d.on_click(cx.listener(|this, _, window, cx| {
+                                            this.commit_first(window, cx)
+                                        }))
+                                    }),
+                                ),
+                        )
+                    })
                     .when(publishes, |d| {
                         d.child(
                             chrome::notice_line(

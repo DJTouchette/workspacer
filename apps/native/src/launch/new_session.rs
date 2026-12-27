@@ -25,6 +25,9 @@ pub struct NewSession {
     /// own (`launch.spawn {worktree: true}`); the hub falls back to `cwd`
     /// itself, and says why, when it cannot make one.
     pub worktree: bool,
+    /// What that branch starts from (`launch.spawn {worktreeBase}`); `None`
+    /// leaves it to the hub.
+    pub worktree_base: Option<String>,
     /// The hub launch profile (`profiles.*`) a fresh Claude launch starts
     /// with: the default one, edited in Settings. A resume sends none; the
     /// hub restarts a session with the profile it was launched with.
@@ -86,6 +89,9 @@ impl NewSession {
         } else if self.worktree {
             // A resume continues where the session already runs.
             params["worktree"] = json!(true);
+            if let Some(base) = &self.worktree_base {
+                params["worktreeBase"] = json!(base);
+            }
         }
         if let Some(pr) = &self.review {
             anyhow::ensure!(
@@ -96,6 +102,7 @@ impl NewSession {
             // It has a worktree of its own already.
             if let Some(map) = params.as_object_mut() {
                 map.remove("worktree");
+                map.remove("worktreeBase");
             }
         }
         if self.resume_session_id.is_none() && !self.references.is_empty() {
@@ -175,6 +182,9 @@ mod tests {
         assert!(launch.params().unwrap().get("worktree").is_none());
         launch.worktree = true;
         assert_eq!(launch.params().unwrap()["worktree"], true);
+        assert!(launch.params().unwrap().get("worktreeBase").is_none());
+        launch.worktree_base = Some("release/2".into());
+        assert_eq!(launch.params().unwrap()["worktreeBase"], "release/2");
         // A resume continues in the folder the session already runs in.
         launch.resume_session_id = Some("s1".into());
         assert!(launch.params().unwrap().get("worktree").is_none());

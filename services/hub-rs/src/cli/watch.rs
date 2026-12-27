@@ -297,6 +297,13 @@ fn verdict(turn: &TurnEnd) -> Outcome {
     }
 }
 
+/// Whether the transcript has had its chance to show how the turn ended. The
+/// engine reports a finished turn on its row, and the reply can reach the
+/// transcript a moment later. A turn may also have said nothing.
+fn told(turn: &TurnEnd, items: &[Value], idle: Duration) -> bool {
+    turn.outcome != TurnOutcome::Finished || answered(items).is_some() || idle > LOOK
+}
+
 /// Whether `text` is among the messages in `items`.
 fn reached(items: &[Value], text: &str) -> bool {
     items.iter().any(|item| {
@@ -459,9 +466,11 @@ impl Turn {
         let last = items.last() == all.last() && !waiting;
         let begun = self.worked && reached
             || sent_at(items).is_some_and(|sent| reached && turn_at(&row) >= sent);
+        let idle = *self.idle_since.get_or_insert_with(Instant::now);
         if last
             && begun
             && let Some(turn) = TurnEnd::read(&row["lastTurn"])
+            && (state != State::Idle || told(&turn, items, idle.elapsed()))
         {
             return Ok(Some(verdict(&turn)));
         }
@@ -596,6 +605,22 @@ mod tests {
         failed[3] = json!({"kind":"assistant_text","text":"overloaded"});
         assert!(answered(&failed).unwrap().is_err());
         assert_eq!(answered(turn_of(&failed, &next, &ours)), Some(Ok(())));
+    }
+    #[test]
+    fn a_finished_turn_waits_a_moment_for_its_reply_to_be_shown() {
+        let user = json!({"kind":"user_message","text":"go"});
+        let reply = json!({"kind":"assistant_text","message_id":"m","text":"done"});
+        let turn = |outcome| TurnEnd::read(&json!({"outcome":outcome,"at":5})).unwrap();
+        let finished = turn("finished");
+        let now = Duration::ZERO;
+        // The row was ahead of the transcript.
+        assert!(!told(&finished, &[], now));
+        assert!(!told(&finished, std::slice::from_ref(&user), now));
+        assert!(told(&finished, &[user.clone(), reply], now));
+        // It said nothing.
+        assert!(told(&finished, &[user], LOOK * 2));
+        // Why it failed is on the row itself.
+        assert!(told(&turn("failed"), &[], now));
     }
     #[test]
     fn a_message_is_outstanding_until_its_receipt_settles() {

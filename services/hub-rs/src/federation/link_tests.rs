@@ -112,8 +112,12 @@ async fn linked_with(address: std::net::SocketAddr, patience: Patience) -> (Hub,
         token: "link".into(),
         dispatch: false,
     };
+    let mut events = client.events();
     let manager = Manager::start_with(hub.handle(), vec![peer], patience).unwrap();
     connected(&manager, true, Duration::from_secs(5)).await;
+    // It counts as connected a moment before it says so. A test that listens
+    // from here on is to hear only what came after.
+    event(&mut events, "hub.peer.connected", Duration::from_secs(5)).await;
     (hub, manager, client)
 }
 /// The peer has read all the link said first, its topics among it.
