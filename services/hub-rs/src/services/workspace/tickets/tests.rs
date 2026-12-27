@@ -111,7 +111,7 @@ fn someone() -> crate::Caller {
         plugin_id: String::new(),
         token_id: "session".into(),
         relay_scope: None,
-        ticket_decider: None,
+        decider: None,
         hub_service: false,
     }
 }

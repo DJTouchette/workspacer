@@ -83,6 +83,7 @@
     "remote.pairingCode",
     "remote.pairingInfo",
     "remote.setSharing",
+    "remote.setSiteApprovals",
     "remote.setTicketApprovals",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",

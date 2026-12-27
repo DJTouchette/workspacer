@@ -23,7 +23,7 @@ const offline = (id) => {
 const bound = (params, card) => (card ? { ...params, requestId: card } : params);
 
 /** The engine's refusals of a decision on a card that is not up any more. */
-const SETTLED = /no longer the one awaiting|not awaiting approval|not asking a question|no parked decision|does not offer that always/i;
+const SETTLED = /question is no longer open|no longer the one awaiting|not awaiting approval|not asking a question|no parked decision|does not offer that always/i;
 const settledNotice = () => notice('Already settled: it was answered elsewhere, or the agent moved on.', 'warning');
 function decisionFailed(e, what) {
   const text = plainError(e);
@@ -43,6 +43,17 @@ export async function approve(id, decision, card, { always = '', reason = '', sa
   try {
     await call(qualify(id, 'sessions.approve'), bound(params, card));
     notice(said || (decision === 'no' ? 'Denied' : always ? 'Allowed for this session' : 'Allowed once'), 'success');
+    return true;
+  } catch (e) { decisionFailed(e, 'Could not answer'); return false; }
+}
+
+/** Answer whether `id`'s browser may open the site it asks for; `ask` is the
+ *  question on the card that was tapped. For good is said on the computer. */
+export async function decideSite(id, ask, allow) {
+  if (offline(id)) return false;
+  try {
+    await call('browser.decideSite', { sessionId: id, id: ask, allow, remember: false });
+    notice(allow ? 'Site allowed' : 'Site not allowed', 'success');
     return true;
   } catch (e) { decisionFailed(e, 'Could not answer'); return false; }
 }

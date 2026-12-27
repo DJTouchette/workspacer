@@ -207,7 +207,7 @@ An unattended agent that needs an approval **waits**. It is never approved or
 denied on a timer. `ps` shows what it wants, phones get the usual notification,
 and `run --wait`, `send --wait` and `wait` return 4 with the command that settles
 it. An agent whose browser waits for you to allow a site reads `needs site` and
-returns 4 as well; only the desktop app can answer that. `logs --follow` keeps following, since someone else may settle it.
+returns 4 as well; you answer that in the desktop app, or on a phone you let do it. `logs --follow` keeps following, since someone else may settle it.
 
 `approve`, `deny` and `answer` name the request the CLI just showed. If the agent
 has moved on to another, the hub refuses instead of settling the wrong one.

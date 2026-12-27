@@ -5,7 +5,7 @@
 import { loadTickets } from '../tickets.js';
 import { call, can, isOperator, bus } from '../bus.js';
 import {
-  sessions, status, isLive, isWorking, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
+  sessions, status, isLive, isWorking, siteAsk, canResume, titleOf, modelOf, effortOf, providerOf, permissionOf, accessOf, context, gaugeTone,
   costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
 } from '../store.js';
@@ -79,7 +79,7 @@ export function openMenu(s, { go }) {
     const cost = costOf(cur);
     return `<div class="scrim" data-x></div>
     <div class="islandx" role="dialog" aria-modal="true" aria-label="Session menu">
-      <div class="ixh"><span class="dot t-${working ? 'busy' : st.tone}"></span><span class="tt">${esc(titleOf(cur))}</span>
+      <div class="ixh"><span class="dot t-${working && !siteAsk(cur) ? 'busy' : st.tone}"></span><span class="tt">${esc(titleOf(cur))}</span>
         <span class="badge ${st.tone === 'muted' ? 'neutral' : st.tone}">${esc(st.label)}</span><button class="ibtn sm" data-x aria-label="Close">${ic('x', 's18')}</button></div>
       <div class="ctx">
         <div class="cl muted"><span>Context · ${esc(model)}</span><span class="r">${c ? `<b>${Math.round(c.pct)}%</b>${c.tokens && c.window ? ` · ${esc(fmtTokens(c.tokens))} / ${esc(fmtTokens(c.window))}` : ''}` : 'unknown'}</span></div>

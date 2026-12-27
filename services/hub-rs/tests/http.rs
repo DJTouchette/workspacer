@@ -61,6 +61,7 @@ async fn health_hides_topology_and_websocket_checks_credentials_host_and_origin(
             "remote.pairingCode",
             "remote.pairingInfo",
             "remote.setSharing",
+            "remote.setSiteApprovals",
             "remote.setTicketApprovals",
             "remote.tailscaleInfo",
             "remote.tailscaleServe",

@@ -22,7 +22,7 @@ fn caller() -> Caller {
         plugin_id: String::new(),
         token_id: "owner".into(),
         relay_scope: None,
-        ticket_decider: None,
+        decider: None,
         hub_service: false,
     }
 }

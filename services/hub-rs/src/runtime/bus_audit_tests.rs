@@ -1028,6 +1028,7 @@ async fn the_hubs_own_connection_never_speaks_for_the_user() {
     // Every hub answers these itself.
     let built_in = [
         workspacer_kernel::methods::REMOTE_SET_TICKET_APPROVALS,
+        workspacer_kernel::methods::REMOTE_SET_SITE_APPROVALS,
         workspacer_kernel::methods::BROWSER_DECIDE_SITE,
     ];
     for method in crate::auth::PERSONAL_METHODS {

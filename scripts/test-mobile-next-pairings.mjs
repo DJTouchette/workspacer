@@ -44,6 +44,7 @@ function fakeBus({ source, scope, methods }) {
       references: [{ kind: 'pullRequest', key: 'o/app#7', url: 'https://github.com/o/app/pull/7' }, { kind: 'pullRequest', key: 'o/lib#12', url: 'https://github.com/o/lib/pull/12', title: 'The part it needs' }, { kind: 'pullRequest', key: 'x', url: 'javascript:alert(1)' }] }),
     row('moved', 'Port the parser', { provider: 'codex', continuesFrom: 'before', settings: { model: 'gpt-5.5', permissionMode: 'default' } }),
     row('held', 'Tidy the docs', { queuedMessages: [{ id: 'q1', text: 'Then update the changelog', createdAt: now }], queuePaused: true }),
+    row('site', 'Compare the docs', { ambientState: 'responding', mode: 'responding', compacting: false, browserAsk: { id: 'q-1', site: 'https://docs.example.com', at: now } }),
     row('busy', 'Long build', { ambientState: 'thinking', mode: 'thinking', queuedMessages: [], queuePaused: false }),
   ];
   const edit = (seq, id, file, over = {}) => [{ seq, kind: 'tool_use', id, name: 'Edit', input: { file_path: '/w/app/' + file, old_string: 'a', new_string: 'b' }, timestamp: iso(300 - seq) },
@@ -62,6 +63,7 @@ function fakeBus({ source, scope, methods }) {
   talk.hands = [{ seq: 1, kind: 'user_message', text: 'Show me', timestamp: iso(210) },
     ...use(2, 'bd', 'mcp__workspacer__publish_board', { summary: 'Two layouts to choose from.', body: '<p>' }, 'published\nid: 0123456789abcdef0123456789abcdef\ntitle: Where the button goes\n'),
     { seq: 4, kind: 'assistant_text', message_id: 'h', text: 'Here is ![the page](shots/home.png), and [the parser](src/parse.rs:2). See [the notes](NOTES.md) too.', timestamp: iso(198) }];
+  talk.site = [{ seq: 1, kind: 'user_message', text: 'Does our retry match what their docs say?', timestamp: iso(70) }, { seq: 2, kind: 'assistant_text', message_id: 'st', text: 'I’ll open their page and compare.', timestamp: iso(62) }];
   talk.before = [{ seq: 1, kind: 'user_message', text: 'Port the parser to Rust', timestamp: iso(900) }, { seq: 2, kind: 'assistant_text', message_id: 'b', text: 'The lexer is done.', timestamp: iso(890) }];
   talk.moved = [{ seq: 1, kind: 'user_message', text: 'You are taking over an in-progress session from another AI coding agent.\n\nRead the brief.', timestamp: iso(800) },
     { seq: 2, kind: 'assistant_text', message_id: 'mv', text: 'I have read the brief.', timestamp: iso(790) }];
@@ -73,7 +75,7 @@ function fakeBus({ source, scope, methods }) {
     { id: 'j2', name: 'Tidy branches', enabled: false, proposedBy: 'session:worker', trigger: { kind: 'manual' }, action: { kind: 'shell', shell: { command: 'git branch -d old' } }, createdAt: 1, updatedAt: 1 },
     { id: 'j3', name: 'Weekly notes', enabled: true, trigger: { kind: 'manual' }, action: { kind: 'spawn', spawn: { cwd: '/w', prompt: 'write' } }, access: { mode: 'default', source: 'job' }, running: true, run: { jobId: 'j3', startedAt: now - 60000, status: 'waiting', sessionId: 's' }, createdAt: 1, updatedAt: 1 },
   ];
-  w.__calls = []; w.__refused = []; w.__hold = ''; w.__release = null; w.__rows = rows;
+  w.__calls = []; w.__refused = []; w.__hold = ''; w.__release = null; w.__rows = rows; w.__maySites = false;
   const may = (m) => methods.includes('*') || methods.includes(m);
   const answer = (method, p) => {
     switch (method) {
@@ -111,6 +113,16 @@ function fakeBus({ source, scope, methods }) {
       case 'sessions.queueSendNow': return queue(p, (s) => { s.queuedMessages = s.queuedMessages.filter((e) => e.id !== p.id); s.queuePaused = false; });
       case 'sessions.queueClear': return queue(p, (s) => { s.queuedMessages = []; s.queuePaused = false; });
       case 'sessions.queueResume': return queue(p, (s) => { s.queuedMessages = []; s.queuePaused = false; });
+      case 'remote.pairingInfo': return { scope, canManageTokens: false, decidesSites: w.__maySites };
+      // The hub's own checks: the right, and that the question is still open.
+      case 'browser.decideSite': {
+        const s = rows.find((r) => r.sessionId === p.sessionId);
+        if (!w.__maySites) throw new Error('owner-only methods require the authenticated server owner\'s connection');
+        if (!s.browserAsk || s.browserAsk.id !== p.id) throw new Error('That question is no longer open.');
+        delete s.browserAsk;
+        setTimeout(() => w.__event('sessions.snapshot', { ...s }), 0);
+        return { ok: true };
+      }
       case 'pr.get': return { url: p.url };
       case 'jobs.list': return { jobs };
       case 'jobs.history': return { runs: [{ jobId: p.id, status: 'error', startedAt: now - 7200000, finishedAt: now - 7140000, detail: 'exit status 2' }] };
@@ -378,6 +390,45 @@ await Promise.all(['view', 'triage', 'operator'].map(async (scope) => {
     say(!await it.has('.queue'), 'and the rest cleared');
   }
   await it.quiet('the queue');
+
+  // ── "Allow this site?" ──────────────────────────────────────────────────
+  await it.open('', '[data-id="site"]');
+  const waits = await it.text('[data-id="site"]');
+  say(/Open https:\/\/docs\.example\.com in its browser\?|Allow a site\?/.test(waits), 'the list says a site waits', waits);
+  await it.open('#/s/site', '[data-site-ask]');
+  const asked = await it.text('[data-site-ask]');
+  say(/https:\/\/docs\.example\.com/.test(asked) && /Answer on your computer/.test(asked) && !await it.has('[data-site]'), 'the site is named, and where to answer', asked);
+  say(scope === 'operator' ? /Settings → Remote → Paired devices/.test(asked) : /paired with Full control/.test(asked), 'and how this phone could', asked);
+  say(/A site is waiting/.test(await it.text('[data-line]')), 'under the chat too', await it.text('[data-line]'));
+  if (scope !== 'view') say(await it.has('[data-stop]'), 'the agent can still be stopped');
+  await it.shot('site-computer');
+  // The owner turns it on at the computer: the open page hears of it.
+  await page.evaluate(() => { window.__maySites = true; window.__event('tickets.proposalsChanged', {}); }); await sleep(250);
+  if (scope !== 'operator') say(!await it.has('[data-site]') && !(await it.calls('remote.pairingInfo')).length, 'which only Full control can be given');
+  else {
+    say(await it.has('[data-site="yes"]') && await it.has('[data-site="no"]') && !/Settings →/.test(await it.text('[data-site-ask]')), 'allowed by the owner, it has the buttons', await it.text('[data-site-ask]'));
+    await it.shot('site');
+    await it.tap('[data-site="yes"]');
+    say(!(await it.calls('browser.decideSite')).length, 'which take no tap the moment they come up');
+    await sleep(900);
+    // Answered at the computer, and another asked meanwhile.
+    const next = (id, site) => page.evaluate(([id, site]) => { const s = window.__rows.find((r) => r.sessionId === 'site'); s.browserAsk = { id, site, at: Date.now() }; window.__event('sessions.snapshot', { ...s }); }, [id, site]);
+    await next('q-2', 'https://other.example.net:8443'); await sleep(150);
+    await it.tap('[data-site="yes"]');
+    say(!(await it.calls('browser.decideSite')).length && /other\.example\.net:8443/.test(await it.text('[data-site-ask]')), 'nor does the next question’s card');
+    await sleep(900);
+    await it.tap('[data-site="yes"]'); await sleep(200);
+    say(JSON.stringify(await it.calls('browser.decideSite')) === '[{"sessionId":"site","id":"q-2","allow":true,"remember":false}]', 'Allow once answers the question shown', JSON.stringify(await it.calls('browser.decideSite')));
+    say(!await it.has('[data-site-ask]'), 'and its card goes');
+    await next('q-3', 'https://third.example.org'); await sleep(1000);
+    await it.tap('[data-site="no"]'); await sleep(200);
+    say((await it.calls('browser.decideSite')).at(-1).allow === false && !await it.has('[data-site-ask]'), 'so does Don’t allow');
+    // The right goes while the card is up.
+    await next('q-4', 'https://fourth.example.org'); await sleep(200);
+    await page.evaluate(() => { window.__maySites = false; window.__event('tickets.proposalsChanged', {}); }); await sleep(250);
+    say(await it.has('[data-site-ask]') && !await it.has('[data-site]'), 'taken away, the buttons go at once');
+  }
+  await it.quiet('a site to allow');
 
   // ── a computer that does not answer ─────────────────────────────────────
   await page.clock.install();

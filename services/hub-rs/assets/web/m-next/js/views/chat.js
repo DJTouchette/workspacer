@@ -1,11 +1,11 @@
 // Chat: native's conversation in a phone. A title island at the top (tap it
 // for the session menu), the transcript ending in whatever needs you (question
 // / approval), and a dock with the paused + cache-cold note and the composer.
-import { bus, can, call, offlineLabel, awayText, reconnectNow } from '../bus.js';
+import { bus, can, call, isOperator, offlineLabel, awayText, reconnectNow } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
-  resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, needsYou, drafts, loadOlder, earlierOf, restingLeft,
+  resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, siteAsk, needsYou, drafts, loadOlder, earlierOf, restingLeft,
 } from '../store.js';
 import { markSeen } from '../sidebar.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
@@ -23,6 +23,7 @@ import { pictures, openFile } from '../files.js';
 import { queueHtml, queueClick, canQueue, enqueue } from './queue.js';
 import { openTasks } from './tasks.js';
 import * as tickets from '../tickets.js';
+import * as sites from '../sites.js';
 import { approvalBody, planOf } from './approval.js';
 import { cardHtml, lineHtml, whereHtml, cardClick, settler, markCut } from './tickets.js';
 
@@ -159,6 +160,13 @@ export function mount(root, ctx, sessionId) {
       const reason = !yes && note ? note.text.trim() : '';
       t.disabled = true;
       if (await act.approve(sessionId, t.dataset.approve, shownCard(t), { always: t.dataset.always, reason, said: plan && (yes ? 'Plan approved' : 'Kept planning') })) { note = null; decided = true; renderDock(); }
+      else t.disabled = false;
+      return;
+    }
+    if (t.dataset.site && s) {
+      if (justSwapped()) return;
+      t.disabled = true;
+      if (await act.decideSite(sessionId, shownCard(t), t.dataset.site === 'yes')) { decided = true; renderDock(); }
       else t.disabled = false;
       return;
     }
@@ -339,7 +347,7 @@ export function mount(root, ctx, sessionId) {
     const st = status(s);
     const c = context(s);
     const model = modelName(modelOf(s)) || (providerOf(s) === 'codex' ? 'Codex' : 'Claude');
-    const dot = isWorking(s) ? 'busy' : st.tone;
+    const dot = isWorking(s) && !siteAsk(s) ? 'busy' : st.tone;
     island.innerHTML = `<span class="dot t-${dot}"></span><span class="tt">${esc(titleOf(s))}</span>` +
       `<button class="mchip ${providerOf(s) === 'claude' ? '' : 'other'}" data-model aria-label="Model ${esc(model)}">${mark(providerOf(s), 's12')}${esc(model.split(' ').slice(0, 2).join(' '))}${act.canSwitch() && isLive(s) && !readOnlyLookout(s) ? ic('chevron-down', 's12') : ''}</button>` +
       (c ? `<span class="gauge" aria-label="Context ${Math.round(c.pct)}%"><i style="width:${Math.min(100, c.pct)}%;background:var(--wks-${gaugeTone(c.pct)})"></i></span>` : '');
@@ -551,7 +559,8 @@ export function mount(root, ctx, sessionId) {
     // it waits on is named; the controls are not offered.
     if (readOnlyLookout(s)) {
       const waits = s.pendingApproval ? `It is waiting for approval of ${s.pendingApproval.toolName || 'a tool'}.`
-        : s.pendingQuestions && s.pendingQuestions.length ? 'It is waiting for an answer.' : '';
+        : s.pendingQuestions && s.pendingQuestions.length ? 'It is waiting for an answer.'
+          : siteAsk(s) ? `Its browser is waiting to open ${siteAsk(s).site}.` : '';
       return `<div class="note" data-readonly>${ic('info', 's16 muted')}<div><div class="nt">Read-only here</div><div class="nb">${esc(readOnlyLine(s))}${waits ? ' ' + esc(waits) : ''}</div></div></div>`;
     }
     if (hubDown(s)) {
@@ -589,7 +598,8 @@ export function mount(root, ctx, sessionId) {
   function askHtml(s) {
     if (readOnlyLookout(s) || hubDown(s)) return '';
     if (s.pendingQuestions && s.pendingQuestions.length) return questionHtml(s);
-    return s.pendingApproval ? approvalHtml(s) : '';
+    if (s.pendingApproval) return approvalHtml(s);
+    return isLive(s) && siteAsk(s) ? siteHtml(s) : '';
   }
   const askBox = $('[data-ask]'), waiting = $('[data-waiting]');
   const reading = () => ({ top: root.querySelector('.chattop').getBoundingClientRect().bottom, bottom: dock.getBoundingClientRect().top });
@@ -614,7 +624,7 @@ export function mount(root, ctx, sessionId) {
     }
     if (away) {
       const n = (s.pendingQuestions || []).length;
-      const html = `<span class="dot"></span><span class="tx">Waiting on you · ${esc(n > 1 ? n + ' questions' : n ? 'Question' : planOf(s.pendingApproval) ? 'Plan ready' : 'Permission · ' + (s.pendingApproval.toolName || 'Tool'))}</span>${ic('arrow-right', 's14')}`;
+      const html = `<span class="dot"></span><span class="tx">Waiting on you · ${esc(n > 1 ? n + ' questions' : n ? 'Question' : !s.pendingApproval ? 'Allow a site?' : planOf(s.pendingApproval) ? 'Plan ready' : 'Permission · ' + (s.pendingApproval.toolName || 'Tool'))}</span>${ic('arrow-right', 's14')}`;
       if (waiting.innerHTML !== html) waiting.innerHTML = html;
     }
     waiting.hidden = !away;
@@ -641,7 +651,7 @@ export function mount(root, ctx, sessionId) {
   const settle_ = settler($('[data-ticket]'));
   function ticketHtml(s) {
     if (hubOf(s) || readOnlyLookout(s)) return '';
-    const urgent = !!s.pendingApproval || !!(s.pendingQuestions && s.pendingQuestions.length);
+    const urgent = needsYou(s);
     if (!tickets.mayDecide()) { ticketShown = ''; return tickets.waitingIn(sessionId) && !urgent ? whereHtml() : ''; }
     const p = tickets.find(ticketShown) || tickets.next(sessionId);
     if (!p) return '';
@@ -657,7 +667,10 @@ export function mount(root, ctx, sessionId) {
   // And a card that has just taken another's place may be under a thumb that
   // was aiming at that one: Allow and Deny wait until it has been up a moment.
   let cardSince = 0, drawnCard = null;
-  const askKey = (s) => (isBlocked(s) ? cardId(s) || JSON.stringify(s.pendingApproval || s.pendingQuestions) : '');
+  // A site's card is another one once it has buttons: they come up under the
+  // thumb as a new card's do.
+  const askKey = (s) => (isBlocked(s) ? cardId(s) || JSON.stringify(s.pendingApproval || s.pendingQuestions)
+    : siteAsk(s) ? `site:${siteAsk(s).id}:${maySite()}` : '');
   function justSwapped() {
     if (Date.now() - cardSince >= CARD_SETTLE_MS) return false;
     notice('A new request just appeared. Check it, then tap again.', 'warning');
@@ -679,7 +692,7 @@ export function mount(root, ctx, sessionId) {
     .filter((o) => o.sessionId !== sessionId && needsYou(o) && !isArchived(o.sessionId) && !readOnlyLookout(o))
     .sort((a, b) => (a.lastActivity || 0) - (b.lastActivity || 0));
   function drawNext(s) {
-    const n = decided && !isBlocked(s) ? othersWaiting().length : 0, el = $('[data-next]');
+    const n = decided && !needsYou(s) ? othersWaiting().length : 0, el = $('[data-next]');
     if (n) setHtml(el, `<span class="dot"></span><span class="tx">${n} more waiting</span>${ic('arrow-right', 's14')}`);
     el.hidden = !n;
   }
@@ -707,6 +720,21 @@ export function mount(root, ctx, sessionId) {
       ${always.map((o) => `<button class="btn block" data-approve="yes" data-always="${esc(o.id)}">${esc(o.label)}</button>`).join('')}
       ${notes ? `<button class="disc" data-note-open>${no} with a note…</button>` : ''}`}
       ${allowed ? '' : '<div class="faint small">This device’s token cannot approve tools.</div>'}
+    </div>`;
+  }
+
+  // A linked machine asks its own owner: the hub here cannot pass an answer on.
+  const maySite = () => sites.mayDecide && !hubOf(sessions.get(sessionId));
+  function siteHtml(s) {
+    const ask = siteAsk(s), may = maySite();
+    const where = hubOf(s) ? `Answer on ${esc(hubOf(s))}, the computer it runs on.`
+      : `Answer on your computer. ${isOperator() ? 'To answer on this phone too, allow it there: Settings → Remote → Paired devices.'
+        : 'A phone can only be allowed to answer when it is paired with Full control.'}`;
+    return `<div class="ask" data-card="${esc(ask.id)}" data-site-ask role="region" aria-label="Allow a site?">
+      <div class="ah"><span class="dot"></span>Allow a site?</div>
+      <div class="ap">${ic('globe', 's18 t-accent')}<div><div class="td muted">The agent wants to open</div><div class="tn">${esc(ask.site)}</div></div></div>
+      ${may ? '<div class="row2 ratio"><button class="btn block" data-site="no">Don’t allow</button><button class="btn block primary" data-site="yes">Allow once</button></div>' : ''}
+      <div class="${may ? 'faint' : 'muted'} small">${may ? 'Your answer holds until this browser closes. To always allow the site, answer on your computer.' : where}</div>
     </div>`;
   }
 
@@ -786,6 +814,7 @@ export function mount(root, ctx, sessionId) {
     // status line
     let line = '';
     if (!bus.connected) line = `<span class="t-warning">${offlineLabel()}</span>`;
+    else if (siteAsk(s) && live && !isBlocked(s) && !hubDown(s)) line = '<span>A site is waiting to be allowed…</span>';
     else if (working) {
       // The turn started at the last message you sent, when the transcript
       // has it; otherwise when this phone first saw it working.

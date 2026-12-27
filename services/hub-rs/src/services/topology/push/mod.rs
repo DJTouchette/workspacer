@@ -977,7 +977,7 @@ pub(crate) fn install(
                     records.iter().any(|record| {
                         record.id() == fingerprint
                             && !record.expired(now)
-                            && record.decides_ticket_changes()
+                            && record.decides(crate::auth::DecisionRight::Tickets)
                     })
                 })
     });

@@ -71,6 +71,9 @@ function fold(snap, whole = false) {
   // when a card has none, and a held one would name the card before it.
   if (next !== snap && !('pendingRequestId' in snap) && ['pendingApproval', 'pendingQuestions'].some((k) => k in snap)) delete next.pendingRequestId;
   if (next !== snap && 'queuedMessages' in snap) for (const k of QUEUE_REST) if (!(k in snap)) delete next[k];
+  // Answered: a row told in full (`compacting`, as the hub's sidebar reads it)
+  // names the site its browser waits for, or there is none.
+  if (next !== snap && (whole || typeof snap.compacting === 'boolean') && !('browserAsk' in snap)) delete next.browserAsk;
   if (next !== snap && whole) for (const k of ['pullRequest', 'references']) if (!(k in snap)) delete next[k];
   sessions.set(snap.sessionId, next);
 }
@@ -328,6 +331,13 @@ export async function undoCleanup() {
 // ── session state ─────────────────────────────────────────────────────────
 export const isLive = (s) => !!s && s.status !== 'ended' && s.mode !== 'stopped';
 export const isBlocked = (s) => !!(s && (s.pendingApproval || (s.pendingQuestions && s.pendingQuestions.length)));
+/** The site a session's browser holds a page for until someone allows it:
+ *  `{id, site}`, or null. Not in `isBlocked`: the agent is told after a while
+ *  that nobody answered and goes on, so it can be stopped or written to. */
+export const siteAsk = (s) => {
+  const ask = s && s.browserAsk;
+  return ask && typeof ask.id === 'string' && ask.id && typeof ask.site === 'string' && ask.site ? ask : null;
+};
 const WORKING = new Set(['streaming', 'thinking', 'responding', 'working', 'running']);
 export const isWorking = (s) => {
   // A down hub's snapshots are frozen at the moment the link dropped.
@@ -340,10 +350,9 @@ export const restingLeft = (s) => {
   const until = s && (s.restingUntil ?? s.resting_until);
   return isWorking(s) && typeof until === 'number' ? Math.max(0, until - Date.now()) : 0;
 };
-/** Stopped by the host closing rather than ended: resumable from the composer.
- *  A linked machine's row says so itself: `kept` is this hub's own set. */
+/** Stopped by the host closing rather than ended: resumable from the composer. */
 export const isPaused = (s) =>
-  !!s && !isLive(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
+  !!s && !isLive(s) && kept.has(s.sessionId) && !ended.has(s.sessionId) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
 const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
 /** A stopped session of one of them can be resumed by sending. */
@@ -363,6 +372,7 @@ function snapshotStatus(s) {
   if (!isLive(s)) return isPaused(s) ? { label: 'Paused', tone: 'accent' } : { label: 'Ended', tone: 'muted' };
   if (s.pendingApproval) return { label: 'Needs approval', tone: 'warning' };
   if (s.pendingQuestions && s.pendingQuestions.length) return { label: 'Needs your input', tone: 'warning' };
+  if (siteAsk(s)) return { label: 'Allow a site?', tone: 'warning' };
   if (s.starting) return { label: 'Starting', tone: 'muted' };
   const a = s.ambientState || s.mode || '';
   if (WORKING.has(a)) return { label: 'Working', tone: 'busy' };
@@ -373,7 +383,7 @@ function snapshotStatus(s) {
   if (a === 'idle' || a === 'input') return { label: 'Idle', tone: 'muted' };
   return { label: 'Session', tone: 'muted' };
 }
-export const needsYou = (s) => isLive(s) && !hubDown(s) && isBlocked(s);
+export const needsYou = (s) => isLive(s) && !hubDown(s) && (isBlocked(s) || !!siteAsk(s));
 
 /** The row title: the launch label (or hub auto-title), else the folder. */
 export const titleOf = (s) => (s && (s.label || s.customName || s.name || s.title)) || basename(s && s.cwd) ||
