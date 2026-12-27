@@ -489,7 +489,7 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
         }
     } else {
         crate::workspace::pull_requests::attention_transition(
-            old.pull_request.as_ref()?,
+            old.pull_request.as_ref(),
             new.pull_request.as_ref()?,
         )
     }

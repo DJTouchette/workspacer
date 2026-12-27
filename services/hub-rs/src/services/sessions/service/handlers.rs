@@ -2048,6 +2048,7 @@ mod tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         })
     }
 

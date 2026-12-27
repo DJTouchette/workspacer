@@ -81,6 +81,8 @@ struct Sessions {
     evicted: Arc<sidebar_fill::Evicted>,
     /// Sessions whose usage is still to be read (see `usage_fill`).
     usage_pending: usage_fill::Pending,
+    /// Sessions whose turn ended, for the link watch.
+    turn_ends: watch::TurnEnds,
 }
 
 pub(crate) async fn install(
@@ -116,6 +118,7 @@ pub(crate) async fn install(
         idle_resumes: Default::default(),
         evicted: Default::default(),
         usage_pending: Default::default(),
+        turn_ends: Default::default(),
         pull_requests: services.pull_requests.clone(),
         ticket_proposals: services.ticket_proposals.clone(),
         references: services.session_references(),
@@ -946,9 +949,17 @@ impl Sessions {
         {
             eprintln!("session credential revocation failed; will retry: {error}");
         }
+        let busy = |row: &Value| row["mode"] == "responding";
+        let worked = pending.worked || {
+            let rows = self.rows.read().unwrap();
+            rows.get(id.as_str()).is_some_and(busy)
+        };
         let Some(row) = self.project(id, row) else {
             return Ok(true);
         };
+        if worked && !busy(&row) && self.pull_requests.is_some() {
+            self.turn_ends.mark(id);
+        }
         if deferred.urgent(&row) {
             self.record_history(vec![row.clone()]).await;
         }
@@ -1483,6 +1494,7 @@ mod projection_tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         let http = reqwest::Client::new();
         for (id, event) in [("worker", "SessionStart"), ("worker", "UserPromptSubmit")] {
@@ -1612,6 +1624,7 @@ mod projection_tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
@@ -1711,6 +1724,7 @@ mod projection_tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         let (updates, receiver) = broadcast::channel(16);
         for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
@@ -1826,6 +1840,7 @@ mod projection_tests {
                 idle_resumes: Default::default(),
                 evicted: Arc::new(evicted),
                 usage_pending: Default::default(),
+                turn_ends: Default::default(),
             }))
         };
         let ids = |rows: &Value| -> std::collections::BTreeSet<String> {
@@ -1992,6 +2007,7 @@ mod projection_tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         let now = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)?;
@@ -2183,6 +2199,7 @@ mod projection_tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         service
             .evicted
@@ -2285,6 +2302,7 @@ mod projection_tests {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         let pr = |number: u64| -> PullRequest {
             serde_json::from_value(json!({

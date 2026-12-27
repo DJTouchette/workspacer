@@ -99,6 +99,7 @@ impl Rig {
             idle_resumes: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
+            turn_ends: Default::default(),
         });
         Ok(Self {
             sessions,
@@ -300,6 +301,7 @@ async fn sessions_sharing_a_directory_share_the_lookup_and_all_link() -> Result<
     service.links.set("unlinked", Link::unlinked())?;
     let mut adapter = PullRequests::new(&rig.sessions, service.clone());
     adapter.auto_link().await;
+    assert!(rig.pass(&service).await.is_empty());
     for id in ["a", "b"] {
         let link = service.links.get(id).expect(id);
         assert_eq!(link.url.as_deref(), Some(GITHUB_PR));
@@ -798,4 +800,265 @@ async fn the_watch_task_outlives_a_panicking_pass() -> Result<()> {
     assert!(!watch.is_finished());
     watch.abort();
     rig.close().await
+}
+
+/// A repository on `branch`, whose remote is the stand-in's.
+fn on_branch(branch: &str) -> Result<tempfile::TempDir> {
+    let repo = tempfile::tempdir()?;
+    git(repo.path(), &["init", "-q", "-b", branch]);
+    git(
+        repo.path(),
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
+    Ok(repo)
+}
+
+impl Rig {
+    fn change(&self, session: &str, key: &str, value: Value) {
+        self.sessions
+            .rows
+            .write()
+            .unwrap()
+            .get_mut(session)
+            .unwrap()[key] = value;
+    }
+}
+
+const BEGAN: &str = "2026-12-01T10:00:00Z";
+const BEFORE: &str = "2026-12-01T09:59:00Z";
+const AFTER: &str = "2026-12-01T10:20:00Z";
+
+/// What went wrong before the first read of a pull request made during the
+/// session is told; on an older one, or one a person linked, it is not.
+#[tokio::test]
+async fn trouble_before_the_first_read_of_a_new_pull_request_is_news() -> Result<()> {
+    let repo = on_branch("feature/login")?;
+    let cwd = repo.path().to_str().unwrap();
+    let trouble = |created: &str| {
+        json!({"createdAt": created, "mergeable": "CONFLICTING",
+            "commits": commits("one", &[FAIL, PASS]),
+            "reviews": {"nodes": [review("R1", "CHANGES_REQUESTED", "Split it")]}})
+    };
+    for (source, created, told) in [
+        (Source::Branch, AFTER, true),
+        (Source::Branch, BEFORE, false),
+        (Source::Agent, AFTER, true),
+        (Source::Agent, BEFORE, false),
+        (Source::User, AFTER, false),
+    ] {
+        let rig = Rig::new(&["a"], cwd).await?;
+        rig.change("a", "started_at", json!(BEGAN));
+        let discussion: Discussion = Arc::new(Mutex::new(vec![(1, vec![1])]));
+        let (service, _) = fake(github_with(
+            discussion,
+            Arc::new(Mutex::new(trouble(created))),
+        ))
+        .await;
+        let service = Arc::new(service);
+        if source == Source::Branch {
+            let mut adapter = PullRequests::new(&rig.sessions, service.clone());
+            adapter.auto_link().await;
+        } else {
+            service
+                .links
+                .set("a", Link::new(GITHUB_PR.into(), source, None))?;
+        }
+        let first = rig.pass(&service).await;
+        assert_eq!(first.len(), usize::from(told), "{source:?} {created}");
+        if told {
+            let text = &first[0].1;
+            for part in [
+                "(event ci-failed)",
+                "(event conflicts)",
+                "(event changes-requested)",
+                "say 1",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+        }
+        let row = service.links.get("a").unwrap().wire().unwrap();
+        assert_eq!(row["duringSession"] == true, told);
+        assert!(rig.pass(&service).await.is_empty(), "once");
+        rig.close().await?;
+    }
+    Ok(())
+}
+
+/// Checks still running at the first read are told when they fail, and the
+/// pull request the app opened counts as the session's whoever asked for it.
+#[tokio::test]
+async fn a_pull_request_opened_here_is_the_sessions_own() -> Result<()> {
+    let mut rig = Rig::new(&["a"], "").await?;
+    rig.change("a", "started_at", json!(BEGAN));
+    let fields = Arc::new(Mutex::new(
+        json!({"createdAt": AFTER, "commits": commits("one", &[FAIL])}),
+    ));
+    let (service, _) = fake(github_with(Default::default(), fields)).await;
+    let service = Arc::new(service);
+    Arc::get_mut(&mut rig.sessions).unwrap().pull_requests = Some(service.clone());
+    let pr = service
+        .pull_request(&service.parse(GITHUB_PR, None)?)
+        .await?;
+    rig.sessions
+        .link_opened_pull_request("a".into(), pr, Source::User)
+        .await?;
+    let told = rig.pass(&service).await;
+    assert!(told[0].1.contains("(event ci-failed)"));
+    rig.close().await
+}
+
+/// The branch is looked up again once a turn ends, without waiting for the
+/// next round, but not for every one of a burst of short turns.
+#[tokio::test]
+async fn a_turn_that_ended_looks_its_branch_up_again() -> Result<()> {
+    let repo = on_branch("feature/login")?;
+    let rig = Rig::new(&["a"], repo.path().to_str().unwrap()).await?;
+    let (service, requests) = fake(Arc::new(|_: &Seen| {
+        (
+            200,
+            json!({"data": {"repository": {"pullRequests": {"nodes": []}}}}),
+        )
+    }))
+    .await;
+    let mut adapter = PullRequests::new(&rig.sessions, Arc::new(service));
+    let later = async |seconds| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    let lookups = || count(&requests, "pullRequests(");
+    let turn = BTreeSet::from(["a".to_owned()]);
+    adapter.auto_link().await;
+    assert_eq!(lookups(), 1);
+    adapter.turns_ended(&turn);
+    adapter.auto_link().await;
+    assert_eq!(lookups(), 1, "just looked");
+    later(30).await;
+    adapter.auto_link().await;
+    assert_eq!(lookups(), 2, "the turn was not forgotten");
+    later(30).await;
+    adapter.auto_link().await;
+    assert_eq!(lookups(), 2, "no turn since");
+    adapter.turns_ended(&turn);
+    adapter.auto_link().await;
+    assert_eq!(lookups(), 3);
+    rig.close().await
+}
+
+/// The engine's updates say when a turn ended.
+#[tokio::test]
+async fn the_end_of_a_turn_is_noticed() -> Result<()> {
+    let mut rig = Rig::new(&[], "").await?;
+    let (service, _) = fake(github(Default::default())).await;
+    Arc::get_mut(&mut rig.sessions).unwrap().pull_requests = Some(Arc::new(service));
+    let mut history = super::super::DeferredHistory::new(None);
+    for (event, ended) in [
+        ("SessionStart", false),
+        ("UserPromptSubmit", false),
+        ("Stop", true),
+        ("Notification", false),
+    ] {
+        rig.hook(event, "a").await?;
+        let changed = super::super::Changed {
+            id: "a".into(),
+            started: false,
+            worked: false,
+        };
+        rig.sessions.refresh(&changed, &mut history).await?;
+        assert_eq!(
+            rig.sessions.turn_ends.take().contains("a"),
+            ended,
+            "{event}"
+        );
+    }
+    rig.close().await
+}
+
+/// Once its pull request has ended and the agent knows, the session gets the
+/// next one its branch has open, whoever chose the first.
+#[tokio::test]
+async fn the_next_pull_request_follows_one_that_ended() -> Result<()> {
+    let repo = on_branch("feature/next")?;
+    let first = "https://github.com/o/r/pull/2";
+    let details = |state: &str| -> PullRequest {
+        serde_json::from_value(json!({"provider": "github", "url": first,
+            "repo": "o/r", "number": 2, "title": "First", "state": state,
+            "sourceBranch": "feature/first", "targetBranch": "main", "author": "dj"}))
+        .unwrap()
+    };
+    let link = |state: &str, told: bool| {
+        let mut link = Link::new(first.into(), Source::User, Some(details(state)));
+        link.checked_at = Some(1);
+        link.told.state = Some(if told {
+            details(state).state
+        } else {
+            State::Open
+        });
+        link
+    };
+    let rig = Rig::new(
+        &["merged", "untold", "open", "reviewer"],
+        repo.path().to_str().unwrap(),
+    )
+    .await?;
+    let (service, _) = fake(github(Default::default())).await;
+    let service = Arc::new(service);
+    service.links.set("merged", link("merged", true))?;
+    service.links.set("untold", link("merged", false))?;
+    service.links.set("open", link("open", true))?;
+    let mut review = link("merged", true);
+    review.role = Role::Review;
+    service.links.set("reviewer", review)?;
+    let mut adapter = PullRequests::new(&rig.sessions, service.clone());
+    adapter.auto_link().await;
+    let url = |id: &str| service.links.get(id).unwrap().url.unwrap();
+    assert_eq!(url("merged"), GITHUB_PR);
+    assert_eq!(service.links.get("merged").unwrap().source, Source::Branch);
+    for kept in ["untold", "open", "reviewer"] {
+        assert_eq!(url(kept), first, "{kept}");
+    }
+    rig.close().await
+}
+
+/// An agent may name its next pull request once the one the user chose has
+/// ended, and not before.
+#[tokio::test]
+async fn an_agent_moves_on_from_the_users_ended_choice() -> Result<()> {
+    let mut rig = Rig::new(&["a"], "").await?;
+    let (service, _) = fake(github(Default::default())).await;
+    let service = Arc::new(service);
+    Arc::get_mut(&mut rig.sessions).unwrap().pull_requests = Some(service.clone());
+    for (state, moved) in [("open", false), ("merged", true)] {
+        let first = "https://github.com/o/r/pull/2";
+        let details = serde_json::from_value(json!({"provider": "github", "url": first,
+            "repo": "o/r", "number": 2, "title": "First", "state": state,
+            "sourceBranch": "f", "targetBranch": "main", "author": "dj"}))?;
+        service
+            .links
+            .set("a", Link::new(first.into(), Source::User, Some(details)))?;
+        let params =
+            super::super::pull_requests::LinkPullRequest::new("a", GITHUB_PR, Source::Agent);
+        let answer = rig.sessions.clone().link_pull_request(params).await?;
+        assert_eq!(answer["ok"], moved, "{state}: {answer}");
+    }
+    rig.close().await
+}
+
+/// A session that ended, archived or not, still shows how its pull request
+/// went; nobody is told, and a finished one is left alone.
+#[tokio::test]
+async fn an_ended_sessions_pull_request_is_still_followed() -> Result<()> {
+    let story = Story::new(linked_now(), json!({})).await?;
+    assert_eq!(story.told().await, None);
+    story.rig.change("a", "mode", json!("stopped"));
+    story.rig.change("a", "status", json!("ended"));
+    let adapter = PullRequests::new(&story.rig.sessions, story.service.clone());
+    let watched = || adapter.watched(&story.rig.live());
+    assert_eq!(watched()[0].every, SETTLED_EVERY);
+    story.set("state", json!("MERGED"));
+    assert_eq!(story.told().await, None);
+    let row = story.service.links.get("a").unwrap().wire().unwrap();
+    assert_eq!(row["state"], "merged");
+    assert!(watched().is_empty());
+    story.rig.close().await
 }
