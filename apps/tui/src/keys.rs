@@ -55,6 +55,8 @@ pub enum Action {
     // control
     Approve,
     Deny,
+    /// Deny, and tell the agent why.
+    DenyWithNote,
     ApproveAlways,
     Interrupt,
     Stop,
@@ -123,6 +125,7 @@ impl Action {
             ScrollUp => "scroll_up",
             Approve => "approve",
             Deny => "deny",
+            DenyWithNote => "deny_with_note",
             ApproveAlways => "approve_always",
             Interrupt => "interrupt",
             Stop => "stop",
@@ -182,6 +185,7 @@ impl Action {
             "scroll_up" => ScrollUp,
             "approve" => Approve,
             "deny" => Deny,
+            "deny_with_note" => DenyWithNote,
             "approve_always" => ApproveAlways,
             "interrupt" => Interrupt,
             "stop" => Stop,
@@ -619,6 +623,7 @@ impl Keymap {
                 ("X", Stop),
                 ("y", Approve),
                 ("n", Deny),
+                ("d", DenyWithNote),
                 ("a", ApproveAlways),
             ]),
         );
@@ -663,6 +668,7 @@ impl Keymap {
             ("r", Refresh),
             ("y", Approve),
             ("n", Deny),
+            ("d", DenyWithNote),
             ("a", ApproveAlways),
             ("x", Interrupt),
             ("X", Stop),

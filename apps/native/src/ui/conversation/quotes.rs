@@ -5,7 +5,7 @@
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point};
 
-const QUOTE_ICON: &str = "lucide/text-quote.svg";
+pub(in crate::ui) const QUOTE_ICON: &str = "lucide/text-quote.svg";
 /// Lines a quote shows above the draft, and in a sent message.
 const DRAFT_LINES: usize = 3;
 const SENT_LINES: usize = 8;
@@ -115,13 +115,18 @@ impl Workspace {
         else {
             return;
         };
-        let quotes = self.extras.quotes.entry(id.to_string()).or_default();
-        if !quotes.contains(&text) {
-            quotes.push(text);
-        }
+        self.hold_quote(id.as_str(), text);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// Put `text` above `session`'s draft, once.
+    pub(in crate::ui) fn hold_quote(&mut self, session: &str, text: String) {
+        let quotes = self.extras.quotes.entry(session.to_owned()).or_default();
+        if !quotes.contains(&text) {
+            quotes.push(text);
+        }
     }
 
     /// `r` on a chat selection: quote it.

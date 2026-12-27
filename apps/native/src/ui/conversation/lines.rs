@@ -118,7 +118,7 @@ impl Workspace {
             return;
         }
         if new_day {
-            self.lines.today = timing::local_day(now).unwrap_or_default();
+            self.lines.today = day(now).unwrap_or_default();
             self.lines.midnight = timing::next_midnight(&chrono::Local, now).unwrap_or(i64::MAX);
             self.watch_midnight(cx);
         }
@@ -314,7 +314,7 @@ impl Workspace {
         } else {
             self.before_first_row()
         };
-        let mut lines = chat_lines(places, before, unseen, self.lines.today, timing::local_day);
+        let mut lines = chat_lines(places, before, unseen, self.lines.today, day);
         if short {
             // Some are older than what is held, so they are not all counted.
             for line in lines.values_mut() {
@@ -379,11 +379,11 @@ impl Workspace {
             } else {
                 Before::Nothing
             };
-            let lines = chat_lines(&rows, before, None, today, timing::local_day);
+            let lines = chat_lines(&rows, before, None, today, day);
             let last = rows
                 .iter()
                 .filter(|row| row.kind != Kind::Quiet)
-                .filter_map(|row| row.at.and_then(timing::local_day))
+                .filter_map(|row| row.at.and_then(day))
                 .max();
             *earlier = (Arc::downgrade(parts), lines, last);
         }
@@ -543,11 +543,30 @@ fn row_time(row: &Row) -> Option<i64> {
         .or_else(|| row.timestamp.as_deref().and_then(timing::parse_timestamp))
 }
 
+/// The reader's own day a time falls on.
+fn day(at: i64) -> Option<NaiveDate> {
+    #[cfg(test)]
+    let at = at + to_noon();
+    timing::local_day(at)
+}
+
+/// From now to today's noon (ms). Tests tell the day as if it were noon, or a
+/// message from a few minutes ago would be yesterday's just after midnight.
+#[cfg(test)]
+fn to_noon() -> i64 {
+    static SHIFT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        let now = chrono::Local::now();
+        let into_day = chrono::Timelike::num_seconds_from_midnight(&now);
+        (12 * 60 * 60 - i64::from(into_day)) * 1000
+    })
+}
+
 #[cfg(test)]
 impl ChatLines {
     /// As if the chat were read `days` ago, until the midnight that ends it.
     pub fn pretend_day(&mut self, days: i64) {
-        self.today = timing::local_day(timing::now_ms()).unwrap() - chrono::Duration::days(days);
+        self.today = day(timing::now_ms()).unwrap() - chrono::Duration::days(days);
         self.midnight = i64::MAX;
         self.key = None;
     }

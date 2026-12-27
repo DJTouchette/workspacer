@@ -143,7 +143,9 @@ analytics and rich browser/editor workflows. See
 - **Git review** — desktop-only. The terminal client has no review pane; use the
   desktop app (or your own git tooling) for staging, diffing, and committing.
 - **Approvals** — `y` / `n` / `a` to approve, deny, or always-approve a pending
-  permission prompt.
+  permission prompt; `d` denies with a note the agent reads. A waiting plan is
+  shown whole in its transcript (`t`, then `j` / `k`), and `n` asks what to
+  change before it keeps the agent planning.
 - **Questions** — `1`–`9` to pick an `AskUserQuestion` option, or type a free
   answer.
 - **Messaging** — send a prompt to an agent that's at an input prompt.
@@ -168,6 +170,7 @@ analytics and rich browser/editor workflows. See
 | `Ctrl-K` | command palette (works anywhere) |
 | `m` | jump to the next agent needing attention |
 | `y` / `n` / `a` | approve / deny / always (if it has a pending approval) |
+| `d` | deny with a note (`n` on a waiting plan) |
 | `1`–`9` | answer a pending question |
 | `e` | rename (a custom per-project name, persisted) |
 | `S` | respawn a stopped agent (fresh Claude in its cwd) |
@@ -206,6 +209,7 @@ only `Ctrl-]` is intercepted.
 | `i` | insert mode (compose a message / answer) · `esc` back to normal · `enter` send |
 | `j` / `k` | scroll the transcript |
 | `y` / `n` / `a` | approve / deny / always |
+| `d` | deny with a note (`n` on a waiting plan) |
 | `1`–`9` | answer a pending question |
 | `x` / `X` | interrupt / stop |
 | `esc`/`h` back · `q` quit |

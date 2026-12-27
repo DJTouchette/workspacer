@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) mod ask_agent;
+pub(super) mod diff_pick;
 pub(super) mod drafts;
 pub(super) mod explorer;
 pub(super) mod file_viewer;

@@ -289,6 +289,17 @@ pub struct RenameForm {
     pub input: String,
 }
 
+/// The note going with a refusal: a single text field.
+pub struct DenyForm {
+    pub session_id: String,
+    /// The request being refused, as it read when the box opened: settled or
+    /// replaced meanwhile, the note is not sent to the next one.
+    pub request: serde_json::Value,
+    /// It is a plan: refusing it keeps the agent planning.
+    pub plan: bool,
+    pub input: String,
+}
+
 /// State of the remote-nodes overlay: the hub's node registry with a cursor,
 /// and the confirmation step that stands between a keypress and a bill.
 ///
