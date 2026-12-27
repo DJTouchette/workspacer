@@ -14,11 +14,14 @@
 //! A snapshot is of the whole folder, so the card and the restore name the
 //! other sessions that were at work in it.
 use super::*;
-use crate::ui::{sessions::changes_card, workspace::review};
+use crate::ui::{
+    sessions::changes_card,
+    workspace::{diff_pick, review},
+};
 use std::collections::BTreeMap;
 use wks_native::kernel::methods;
 use wks_native::{
-    conversation::diff,
+    conversation::{diff, links},
     requests::SessionsRequest,
     sessions::checkpoints::{
         CheckpointTurn, RestoreTarget, Segment, place, segments, shared_note, undo_in_error,
@@ -71,7 +74,7 @@ fn stale_preview(error: &str) -> bool {
 /// A turn's parsed patch, and which of its rows belong to each of the
 /// turn's files (in the files' order).
 struct TurnPatch {
-    diff: diff::Diff,
+    diff: Arc<diff::Diff>,
     files: Vec<Vec<usize>>,
     /// Which of each file's inline rows is the widest.
     widest: Vec<usize>,
@@ -95,7 +98,7 @@ impl TurnPatch {
             })
             .collect();
         Self {
-            diff,
+            diff: Arc::new(diff),
             files,
             widest,
         }
@@ -631,6 +634,16 @@ impl Workspace {
         panel
     }
 
+    /// Whether `diff` is the open turn's, in the chat on screen.
+    pub(in crate::ui) fn turn_diff_shows(&self, diff: &Arc<diff::Diff>) -> bool {
+        self.screen == Screen::Conversation
+            && self
+                .turn_changes
+                .parsed
+                .as_ref()
+                .is_some_and(|(_, patch)| Arc::ptr_eq(&patch.diff, diff))
+    }
+
     /// The open turn's files, each a row that opens its own diff.
     fn render_turn_files(
         &self,
@@ -678,14 +691,30 @@ impl Workspace {
                 ),
             );
             if open {
-                list = list.child(self.render_file_diff(ix, patch.as_ref(), p));
+                let gone = file.letter() == "D";
+                let open = self
+                    .view
+                    .sessions
+                    .checkpoints
+                    .ready()
+                    .filter(|list| !gone && list.session == session)
+                    .and_then(|list| links::join_within(list.root.as_deref()?, &file.path));
+                list = list.child(self.render_file_diff(ix, &file.path, open, patch.as_ref(), cx));
             }
         }
         list.children(changes_card::more_files(turn.files.len(), p))
     }
 
     /// One file's part of the turn's patch, under its row.
-    fn render_file_diff(&self, file: usize, patch: Option<&Arc<TurnPatch>>, p: Palette) -> Div {
+    fn render_file_diff(
+        &self,
+        file: usize,
+        path: &str,
+        open: Option<String>,
+        patch: Option<&Arc<TurnPatch>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
         let note = |text: String| {
             div()
                 .px_3()
@@ -699,6 +728,13 @@ impl Workspace {
             return note("This file's diff is not in the recorded patch.".into());
         };
         let shown = total.min(MAX_INLINE_ROWS);
+        let from = diff_pick::DiffSource {
+            diff: patch.diff.clone(),
+            path: Some(path.to_owned()),
+            open,
+        };
+        let picked = self.picked_rows(&from.diff);
+        let workspace = cx.entity().downgrade();
         div()
             .flex()
             .flex_col()
@@ -717,7 +753,10 @@ impl Workspace {
                         patch.widest[file],
                         move |ix| {
                             let row = patch.files[file][ix];
-                            review::diff_row(&patch.diff.rows[row], &[], row, p).into_any_element()
+                            let picked = picked.as_ref().is_some_and(|r| r.contains(&row));
+                            let line = review::diff_row(&patch.diff.rows[row], &[], row, p);
+                            diff_pick::pickable(line, &from, row, picked, &workspace, p)
+                                .into_any_element()
                         },
                     )),
             )

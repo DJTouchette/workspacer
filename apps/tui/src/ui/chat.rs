@@ -19,6 +19,7 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
                 a,
                 app.question_flow.as_ref(),
                 area.width.saturating_sub(2),
+                None,
             )
         })
         .unwrap_or_default();
@@ -406,6 +407,17 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
             push_role_label(&mut out, t, Role::Assistant, &agent_label);
         }
         out.extend(crate::render::markdown_lines(partial, t, w));
+        out.push(Line::raw(""));
+    }
+
+    // A plan waiting for approval, whole: it scrolls with the conversation,
+    // above the block that asks about it.
+    if let Some(plan) = app.chat_agent().and_then(Agent::waiting_plan) {
+        out.push(Line::from(Span::styled(
+            "▍ plan",
+            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
+        )));
+        out.extend(crate::render::markdown_lines(plan, t, w));
         out.push(Line::raw(""));
     }
 

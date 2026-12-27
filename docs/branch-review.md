@@ -1,7 +1,8 @@
 # Branch review and line comments
 
 Status: in progress (2026-12-23). The Branch view (steps 1 and
-2 of the work plan) is built; line comments are not.
+2 of the work plan) is built; line comments are not. As a first step, lines picked
+in a diff can be quoted in the session's next message.
 
 Two additions to the native app's Changes page:
 

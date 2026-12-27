@@ -556,8 +556,11 @@ async fn runtime_shutdown_stops_plugin_before_broker_and_reaps_direct_child() {
     hub.ready().await.unwrap();
     let pid = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Ok(pid) = std::fs::read_to_string(directory.join("child.pid")) {
-                break pid.trim().to_string();
+            // The shell creates the file before it writes the number.
+            if let Ok(pid) = std::fs::read_to_string(directory.join("child.pid"))
+                && let Some(pid) = pid.strip_suffix('\n')
+            {
+                break pid.to_string();
             }
             tokio::time::sleep(Duration::from_millis(10)).await
         }
