@@ -63,9 +63,25 @@ fn owned<P, F, Fut>(
     F: Fn(Arc<Browsers>, Caller, P) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Value>> + Send + 'static,
 {
+    checked(registrar, method, service, owner, handler);
+}
+
+/// The same with another check of who may call.
+#[track_caller]
+fn checked<P, F, Fut>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    service: &Arc<Browsers>,
+    check: fn(&Caller, &str) -> Result<()>,
+    handler: F,
+) where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(Arc<Browsers>, Caller, P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
     let service = service.clone();
     registrar.handler(method, move |caller, params: Value| {
-        let call = owner(&caller, method).and_then(|()| {
+        let call = check(&caller, method).and_then(|()| {
             let params = parse::<P>(params)
                 // It may be input to a password field, so say no more.
                 .map_err(|_| anyhow!("{method}: a parameter is missing or of the wrong kind"))?;
@@ -73,6 +89,20 @@ fn owned<P, F, Fut>(
         });
         async move { call?.await }
     });
+}
+
+/// Who answers whether a site may be opened: the user in person, or a paired
+/// device they let do it. Never an agent, nor the hub's own services, which
+/// act for agents.
+fn site_decider(caller: &Caller, method: &str) -> Result<()> {
+    let device = crate::auth::may_decide_sites(method, caller.decider.as_deref())
+        && caller.scope == "operator"
+        && !caller.federated
+        && caller.plugin_id.is_empty();
+    if !device && !in_person(caller) {
+        bail!("{method} is for the user in person, or a paired device allowed to answer for sites");
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]
@@ -212,15 +242,20 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Browsers>) {
             async move { sent }
         },
     );
-    owned(
+    checked(
         registrar,
         methods::BROWSER_DECIDE_SITE,
         service,
+        site_decider,
         |s, caller, p: Decide| async move {
-            if !in_person(&caller) {
-                bail!("{} is for the user in person", methods::BROWSER_DECIDE_SITE);
+            let session = p.session_id.trim();
+            // A device answers for the one browser it was asked about. What
+            // counts for every browser from now on, and the user's own
+            // browser, are decided where they are seen.
+            if !in_person(&caller) && (p.remember || session == super::world::YOU) {
+                bail!("a paired device can only allow a site once, for an agent's browser");
             }
-            s.decide(p.session_id.trim(), &p.id, p.allow, p.remember)?;
+            s.decide(session, &p.id, p.allow, p.remember)?;
             Ok(json!({"ok": true}))
         },
     );

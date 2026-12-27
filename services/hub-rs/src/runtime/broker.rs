@@ -405,28 +405,33 @@ impl Core {
             .fold(self.last_revalidation + REVALIDATE_EVERY, Instant::min)
     }
     /// The name of the paired device behind `caller` when the owner lets it
-    /// decide ticket changes, read from its stored record now rather than
-    /// from what the connection opened with. A relayed call was read so by
-    /// the hub that holds the record.
-    fn ticket_decider(&self, caller: u64) -> Option<String> {
+    /// decide what `method` decides, read from its stored record now rather
+    /// than from what the connection opened with. A relayed call was read so
+    /// by the hub that holds the record, and is told of ticket changes only:
+    /// no browser is behind a relay.
+    fn decider(&self, caller: u64, method: &str) -> Option<String> {
+        use crate::auth::DecisionRight;
+        let right = crate::auth::decision_right(method)?;
         let peer = &self.peers[&caller];
         if peer.identity.federated || peer.local_facade || peer.facade_access.is_some() {
             return None;
         }
         if peer.delegated.is_some() {
-            return peer.ticket_decider.clone();
+            return (right == DecisionRight::Tickets)
+                .then(|| peer.ticket_decider.clone())
+                .flatten();
         }
         let (Kind::Scoped(_), Some(token)) = (&peer.identity.kind, &peer.credential) else {
             return None;
         };
         let records = crate::auth::load(self.options.scoped_tokens.as_ref()?).ok()?;
         crate::auth::find(&records, token)
-            .filter(|record| record.decides_ticket_changes())
+            .filter(|record| record.decides(right))
             .map(crate::auth::Record::device_name)
     }
     /// Whether `caller`, which holds Triage, may message sessions that run
     /// with their permission checks off; `None` for any other scope. Read
-    /// from the stored record now, like [`Core::ticket_decider`].
+    /// from the stored record now, like [`Core::decider`].
     fn drives_full_access(&self, caller: u64) -> Option<bool> {
         let peer = &self.peers[&caller];
         let Kind::Scoped(record) = &peer.identity.kind else {
@@ -823,11 +828,13 @@ impl Core {
             );
             return;
         }
-        let ticket_decider = (qualified.is_none() && crate::auth::asks_ticket_decider(bare))
-            .then(|| self.ticket_decider(caller))
+        let decider = qualified
+            .is_none()
+            .then(|| self.decider(caller, bare))
             .flatten();
         if !self.peers[&caller].identity.may_call(bare)
-            && !crate::auth::may_decide_tickets(bare, ticket_decider.as_deref())
+            && !crate::auth::may_decide_tickets(bare, decider.as_deref())
+            && !crate::auth::may_decide_sites(bare, decider.as_deref())
             && !(qualified.is_none()
                 && self.peers[&caller]
                     .facade_access
@@ -1135,7 +1142,7 @@ impl Core {
                 plugin_id: identity.plugin_id().into(),
                 token_id: identity.token_id.clone(),
                 relay_scope: self.peers[&caller].delegated,
-                ticket_decider,
+                decider,
                 hub_service: self.peers[&caller].internal
                     && self.peers[&caller].delegated.is_none(),
             };
@@ -1157,7 +1164,14 @@ impl Core {
                     params: frame.params,
                     provider_caller: self.peers[&provider.unwrap()].wants_caller_context.then(
                         || crate::protocol::ProviderCaller {
-                            ticket_decider: ticket_decider.unwrap_or_default(),
+                            // Said of ticket changes alone: this hub answers
+                            // for sites itself.
+                            ticket_decider: decider
+                                .filter(|_| {
+                                    crate::auth::decision_right(bare)
+                                        == Some(crate::auth::DecisionRight::Tickets)
+                                })
+                                .unwrap_or_default(),
                             drives_full_access,
                             ..admission_identity.provider_caller(caller)
                         },

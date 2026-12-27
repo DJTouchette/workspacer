@@ -21,6 +21,9 @@ pub enum Action {
     Revoke(String),
     /// Let one paired device decide proposed ticket changes, or stop it.
     TicketApprovals { id: String, enabled: bool },
+    /// Let one paired device answer which sites agents' browsers may open, or
+    /// stop it.
+    SiteApprovals { id: String, enabled: bool },
 }
 
 /// Pairing scopes, least to most access, with the label and the consequence
@@ -76,6 +79,10 @@ pub struct Pairing {
     pub approves_tickets: bool,
     /// The owner may give it that right.
     pub may_approve_tickets: bool,
+    /// It may answer which sites agents' browsers may open now.
+    pub decides_sites: bool,
+    /// The owner may give it that right.
+    pub may_decide_sites: bool,
     /// A Triage pairing that may message agents that run without asking.
     pub drives_full_access: bool,
 }
@@ -150,6 +157,8 @@ impl Remote {
                     name: text(&record["deviceName"]),
                     approves_tickets: record["approvesTickets"] == true,
                     may_approve_tickets: record["mayApproveTickets"] == true,
+                    decides_sites: record["decidesSites"] == true,
+                    may_decide_sites: record["mayDecideSites"] == true,
                     drives_full_access: record["drivesFullAccess"] == true,
                 })
             })
@@ -276,6 +285,14 @@ pub async fn apply(backend: &Backend, action: &Action) -> Result<Value> {
                 )
                 .await?
         }
+        Action::SiteApprovals { id, enabled } => {
+            backend
+                .call(
+                    methods::REMOTE_SET_SITE_APPROVALS,
+                    json!({"id":id,"enabled":enabled}),
+                )
+                .await?
+        }
     };
     state(backend).await
 }
@@ -324,15 +341,18 @@ mod tests {
     }
 
     #[test]
-    fn a_device_says_its_name_and_whether_it_decides_ticket_changes() {
+    fn a_device_says_its_name_and_what_it_may_decide() {
         let row = json!({"id":"p","scope":"operator","label":"Remote Control: operator device",
-            "deviceName":"iPhone (paired 3 Dec 2026)","mayApproveTickets":true,"approvesTickets":true});
+            "deviceName":"iPhone (paired 3 Dec 2026)","mayApproveTickets":true,"approvesTickets":true,
+            "mayDecideSites":true,"decidesSites":false});
         let phone = Remote::parse(&json!({"tokens":[row]})).pairings.remove(0);
         assert_eq!(phone.name, "iPhone (paired 3 Dec 2026)");
         assert!(phone.may_approve_tickets && phone.approves_tickets);
+        assert!(phone.may_decide_sites && !phone.decides_sites);
         // An older hub says neither: no switch, and nothing claimed.
         let old = Remote::parse(&fixture(true)).pairings.remove(1);
         assert!(old.name.is_empty() && !old.may_approve_tickets && !old.approves_tickets);
+        assert!(!old.may_decide_sites && !old.decides_sites);
     }
 
     #[test]

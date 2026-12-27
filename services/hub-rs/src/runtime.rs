@@ -41,10 +41,10 @@ pub struct Caller {
     /// passes on owner trust (see [`Caller::keeps_host_trusted_config`]).
     pub relay_scope: Option<crate::provider_relay::Scope>,
     /// The name of the paired device calling, when the owner lets it decide
-    /// ticket changes ([`crate::auth::Record::decides_ticket_changes`]). The
-    /// broker reads the device's record for each call that asks, so a right
-    /// taken away or a device unpaired counts at once.
-    pub ticket_decider: Option<String>,
+    /// what this method decides ([`crate::auth::decision_right`]). The broker
+    /// reads the device's record for each call that asks, so a right taken
+    /// away or a device unpaired counts at once.
+    pub decider: Option<String>,
     /// One of the hub's own services calls (a job, the work queue). It holds
     /// the owner's authority but acts for agents too, so it is not the user.
     pub hub_service: bool,

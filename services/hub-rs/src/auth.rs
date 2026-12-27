@@ -137,6 +137,10 @@ impl Record {
 /// (`remote.setTicketApprovals`); no credential is ever minted with it, and
 /// none inherits it from the device that asked for it.
 const APPROVES_TICKETS: &str = "approvesTickets";
+/// The token-store key of a paired device's right to answer whether an agent's
+/// browser may open a site. Given and kept like [`APPROVES_TICKETS`]
+/// (`remote.setSiteApprovals`).
+const DECIDES_SITES: &str = "decidesSites";
 /// The token-store key of a Triage credential's right to message sessions that
 /// run with their permission checks off (`sessions::full_access`). The owner
 /// gives it when pairing; without it, as on every device paired before it
@@ -173,10 +177,31 @@ pub fn may_decide_tickets(method: &str, decider: Option<&str>) -> bool {
     decider.is_some() && TICKET_DECISIONS.contains(&method)
 }
 
-/// The methods whose answer depends on that right.
-pub(crate) fn asks_ticket_decider(method: &str) -> bool {
-    TICKET_DECISIONS.contains(&method)
-        || method == workspacer_kernel::methods::TICKETS_PROPOSAL_STATUS
+/// The same for a device the owner lets answer for agents' browsers: the one
+/// answer, and nothing else of `browser.*`.
+pub fn may_decide_sites(method: &str, decider: Option<&str>) -> bool {
+    decider.is_some() && method == workspacer_kernel::methods::BROWSER_DECIDE_SITE
+}
+
+/// A right to decide that the owner can give one paired device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionRight {
+    /// The ticket changes agents propose.
+    Tickets,
+    /// The sites agents' browsers ask to open.
+    Sites,
+}
+
+/// The right that `method` needs of a paired device, or whose state it tells.
+pub(crate) fn decision_right(method: &str) -> Option<DecisionRight> {
+    use workspacer_kernel::methods as m;
+    match method {
+        m::BROWSER_DECIDE_SITE | m::REMOTE_PAIRING_INFO => Some(DecisionRight::Sites),
+        m::TICKETS_PROPOSAL_STATUS => Some(DecisionRight::Tickets),
+        _ => TICKET_DECISIONS
+            .contains(&method)
+            .then_some(DecisionRight::Tickets),
+    }
 }
 
 /// The kind of device a browser's `User-Agent` names, for the owner to tell
@@ -203,6 +228,15 @@ pub fn device_kind(user_agent: &str) -> &'static str {
     }
 }
 
+impl DecisionRight {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Tickets => APPROVES_TICKETS,
+            Self::Sites => DECIDES_SITES,
+        }
+    }
+}
+
 impl Record {
     /// One person's paired device with Full control. Never a shared link, a
     /// session's token (`session:`), a provider, a peer's or a facade's
@@ -216,18 +250,16 @@ impl Record {
             && crate::services::topology::remote_admin::is_pairing(self)
     }
 
-    /// Whether the owner may give this record the right to decide ticket
-    /// changes.
-    pub fn may_be_ticket_decider(&self) -> bool {
+    /// Whether the owner may give this record a right to decide.
+    pub fn may_be_decider(&self) -> bool {
         self.is_full_control_device()
     }
 
-    /// Whether this record may decide ticket changes: the one test both the
-    /// bus and the handlers go by. What is stored counts only on a record
-    /// that may hold it, however it got there.
-    pub fn decides_ticket_changes(&self) -> bool {
-        self.may_be_ticket_decider()
-            && self.metadata.get(APPROVES_TICKETS) == Some(&Value::Bool(true))
+    /// Whether this record holds `right`: the one test both the bus and the
+    /// handlers go by. What is stored counts only on a record that may hold
+    /// it, however it got there.
+    pub fn decides(&self, right: DecisionRight) -> bool {
+        self.may_be_decider() && self.metadata.get(right.key()) == Some(&Value::Bool(true))
     }
 
     /// Whether the owner let this Triage credential message sessions that run
@@ -267,9 +299,9 @@ impl Record {
     }
 }
 
-/// Give the paired device `id` the right to decide ticket changes, or take it
-/// away. The caller must already be known to be the server's owner.
-pub fn set_ticket_decider(path: &Path, id: &str, enabled: bool) -> Result<Record> {
+/// Give the paired device `id` a right to decide, or take it away. The caller
+/// must already be known to be the server's owner.
+pub fn set_decider(path: &Path, id: &str, right: DecisionRight, enabled: bool) -> Result<Record> {
     let now = chrono::Utc::now();
     update_records(path, |records| {
         let record = records
@@ -278,11 +310,15 @@ pub fn set_ticket_decider(path: &Path, id: &str, enabled: bool) -> Result<Record
             .filter(|r| !r.expired(now))
             .ok_or_else(|| anyhow!("no such paired device"))?;
         if !enabled {
-            record.metadata.remove(APPROVES_TICKETS);
-        } else if record.may_be_ticket_decider() {
-            record.metadata.insert(APPROVES_TICKETS.into(), true.into());
+            record.metadata.remove(right.key());
+        } else if record.may_be_decider() {
+            record.metadata.insert(right.key().into(), true.into());
         } else {
-            bail!("only a device paired with Full control can approve ticket changes");
+            let what = match right {
+                DecisionRight::Tickets => "approve ticket changes",
+                DecisionRight::Sites => "allow sites for agents",
+            };
+            bail!("only a device paired with Full control can {what}");
         }
         Ok(record.clone())
     })
@@ -919,6 +955,7 @@ pub const PERSONAL_METHODS: &[&str] = &[
     workspacer_kernel::vocabulary::methods::TICKETS_RESOLVE_PROPOSAL,
     // Who else may approve for the user is the user's to say.
     workspacer_kernel::vocabulary::methods::REMOTE_SET_TICKET_APPROVALS,
+    workspacer_kernel::vocabulary::methods::REMOTE_SET_SITE_APPROVALS,
     // An agent hears of a ticket's changes only where the user wants it to.
     workspacer_kernel::vocabulary::methods::SESSIONS_SET_REFERENCE_NOTIFY,
     // An agent's browser opens a new site only when the user says so.

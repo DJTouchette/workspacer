@@ -8,7 +8,8 @@ export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hi
   const shown = fleet.filter((s) => !hidden.includes(s.sessionId));
   const byId = new Map(shown.map((s) => [s.sessionId, s]));
   const parent = (s) => s.parentSessionId || s.parent_session_id || '';
-  const asks = (s) => !!(s.pendingApproval || (s.pendingQuestions || []).length);
+  const asks = (s) => !!(s.pendingApproval || s.browserAsk || (s.pendingQuestions || []).length);
+  const site = (s) => (s.browserAsk || {}).site;
   const works = (s) => !asks(s) && ['responding', 'working'].includes(s.mode);
   const lineages = shown.filter((s) => !byId.has(parent(s))).map((root) => {
     const rows = [];
@@ -35,7 +36,7 @@ export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hi
   for (const lineage of lineages) {
     for (const [s, depth] of lineage) {
       const id = s.sessionId, root = lineage[0][0].sessionId, ended = s.mode === 'stopped';
-      const [status, tone] = asks(s) ? ['Needs approval', 'warning'] : unseen.includes(id) ? ['Finished', 'success']
+      const [status, tone] = site(s) ? ['Allow a site?', 'warning'] : asks(s) ? ['Needs approval', 'warning'] : unseen.includes(id) ? ['Finished', 'success']
         : works(s) ? ['Working', 'busy'] : ended ? ['Ended', 'muted'] : ['Idle', 'muted'];
       const pinned = !!marks('pinned')[root], aside = !!(marks('done')[root] || marks('later')[root]);
       const child = depth > 0 && !works(s) && !asks(s);
@@ -47,6 +48,7 @@ export function sidebarOf(fleet, { version = 1, view = 'status', triage = {}, hi
             : aside ? ['bring-back'] : []),
           child ? 'clear' : 'archive'],
         ...(child ? { clear: `session:${id}` } : {}),
+        ...(site(s) ? { line: `Open ${site(s)} in its browser?` } : {}),
         ...(unseen.includes(id) ? { unseen: true } : {}),
         ...(s.host ? { host: s.host } : {}),
       };

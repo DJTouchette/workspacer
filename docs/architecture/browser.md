@@ -40,7 +40,9 @@ An agent acts on its own Session's Browser only: `admission::sanitize` stamps
 `callerSessionId` from the token, as it does for ticket proposals. Everything
 that shows or changes another's Browser, a Site or a Recording is the server
 owner's alone (`ownerMethods`), and `browser.decideSite` is the user's in
-person (`PERSONAL_METHODS`). An open Site question is also on its Session's row
+person (`PERSONAL_METHODS`), or a paired device's they gave that right
+(`remote.setSiteApprovals`, `docs/remote-sharing-security.md`), which can
+neither remember an answer nor answer for `_you`. An open Site question is also on its Session's row
 as `browserAsk {id, site, at}` (`services/browser/asks.rs`): every client
 counts it as "needs you" and push announces it, by its Site and never its full
 address. The call that raised it is answered after 45 s (`Tuning::ask_wait`),

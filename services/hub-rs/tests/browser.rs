@@ -756,6 +756,170 @@ async fn an_agent_opens_reads_and_works_a_page() {
     world.hub.shutdown().unwrap();
 }
 
+/// A phone answers for an agent's browser while the owner lets it, once at a
+/// time, and holds nothing else of `browser.*`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_phone_answers_for_a_site_only_while_the_owner_lets_it() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let agent = world.agent("worker").await;
+    let url = |name: &str| format!("http://{name}.test:{}/plain?t=Page", world.port);
+    let paired = |scope: Scope| auth::mint_session(&world.tokens, scope, "").unwrap();
+    let grant = |id: &str, enabled: bool| json!({"id": id, "enabled": enabled});
+    let set = "remote.setSiteApprovals";
+    let (secret, phone) = paired(Scope::Operator);
+    let connect = async |secret: &str| Client::connect_remote(&world.bus, secret).await.unwrap();
+    let client = connect(&secret).await;
+
+    agent.open(&url("one")).await.unwrap_err();
+    let ask = world.state("worker").await["asks"][0]["id"].clone();
+    let answer = |allow: bool, remember: bool, id: &Value| json!({"sessionId": "worker", "id": id, "allow": allow, "remember": remember});
+    let decide = "browser.decideSite";
+
+    // Off for a new device, and on for no other kind, whatever is stored.
+    assert_eq!(
+        client.call("remote.pairingInfo", json!({})).await.unwrap()["decidesSites"],
+        false
+    );
+    assert!(
+        client
+            .call(decide, answer(true, false, &ask))
+            .await
+            .is_err()
+    );
+    // The right to approve ticket changes is another one.
+    world
+        .owner
+        .call("remote.setTicketApprovals", grant(&phone.id(), true))
+        .await
+        .unwrap();
+    assert!(
+        client
+            .call(decide, answer(true, false, &ask))
+            .await
+            .is_err()
+    );
+    for scope in [Scope::Triage, Scope::View] {
+        let (secret, device) = paired(scope);
+        assert!(
+            world
+                .owner
+                .call(set, grant(&device.id(), true))
+                .await
+                .is_err()
+        );
+        auth::update_records(&world.tokens, |records| {
+            let row = records.iter_mut().find(|r| r.id() == device.id()).unwrap();
+            row.metadata.insert("decidesSites".into(), json!(true));
+            Ok(())
+        })
+        .unwrap();
+        let other = connect(&secret).await;
+        assert_eq!(
+            other.call("remote.pairingInfo", json!({})).await.unwrap()["decidesSites"],
+            false
+        );
+        assert!(other.call(decide, answer(true, false, &ask)).await.is_err());
+    }
+    assert!(client.call(set, grant(&phone.id(), true)).await.is_err());
+    assert_eq!(world.asked_for("one.test"), 0);
+
+    // On: the open connection may, at once.
+    let on = world
+        .owner
+        .call(set, grant(&phone.id(), true))
+        .await
+        .unwrap();
+    assert_eq!(on["enabled"], true);
+    let rows = world
+        .owner
+        .call("remote.tokensList", json!({}))
+        .await
+        .unwrap();
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == phone.id())
+        .unwrap();
+    assert_eq!(
+        (&row["decidesSites"], &row["mayDecideSites"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(
+        client.call("remote.pairingInfo", json!({})).await.unwrap()["decidesSites"],
+        true
+    );
+    // Not for good, not for the user's own browser, and nothing else.
+    let error = client
+        .call(decide, answer(true, true, &ask))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("once"), "{error}");
+    let own = json!({"sessionId": "_you", "id": ask, "allow": true});
+    let error = client.call(decide, own).await.unwrap_err();
+    assert!(error.to_string().contains("once"), "{error}");
+    for (method, params) in [
+        ("list", json!({})),
+        ("watch", json!({"sessionId": "worker"})),
+        (
+            "navigate",
+            json!({"sessionId": "worker", "url": url("one")}),
+        ),
+        ("input", json!({"sessionId": "worker", "events": []})),
+        ("forgetSite", json!({"site": "x"})),
+        ("recordings", json!({})),
+        ("end", json!({"sessionId": "worker"})),
+    ] {
+        let error = client
+            .call(&format!("browser.{method}"), params)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("owner-only"),
+            "{method}: {error}"
+        );
+    }
+    assert_eq!(world.asked_for("one.test"), 0);
+    client
+        .call(decide, answer(true, false, &ask))
+        .await
+        .unwrap();
+    world
+        .when("worker", |s| s["tabs"][0]["title"] == "Page")
+        .await;
+    // Answered: another tap does nothing to what is asked next.
+    let error = client
+        .call(decide, answer(true, false, &ask))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no longer open"), "{error}");
+
+    // No is no, for this browser alone; and off again is off at once.
+    agent.open(&url("two")).await.unwrap_err();
+    let ask = world.state("worker").await["asks"][0]["id"].clone();
+    client
+        .call(decide, answer(false, false, &ask))
+        .await
+        .unwrap();
+    let error = agent.open(&url("two")).await.unwrap_err();
+    assert!(!error.contains("not answered"), "{error}");
+    assert_eq!(world.asked_for("two.test"), 0);
+    let other = world.agent("other").await;
+    other.open(&url("two")).await.unwrap_err();
+    let ask = world.state("other").await["asks"][0]["id"].clone();
+    world
+        .owner
+        .call(set, grant(&phone.id(), false))
+        .await
+        .unwrap();
+    let late = json!({"sessionId": "other", "id": ask, "allow": true});
+    assert!(client.call(decide, late).await.is_err());
+    assert_eq!(world.asked_for("two.test"), 0);
+    world.hub.shutdown().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_site_waits_for_the_user_and_the_hub_itself_is_never_reached() {
     let Some(world) = World::new().await else {

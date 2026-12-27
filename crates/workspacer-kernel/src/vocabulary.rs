@@ -127,6 +127,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::REMOTE_PAIRING_INFO,
     methods::REMOTE_PAIRING_CODE,
     methods::REMOTE_SET_TICKET_APPROVALS,
+    methods::REMOTE_SET_SITE_APPROVALS,
     methods::REMOTE_SET_SHARING,
     methods::REMOTE_TAILSCALE_INFO,
     methods::REMOTE_TAILSCALE_SERVE,
@@ -592,6 +593,8 @@ pub mod methods {
     pub const REMOTE_PAIRING_CODE: &str = "remote.pairingCode";
     /// `remote.setTicketApprovals`
     pub const REMOTE_SET_TICKET_APPROVALS: &str = "remote.setTicketApprovals";
+    /// `remote.setSiteApprovals`
+    pub const REMOTE_SET_SITE_APPROVALS: &str = "remote.setSiteApprovals";
     /// `remote.setSharing`
     pub const REMOTE_SET_SHARING: &str = "remote.setSharing";
     /// `remote.tailscaleInfo`
