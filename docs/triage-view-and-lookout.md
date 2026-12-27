@@ -937,12 +937,19 @@ cover that; none needs a model unless asked.
   each (`- label [rootId] in project: state, N sessions, last active 3d
   ago`), the rest counted. It is sent even when nothing has happened yet.
   Once that message is delivered the record says `baselined: true`.
+- **Its messages to other agents** (`send_message`) open with
+  `[fleet] session:<id> (<assistant name>) says:`, with the name as it is now
+  and not as the session was labelled. Clients show "From Juno" in its place
+  (`workspacer_kernel::agent_message`, pinned by
+  `contracts/agent-message-cases.json`). A linked machine drops the sender's
+  stamp, so the facade writes the line for a message sent to one:
+  "Juno on a linked machine".
 - **Resume.** `lookout.resume {sessionId, message}` (tool
   `resume_session`, Lookout-only) picks a stopped thread back up when the
   user asks: the same session id, label, working directory, Provider,
   model, access and parent (so the lineage stays whole) and its whole
   history, with `message` (the user's instruction, at most 64 KiB) as its
-  next turn.
+  next turn, under the same sender line as `send_message`'s.
   - An ended session is resumed through the ordinary launch path
     (`SpawnCoordinator::spawn_rejoin`), never as the Lookout: no Lookout
     role, doctrine, environment or memory switches, and never the Lookout

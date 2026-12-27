@@ -5,6 +5,7 @@ use crate::ui::workspace::file_viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wks_native::{
+    conversation::agent_message,
     conversation::link_updates::link_update,
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
     conversation::transcript::Row,
@@ -640,7 +641,10 @@ impl Workspace {
 
     /// Copy, in the line under a message: there while the pointer is on it.
     fn copy_message(&self, row: &Row, owner: &str) -> Stateful<Div> {
-        let copy = row.copy_text();
+        let copy = match agent_message(&row.text) {
+            Some(message) if row.role == "You" => message.text.to_owned(),
+            _ => row.copy_text(),
+        };
         self.message_icon_button(
             SharedString::from(format!("copy-{owner}:{}", row.key)),
             "Copy message",
@@ -664,12 +668,15 @@ impl Workspace {
         let owner = format!("{namespace}:{}", self.chat_owner());
         let key = format!("{owner}:{}", row.key);
         let command = row.role == "Command";
+        // Another agent's message is named for it, above its words.
+        let from = (!command).then(|| agent_message(&row.text)).flatten();
+        let words = from.map_or(row.text.as_str(), |message| message.text);
         let content = if command {
             vec![self.sent_command(key, row, window, cx)]
         } else {
-            let images = self.sent_images(&row.text);
+            let images = self.sent_images(words);
             self.schedule_previews(cx);
-            self.sent_words(&key, &row.text, &images, true, window, cx)
+            self.sent_words(&key, words, &images, true, window, cx)
         };
         // A live message of yours: what the agent did with it, and the
         // history controls that can name it.
@@ -708,6 +715,16 @@ impl Workspace {
             .flex()
             .flex_col()
             .items_end()
+            .children(from.map(|message| {
+                div()
+                    .debug_selector(|| "agent-message-sender".into())
+                    .max_w_full()
+                    .pb_1()
+                    .truncate()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(format!("From {}", message.sender()))
+            }))
             .child(
                 sent_bubble(p)
                     .debug_selector(|| "sent-message".into())

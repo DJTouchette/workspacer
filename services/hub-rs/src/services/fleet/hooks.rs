@@ -71,7 +71,14 @@ impl FleetHooks for SessionHooks {
         }
     }
     fn sender_header(&self, from: &str, label: &str) -> String {
-        fleet_messages::sender_header(from, label)
+        // The assistant goes by the name the user gave it, whatever its
+        // session was labelled when it started.
+        match &self.lookout {
+            Some(lookout) if lookout.was_lookout(from) => {
+                fleet_messages::sender_header(from, &lookout.name())
+            }
+            _ => fleet_messages::sender_header(from, label),
+        }
     }
     fn lookout(&self) -> Option<Arc<dyn crate::services::sessions::fleet_hooks::LookoutObserver>> {
         self.lookout.clone().map(|lookout| {

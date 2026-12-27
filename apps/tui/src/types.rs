@@ -734,6 +734,8 @@ impl Agent {
 #[derive(Debug, Clone)]
 pub struct Turn {
     pub role: Role,
+    /// The agent that wrote a user turn; `None` when the user did.
+    pub from: Option<String>,
     pub parts: Vec<Part>,
 }
 
@@ -1164,9 +1166,15 @@ impl ConvFold {
 
     /// Append a part to the open turn, starting a new turn on a role change.
     fn push(&mut self, role: Role, part: Part) -> (usize, usize) {
-        if self.turns.last().map(|t| t.role) != Some(role) {
+        self.push_from(role, None, part)
+    }
+
+    /// [`Self::push`], for a user turn another agent (`from`) wrote.
+    fn push_from(&mut self, role: Role, from: Option<&str>, part: Part) -> (usize, usize) {
+        if self.turns.last().map(|t| (t.role, t.from.as_deref())) != Some((role, from)) {
             self.turns.push(Turn {
                 role,
+                from: from.map(str::to_owned),
                 parts: Vec::new(),
             });
         }
@@ -1199,7 +1207,14 @@ impl ConvFold {
                     if text.is_empty() || is_meta_noise(text) {
                         continue;
                     }
-                    self.push(Role::User, Part::Text(text.to_string()));
+                    match workspacer_kernel::agent_message::agent_message(text) {
+                        Some(message) => self.push_from(
+                            Role::User,
+                            Some(message.sender()),
+                            Part::Text(message.text.trim().to_string()),
+                        ),
+                        None => self.push(Role::User, Part::Text(text.to_string())),
+                    };
                 }
                 "assistant_text" => {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
@@ -2980,6 +2995,21 @@ mod tests {
             &[serde_json::json!({ "kind": "assistant_text", "text": "more" })],
         );
         assert!(applied, "a contiguous delta must not trigger a resync");
+    }
+
+    #[test]
+    fn another_agents_message_is_its_own_turn_named_for_it() {
+        let turns = turns_from_conversation(
+            &serde_json::json!({"items": [
+                {"kind": "user_message", "text": "go on"},
+                {"kind": "user_message", "text": "[fleet] session:j1 (Juno) says:\nRun it again."},
+            ]}),
+            &Transport::Pty,
+        );
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].from, None);
+        assert_eq!(turns[1].from.as_deref(), Some("Juno"));
+        assert!(matches!(&turns[1].parts[..], [Part::Text(t)] if t == "Run it again."));
     }
 
     /// A daemon too old to send `seq` still works off the item count.

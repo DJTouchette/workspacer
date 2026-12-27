@@ -1,0 +1,35 @@
+{
+  "messages": [
+    {
+      "wire": "[fleet] session:juno-1 (Juno) says:\nRun the tests again.\n\nThen push.",
+      "session": "juno-1",
+      "label": "Juno",
+      "sender": "Juno",
+      "text": "Run the tests again.\n\nThen push."
+    },
+    {
+      "wire": "[fleet] session:w_2 (Review (second pass)) says:\nLooks good.",
+      "session": "w_2",
+      "label": "Review (second pass)",
+      "sender": "Review (second pass)",
+      "text": "Looks good."
+    },
+    {
+      "wire": "[fleet] session:worker2 says:\nDone: 3 files.",
+      "session": "worker2",
+      "label": "",
+      "sender": "another agent",
+      "text": "Done: 3 files."
+    }
+  ],
+  "others": [
+    "Run the tests again.",
+    "[fleet] Worker finished:\n- Tests (session:w1, cwd /repo) — last reply: ok",
+    "[fleet] session:w1 (Tests) says:",
+    "[fleet] session:w1 (Tests) says:\n",
+    "[fleet] session:w1 (Tests says:\nhi",
+    "[fleet] session: says:\nhi",
+    "[fleet] session:w1 (Tests) wrote:\nhi",
+    "Why does it say [fleet] session:w1 (Tests) says:\nhi"
+  ]
+}

@@ -11,6 +11,7 @@ use chrono::NaiveDate;
 use std::collections::{BTreeMap, BTreeSet};
 use wks_native::{
     conversation::{
+        agent_message,
         chat_lines::{Before, Kind, Line, Place, Reading, Unseen, chat_lines, reaches},
         link_updates::link_update,
         presentation as content,
@@ -528,9 +529,13 @@ fn kind(row: &Row) -> Kind {
     }
     match row.role.as_str() {
         "Assistant" => Kind::Message,
-        // A worker's report and a pull request's news arrive as the user's
-        // turn, and are not what the user said.
-        "You" if content::fleet(&row.text).is_some() || link_update(&row.text).is_some() => {
+        // A worker's report, a pull request's news and another agent's
+        // message arrive as the user's turn, and are not what the user said.
+        "You"
+            if content::fleet(&row.text).is_some()
+                || link_update(&row.text).is_some()
+                || agent_message(&row.text).is_some() =>
+        {
             Kind::Message
         }
         "You" | "Command" => Kind::Mine,

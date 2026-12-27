@@ -1789,6 +1789,35 @@ fn malformed_link_updates_keep_the_ordinary_bubble(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("last-transcript-row").is_some());
 }
 
+/// A message the assistant sent says so above its words, without the hub's
+/// header line; the user's own does not.
+#[gpui::test]
+fn another_agents_message_names_its_sender(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    let text = "[fleet] session:juno-1 (Juno) says:\nRun it again.";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = fleet_wake_view(text, false);
+            view.conversation.transcript.rows.truncate(1);
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("sent-message").is_some());
+    assert!(visual.debug_bounds("agent-message-sender").is_none());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(fleet_wake_view(text, false)), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let sender = visual.debug_bounds("agent-message-sender").unwrap();
+    let bubble = visual.debug_bounds("sent-message").unwrap();
+    assert!(sender.bottom() <= bubble.top() && sender.right() <= bubble.right() + px(1.));
+    // One line of words: the header is not in the bubble.
+    assert!(bubble.size.height < px(60.), "{bubble:?}");
+}
+
 #[gpui::test]
 fn ordinary_user_messages_keep_their_bubble(cx: &mut TestAppContext) {
     // A fresh window: no card has ever rendered (see debug_bounds note).

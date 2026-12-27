@@ -31,6 +31,12 @@ const render = (turns, more = {}) =>
 const lines = (blocks) => blocks.filter((b) => b.startsWith('<div class="workline'));
 const label = (blocks) => (/class="h"[^>]*>([^<]*)</.exec(lines(blocks)[0]) || [])[1];
 
+// Another agent's message says who sent it, and is not one of your questions.
+const asked = [];
+const [fromJuno] = render([{ role: 'user', content: '[fleet] session:j (Juno) says:\nRun <it> again', timestamp: 1000 }], { asks: asked });
+assert.ok(fromJuno.includes('From Juno') && fromJuno.includes('Run &lt;it&gt; again') && !fromJuno.includes('[fleet]'), fromJuno);
+assert.equal(asked.length, 0);
+
 // One line for the turn, then its reply.
 const turn = [user, says('I will look first.', read), says('Now the edit.', edit), says('Now the tests.', bash), says('All done.')];
 let out = render(turn);

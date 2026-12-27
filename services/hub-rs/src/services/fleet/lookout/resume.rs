@@ -377,7 +377,13 @@ impl Lookout {
         let idle = idle_stopped(&row);
         // The launch: the record supplies everything (parent, model and
         // access included); a session it did not launch, its own row.
-        let mut spawn = json!({"resumeSessionId": id, "message": message});
+        // Its message names the assistant, as one to a running session does
+        // (a send below is attributed on its way).
+        let attributed = format!(
+            "{}{message}",
+            super::super::fleet_messages::sender_header(&record.session_id, &self.name())
+        );
+        let mut spawn = json!({"resumeSessionId": id, "message": attributed});
         if !idle && launched.is_none() {
             let from_row = row_launch(&row, &provider).map_err(|missing| {
                 anyhow!(

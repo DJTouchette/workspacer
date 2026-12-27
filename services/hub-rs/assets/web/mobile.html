@@ -3764,6 +3764,14 @@
     return out;
   }
 
+  // A message another agent sent, as { session, from, text }: the hub names who
+  // wrote it on the line above it. The grammar is workspacer-kernel's
+  // agent_message.rs, pinned by contracts/agent-message-cases.json.
+  function parseAgentMessage(text) {
+    const m = /^\s*\[fleet\] session:([\w-]+)(?: \(([^\n]*)\))? says:\r?\n([\s\S]*\S[\s\S]*)$/.exec(String(text || ''));
+    return m && { session: m[1], from: m[2] || 'another agent', text: m[3] };
+  }
+
   function userTurnHtml(t) {
     if (t.command) {
       const c = t.command;
@@ -3772,7 +3780,8 @@
     }
     // Attachment markers ([Image: /path] et al.) render as chips, not raw
     // bracket noise — mirrors the desktop's messageImages.ts stripping.
-    const raw = String(t.content || '');
+    const agent = parseAgentMessage(t.content);
+    const raw = agent ? agent.text : String(t.content || '');
     const tags = [];
     const stripped = raw.replace(/\[(Image|PDF|File):\s*([^\]]+)\]\s*/g, (_, kind, p) => {
       tags.push(`<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,.14);font-family:var(--mono);font-size:11px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.8" fill="currentColor" stroke="none"/><path d="M21 15.5 16 10.5 6 20.5"/></svg>${esc(p.split('/').pop())}</span>`);
@@ -3780,7 +3789,8 @@
     }).trim();
     const tagRow = tags.length
       ? `<div style="display:flex;flex-wrap:wrap;gap:5px;${stripped ? 'margin-bottom:6px' : ''}">${tags.join('')}</div>` : '';
-    return `<div class="msg user"><div class="b">${tagRow}${esc(stripped)}</div></div>`;
+    const from = agent ? `<div style="margin-bottom:4px;font-size:11px;opacity:.7">From ${esc(agent.from)}</div>` : '';
+    return `<div class="msg user"><div class="b">${from}${tagRow}${esc(stripped)}</div></div>`;
   }
 
   function workCardHtml(s, calls, key) {

@@ -89,6 +89,14 @@ export function parseFleetMessage(text) {
   return null;
 }
 
+// A message another agent sent, as { session, from, text }: the hub names who
+// wrote it on the line above it. The grammar is workspacer-kernel's
+// agent_message.rs, pinned by contracts/agent-message-cases.json.
+export function parseAgentMessage(text) {
+  const m = /^\s*\[fleet\] session:([\w-]+)(?: \(([^\n]*)\))? says:\r?\n([\s\S]*\S[\s\S]*)$/.exec(String(text || ''));
+  return m && { session: m[1], from: m[2] || 'another agent', text: m[3] };
+}
+
 // ── a worker's structured result (structuredResultFields.ts) ──────────────
 // Fields are classified by VALUE SHAPE, not key: a boolean is a badge, a
 // number a counter, a SHA-shaped string a commit, path-shaped strings a file
