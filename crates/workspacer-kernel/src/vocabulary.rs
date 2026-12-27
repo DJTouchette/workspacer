@@ -58,7 +58,11 @@ pub const ALL_METHODS: &[&str] = &[
     methods::GIT_PUSH,
     methods::GIT_PULL,
     methods::GIT_FETCH,
+    methods::GIT_UPDATE_DEFAULT,
     methods::WORKTREES_BASES,
+    methods::WORKTREES_LIST,
+    methods::WORKTREES_CHECK,
+    methods::WORKTREES_RESTORE,
     methods::GIT_STAGE,
     methods::GIT_STATUS,
     methods::GIT_UNSTAGE,
@@ -457,8 +461,16 @@ pub mod methods {
     pub const GIT_PULL: &str = "git.pull";
     /// `git.fetch`
     pub const GIT_FETCH: &str = "git.fetch";
+    /// `git.updateDefault`
+    pub const GIT_UPDATE_DEFAULT: &str = "git.updateDefault";
     /// `worktrees.bases`
     pub const WORKTREES_BASES: &str = "worktrees.bases";
+    /// `worktrees.list`
+    pub const WORKTREES_LIST: &str = "worktrees.list";
+    /// `worktrees.check`
+    pub const WORKTREES_CHECK: &str = "worktrees.check";
+    /// `worktrees.restore`
+    pub const WORKTREES_RESTORE: &str = "worktrees.restore";
     /// `git.stage`
     pub const GIT_STAGE: &str = "git.stage";
     /// `git.status`

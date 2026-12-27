@@ -113,7 +113,7 @@ still has it is read without complaint and the value ignored, and
   "priority": 0,
   "state": "queued" | "running" | "done" | "failed" | "cancelled" | "unknown",
   "source": { "kind": "job" | "prompt" | "agent" | "remote", "jobId": "...", "origin": "peer-name-or-empty" },
-  "spawn": { "provider": "claude", "cwd": "/abs/path", "prompt": "...", "model": "...", "effort": "...", "permissionMode": "...", "contextWindow": 1000000, "fullAccess": false },
+  "spawn": { "provider": "claude", "cwd": "/abs/path", "prompt": "...", "model": "...", "effort": "...", "permissionMode": "...", "contextWindow": 1000000, "fullAccess": false, "worktree": false },
   "shell": { "command": "make test", "cwd": "/abs/path", "timeoutSec": 3600 },
   "enqueuedAt": 0, "startedAt": 0, "finishedAt": 0, "updatedAt": 0,
   "sessionId": "set once a spawn item started",
@@ -135,7 +135,12 @@ as given (including `bypassPermissions` / `yolo`), and `contextWindow`
 matches a direct one. `fullAccess: true` launches with `skipPermissions: true`
 and drops `permissionMode` — the mapping inline jobs apply for
 `agents.jobFullAccess`. Only the owner, or a peer presenting the destination's
-host credential, may set it.
+host credential, may set it. `worktree: true` starts the agent on a branch of
+its own in a new worktree, made on the machine that runs the item when its turn
+comes. It is sent as `worktree` with `requireWorktree`: an item that cannot get
+one fails with the reason, and never runs in the project folder instead. A hub
+that does not know a `spawn` field refuses the submission, so an older peer never
+ignores it.
 
 Ordering is by higher `priority` first, then FIFO by `enqueuedAt`. A head item
 that cannot start for a reason of its own kind does not block the other kind.

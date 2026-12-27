@@ -1,0 +1,1 @@
+- A merged pull request offers what is left to do: move its ticket to Done, archive the session, and update the local main. They show on the pull request page and on the message that told the agent.

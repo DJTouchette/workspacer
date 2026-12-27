@@ -367,6 +367,30 @@ pub enum Request {
         cwd: String,
         base: Option<String>,
     },
+    /// The worktrees of `cwd`'s repository and what each still holds
+    /// (`worktrees.list`).
+    Worktrees {
+        cwd: String,
+    },
+    /// What the folder of a session still holds, or where it could come back
+    /// from (`worktrees.check`). `deleting`: asked by History's "Delete…",
+    /// which must not replace the open session's answer.
+    WorktreeCheck {
+        cwd: String,
+        project: String,
+        deleting: bool,
+    },
+    /// Make the deleted worktree `path` of `cwd` again (`worktrees.restore`).
+    WorktreeRestore {
+        cwd: String,
+        path: String,
+        branch: String,
+    },
+    /// Bring the default branch of `cwd`'s repository up to its remote's
+    /// (`git.updateDefault`).
+    UpdateDefault {
+        cwd: String,
+    },
     Diff {
         cwd: String,
         path: String,
@@ -498,6 +522,10 @@ impl Policy for Request {
             | Self::Changes { .. }
             | Self::Fetch { .. }
             | Self::WorktreeBases { .. }
+            | Self::Worktrees { .. }
+            | Self::WorktreeCheck { .. }
+            | Self::WorktreeRestore { .. }
+            | Self::UpdateDefault { .. }
             | Self::Diff { .. }
             | Self::Log { .. }
             | Self::CommitDiff { .. }
@@ -559,6 +587,11 @@ impl Policy for Request {
             Self::Changes { .. } => "changes",
             Self::Fetch { .. } => "git-fetch",
             Self::WorktreeBases { .. } => "worktree-bases",
+            Self::Worktrees { .. } => "worktrees",
+            Self::WorktreeCheck { deleting: true, .. } => "worktree-delete-check",
+            Self::WorktreeCheck { .. } => "worktree-check",
+            Self::WorktreeRestore { .. } => "worktree-restore",
+            Self::UpdateDefault { .. } => "git-update-default",
             Self::BranchChanges { .. } => "branch-changes",
             Self::Diff { .. } | Self::CommitDiff { .. } | Self::BranchDiff { .. } => "diff",
             Self::Log { .. } => "git-log",
@@ -587,6 +620,8 @@ impl Policy for Request {
                 | Self::PrSubmitReview(_)
                 | Self::PrCreate(_)
                 | Self::Git(_)
+                | Self::WorktreeRestore { .. }
+                | Self::UpdateDefault { .. }
                 | Self::SaveFile { .. }
                 | Self::SaveTicketAttachment { .. }
                 | Self::TicketWrite(_)
@@ -599,6 +634,10 @@ impl Policy for Request {
         match self {
             Self::Fetch { .. } => Some(methods::GIT_FETCH),
             Self::WorktreeBases { .. } => Some(methods::WORKTREES_BASES),
+            Self::Worktrees { .. } => Some(methods::WORKTREES_LIST),
+            Self::WorktreeCheck { .. } => Some(methods::WORKTREES_CHECK),
+            Self::WorktreeRestore { .. } => Some(methods::WORKTREES_RESTORE),
+            Self::UpdateDefault { .. } => Some(methods::GIT_UPDATE_DEFAULT),
             Self::PrThreads(_) => Some(methods::PR_THREADS),
             Self::PrDetails(_) => Some(methods::PR_GET),
             Self::PrInbox { .. } => Some(methods::PR_INBOX),
@@ -661,6 +700,11 @@ impl Policy for Request {
             }
             // Another base of the same folder: the branches on offer stay.
             (Self::WorktreeBases { cwd, .. }, Self::WorktreeBases { cwd: was, .. }) => {
+                cwd == was && !before_failed
+            }
+            // Looking again keeps what was found.
+            (Self::Worktrees { cwd }, Self::Worktrees { cwd: was })
+            | (Self::WorktreeCheck { cwd, .. }, Self::WorktreeCheck { cwd: was, .. }) => {
                 cwd == was && !before_failed
             }
             // A refresh of the same pull request keeps it on screen.
@@ -990,6 +1034,24 @@ impl Request {
                     params["base"] = json!(base);
                 }
                 backend.call(methods::WORKTREES_BASES, params).await
+            }
+            Self::Worktrees { cwd } => {
+                backend
+                    .call(methods::WORKTREES_LIST, json!({"cwd":cwd}))
+                    .await
+            }
+            Self::WorktreeCheck { cwd, project, .. } => {
+                let params = json!({"cwd":cwd,"project":project});
+                backend.call(methods::WORKTREES_CHECK, params).await
+            }
+            Self::WorktreeRestore { cwd, path, branch } => {
+                let params = json!({"cwd":cwd,"path":path,"branch":branch});
+                backend.call(methods::WORKTREES_RESTORE, params).await
+            }
+            Self::UpdateDefault { cwd } => {
+                backend
+                    .call(methods::GIT_UPDATE_DEFAULT, json!({"cwd":cwd}))
+                    .await
             }
             Self::Diff {
                 cwd,

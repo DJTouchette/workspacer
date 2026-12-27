@@ -1494,6 +1494,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
+            .children(self.render_lost_folder(cx))
             .when(!self.draft_quotes().is_empty(), |d| {
                 d.child(
                     div()

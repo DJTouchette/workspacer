@@ -684,6 +684,14 @@ impl Fixture {
             }),
             methods::GIT_FETCH => json!({"remote": "origin", "error": null}),
             methods::WORKTREES_BASES => fixture_bases(params),
+            methods::WORKTREES_LIST => fixture_worktrees(params),
+            methods::WORKTREES_CHECK => {
+                json!({"path": params["cwd"], "exists": true, "branch": "wks/demo", "changes": 0})
+            }
+            methods::WORKTREES_RESTORE => json!({"ok": true, "path": params["path"]}),
+            methods::GIT_UPDATE_DEFAULT => {
+                json!({"ok": true, "branch": "main", "remote": "origin", "commits": 2})
+            }
             methods::GIT_BRANCH_CHANGES => fixture_branch(params),
             methods::GIT_BRANCH_DIFF => fixture_branch_diff(params),
             methods::GIT_STAGE | methods::GIT_UNSTAGE => json!({"ok": true, "output": ""}),
@@ -1839,6 +1847,19 @@ fn decided_items() -> Vec<Value> {
         );
     }
     items
+}
+
+/// `worktrees.list`: one of each kind.
+fn fixture_worktrees(params: &Value) -> Value {
+    let at = |name: &str| format!("/home/demo/.workspacer/worktrees/project-0/{name}");
+    json!({"root": params["cwd"], "more": 0, "worktrees": [
+        {"path": params["cwd"], "branch": "main", "main": true, "exists": true, "changes": 0},
+        {"path": at("sidebar-polish"), "branch": "wks/sidebar-polish", "exists": true,
+         "changes": 2, "ahead": 3, "unpushed": 1},
+        {"path": at("theme-audit"), "branch": "wks/theme-audit", "exists": true,
+         "changes": 0, "ahead": 0, "unpushed": 0, "merged": true},
+        {"path": at("old-spike"), "branch": "wks/old-spike", "exists": false},
+    ], "branches": [{"branch": "wks/usage-chart", "ahead": 4, "unpushed": 4}]})
 }
 
 /// `worktrees.bases`: a project on `main`, which the remote is ahead of.

@@ -196,7 +196,11 @@
     "boards.publish",
     "boards.design",
     "git.fetch",
-    "worktrees.bases"
+    "worktrees.bases",
+    "worktrees.list",
+    "worktrees.check",
+    "worktrees.restore",
+    "git.updateDefault"
   ],
   "inert": [
     "sessions.close",

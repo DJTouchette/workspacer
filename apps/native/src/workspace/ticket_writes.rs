@@ -140,6 +140,16 @@ impl Moves {
             .find(|m| m.status.eq_ignore_ascii_case("in progress"))
             .or_else(|| starts().next())
     }
+
+    /// The move that finishes it. "Done" itself wins over others
+    /// ("Won't do"), and one that asks for nothing over one that does.
+    pub fn finishes(&self) -> Option<&Move> {
+        let ends = || self.0.iter().filter(|m| m.category == Category::Done);
+        ends()
+            .find(|m| m.status.eq_ignore_ascii_case("done"))
+            .or_else(|| ends().find(|m| !m.asks()))
+            .or_else(|| ends().next())
+    }
 }
 
 /// `tickets.projects`.

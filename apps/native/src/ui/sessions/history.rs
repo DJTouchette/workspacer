@@ -278,6 +278,7 @@ impl Workspace {
             );
         } else {
             self.extras.recent.confirm_delete = Some(id.to_owned());
+            self.check_before_delete(id, cx);
         }
         cx.notify();
     }
@@ -901,6 +902,7 @@ impl Workspace {
         // Ended is what most of history is, so it goes unsaid; a live
         // session's state is worth reading.
         let live = connected && !s.stopped();
+        let warning = confirming.then(|| self.delete_warning(s)).flatten();
         let reveal = selected || confirming;
         let depth = entry.depth.min(NEST_MAX);
         let mut actions: Vec<Stateful<Div>> = Vec::new();
@@ -1059,7 +1061,14 @@ impl Workspace {
                                         .child(place),
                                 )
                             }),
-                    ),
+                    )
+                    .children(warning.map(|warning| {
+                        div()
+                            .debug_selector(move || format!("recent-delete-warning-{ix}"))
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(p.warning))
+                            .child(warning)
+                    })),
             )
             .map(|row| {
                 let cluster = div()

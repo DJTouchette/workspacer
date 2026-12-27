@@ -194,7 +194,11 @@
     "git.push",
     "git.pull",
     "git.fetch",
+    "git.updateDefault",
     "worktrees.bases",
+    "worktrees.list",
+    "worktrees.check",
+    "worktrees.restore",
     "git.stage",
     "git.status",
     "git.unstage",
@@ -849,6 +853,22 @@
     "worktrees.bases": {
       "authority": "git.fetch",
       "reason": "Rust worktree launch preview: where launch.spawn {worktree, worktreeBase} would start, with git.fetch's fetch of that one branch. cwd is canonicalized before git opens it. base (optional) is a branch, tag or hexadecimal commit name that must pass check_name (no option, revision or wildcard characters); it is resolved with rev-parse under hub-built ref prefixes. Answers names, a commit and up to 40 branch names. No worktree is made and no work tree, index or local branch moves."
+    },
+    "worktrees.list": {
+      "authority": "git.status",
+      "reason": "Rust project page: what every worktree of a repository still holds. git.status's authenticated ambient host-path authority: cwd is canonicalized before git opens it, and the other folders are the ones git itself lists for that repository. Reads only (worktree list, status, rev-list, config), at most 60 folders, four at a time, under the same config and review guards as git.status. Answers paths, branch names and counts."
+    },
+    "worktrees.check": {
+      "authority": "git.status",
+      "reason": "Rust: what one session's folder still holds, before it is deleted from history or when it is gone. One row of worktrees.list, with the same reads. project names the repository to ask when cwd is gone; both are canonicalized before git opens them. Changes nothing."
+    },
+    "worktrees.restore": {
+      "authority": "launch.spawn",
+      "reason": "Rust: make a deleted worktree again so its session can continue. The same allocation launch.spawn {worktree} performs, for a folder and branch that already belong together: the branch must be the one git still records for that deleted folder, or the hub's own wks/<folder name> with the start the hub recorded for it, and the folder must be recorded by git or inside agents.worktreeRoot. Never over anything that exists, never a branch checked out elsewhere, never a pull request under review (its mark is gone with the folder), and no hook runs. The configured worktree setup commands run as for a new worktree; none comes from the caller."
+    },
+    "git.updateDefault": {
+      "authority": "git.pull",
+      "reason": "Rust: after a merge, bring the local default branch up to its remote's. git.pull's authority with less reach: the hub picks the remote and the branch, fetches it as git.fetch does, and moves the local branch forward only (merge --ff-only in the folder that has it checked out, else a fast-forward-only local ref update). No caller remote, ref or argv reaches git, no merge commit is made, and no other folder or branch moves."
     }
   },
   "renamedMethods": {

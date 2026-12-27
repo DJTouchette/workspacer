@@ -236,3 +236,106 @@ pub struct CardDiff {
     pub before: String,
     pub after: String,
 }
+
+/// One worktree of a repository, and what it still holds (`worktrees.list`,
+/// `worktrees.check`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktree {
+    /// Empty for a branch no folder has.
+    pub path: String,
+    pub branch: Option<String>,
+    /// The repository's own folder.
+    pub main: bool,
+    pub exists: bool,
+    /// For a folder that is gone: its project is still there.
+    pub project: bool,
+    /// Uncommitted files.
+    pub changes: u64,
+    /// Commits the default branch lacks.
+    pub ahead: Option<u64>,
+    /// Commits no remote has; None without a remote.
+    pub unpushed: Option<u64>,
+    /// The default branch has all of its commits.
+    pub merged: bool,
+    /// Why git could not read it.
+    pub error: Option<String>,
+}
+
+impl Worktree {
+    /// Work that is only here: "2 uncommitted files", "1 unpushed commit".
+    pub fn only_here(&self) -> Vec<String> {
+        let counted = |n: u64, one: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {one}s")),
+        };
+        let commits = match self.unpushed {
+            Some(n) => counted(n, "unpushed commit"),
+            None => counted(self.ahead.unwrap_or(0), "unmerged commit"),
+        };
+        counted(self.changes, "uncommitted file")
+            .into_iter()
+            .chain(commits)
+            .collect()
+    }
+}
+
+/// `worktrees.list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktrees {
+    pub worktrees: Vec<Worktree>,
+    /// How many more there are than the hub lists.
+    pub more: u64,
+    /// Branches made for worktrees that are gone, with unmerged commits.
+    pub branches: Vec<Worktree>,
+}
+
+/// `git.updateDefault`: what moved, and by how much.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefaultUpdated {
+    pub branch: String,
+    pub remote: String,
+    pub commits: u64,
+}
+
+impl DefaultUpdated {
+    pub fn summary(&self) -> String {
+        let Self { branch, remote, .. } = self;
+        match self.commits {
+            0 => format!("{branch} is up to date with {remote}/{branch}."),
+            1 => format!("{branch} moved 1 commit forward, to {remote}/{branch}."),
+            n => format!("{branch} moved {n} commits forward, to {remote}/{branch}."),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worktree_names_only_what_is_nowhere_else() {
+        let held = Worktree {
+            changes: 1,
+            ahead: Some(5),
+            unpushed: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            held.only_here(),
+            ["1 uncommitted file", "2 unpushed commits"]
+        );
+        let pushed = Worktree {
+            unpushed: Some(0),
+            changes: 0,
+            ..held.clone()
+        };
+        assert!(pushed.only_here().is_empty());
+        let local = Worktree {
+            unpushed: None,
+            changes: 0,
+            ..held
+        };
+        assert_eq!(local.only_here(), ["5 unmerged commits"], "no remote");
+    }
+}

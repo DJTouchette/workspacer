@@ -109,6 +109,21 @@ fn outcome_unknown(error: &anyhow::Error) -> bool {
     text.contains("outcome is unknown") || text.contains("outcome unknown")
 }
 
+/// A peer from before queued work could have a worktree of its own refuses
+/// the field by name.
+fn too_old_for_worktree(peer: &str, error: anyhow::Error) -> anyhow::Error {
+    if error
+        .to_string()
+        .contains("unknown spawn field \"worktree\"")
+    {
+        anyhow!(
+            "Workspacer on {peer} is too old to give this work its own worktree, so nothing was submitted. Update it there, or turn the worktree off"
+        )
+    } else {
+        forward_error(peer, methods::QUEUE_SUBMIT, error)
+    }
+}
+
 /// Turn a failed forward into an error that says plainly whether the peer
 /// may have acted on it. An uncertain outcome is never retried here.
 fn forward_error(peer: &str, method: &str, error: anyhow::Error) -> anyhow::Error {
@@ -252,7 +267,7 @@ impl WorkQueue {
         let mut result = routes
             .forward(peer, methods::QUEUE_SUBMIT, params)
             .await
-            .map_err(|error| forward_error(peer, "queue.submit", error))?;
+            .map_err(|error| too_old_for_worktree(peer, error))?;
         if !result["item"].is_object() {
             bail!(
                 "queue.submit on peer {peer}: the outcome is unknown (the peer answered without an item); not retried automatically"
@@ -710,6 +725,24 @@ impl WorkQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How a hub answers a spawn field it does not know, `worktree` for one
+    /// from before it, and what the sender makes of that.
+    #[test]
+    fn a_peer_too_old_for_a_worktree_is_named() {
+        let unknown = json!({"kind":"spawn","spawn":{"cwd":"/p","prompt":"go","newer":true}});
+        let refusal = model::parse_submit(&unknown).unwrap_err().to_string();
+        assert_eq!(refusal, "unknown spawn field \"newer\"");
+        let said = |error: String| too_old_for_worktree("mac", anyhow!(error)).to_string();
+        let old = said(refusal.replace("newer", "worktree"));
+        assert!(old.contains("mac is too old"), "{old}");
+        assert!(old.contains("nothing was submitted"), "{old}");
+        let other = said(refusal);
+        assert!(
+            other.starts_with("peer mac refused queue.submit"),
+            "{other}"
+        );
+    }
 
     #[test]
     fn hosts_parse_with_reserved_words_and_peer_shapes() {

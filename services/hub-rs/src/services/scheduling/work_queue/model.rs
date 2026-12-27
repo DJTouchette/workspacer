@@ -57,6 +57,12 @@ pub struct SpawnSpec {
     /// credential, may set it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full_access: bool,
+    /// Start the agent on a branch of its own in a new worktree. The item
+    /// fails when that cannot be made: nobody is there to read that it ran
+    /// in the project folder instead. A hub that does not know the field
+    /// refuses the submission (`known_keys`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -235,6 +241,7 @@ const SPAWN_FIELDS: &[&str] = &[
     "permissionMode",
     "contextWindow",
     "fullAccess",
+    "worktree",
 ];
 const SHELL_FIELDS: &[&str] = &["command", "cwd", "timeoutSec"];
 const SOURCE_FIELDS: &[&str] = &["kind", "jobId", "origin", "originCwd"];
@@ -254,6 +261,13 @@ fn text(value: &Value, key: &str, what: &str) -> Result<String> {
         None | Some(Value::Null) => Ok(String::new()),
         Some(Value::String(text)) => Ok(text.clone()),
         Some(_) => bail!("{what}.{key} must be a string"),
+    }
+}
+fn flag(value: &Value, key: &str, what: &str) -> Result<bool> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => bail!("{what}.{key} must be a boolean"),
     }
 }
 fn absolute(path: &str) -> bool {
@@ -338,11 +352,8 @@ pub fn parse_submit(params: &Value) -> Result<Item> {
                         anyhow!("spawn.contextWindow must be a positive integer")
                     })?),
                 },
-                full_access: match spawn.get("fullAccess") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(full)) => *full,
-                    Some(_) => bail!("spawn.fullAccess must be a boolean"),
-                },
+                full_access: flag(spawn, "fullAccess", "spawn")?,
+                worktree: flag(spawn, "worktree", "spawn")?,
             };
             if spec.cwd.is_empty() || spec.prompt.trim().is_empty() {
                 bail!("a spawn item needs spawn.cwd and spawn.prompt");

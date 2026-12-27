@@ -109,6 +109,7 @@ pub struct Services {
 
     // Workspace
     pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
+    pub(crate) worktrees: Option<Arc<workspace::worktrees::Worktrees>>,
     /// The issue tracker, which the session service watches too.
     pub(crate) tickets: Option<Arc<workspace::tickets::Service>>,
     pub(crate) ticket_proposals: Option<Arc<workspace::tickets::proposals::Proposals>>,
@@ -486,6 +487,7 @@ impl Services {
             spawn_coordinator,
             remote_execution,
             pull_requests,
+            worktrees,
             tickets,
             ticket_proposals,
             memory,

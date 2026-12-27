@@ -5,8 +5,8 @@ use std::{collections::VecDeque, sync::Arc};
 use crate::requests::{Done, Slot, WorkspaceRequest};
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
 use crate::workspace::git::{
-    BranchChanges, CardDiff, DiffText, Fetched, GitDone, GitLog, GitStatus, TurnChanges,
-    WorktreeBases,
+    BranchChanges, CardDiff, DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus,
+    TurnChanges, Worktree, WorktreeBases, Worktrees,
 };
 use crate::workspace::pr_review::{Inbox, Submitted};
 use crate::workspace::project_groups::Groups;
@@ -50,6 +50,14 @@ pub struct WorkspaceState {
     /// Where a new worktree would start; its request names the folder and
     /// the base asked for.
     pub worktree_bases: Slot<WorktreeBases, WorkspaceRequest>,
+    /// A project's worktrees, on the Projects page; its request names it.
+    pub worktrees: Slot<Worktrees, WorkspaceRequest>,
+    /// The open session's folder; its request names it.
+    pub worktree_check: Slot<Worktree, WorkspaceRequest>,
+    /// The folder of the session History is about to delete.
+    pub worktree_delete_check: Slot<Worktree, WorkspaceRequest>,
+    pub worktree_restore: Slot<Done, WorkspaceRequest>,
+    pub git_update_default: Slot<DefaultUpdated, WorkspaceRequest>,
     /// `git.branchChanges` for Review; its request names the folder and the
     /// base asked for.
     pub branch_changes: Slot<BranchChanges, WorkspaceRequest>,
@@ -164,6 +172,11 @@ crate::typed_slots!(WorkspaceState {
     "changes" => changes,
     "git-fetch" => git_fetch,
     "worktree-bases" => worktree_bases,
+    "worktrees" => worktrees,
+    "worktree-check" => worktree_check,
+    "worktree-delete-check" => worktree_delete_check,
+    "worktree-restore" => worktree_restore,
+    "git-update-default" => git_update_default,
     "branch-changes" => branch_changes,
     "diff" => diff,
     "git-log" => git_log,
