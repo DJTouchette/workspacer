@@ -7,6 +7,7 @@ pub(super) mod island;
 pub(super) mod lines;
 pub(super) mod plan;
 pub(super) mod quotes;
+mod rail_card;
 mod reactions;
 pub(super) mod tools;
 pub(super) mod transcript;
@@ -17,6 +18,7 @@ use crate::ui::sessions::attachments;
 use wks_native::kernel::turn::TurnOutcome;
 use wks_native::sessions::approval::Approval;
 use wks_native::sessions::message_queue::Op as QueueOp;
+use wks_native::shell::navigation::RailCard;
 
 /// What sending does while a plan waits.
 const KEEP_PLANNING: &str = "Keep planning with this note";
@@ -329,8 +331,8 @@ impl Workspace {
             .right_3()
             .flex()
             .items_center()
-            .child(
-                div()
+            .child(match self.rail_card() {
+                RailCard::Tools => div()
                     .debug_selector(|| "tool-rail".into())
                     .occlude()
                     .p_1()
@@ -340,7 +342,8 @@ impl Workspace {
                     .border_color(rgb(p.border))
                     .shadow(chrome::floating_shadow(p))
                     .child(self.chat_actions(enabled, true, cx)),
-            )
+                card => self.render_rail_card(card, enabled, cx),
+            })
     }
 
     /// The title capsule over a transparent fade rather than a ruled strip:
@@ -372,7 +375,10 @@ impl Workspace {
             ),
         };
         let title_island = self.render_title_island(title_bar, title_actions, notice, window, cx);
-        let plan = self.render_pinned_plan(layout.compact, window, cx);
+        // The rail's In flight card already shows the task list.
+        let plan = (!(self.tools_float(layout.narrow) && self.rail_card() == RailCard::Work))
+            .then(|| self.render_pinned_plan(layout.compact, window, cx))
+            .flatten();
         // A header that grows or shrinks while reading history keeps the
         // same message under the reader's eye.
         let header_size = chrome::measure(cx.entity().downgrade(), |this: &mut Self, bounds, _| {

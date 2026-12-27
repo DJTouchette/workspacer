@@ -41,6 +41,51 @@ impl WindowLayout {
     }
 }
 
+/// What the floating tool rail holds on wide windows: the tools alone, or one
+/// of the cards being tried out (`ui::conversation::rail_card`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RailCard {
+    #[default]
+    Tools,
+    Vitals,
+    Ship,
+    Work,
+    Next,
+    Live,
+}
+/// A card this build does not know reads as the plain tools, never as a
+/// settings file that fails to load.
+impl<'de> Deserialize<'de> for RailCard {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::ALL
+            .into_iter()
+            .find(|card| serde_json::to_value(card).is_ok_and(|name| name == value))
+            .unwrap_or_default())
+    }
+}
+impl RailCard {
+    pub const ALL: [Self; 6] = [
+        Self::Tools,
+        Self::Vitals,
+        Self::Ship,
+        Self::Work,
+        Self::Next,
+        Self::Live,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tools => "Tools only",
+            Self::Vitals => "Vitals",
+            Self::Ship => "Ship",
+            Self::Work => "In flight",
+            Self::Next => "Next",
+            Self::Live => "Live rail",
+        }
+    }
+}
+
 /// How the sidebar presents sessions. Status is a live board of what each
 /// session is doing; Triage adds the user's own pins and Later/Done marks
 /// (hub-shared state, `sessionTriage`). The choice is the hub's too (`sidebar`);
@@ -125,6 +170,8 @@ pub struct Settings {
     /// Wide windows float the session's tools at the chat's right edge
     /// instead of revealing them in the title capsule.
     pub tool_rail: bool,
+    /// What that rail holds.
+    pub rail_card: RailCard,
     /// Follow the system's light or dark setting: `system_light` while it is
     /// light and `system_dark` while it is dark.
     pub match_system: bool,
@@ -203,6 +250,7 @@ impl Default for Settings {
             review_panel: true,
             reduce_motion: false,
             tool_rail: true,
+            rail_card: RailCard::Tools,
             match_system: false,
             system_light: crate::shell::appearance::Appearance::Light,
             system_dark: crate::shell::appearance::Appearance::Dark,

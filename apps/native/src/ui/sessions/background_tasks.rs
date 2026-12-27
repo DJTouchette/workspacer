@@ -45,7 +45,7 @@ pub(in crate::ui) struct TasksUi {
     /// The log read failed; polling waits for Try again.
     failed: Option<String>,
     /// A task awaiting the user's confirmation to stop.
-    confirm_stop: Option<String>,
+    pub(in crate::ui) confirm_stop: Option<String>,
     notice: Option<(SharedString, Tone)>,
     opened: u64,
     clock: Option<Task<()>>,
@@ -494,7 +494,7 @@ impl Workspace {
     }
 
     /// Stop, then a confirmation in place: the user sees which task.
-    fn render_stop_control(
+    pub(in crate::ui) fn render_stop_control(
         &self,
         task: &str,
         confirming: bool,

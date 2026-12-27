@@ -196,7 +196,7 @@ impl SettingsSection {
             group(
                 "LAYOUT",
                 DEVICE,
-                &["sidebar-view", "window-layout", "tool-rail"],
+                &["sidebar-view", "window-layout", "tool-rail", "rail-card"],
             ),
             group("TERMINAL", HUB_OWNER, &["terminal-shell"]),
         ];
@@ -789,6 +789,27 @@ impl Workspace {
                     this.settings.tool_rail = *checked;
                     this.save_settings(cx);
                 })),
+        ));
+        entries.push(Entry::new(
+            S::General,
+            "rail-card",
+            "Tool rail content",
+            "Experimental. What the floating tool rail shows beside its tools. The cards need about 1440 px of conversation width; with less, the plain tools show.",
+            "card stats context cost pull request tasks quick actions next vitals ship live",
+            Layout::Block,
+            div().flex().child(self.segmented(
+                "rail-card",
+                wks_native::shell::navigation::RailCard::ALL
+                    .into_iter()
+                    .map(|card| (card, card.label().to_owned()))
+                    .collect(),
+                self.settings.rail_card,
+                |this, card, _, cx| {
+                    this.settings.rail_card = card;
+                    this.save_settings(cx);
+                },
+                cx,
+            )),
         ));
 
         entries.push(Entry::new(

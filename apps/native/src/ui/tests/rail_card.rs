@@ -1,0 +1,72 @@
+//! The tool rail's cards: what each shows, and that its actions act.
+use super::*;
+use wks_native::shell::navigation::RailCard;
+use wks_native::workspace::pull_requests::Link;
+
+fn open(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, card: RailCard, width: f32) {
+    visual.simulate_resize(size(px(width), px(1000.)));
+    let mut view = state("a");
+    let link = Link::parse(&serde_json::json!({
+        "url": "https://github.com/acme/app/pull/12", "provider": "github", "number": 12,
+        "state": "open", "targetBranch": "main",
+        "checks": {"state": "failing", "total": 5, "failed": 2}}));
+    for session in Arc::make_mut(&mut view.sessions.roster)
+        .iter_mut()
+        .filter(|s| s.id == "a")
+    {
+        session.pull_request = link.clone();
+    }
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings.rail_card = card;
+            this.update_view(Arc::new(view), window, cx);
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    settle_title(workspace, visual);
+}
+
+#[gpui::test]
+fn every_card_keeps_the_tools_and_yields_to_the_pill_when_narrow(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    for card in RailCard::ALL {
+        let shown = match card {
+            RailCard::Tools => "tool-rail",
+            RailCard::Live => "rail-live",
+            _ => "rail-card",
+        };
+        open(&workspace, &mut visual, card, 1800.);
+        let rail = visual.debug_bounds(shown).expect(shown);
+        for tool in ["open-changes", "open-terminal", "open-handoff"] {
+            let at = visual.debug_bounds(tool).unwrap();
+            assert!(
+                rail.contains(&at.center()),
+                "{card:?}: {tool} {at:?} in {rail:?}"
+            );
+        }
+    }
+    open(&workspace, &mut visual, RailCard::Next, 1600.);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.rail_card(), RailCard::Tools, "{:?}", this.chat_width)
+    });
+    assert!(visual.debug_bounds("tool-rail").is_some());
+}
+
+/// A suggested request is written into the composer, never sent.
+#[gpui::test]
+fn a_suggested_request_waits_in_the_composer(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open(&workspace, &mut visual, RailCard::Next, 1800.);
+    while commands.try_effect().is_ok() {}
+    click(&mut visual, "rail-fix-checks");
+    workspace.read_with(&visual, |this, cx| {
+        let draft = this.composer.read(cx).value();
+        assert!(draft.contains("checks on #12"), "{draft}");
+    });
+    assert!(
+        !effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Act { .. }))
+    );
+}

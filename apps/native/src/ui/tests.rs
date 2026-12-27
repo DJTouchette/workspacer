@@ -61,6 +61,7 @@ mod provider_setup;
 mod pull_requests;
 mod question_sets;
 mod quoting;
+mod rail_card;
 mod reactions;
 mod resumed_messages;
 mod scrolling;
