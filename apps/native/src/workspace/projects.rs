@@ -107,6 +107,9 @@ pub struct KnownProject {
     pub configured: bool,
     /// Which hosted git service the project's pull requests live on.
     pub git: GitSettings,
+    /// `worktreeSetup`: the commands the hub runs in the project's new
+    /// worktrees, in order.
+    pub setup: Vec<String>,
 }
 
 /// What a project mark draws, for a project or a project group: the
@@ -306,6 +309,7 @@ pub struct RegistryEntry {
     /// Epoch ms.
     pub last_opened: Option<i64>,
     pub git: GitSettings,
+    pub setup: Vec<String>,
     /// Carries fields beyond pin/recency (or is not an object at all).
     pub configured: bool,
 }
@@ -528,6 +532,7 @@ fn upsert(rows: &mut Vec<KnownProject>, path: &str, source: Source) -> usize {
         worktree: false,
         configured: false,
         git: GitSettings::default(),
+        setup: Vec::new(),
     });
     rows.len() - 1
 }
@@ -574,6 +579,9 @@ pub fn list(
             row.last_opened = row.last_opened.max(entry.last_opened);
             if row.git == GitSettings::default() {
                 row.git = entry.git.clone();
+            }
+            if row.setup.is_empty() {
+                row.setup = entry.setup.clone();
             }
             row.configured |= entry.configured || configured.iter().any(|c| same_dir(c, key));
         }
@@ -730,8 +738,79 @@ pub enum Patch {
     Identity(Identity),
     /// Set the project's git settings on every alias of the directory.
     Git(GitSettings),
-    /// Name, icon and git settings in one save.
-    Settings(Identity, GitSettings),
+    /// The commands a new worktree is set up with, on every alias of the
+    /// directory. The hub takes them from its owner only.
+    Setup(Vec<String>),
+    /// Several of the above in one save.
+    Settings(Vec<Patch>),
+}
+
+/// The registry key of [`Patch::Setup`].
+const SETUP: &str = "worktreeSetup";
+
+/// An entry's setup commands, as the hub reads them.
+pub(crate) fn setup_commands(entry: &Value) -> Vec<String> {
+    strings(&entry[SETUP])
+        .map(|command| command.trim().to_owned())
+        .collect()
+}
+
+/// The commands typed one per line.
+pub fn parse_setup(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Patch {
+    /// Change the fields of one registry entry.
+    fn apply(&self, entry: &mut Map<String, Value>, latest: Option<i64>) {
+        match self {
+            Patch::Pin(pinned) => {
+                entry.insert("favourite".into(), json!(pinned));
+            }
+            Patch::Touch(now) => {
+                let at = latest.unwrap_or(*now).max(*now);
+                entry.insert("lastOpened".into(), json!(at));
+            }
+            Patch::Identity(identity) => identity.apply(entry),
+            Patch::Git(git) => git.apply(entry),
+            Patch::Setup(commands) if commands.is_empty() => {
+                entry.remove(SETUP);
+            }
+            Patch::Setup(commands) => {
+                entry.insert(SETUP.into(), json!(commands));
+            }
+            Patch::Settings(changes) => changes.iter().for_each(|c| c.apply(entry, latest)),
+            // Takes the whole entry away; see `patch`.
+            Patch::Remove => {}
+        }
+    }
+
+    /// Whether a saved registry entry holds the change.
+    fn held(&self, entry: &Value) -> bool {
+        match self {
+            Patch::Pin(pinned) => entry["favourite"].as_bool() == Some(*pinned),
+            Patch::Touch(now) => entry["lastOpened"]
+                .as_f64()
+                .is_some_and(|at| at >= *now as f64),
+            Patch::Identity(identity) => identity.held(entry),
+            Patch::Git(git) => GitSettings::parse(&entry["git"]) == *git,
+            Patch::Setup(commands) => setup_commands(entry) == *commands,
+            Patch::Settings(changes) => changes.iter().all(|c| c.held(entry)),
+            Patch::Remove => false,
+        }
+    }
+
+    fn sets_up(&self) -> bool {
+        match self {
+            Patch::Setup(_) => true,
+            Patch::Settings(changes) => changes.iter().any(Patch::sets_up),
+            _ => false,
+        }
+    }
 }
 
 /// The `config.save` patch for one project change, built against the hub's
@@ -746,54 +825,6 @@ pub fn patch(config: &Value, dir: &str, change: &Patch) -> Result<Value> {
     let key = resolve_key(&projects, dir);
     let mut partial = json!({});
     match change {
-        Patch::Pin(_)
-        | Patch::Touch(_)
-        | Patch::Identity(_)
-        | Patch::Git(_)
-        | Patch::Settings(..) => {
-            // Keep every imported alias and its metadata; update only the
-            // identity field on all aliases so list/readback cannot disagree.
-            let mut keys: Vec<String> = projects
-                .keys()
-                .filter(|k| same_dir(k, dir))
-                .cloned()
-                .collect();
-            if keys.is_empty() {
-                keys.push(key.clone());
-            }
-            let latest = keys
-                .iter()
-                .filter_map(|k| {
-                    projects
-                        .get(k)
-                        .and_then(|e| e["lastOpened"].as_f64())
-                        .map(|ms| ms as i64)
-                })
-                .max();
-            for key in keys {
-                let entry = projects.entry(key).or_insert_with(|| json!({}));
-                ensure!(
-                    entry.is_object(),
-                    "The hub's entry for this project is not editable"
-                );
-                match change {
-                    Patch::Pin(pinned) => entry["favourite"] = json!(pinned),
-                    Patch::Touch(now) => {
-                        entry["lastOpened"] = json!(latest.unwrap_or(*now).max(*now))
-                    }
-                    Patch::Identity(identity) => {
-                        identity.apply(entry.as_object_mut().expect("checked above"))
-                    }
-                    Patch::Git(git) => git.apply(entry.as_object_mut().expect("checked above")),
-                    Patch::Settings(identity, git) => {
-                        let object = entry.as_object_mut().expect("checked above");
-                        identity.apply(object);
-                        git.apply(object);
-                    }
-                    Patch::Remove => unreachable!(),
-                }
-            }
-        }
         Patch::Remove => {
             let registry = registry(config);
             let configured = strings(&registry["configured"]).any(|c| same_dir(c, dir));
@@ -826,6 +857,35 @@ pub fn patch(config: &Value, dir: &str, change: &Patch) -> Result<Value> {
                 }
             }
         }
+        _ => {
+            // Keep every imported alias and its metadata; update only the
+            // identity field on all aliases so list/readback cannot disagree.
+            let mut keys: Vec<String> = projects
+                .keys()
+                .filter(|k| same_dir(k, dir))
+                .cloned()
+                .collect();
+            if keys.is_empty() {
+                keys.push(key.clone());
+            }
+            let latest = keys
+                .iter()
+                .filter_map(|k| {
+                    projects
+                        .get(k)
+                        .and_then(|e| e["lastOpened"].as_f64())
+                        .map(|ms| ms as i64)
+                })
+                .max();
+            for key in keys {
+                let entry = projects.entry(key).or_insert_with(|| json!({}));
+                ensure!(
+                    entry.is_object(),
+                    "The hub's entry for this project is not editable"
+                );
+                change.apply(entry.as_object_mut().expect("checked above"), latest);
+            }
+        }
     }
     partial["projects"] = Value::Object(projects);
     Ok(partial)
@@ -842,33 +902,6 @@ pub fn verify(saved: &Value, dir: &str, change: &Patch) -> Result<()> {
         .map(|(_, v)| v)
         .collect();
     let held = match change {
-        Patch::Pin(pinned) => {
-            !entries.is_empty()
-                && entries
-                    .iter()
-                    .all(|e| e["favourite"].as_bool() == Some(*pinned))
-        }
-        Patch::Touch(now) => {
-            !entries.is_empty()
-                && entries
-                    .iter()
-                    .all(|e| e["lastOpened"].as_f64().is_some_and(|at| at >= *now as f64))
-        }
-        Patch::Identity(identity) => {
-            !entries.is_empty() && entries.iter().all(|e| identity.held(e))
-        }
-        Patch::Git(git) => {
-            !entries.is_empty()
-                && entries
-                    .iter()
-                    .all(|e| GitSettings::parse(&e["git"]) == *git)
-        }
-        Patch::Settings(identity, git) => {
-            !entries.is_empty()
-                && entries
-                    .iter()
-                    .all(|e| identity.held(e) && GitSettings::parse(&e["git"]) == *git)
-        }
         // Every normalized map alias and legacy trace must be absent.
         Patch::Remove => {
             entries.is_empty()
@@ -876,7 +909,23 @@ pub fn verify(saved: &Value, dir: &str, change: &Patch) -> Result<()> {
                     .iter()
                     .all(|list| strings(&saved["directories"][*list]).all(|p| !same_dir(p, dir)))
         }
+        _ => !entries.is_empty() && entries.iter().all(|entry| change.held(entry)),
     };
+    if let Patch::Settings(changes) = change
+        && !held
+        && !entries.is_empty()
+        && changes
+            .iter()
+            .all(|c| c.sets_up() || entries.iter().all(|entry| c.held(entry)))
+    {
+        bail!(
+            "The hub saved the rest, but not the setup commands: only its owner can change those."
+        );
+    }
+    ensure!(
+        held || !change.sets_up(),
+        "The hub did not save this change. Only its owner can change setup commands, or its config may be locked by another writer; try again."
+    );
     ensure!(
         held,
         "The hub did not save this change. Its config may be locked by another writer; try again."
@@ -1415,6 +1464,56 @@ mod tests {
     }
 
     #[test]
+    fn setup_commands_change_one_project_and_leave_the_rest_of_the_registry() {
+        let config = json!({"projects": {
+            "/a":{"label":"App","worktreeSetup":[" npm ci ","", "script:deps"]},
+            "/a/":{"workflowId":"wf"},
+            "/b":{"worktreeSetup":["make"],"futureField":{"x":1}},
+        }});
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&registry(&config))),
+            &[],
+            &[],
+        );
+        assert_eq!(rows[0].setup, ["npm ci", "script:deps"]);
+        let change = Patch::Setup(parse_setup("npm ci\n\n  npm run build\n"));
+        let saved = patch(&config, "/a", &change).unwrap();
+        for alias in ["/a", "/a/"] {
+            assert_eq!(
+                saved["projects"][alias]["worktreeSetup"],
+                json!(["npm ci", "npm run build"])
+            );
+        }
+        assert_eq!(saved["projects"]["/a"]["label"], "App");
+        assert_eq!(saved["projects"]["/a/"]["workflowId"], "wf");
+        assert_eq!(saved["projects"]["/b"], config["projects"]["/b"]);
+        verify(&saved, "/a", &change).unwrap();
+        let refused = verify(&config, "/a", &change).unwrap_err();
+        assert!(refused.to_string().contains("owner"), "{refused}");
+        // With a name in the same save, which the hub took from anyone.
+        let named = Patch::Settings(vec![
+            Patch::Identity(Identity {
+                label: "Shop".into(),
+                ..Default::default()
+            }),
+            change.clone(),
+        ]);
+        let mut half = config.clone();
+        for alias in ["/a", "/a/"] {
+            half["projects"][alias]["label"] = json!("Shop");
+        }
+        let refused = verify(&half, "/a", &named).unwrap_err().to_string();
+        assert!(refused.contains("saved the rest"), "{refused}");
+        let refused = verify(&config, "/a", &named).unwrap_err().to_string();
+        assert!(refused.contains("did not save this change"), "{refused}");
+        // None: the key goes, not an empty list.
+        let none = Patch::Setup(vec![]);
+        let cleared = patch(&saved, "/a", &none).unwrap();
+        assert_eq!(cleared["projects"]["/a"], json!({"label": "App"}));
+        verify(&cleared, "/a", &none).unwrap();
+    }
+
+    #[test]
     fn git_settings_write_every_alias_keep_unknown_fields_and_clear_back_to_automatic() {
         let config = json!({"projects": {
             "/a":{"label":"App","git":{"provider":"github","futureField":1}},
@@ -1449,13 +1548,13 @@ mod tests {
         assert_eq!(cleared["projects"]["/a"]["git"], json!({"futureField":1}));
         assert!(cleared["projects"]["/a/"].get("git").is_none());
         // Both at once.
-        let both = Patch::Settings(
-            Identity {
+        let both = Patch::Settings(vec![
+            Patch::Identity(Identity {
                 label: "Renamed".into(),
                 ..Default::default()
-            },
-            git.clone(),
-        );
+            }),
+            Patch::Git(git.clone()),
+        ]);
         let saved = patch(&config, "/a", &both).unwrap();
         assert!(verify(&saved, "/a", &both).is_ok());
         assert_eq!(saved["projects"]["/a"]["label"], "Renamed");

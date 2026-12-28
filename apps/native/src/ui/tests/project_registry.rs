@@ -138,6 +138,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     use wks_native::requests::WorkspaceRequest;
     use wks_native::workspace::projects::{Identity, Patch};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1200.)));
     let registry = |projects: serde_json::Value, revision: u64| RequestState {
         number: revision,
         request: WorkspaceRequest::Projects.into(),
@@ -515,4 +516,83 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
             assert!(this.known_project("/work/web").is_none());
         })
     });
+}
+
+/// A folder's settings hold the commands its new worktrees are set up with:
+/// only what changed is sent, and a command of several lines is left alone.
+#[gpui::test]
+fn worktree_setup_commands_are_edited_in_the_folders_settings(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, RequestState, WorkspaceRequest};
+    use wks_native::workspace::projects::{Identity, Patch};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1600.)));
+    let show = |setup: serde_json::Value, revision: u64, visual: &mut VisualTestContext| {
+        let mut view = state_at("/work/app");
+        view.put_request(RequestState {
+            number: revision,
+            request: WorkspaceRequest::Projects.into(),
+            loading: false,
+            value: Arc::new(serde_json::json!({
+                "projects": {"/work/app": {"label": "App", "worktreeSetup": setup},
+                    "/work/other": {"worktreeSetup": ["make"]}},
+                "favourites": [], "recent": [], "configured": [], "revision": revision})),
+            error: None,
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.update_view(Arc::new(view), window, cx);
+                this.show_screen(Screen::Projects, window, cx);
+                this.open_identity_editor("/work/app".into(), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    show(serde_json::json!(["npm ci"]), 1, &mut visual);
+    let mut save = |text: &str, name: &str, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let editor = this.projects.editor.as_ref().unwrap();
+                let setup = editor.setup.clone().unwrap();
+                setup.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+                let field = editor.name.clone();
+                field.update(cx, |i, cx| i.set_value(name.to_owned(), window, cx));
+            })
+        });
+        visual.run_until_parked();
+        effects(&mut commands);
+        click(visual, "project-identity-save");
+        effects(&mut commands).into_iter().find_map(|c| match c {
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+                path,
+                change,
+            })) => Some((path, change)),
+            _ => None,
+        })
+    };
+    assert_eq!(save(" npm ci \n\n", "App", &mut visual), None, "unchanged");
+    let setup = Patch::Setup(vec!["npm ci".into(), "script:build".into()]);
+    assert_eq!(
+        save("npm ci\nscript:build\n", "App", &mut visual),
+        Some(("/work/app".into(), setup.clone()))
+    );
+    let named = Patch::Identity(Identity {
+        label: "Shop".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        save("npm ci\nscript:build", "Shop", &mut visual),
+        Some(("/work/app".into(), Patch::Settings(vec![named, setup])))
+    );
+    visual.update(|window, _| window.clear_debug_bounds());
+    show(
+        serde_json::json!(["if true\nthen make\nfi"]),
+        2,
+        &mut visual,
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.projects.editor.as_ref().unwrap().setup.is_none())
+    });
+    assert!(visual.debug_bounds("project-setup").is_some());
+    assert!(visual.debug_bounds("project-setup-input").is_none());
 }

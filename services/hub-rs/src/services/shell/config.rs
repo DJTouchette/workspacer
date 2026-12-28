@@ -33,6 +33,20 @@ pub fn deep_merge(target: &Value, source: &Value) -> Value {
     output
 }
 
+/// Keys that only the owner may change, in sections others may save.
+const HOST_TRUSTED_KEYS: &[(&str, &str)] = &[
+    ("agents", "binaries"),
+    ("claude", "profiles"),
+    ("terminal", "shell"),
+    ("terminal", "shells"),
+    ("editor", "terminalCommand"),
+    // A host the hub itself calls, for as long as it is awake.
+    ("server", "heartbeatUrl"),
+    // How long a quiet agent keeps its process: the user's call, not
+    // the agent's.
+    ("sessions", "idleShutdownMinutes"),
+];
+
 pub fn drop_host_trusted(mut partial: Value) -> Value {
     if let Some(root) = partial.as_object_mut() {
         root.remove("updates");
@@ -66,15 +80,7 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // afterwards of what an agent did there. allowAllSites answers for
         // the user which sites an agent opens. The agent does none of it.
         root.remove("browser");
-        for (section, key) in [
-            ("agents", "binaries"),
-            ("claude", "profiles"),
-            ("terminal", "shell"),
-            ("terminal", "shells"),
-            ("editor", "terminalCommand"),
-            // A host the hub itself calls, for as long as it is awake.
-            ("server", "heartbeatUrl"),
-        ] {
+        for &(section, key) in HOST_TRUSTED_KEYS {
             if let Some(map) = root.get_mut(section).and_then(Value::as_object_mut) {
                 map.remove(key);
             }
@@ -178,6 +184,15 @@ pub fn merge_patch(current: &Value, mut partial: Value, owner: bool) -> Result<V
         bail!("config patch must be an object");
     }
     if !owner {
+        // A section that is not an object would replace the stored one, and
+        // its host-trusted key with it.
+        if let Some((section, _)) = HOST_TRUSTED_KEYS.iter().find(|(section, _)| {
+            partial
+                .get(*section)
+                .is_some_and(|value| !value.is_object() && !value.is_null())
+        }) {
+            bail!("config section must be an object: {section}");
+        }
         partial = drop_host_trusted(partial);
         keep_worktree_setup(current, &mut partial);
     }

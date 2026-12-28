@@ -1207,6 +1207,45 @@ impl Workspace {
             )
     }
 
+    /// Settings' "Pause quiet sessions after": `sessions.idleShutdownMinutes`.
+    pub(in crate::ui) fn render_idle_pause(&self, cx: &mut Context<Self>) -> Div {
+        use wks_native::shell::hub_settings::{DEFAULT_IDLE_PAUSE_MINUTES, IDLE_PAUSE_MINUTES};
+        let current = self
+            .hub_value()
+            .map_or(DEFAULT_IDLE_PAUSE_MINUTES, |s| s.idle_pause_minutes);
+        let mut choices = IDLE_PAUSE_MINUTES.to_vec();
+        // One set in the config that is not offered here is shown too.
+        if !choices.contains(&current) {
+            choices.push(current);
+            choices.sort_unstable();
+        }
+        let label = |minutes: u64| match minutes {
+            0 => "Never".to_owned(),
+            m if m % 60 == 0 => format!("{} h", m / 60),
+            m => format!("{m} min"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().debug_selector(|| "idle-pause-choice".into()).child(
+                self.segmented_enabled(
+                    "idle-pause",
+                    choices.into_iter().map(|m| (m, label(m))).collect(),
+                    current,
+                    self.hub_writable(),
+                    |this, minutes, _, cx| {
+                        this.change_hub(
+                            HubChange::new("/sessions/idleShutdownMinutes", minutes),
+                            cx,
+                        )
+                    },
+                    cx,
+                ),
+            ))
+            .children(self.hub_note(&["/sessions/idleShutdownMinutes"], None))
+    }
+
     /// Settings' "Pre-warm paused sessions": `sessions.prewarmResume`, a
     /// switch with the hub's answer under it.
     pub(in crate::ui) fn render_prewarm_resume(&self, cx: &mut Context<Self>) -> Div {

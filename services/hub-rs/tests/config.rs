@@ -1352,3 +1352,26 @@ async fn a_view_caller_reads_acp_agent_env_keys_but_not_their_values() {
     );
     hub.shutdown().unwrap();
 }
+
+/// `sessions: []` would drop the owner's `sessions.idleShutdownMinutes` with
+/// the section it replaces.
+#[test]
+fn only_the_owner_replaces_a_section_that_holds_a_host_trusted_key() {
+    let current = json!({"sessions": {"idleShutdownMinutes": 0}, "agents": {"binaries": {}}});
+    for value in [json!([]), json!("x"), json!(false)] {
+        for section in ["sessions", "agents"] {
+            let partial = json!({section: value});
+            assert!(merge_patch(&current, partial, false).is_err());
+        }
+    }
+    let kept = merge_patch(
+        &current,
+        json!({"sessions": {"idleShutdownMinutes": 9, "promptSuggestions": true}}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        kept["sessions"],
+        json!({"idleShutdownMinutes": 0, "promptSuggestions": true})
+    );
+}
