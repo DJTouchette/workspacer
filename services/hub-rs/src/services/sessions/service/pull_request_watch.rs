@@ -593,7 +593,7 @@ impl Adapter for PullRequests<'_> {
                     // Not told of the failure: its end is not news later.
                     ci.broken = false;
                 }
-                link.pull_request = Some(details.brief());
+                link.read(details);
             }
             note_read(link, threads);
         });

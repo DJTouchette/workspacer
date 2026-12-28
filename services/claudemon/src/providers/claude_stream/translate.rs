@@ -168,7 +168,7 @@ impl Refusals {
     /// what the hub or another agent tells it does not. Whether the turn is
     /// no longer stuck because of it.
     pub(super) fn told(&mut self, text: &str) -> bool {
-        // As the hub words them: its `is_user_request`.
+        // As the hub words them: its `sessions::user_request`.
         const NOT_THE_USER: [&str; 7] = [
             "[fleet]",
             "[supervisor]",

@@ -5,10 +5,8 @@
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
 use super::{SUMMARY_MESSAGE, clip};
-use crate::{
-    client::Client,
-    services::sessions::{link_updates, live_controls::summary::redact},
-};
+pub use crate::services::sessions::user_request::is_user_request;
+use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_kernel::methods;
@@ -96,41 +94,6 @@ pub struct Read {
     pub exchanges: usize,
     /// Page back for every user request in the thread (a rebuild).
     pub whole: bool,
-}
-
-/// Text the hub, a provider or another agent put into a conversation as a
-/// user message: never one of the user's own requests. The engine carries
-/// no flag for these (a compaction summary arrives as an ordinary user
-/// message), so they are told by how they start.
-const NOT_THE_USER: [&str; 14] = [
-    "[fleet]",
-    "[supervisor]",
-    "[Message from the assistant on",
-    "<task-notification",
-    "<system-reminder",
-    "<local-command",
-    "<command-name",
-    "<command-message",
-    "<bash-",
-    // Claude: the summary a compacted conversation continues from, and the
-    // marker an interrupted turn leaves.
-    "This session is being continued from a previous conversation",
-    "[Request interrupted by user",
-    // Codex: the context and instructions it sends as user messages.
-    "<environment_context",
-    "<user_instructions",
-    "# AGENTS.md instructions for",
-];
-
-/// Whether a `user_message`'s text is the user's own request: not empty, and
-/// not a fleet message (`[fleet] session:… says:`, a worker's wake), a
-/// supervisor notice, an update from a linked pull request, a Peer assistant's tell, a compaction summary, an
-/// interruption marker, or a provider's own context or notice.
-pub fn is_user_request(text: &str) -> bool {
-    let text = text.trim_start();
-    !text.is_empty()
-        && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
-        && !link_updates::is_link_update(text)
 }
 
 /// The files one `tool_use` item edits: Claude's Edit, Write, MultiEdit and

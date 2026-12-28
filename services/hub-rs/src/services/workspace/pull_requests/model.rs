@@ -27,6 +27,8 @@ pub(crate) struct PullRequest {
     pub author: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<String>,
     /// The commit at its head when it was read: what a review is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_commit: Option<String>,

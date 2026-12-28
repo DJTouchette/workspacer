@@ -23,7 +23,7 @@ use std::sync::Arc;
 /// The id the general conversation answers to as a thread.
 pub(crate) const CONVERSATION: &str = "conversation";
 
-const PR_FIELDS: &str = "id number title url state isDraft headRefName baseRefName headRefOid createdAt author { login }";
+const PR_FIELDS: &str = "id number title url state isDraft headRefName baseRefName headRefOid createdAt mergedAt author { login }";
 const COMMENT_FIELDS: &str = "id author { login } body createdAt url";
 /// The parts of a pull request that may be missing, by their first field.
 const EXTRAS: [&str; 5] = ["body", "reviewDecision", "mergeable", "reviews", "commits"];
@@ -634,6 +634,7 @@ fn pull_request(repo: &Repo, node: &Value) -> PullRequest {
         target_branch: text(node, "baseRefName"),
         author: login(node),
         created_at: node["createdAt"].as_str().map(str::to_owned),
+        merged_at: node["mergedAt"].as_str().map(str::to_owned),
         head_commit: node["headRefOid"].as_str().map(str::to_owned),
         body: None,
         review_decision: None,

@@ -592,6 +592,11 @@ fn pull_request(repo: &Repo, node: &Value) -> PullRequest {
             .unwrap_or_default()
             .to_owned(),
         created_at: node["creationDate"].as_str().map(str::to_owned),
+        // When it was completed or abandoned.
+        merged_at: node["closedDate"]
+            .as_str()
+            .filter(|_| state == State::Merged)
+            .map(str::to_owned),
         head_commit: node["lastMergeSourceCommit"]["commitId"]
             .as_str()
             .map(str::to_owned),

@@ -530,6 +530,7 @@ fn pull_request(repo: &Repo, node: &Value) -> PullRequest {
         target_branch: text(node, "target_branch"),
         author: user(&node["author"]),
         created_at: node["created_at"].as_str().map(str::to_owned),
+        merged_at: node["merged_at"].as_str().map(str::to_owned),
         head_commit: node["sha"].as_str().map(str::to_owned),
         body: None,
         review_decision: None,
