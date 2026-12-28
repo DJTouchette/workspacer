@@ -16,6 +16,10 @@
 //! row already waits. A request already pending in a row read at startup
 //! counts only for entries made before this hub run started (it may have
 //! arrived while the hub was down).
+//! It clears the same marks when a session's turn ends in a way that needs
+//! the user (`lastTurn`: it failed, or was cut off), once no agent works for
+//! it any more, as the sidebar's Needs you counts it. The turn's own end time
+//! decides: a mark set after it stands, whoever restarts in between.
 //!
 //! New turns never bring Done back here: most turns are driven by the hub or
 //! by other agents (wakes, the message queue, jobs, orchestrators). A client
@@ -47,6 +51,8 @@ use std::{
     sync::Mutex,
 };
 use workspacer_kernel::SessionId;
+use workspacer_kernel::sidebar::MAX_DELEGATION_DEPTH;
+use workspacer_kernel::turn::TurnEnd;
 
 /// Upper bound on each of `later`, `done` and `resurfaced`; past it the
 /// oldest entry goes first.
@@ -369,6 +375,11 @@ struct Seen {
 struct Held {
     phase: Option<Phase>,
     ended: bool,
+    /// When its last turn ended, for one that needs the user since (it
+    /// failed, or was cut off).
+    failed: Option<i64>,
+    /// Provider subagents or other agent tasks run for it.
+    agents: bool,
 }
 
 /// Whether a lineage may be hidden from the user.
@@ -418,13 +429,55 @@ impl Observed {
         let ended = crate::services::sessions::roster::ended(row)
             && !crate::services::sessions::session_open::idle_stopped(row);
         let phase = phase(row);
-        let held = self
-            .held
-            .entry(id.to_owned())
-            .or_insert(Held { phase: None, ended });
+        let held = self.held.entry(id.to_owned()).or_insert(Held {
+            phase: None,
+            ended,
+            failed: None,
+            agents: false,
+        });
         // A partial row that does not say keeps the last phase it said.
         held.phase = phase.or(held.phase);
         held.ended = ended;
+        // A whole engine row (it always carries `compacting`) without a turn
+        // end has none; a partial one does not say.
+        if row.get("lastTurn").is_some() || row["compacting"].is_boolean() {
+            held.failed = TurnEnd::read(&row["lastTurn"])
+                .filter(|turn| turn.outcome.needs_you())
+                .map(|turn| turn.at);
+        }
+        if let Some(agents) = crate::services::sessions::sidebar::agents_at_work(row) {
+            held.agents = agents;
+        }
+    }
+
+    /// When `id`'s last turn failed or was cut off, while that is what it is
+    /// at.
+    fn failed(&self, id: &str) -> Option<i64> {
+        let held = self.held.get(id)?;
+        held.failed.filter(|_| held.phase == Some(Phase::Done))
+    }
+
+    /// Other agents still do `id`'s work: its provider's, or a session it
+    /// spawned (as the kernel's `delegated` reads a row).
+    fn delegates(&self, id: &str, depth: usize) -> bool {
+        let Some(held) = self
+            .held
+            .get(id)
+            .filter(|held| !held.ended && held.phase == Some(Phase::Done))
+        else {
+            return false;
+        };
+        held.agents
+            || self
+                .parents
+                .iter()
+                .filter(|(child, parent)| *parent == id && *child != id)
+                .any(|(child, _)| {
+                    self.held
+                        .get(child)
+                        .is_some_and(|held| !held.ended && held.phase == Some(Phase::Working))
+                        || depth > 0 && self.delegates(child, depth - 1)
+                })
     }
 
     fn is_known(&self, id: &str) -> bool {
@@ -952,6 +1005,8 @@ impl SessionTriage {
     /// Remember a row read at startup without resurfacing anything: its parent,
     /// so an ended middle session still links its children to their root, and
     /// that it was there at startup (see [`Wake::WaitingAtStart`]).
+    /// Failures read this way wake nothing until [`Self::wake_failed`], which
+    /// needs every row of the lineage.
     pub fn learn(&self, row: &Value) {
         let Some(id) = row_id(row) else {
             return;
@@ -970,6 +1025,80 @@ impl SessionTriage {
         let Some(id) = row_id(row) else {
             return false;
         };
+        let asked = self.observe_request(id, row);
+        // The row may be the last agent a failed ancestor was waiting for.
+        let lineage = self.observed.lock().unwrap().ancestry(id);
+        self.wake_failed(&lineage) || asked
+    }
+
+    /// Bring back the ancestry of each of `ids` whose last turn failed or was
+    /// cut off after it was set aside. Safe to repeat: a mark set since then
+    /// stands. Returns whether the document changed.
+    pub(crate) fn wake_failed(&self, ids: &[String]) -> bool {
+        let failed: Vec<(String, Vec<String>, i64)> = {
+            let observed = self.observed.lock().unwrap();
+            ids.iter()
+                .filter_map(|id| Some((id.clone(), observed.ancestry(id), observed.failed(id)?)))
+                .collect()
+        };
+        let mut changed = false;
+        for (id, chain, at) in failed {
+            if !self.set_aside(&chain, at)
+                || self
+                    .observed
+                    .lock()
+                    .unwrap()
+                    .delegates(&id, MAX_DELEGATION_DEPTH)
+            {
+                continue;
+            }
+            match self.bring_back(&chain, at) {
+                Ok(woke) => changed |= woke,
+                // The next row of its lineage tries again.
+                Err(error) => {
+                    eprintln!("session triage: could not resurface a failed session: {error}")
+                }
+            }
+        }
+        changed
+    }
+
+    /// Whether any of `chain` was set aside (Later or Done) before
+    /// `set_before`: the write path is skipped when none was.
+    fn set_aside(&self, chain: &[String], set_before: i64) -> bool {
+        let document = self.document.lock().unwrap();
+        ["done", "later"].iter().any(|key| {
+            chain.iter().any(|id| {
+                document[*key]
+                    .get(id)
+                    .is_some_and(|e| entry_at(e) < set_before)
+            })
+        })
+    }
+
+    /// Clear Later and Done set before `set_before` for each of `chain`, and
+    /// tell the Lookout. Returns whether the document changed.
+    fn bring_back(&self, chain: &[String], set_before: i64) -> Result<bool> {
+        let mut cleared = Vec::new();
+        let (_, changed) = self.apply(None, |doc, now| {
+            for id in chain {
+                if doc.bring_back(id, true, now, set_before) {
+                    cleared.push(id.clone());
+                }
+            }
+            Ok(!cleared.is_empty())
+        })?;
+        let lookout = self.lookout.lock().unwrap().clone();
+        if changed && let Some(lookout) = lookout {
+            for id in &cleared {
+                lookout.triaged(id, &self.root(id), "resurfaced", true, None, None);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// [`Self::observe`] for a request the row waits on.
+    fn observe_request(&self, id: &str, row: &Value) -> bool {
         let (wake, chain, before) = {
             let mut observed = self.observed.lock().unwrap();
             observed.record_parent(id, row);
@@ -995,40 +1124,11 @@ impl SessionTriage {
             Wake::WaitingAtStart => self.started,
             _ => i64::MAX,
         };
-        // Skip the write path when nothing in the ancestry is set aside.
-        {
-            let document = self.document.lock().unwrap();
-            let held = |key: &str| {
-                chain.iter().any(|id| {
-                    document[key]
-                        .get(id)
-                        .is_some_and(|e| entry_at(e) < set_before)
-                })
-            };
-            if !(held("done") || held("later")) {
-                return false;
-            }
+        if !self.set_aside(&chain, set_before) {
+            return false;
         }
-        let mut cleared = Vec::new();
-        match self.apply(None, |doc, now| {
-            let mut changed = false;
-            for id in &chain {
-                if doc.bring_back(id, true, now, set_before) {
-                    cleared.push(id.clone());
-                    changed = true;
-                }
-            }
-            Ok(changed)
-        }) {
-            Ok((_, changed)) => {
-                let lookout = self.lookout.lock().unwrap().clone();
-                if changed && let Some(lookout) = lookout {
-                    for id in &cleared {
-                        lookout.triaged(id, &self.root(id), "resurfaced", true, None, None);
-                    }
-                }
-                changed
-            }
+        match self.bring_back(&chain, set_before) {
+            Ok(changed) => changed,
             Err(error) => {
                 // Not saved: forget this sighting so the next row retries it.
                 let mut observed = self.observed.lock().unwrap();
@@ -1121,6 +1221,10 @@ mod tests {
 
     fn target(id: &str) -> Target {
         parse(json!({"sessionId": id})).unwrap()
+    }
+
+    fn target_later(id: &str) -> Later {
+        parse(json!({"sessionId": id, "until": now_ms() + 3_600_000})).unwrap()
     }
 
     fn version(t: &SessionTriage) -> i64 {
@@ -1260,6 +1364,110 @@ mod tests {
         t.done(target("d")).unwrap();
         assert!(t.observe(&blocked("d")));
         assert!(t.get()["done"].get("d").is_none());
+    }
+
+    /// `row` at rest after a turn that ended as `outcome` at `at`.
+    fn ended_turn(mut row: Value, outcome: &str, at: i64) -> Value {
+        row["lastTurn"] = json!({"outcome": outcome, "at": at});
+        row
+    }
+
+    #[test]
+    fn a_failure_brings_back_a_lineage_set_aside_before_it() {
+        for (outcome, wakes) in [
+            ("failed", true),
+            ("sign_in", true),
+            ("interrupted", true),
+            // A limit lifts by itself, and a stop was somebody's choice.
+            ("limit", false),
+            ("stopped", false),
+            ("finished", false),
+        ] {
+            let t = SessionTriage::open(None, None);
+            t.observe(&row("root", "input"));
+            t.observe(&child("leaf", "root", "responding"));
+            t.later(target_later("root")).unwrap();
+            t.done(target("leaf")).unwrap();
+            t.observe(&ended_turn(
+                child("leaf", "root", "input"),
+                outcome,
+                now_ms() + 1,
+            ));
+            let doc = t.get();
+            assert_eq!(doc["later"].get("root").is_none(), wakes, "{outcome}");
+            assert_eq!(doc["done"].get("leaf").is_none(), wakes, "{outcome}");
+            assert_eq!(doc["resurfaced"].get("root").is_some(), wakes, "{outcome}");
+        }
+    }
+
+    #[test]
+    fn a_failure_set_aside_stays_there_until_the_next_one() {
+        let t = SessionTriage::open(None, None);
+        let failed = now_ms() - 10;
+        t.observe(&row("a", "responding"));
+        t.observe(&ended_turn(row("a", "input"), "failed", failed));
+        t.later(target_later("a")).unwrap();
+        // Republished, as a stopped row too, and read again at a restart.
+        assert!(!t.observe(&ended_turn(row("a", "input"), "failed", failed)));
+        assert!(!t.observe(&ended_turn(row("a", "stopped"), "failed", failed)));
+        t.learn(&ended_turn(row("a", "stopped"), "failed", failed));
+        assert!(!t.wake_failed(&["a".into()]));
+        assert!(t.get()["later"]["a"].is_object());
+        // It goes on, and fails again.
+        assert!(!t.observe(&row("a", "responding")));
+        assert!(t.observe(&ended_turn(row("a", "input"), "failed", now_ms() + 1)));
+        assert!(t.get()["later"].get("a").is_none());
+    }
+
+    #[test]
+    fn a_failure_waits_for_the_agents_still_at_work() {
+        let t = SessionTriage::open(None, None);
+        t.observe(&row("root", "responding"));
+        t.observe(&child("mid", "root", "input"));
+        t.observe(&child("leaf", "mid", "responding"));
+        t.done(target("root")).unwrap();
+        let mut failed = ended_turn(row("root", "input"), "failed", now_ms() + 1);
+        failed["subagents"] = json!([{"id": "s", "status": "running"}]);
+        assert!(!t.observe(&failed), "its own subagent");
+        failed["subagents"] = json!([{"id": "s", "status": "completed"}]);
+        assert!(!t.observe(&failed), "a session under it");
+        // The last of them ends: its results may not have reached the root.
+        assert!(t.observe(&child("leaf", "mid", "input")));
+        assert!(t.get()["done"].get("root").is_none());
+    }
+
+    #[test]
+    fn a_turn_cut_off_with_the_last_run_wakes_its_lineage_at_startup() {
+        let t = SessionTriage::open(None, None);
+        t.later(target_later("root")).unwrap();
+        t.done(target("over")).unwrap();
+        t.learn(&row("root", "stopped"));
+        t.learn(&ended_turn(
+            child("leaf", "root", "stopped"),
+            "interrupted",
+            now_ms() + 1,
+        ));
+        // The user ended this one: its row no longer says how a turn went.
+        t.learn(&row("over", "stopped"));
+        assert!(t.wake_failed(&["root".into(), "leaf".into(), "over".into()]));
+        let doc = t.get();
+        assert!(doc["later"].get("root").is_none() && doc["done"]["over"].is_object());
+    }
+
+    #[test]
+    fn a_whole_row_without_a_turn_end_forgets_the_failure() {
+        let t = SessionTriage::open(None, None);
+        let ahead = now_ms() + 60_000;
+        t.observe(&ended_turn(row("a", "input"), "failed", ahead));
+        // A partial row does not say; a whole one does.
+        t.observe(&row("a", "input"));
+        let settled = json!({"sessionId": "a", "mode": "stopped", "compacting": false});
+        t.observe(&settled);
+        t.done(target("a")).unwrap();
+        assert!(!t.observe(&settled));
+        assert!(t.get()["done"]["a"].is_object());
+        t.observe(&ended_turn(row("a", "input"), "failed", ahead));
+        assert!(t.get()["done"].get("a").is_none());
     }
 
     #[test]

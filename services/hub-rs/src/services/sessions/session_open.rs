@@ -669,7 +669,8 @@ impl SessionOpen {
 
     /// Rows read rather than observed (the projection at startup, or a
     /// sidebar session read from the engine's history): triage and the
-    /// Lookout learn each one's parent and state, never as news. Blocks.
+    /// Lookout learn each one's parent and state, never as news. Only a turn
+    /// that failed after its lineage was set aside brings it back. Blocks.
     pub(crate) fn learn_rows(&self, rows: &[Value], shells: &BTreeSet<String>) {
         let local = || {
             rows.iter()
@@ -679,6 +680,9 @@ impl SessionOpen {
         let triage = self.triage.lock().unwrap().clone();
         if let Some(triage) = triage {
             local().for_each(|row| triage.learn(row));
+            // A turn cut off with the last run has no later row to say so.
+            let ids: Vec<String> = local().filter_map(row_id).map(str::to_owned).collect();
+            triage.wake_failed(&ids);
         }
         let lookout = self.lookout.lock().unwrap().clone();
         if let Some(lookout) = lookout {
@@ -1356,5 +1360,29 @@ mod tests {
         // A resumed session leaves the candidates.
         open.observe(&live("new"), &none());
         assert_eq!(open.cleanup_candidates(None), vec!["old".to_owned()]);
+    }
+
+    /// Rows read at startup are learned, not observed: a stopped session cut
+    /// off with the last run still comes back from Later.
+    #[test]
+    fn a_turn_cut_off_with_the_last_run_ends_later_when_rows_are_read() {
+        let triage =
+            Arc::new(crate::services::sessions::session_triage::SessionTriage::open(None, None));
+        let open = SessionOpen::open(None, None, None, None);
+        open.set_triage(triage.clone());
+        for id in ["cut", "quiet"] {
+            triage
+                .later(
+                    crate::runtime::params::parse(json!({"sessionId": id, "until": null})).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut cut = stopped("cut");
+        let at = chrono::Utc::now().timestamp_millis() + 1;
+        cut["lastTurn"] = json!({"outcome": "interrupted", "at": at});
+        open.learn_rows(&[cut, stopped("quiet")], &none());
+        let document = triage.get();
+        assert!(document["later"].get("cut").is_none());
+        assert!(document["later"]["quiet"].is_object());
     }
 }
