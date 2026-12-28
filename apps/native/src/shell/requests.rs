@@ -183,7 +183,7 @@ impl Request {
                         let saved = backend.call(methods::CONFIG_SAVE, change.patch()).await?;
                         ensure!(
                             change.kept(&saved),
-                            "The hub did not save the setting (its config may be busy); try again"
+                            "The hub did not save the setting. Its config may be busy, or only the hub's owner can change this"
                         );
                         saved
                     }

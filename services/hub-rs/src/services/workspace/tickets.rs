@@ -276,6 +276,36 @@ impl Service {
         json!(futures_util::future::join_all(entries).await)
     }
 
+    /// `tickets.providers {servers: true}`, for Settings' test button: the
+    /// GitLab and Gitea servers that are set up, whether or not their issues
+    /// are tickets, with the listed repositories that cannot be read among
+    /// the problems.
+    async fn git_servers(&self, caller: &Caller) -> Result<Value> {
+        if !write::owns(caller) {
+            bail!("Only the server's owner can test its git servers.");
+        }
+        let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
+        let set_up = |on: &TrackerId| {
+            let server = servers::read(&config, forge::kind(*on), self.home.as_deref());
+            let projects = config["tickets"][on.id()]["projects"].as_array();
+            !matches!(server, Ok(None)) || projects.is_some_and(|p| !p.is_empty())
+        };
+        let entries = [TrackerId::Gitlab, TrackerId::Gitea]
+            .into_iter()
+            .filter(set_up)
+            .map(|on| async move {
+                let mut entry = self.provider(on, caller).await;
+                if entry["signedIn"] == true
+                    && let Ok(Tracker::Forge(server)) = self.tracker(on).await
+                    && let Some(problems) = entry["problems"].as_array_mut()
+                {
+                    problems.extend(server.unreadable().await.into_iter().map(Value::from));
+                }
+                entry
+            });
+        Ok(json!(futures_util::future::join_all(entries).await))
+    }
+
     async fn provider(&self, on: TrackerId, caller: &Caller) -> Value {
         let (site, projects, problems, install) = match on {
             TrackerId::Jira => {
@@ -528,9 +558,14 @@ fn route<P, F, Fut>(
 
 pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
     let providers = service.clone();
-    registrar.typed(methods::TICKETS_PROVIDERS, move |caller, _: NoParams| {
+    registrar.typed(methods::TICKETS_PROVIDERS, move |caller, p: Providers| {
         let service = providers.clone();
-        async move { Ok(service.providers(&caller).await) }
+        async move {
+            if p.servers == Some(true) {
+                return service.git_servers(&caller).await;
+            }
+            Ok(service.providers(&caller).await)
+        }
     });
     route(
         registrar,
@@ -663,9 +698,13 @@ fn change<P: DeserializeOwned + Send + 'static>(
     });
 }
 
-/// No parameters (anything sent is ignored).
-#[derive(Deserialize)]
-struct NoParams {}
+/// `tickets.providers { servers? }`: with it, the user's git servers.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Providers {
+    #[serde(deserialize_with = "lenient")]
+    servers: Option<bool>,
+}
 
 /// `tickets.mine { limit? }`.
 #[derive(Deserialize, Default)]

@@ -24,8 +24,7 @@ const KEY_WIDTH: f32 = 96.;
 const PREVIEW_LINES: usize = 4000;
 
 /// How to set Jira up, shown while the hub cannot reach it.
-const SETUP: &str = "Add your Jira site to config.yaml and give the hub an API token, or sign in to Atlassian's CLI on the hub's machine:";
-const SETUP_EXAMPLE: &str = "tickets:\n  jira:\n    site: https://acme.atlassian.net\n    email: you@acme.com          # Jira Cloud\n    tokenFile: ~/.config/workspacer/jira-token\n    projects: [PROJ]             # optional: what #123 tries";
+const SETUP: &str = "Save your site, email and token file in Settings, or sign in to Atlassian's CLI on the hub's machine (`acli jira auth login`); attachments then open in the browser. For the issues of a GitLab or Gitea server, use its form there.";
 
 pub(in crate::ui) fn icon() -> Icon {
     Icon::empty().path(ICON)
@@ -261,35 +260,17 @@ impl Workspace {
                 p,
             ));
         }
-        if matches!(tracker.id.as_str(), "gitlab" | "gitea") {
-            return card.child(
-                div()
-                    .text_size(px(chrome::scale::META))
-                    .text_color(rgb(p.muted))
-                    .child(tracker.install.clone()),
-            );
-        }
+        let setup = match tracker.id.as_str() {
+            "gitlab" | "gitea" => {
+                "Check its site, token file and projects in Settings. They are saved on the hub's machine."
+            }
+            _ => SETUP,
+        };
         card.child(
             div()
                 .text_size(px(chrome::scale::META))
                 .text_color(rgb(p.muted))
-                .child(SETUP),
-        )
-        .child(
-            div()
-                .p_3()
-                .rounded(px(p.control_radius))
-                .bg(rgb(p.code_block))
-                .font_family(mono_font())
-                .text_size(px(chrome::scale::CAPTION))
-                .whitespace_normal()
-                .children(SETUP_EXAMPLE.lines().map(|l| div().child(l.to_owned()))),
-        )
-        .child(
-            div()
-                .text_size(px(chrome::scale::CAPTION))
-                .text_color(rgb(p.muted))
-                .child("The token can also come from JIRA_API_TOKEN in the hub's environment. Without a token, the hub uses `acli jira auth login`; attachments then open in the browser."),
+                .child(setup),
         )
     }
 

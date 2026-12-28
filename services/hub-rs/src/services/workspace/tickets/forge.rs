@@ -175,6 +175,30 @@ impl Forge {
         self.read("/user", &[]).await
     }
 
+    /// Which of the listed repositories cannot be read, and why.
+    pub(super) async fn unreadable(&self) -> Vec<String> {
+        stream::iter(self.projects.clone())
+            .map(|project| async move {
+                let error = self.read(&self.project_path(&project), &[]).await.err()?;
+                Some(if error.is::<Missing>() {
+                    self.no_repository(&project)
+                } else {
+                    format!("{project}: {error}")
+                })
+            })
+            .buffered(4)
+            .filter_map(std::future::ready)
+            .collect()
+            .await
+    }
+
+    fn no_repository(&self, project: &str) -> String {
+        format!(
+            "{} has no repository {project}, or you cannot see it",
+            self.on.label()
+        )
+    }
+
     fn login(&self, user: &Value) -> String {
         let key = if self.gitlab() { "username" } else { "login" };
         text(user, key)
@@ -655,10 +679,7 @@ impl TicketProvider for Forge {
         // Proves that it is there, before anything is written for it.
         if let Err(error) = self.read(&self.project_path(project), &[]).await {
             if error.is::<Missing>() {
-                bail!(
-                    "{} has no repository {project}, or you cannot see it",
-                    self.on.label()
-                );
+                bail!(self.no_repository(project));
             }
             return Err(error);
         }

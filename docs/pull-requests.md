@@ -10,8 +10,14 @@ request page.
 
 ## Set up GitLab or Gitea
 
-Add the server to `config.yaml` on the machine the hub runs on. There is no
-form for it in Settings yet.
+In the native app, open Settings → Integrations and fill in **GitLab** or
+**Gitea**: the site, the file its token is in and, if you want its issues as
+[tickets](tickets.md#set-up-gitlab-or-gitea-issues), the repositories. Saving a
+change tests the connection, and **Test connection** does it again: it says who
+you are signed in as, and which of the repositories cannot be read.
+
+The form writes this to `config.yaml` on the machine the hub runs on, where the
+token file has to be too:
 
 ```yaml
 gitServers:
@@ -40,9 +46,6 @@ gitServers:
 
 Forgejo speaks nearly the same language as Gitea and may work with the `gitea`
 settings, but this is not tested.
-
-To use issues of these servers as tickets, see
-[tickets](tickets.md#set-up-gitlab-or-gitea-issues).
 
 ## Pull requests waiting for you
 

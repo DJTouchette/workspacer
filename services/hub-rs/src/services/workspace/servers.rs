@@ -27,8 +27,9 @@ pub(crate) struct Server {
     pub token_file: Option<PathBuf>,
 }
 
-/// `gitServers.<kind>`: the server, `None` when there is no such section, or
-/// what is wrong with it.
+/// `gitServers.<kind>`: the server, `None` when there is no such section (or
+/// Settings cleared it, which leaves both fields blank), or what is wrong
+/// with it.
 pub(crate) fn read(config: &Value, kind: Kind, home: Option<&Path>) -> Result<Option<Server>> {
     let section = &config["gitServers"][kind.id()];
     if !section.is_object() {
@@ -40,6 +41,10 @@ pub(crate) fn read(config: &Value, kind: Kind, home: Option<&Path>) -> Result<Op
             .map(str::trim)
             .filter(|t| !t.is_empty())
     };
+    let blank = |key: &str| section[key].as_str().is_some_and(|t| t.trim().is_empty());
+    if blank("site") && blank("tokenFile") {
+        return Ok(None);
+    }
     let setting = format!("gitServers.{}.site", kind.id());
     let site = match (text("site"), kind) {
         (Some(site), _) => site,
@@ -86,7 +91,8 @@ pub(crate) fn variable(kind: Kind) -> &'static str {
 /// How to sign in to a server of this kind.
 pub(crate) fn hint(kind: Kind) -> String {
     format!(
-        "Set gitServers.{0}.site and gitServers.{0}.tokenFile in config.yaml (or {1} in the hub's environment)",
+        "Set the {} site and token file in the app's Settings → Integrations (gitServers.{} in config.yaml), or {} in the hub's environment",
+        kind.label(),
         kind.id(),
         variable(kind)
     )
@@ -219,6 +225,14 @@ mod tests {
             assert!(gitea(bad).is_err(), "{bad}");
         }
         assert!(server(json!({"gitea": {}}), Kind::Gitea).is_err());
+        // As Settings clears one; a blank site alone is still gitlab.com.
+        for kind in KINDS {
+            let cleared = json!({kind.id(): {"site": "", "tokenFile": " "}});
+            assert_eq!(server(cleared, kind).unwrap(), None);
+        }
+        let public = json!({"gitlab": {"site": "", "tokenFile": "~/t"}});
+        let public = server(public, Kind::Gitlab).unwrap().unwrap();
+        assert_eq!(public.host, "gitlab.com");
     }
 
     #[test]
