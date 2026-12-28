@@ -167,6 +167,23 @@ check(!/Not sent/.test(await said()) && await page.inputValue('[data-input]') ==
 await page.evaluate(() => { window.__up = true; });
 await waits(() => document.querySelector('[data-line]').textContent === '');
 
+// ── one chat after another ────────────────────────────────────────────────
+// What is tapped is for the chat on the screen, never for one left before it.
+await page.evaluate(() => { for (const id of ['s21', 's22']) window.__row(id, { mode: 'responding', ambientState: 'responding' }); location.hash = '#/s/s21'; });
+await waits(() => /Agent 21/.test(document.querySelector('.island').textContent) && document.querySelector('[data-stop]'));
+await page.evaluate(() => { location.hash = '#/s/s22'; });
+await waits(() => /Agent 22/.test(document.querySelector('.island').textContent) && document.querySelector('[data-stop]'));
+await click('[data-stop]'); await sleep(60);
+check(String((await calls('sessions.signal')).map((c) => c.params.sessionId)) === 's22', 'Stop stops the open chat only', JSON.stringify(await calls('sessions.signal')));
+const sentTo = async () => (await calls('sessions.sendMessage')).map((c) => `${c.params.sessionId} ${c.params.text}`);
+await page.evaluate(() => { location.hash = '#/s/s23'; }); await waits(() => /Agent 23/.test(document.querySelector('.island').textContent));
+await page.fill('[data-input]', 'For 23, later');
+await page.evaluate(() => { location.hash = '#/s/s24'; }); await waits(() => /Agent 24/.test(document.querySelector('.island').textContent));
+const had = (await sentTo()).length;
+await page.fill('[data-input]', 'For 24'); await click('[data-send] button'); await sleep(60);
+check(String((await sentTo()).slice(had)) === 's24 For 24', 'and Send sends what is written there, no draft of another chat', String((await sentTo()).slice(had)));
+await page.evaluate(() => { for (const id of ['s21', 's22']) window.__row(id, { mode: 'idle', ambientState: 'idle' }); });
+
 // ── a long turn ───────────────────────────────────────────────────────────
 await page.evaluate(() => { location.hash = '#/s/s9'; });
 await waits(() => /Paragraph 300 /.test((document.querySelector('[data-tx]') || {}).textContent || ''));
