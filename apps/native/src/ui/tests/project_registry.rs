@@ -571,7 +571,10 @@ fn worktree_setup_commands_are_edited_in_the_folders_settings(cx: &mut TestAppCo
         })
     };
     assert_eq!(save(" npm ci \n\n", "App", &mut visual), None, "unchanged");
-    let setup = Patch::Setup(vec!["npm ci".into(), "script:build".into()]);
+    let setup = Patch::Setup {
+        was: vec!["npm ci".into()],
+        commands: vec!["npm ci".into(), "script:build".into()],
+    };
     assert_eq!(
         save("npm ci\nscript:build\n", "App", &mut visual),
         Some(("/work/app".into(), setup.clone()))

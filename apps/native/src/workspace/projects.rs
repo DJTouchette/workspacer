@@ -739,8 +739,12 @@ pub enum Patch {
     /// Set the project's git settings on every alias of the directory.
     Git(GitSettings),
     /// The commands a new worktree is set up with, on every alias of the
-    /// directory. The hub takes them from its owner only.
-    Setup(Vec<String>),
+    /// directory. The hub takes them from its owner only. `was` is what the
+    /// form was opened on: commands somebody changed since are kept.
+    Setup {
+        was: Vec<String>,
+        commands: Vec<String>,
+    },
     /// Several of the above in one save.
     Settings(Vec<Patch>),
 }
@@ -777,10 +781,10 @@ impl Patch {
             }
             Patch::Identity(identity) => identity.apply(entry),
             Patch::Git(git) => git.apply(entry),
-            Patch::Setup(commands) if commands.is_empty() => {
+            Patch::Setup { commands, .. } if commands.is_empty() => {
                 entry.remove(SETUP);
             }
-            Patch::Setup(commands) => {
+            Patch::Setup { commands, .. } => {
                 entry.insert(SETUP.into(), json!(commands));
             }
             Patch::Settings(changes) => changes.iter().for_each(|c| c.apply(entry, latest)),
@@ -798,15 +802,30 @@ impl Patch {
                 .is_some_and(|at| at >= *now as f64),
             Patch::Identity(identity) => identity.held(entry),
             Patch::Git(git) => GitSettings::parse(&entry["git"]) == *git,
-            Patch::Setup(commands) => setup_commands(entry) == *commands,
+            Patch::Setup { commands, .. } => setup_commands(entry) == *commands,
             Patch::Settings(changes) => changes.iter().all(|c| c.held(entry)),
             Patch::Remove => false,
         }
     }
 
+    /// Whether the hub's `entries` for the project hold other setup commands
+    /// than the ones this change was made on.
+    fn outdated(&self, entries: &[&Value]) -> bool {
+        match self {
+            Patch::Setup { was, .. } => {
+                let mut held = entries.iter().map(|entry| setup_commands(entry));
+                let found = held.clone().any(|commands| !commands.is_empty());
+                held.any(|commands| !commands.is_empty() && commands != *was)
+                    || found == was.is_empty()
+            }
+            Patch::Settings(changes) => changes.iter().any(|c| c.outdated(entries)),
+            _ => false,
+        }
+    }
+
     fn sets_up(&self) -> bool {
         match self {
-            Patch::Setup(_) => true,
+            Patch::Setup { .. } => true,
             Patch::Settings(changes) => changes.iter().any(Patch::sets_up),
             _ => false,
         }
@@ -868,6 +887,11 @@ pub fn patch(config: &Value, dir: &str, change: &Patch) -> Result<Value> {
             if keys.is_empty() {
                 keys.push(key.clone());
             }
+            let entries: Vec<&Value> = keys.iter().filter_map(|k| projects.get(k)).collect();
+            ensure!(
+                !change.outdated(&entries),
+                "The setup commands were changed on the hub since this page read them. Refresh the Projects page, then open this project's settings again."
+            );
             let latest = keys
                 .iter()
                 .filter_map(|k| {
@@ -1476,7 +1500,10 @@ mod tests {
             &[],
         );
         assert_eq!(rows[0].setup, ["npm ci", "script:deps"]);
-        let change = Patch::Setup(parse_setup("npm ci\n\n  npm run build\n"));
+        let change = Patch::Setup {
+            was: rows[0].setup.clone(),
+            commands: parse_setup("npm ci\n\n  npm run build\n"),
+        };
         let saved = patch(&config, "/a", &change).unwrap();
         for alias in ["/a", "/a/"] {
             assert_eq!(
@@ -1507,10 +1534,29 @@ mod tests {
         let refused = verify(&config, "/a", &named).unwrap_err().to_string();
         assert!(refused.contains("did not save this change"), "{refused}");
         // None: the key goes, not an empty list.
-        let none = Patch::Setup(vec![]);
+        let none = Patch::Setup {
+            was: parse_setup("npm ci\nnpm run build"),
+            commands: vec![],
+        };
         let cleared = patch(&saved, "/a", &none).unwrap();
         assert_eq!(cleared["projects"]["/a"], json!({"label": "App"}));
         verify(&cleared, "/a", &none).unwrap();
+        // Changed, removed or added since the form was opened: kept.
+        for (hub, was) in [
+            (&config, "npm ci"),
+            (&config, ""),
+            (&saved, "npm ci\nscript:deps"),
+            (&cleared, "npm ci"),
+        ] {
+            let stale = Patch::Setup {
+                was: parse_setup(was),
+                commands: vec!["make".into()],
+            };
+            for stale in [stale.clone(), Patch::Settings(vec![stale])] {
+                let refused = patch(hub, "/a", &stale).unwrap_err().to_string();
+                assert!(refused.contains("changed on the hub"), "{refused}");
+            }
+        }
     }
 
     #[test]

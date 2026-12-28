@@ -635,7 +635,7 @@ impl Workspace {
                         }
                         .into();
                     }
-                    (None, Patch::Git(_) | Patch::Setup(_) | Patch::Settings(_)) => {
+                    (None, Patch::Git(_) | Patch::Setup { .. } | Patch::Settings(_)) => {
                         if self
                             .projects
                             .editor
@@ -887,7 +887,10 @@ impl Workspace {
             changes.push(Patch::Git(git));
         }
         if setup != editor.setup_base {
-            changes.push(Patch::Setup(setup));
+            changes.push(Patch::Setup {
+                was: editor.setup_base.clone(),
+                commands: setup,
+            });
         }
         let change = match changes.len() {
             0 => {
