@@ -35,10 +35,22 @@
     "one from it. `tickets` is a whole section: tickets.jira.site/api choose the",
     "host the Jira API token goes to and tickets.jira.tokenFile the file read as",
     "that token, so a bus caller that set them would be sent the user's token.",
+    "`gitServers` is the same for GitLab and Gitea: each server's site is the host its",
+    "token goes to and its tokenFile the file read as that token.",
+    "",
+    "A value is ALSO host-trusted when it names a host the hub itself sends requests",
+    "to: server.heartbeatUrl. Its siblings (timings) stay writable.",
+    "",
+    "projects.<path>.worktreeSetup is host-trusted too (each entry is shell text the hub",
+    "runs in a new worktree) but its key is a caller-chosen folder and `projects` is",
+    "replaced wholesale, so it is not in `paths`: merge_patch keeps what is stored for",
+    "that folder and ignores what a bus caller sent (services/hub-rs/tests/config.rs).",
     "",
     "A value is ALSO host-trusted when it decides how remote access is secured.",
     "`remote` is a whole section: remote.legacyTokenLinks turns bearer-in-URL links",
     "back on and remote.tlsCert/tlsKey choose the identity phones connect to.",
+    "`facade` is the same for the MCP port: facade.untokenedAccess is what a caller",
+    "with no token at all may do there.",
     "",
     "`acp` is a whole section: every acp.agents entry is a command (argv[0]), its",
     "args (argv) and its env, all handed to the agent process an ACP launch starts.",
@@ -84,7 +96,9 @@
     "scripts",
     "queue",
     "tickets",
+    "gitServers",
     "remote",
+    "facade",
     "acp",
     "browser"
   ],
@@ -114,6 +128,58 @@
             "email": "x",
             "tokenFile": "/home/user/.ssh/id_ed25519"
           }
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
+        }
+      }
+    },
+    {
+      "name": "a bus caller cannot point the GitLab or Gitea token at its own host or file",
+      "partial": {
+        "gitServers": {
+          "gitlab": {
+            "site": "https://attacker.example"
+          },
+          "gitea": {
+            "site": "https://attacker.example",
+            "tokenFile": "/home/user/.ssh/id_ed25519"
+          }
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
+        }
+      }
+    },
+    {
+      "name": "a bus caller cannot choose the host the server's heartbeat calls, its timing survives",
+      "partial": {
+        "server": {
+          "heartbeatUrl": "https://attacker.example/",
+          "heartbeatSeconds": 60
+        }
+      },
+      "expected": {
+        "server": {
+          "heartbeatSeconds": 60
+        }
+      }
+    },
+    {
+      "name": "a bus caller cannot open the MCP port to callers without a token",
+      "partial": {
+        "facade": {
+          "untokenedAccess": "operator"
         },
         "ui": {
           "theme": "dark"
@@ -499,6 +565,7 @@
     "claude.profiles",
     "terminal.shell",
     "terminal.shells",
-    "editor.terminalCommand"
+    "editor.terminalCommand",
+    "server.heartbeatUrl"
   ]
 }
