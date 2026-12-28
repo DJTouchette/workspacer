@@ -37,7 +37,12 @@ impl Fixture {
         commit(&project, "first");
         run(
             &project,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
+            &[
+                "remote",
+                "add",
+                "origin",
+                &paths::git_argument(&remote).unwrap(),
+            ],
         );
         run(&project, &["push", "-q", "-u", "origin", "main"]);
         run(&project, &["remote", "set-head", "origin", "main"]);
@@ -154,7 +159,7 @@ async fn a_worktree_that_holds_work_is_left_exactly_as_it_is() {
             run(at, &["bisect", "start"]);
         }),
         ("a lock", |at| {
-            run(at, &["worktree", "lock", at.to_str().unwrap()]);
+            run(at, &["worktree", "lock", "."]);
         }),
     ];
     for (what, leave) in cases {
