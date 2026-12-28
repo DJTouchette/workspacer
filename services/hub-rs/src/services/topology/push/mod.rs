@@ -88,9 +88,78 @@ struct Preferences {
     checkpoints: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tickets: Option<bool>,
+    /// Off: the phone shows notifications without a sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sound: Option<bool>,
+    /// Sessions this phone hears nothing about, the latest muted last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    muted: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quiet: Option<Quiet>,
 }
+/// Hours of the day, on the phone's clock, in which nothing is sent to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Quiet {
+    /// Minutes of the day; `to` may be on the next day. The same: never.
+    from: u32,
+    to: u32,
+    /// The phone's IANA time zone, so that summer time is followed, and its
+    /// minutes east of UTC for a zone this hub does not know.
+    tz: String,
+    offset_min: i32,
+}
+impl Quiet {
+    fn covers(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        use chrono::Timelike;
+        let seconds = match self.tz.parse::<chrono_tz::Tz>() {
+            Ok(zone) => now.with_timezone(&zone).num_seconds_from_midnight(),
+            Err(_) => {
+                (i64::from(now.num_seconds_from_midnight()) + i64::from(self.offset_min) * 60)
+                    .rem_euclid(86_400) as u32
+            }
+        };
+        let minute = seconds / 60;
+        if self.from <= self.to {
+            (self.from..self.to).contains(&minute)
+        } else {
+            minute >= self.from || minute < self.to
+        }
+    }
+}
+/// Muted sessions kept for a device; older ones are let go first.
+const MUTED: usize = 200;
 impl Preferences {
-    fn wants(&self, event: &Notification) -> bool {
+    /// Bounded as stored. `/m` shares a phone's subscription and does not
+    /// know the newer preferences: what it leaves out stays as it was.
+    fn over(mut self, old: Option<&Self>) -> Self {
+        if let Some(muted) = &mut self.muted {
+            muted.retain(|id| !id.is_empty() && id.len() <= 200);
+            muted.drain(..muted.len().saturating_sub(MUTED));
+        }
+        if let Some(quiet) = &mut self.quiet
+            && quiet.tz.len() > 64
+        {
+            quiet.tz.clear();
+        }
+        if let Some(old) = old {
+            self.sound = self.sound.or(old.sound);
+            self.muted = self.muted.or_else(|| old.muted.clone());
+            self.quiet = self.quiet.or_else(|| old.quiet.clone());
+        }
+        self
+    }
+    fn wants(&self, event: &Notification, now: chrono::DateTime<chrono::Utc>) -> bool {
+        // A test is asked for: it is sent whatever the hour.
+        if event.kind != Kind::Test
+            && (self.quiet.as_ref().is_some_and(|quiet| quiet.covers(now))
+                || self
+                    .muted
+                    .as_ref()
+                    .is_some_and(|muted| muted.contains(&event.session)))
+        {
+            return false;
+        }
         match event.kind {
             Kind::Needs => self.needs.unwrap_or(true),
             Kind::Finished => {
@@ -446,6 +515,14 @@ impl Manager {
             refused: 0,
         };
         let replaced = self.change(|rows| {
+            let known = |old: &&Subscription| {
+                old.same(&row)
+                    || (!row.device.is_empty()
+                        && old.device == row.device
+                        && old.token_id == row.token_id)
+            };
+            let old = rows.values().find(known).map(|old| old.prefs.clone());
+            row.prefs = std::mem::take(&mut row.prefs).over(old.as_ref());
             // The same subscription sent again (every page connect does)
             // keeps its history; new keys at the same endpoint start afresh.
             if let Some(old) = rows.get(&row.endpoint).filter(|old| old.same(&row)) {
@@ -745,7 +822,7 @@ impl Manager {
         );
         futures_util::stream::iter(rows)
             .map(|row| {
-                let payload = delivery::payload(event, row.prefs.preview.unwrap_or(true), &id);
+                let payload = delivery::payload(event, &row.prefs, &id);
                 async move {
                     let outcome = self.deliver(&row, event, payload, policy, permits).await;
                     (row, outcome)
@@ -764,11 +841,12 @@ impl Manager {
         row.token_id.is_empty() || (self.valid)(&row.token_id)
     }
     fn recipients(&self, event: &Notification) -> Vec<Subscription> {
+        let now = chrono::Utc::now();
         self.subscriptions
             .lock()
             .unwrap()
             .values()
-            .filter(|row| self.may_receive(row, event) && row.prefs.wants(event))
+            .filter(|row| self.may_receive(row, event) && row.prefs.wants(event, now))
             .cloned()
             .collect()
     }

@@ -1,7 +1,7 @@
 //! What one Web Push attempt's answer means, how long to wait before the
 //! next, and the size-capped payload. Pure functions: the manager owns the
 //! loop, permits and persistence.
-use super::{Kind, Notification};
+use super::{Kind, Notification, Preferences};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -215,7 +215,8 @@ pub(super) fn topic(kind: Kind, session: &str) -> Option<String> {
 
 /// One device's notification as JSON, at most [`MAX_PAYLOAD`] bytes: the
 /// preview goes first, then the title and body are shortened.
-pub(super) fn payload(event: &Notification, preview: bool, id: &str) -> Vec<u8> {
+pub(super) fn payload(event: &Notification, prefs: &Preferences, id: &str) -> Vec<u8> {
+    let preview = prefs.preview.unwrap_or(true);
     let render = |title: &str, body: &str| {
         let mut message = json!({
             "title": title,
@@ -228,6 +229,9 @@ pub(super) fn payload(event: &Notification, preview: bool, id: &str) -> Vec<u8> 
         if event.kind == Kind::Ticket {
             // What tapping it opens, and its own place on the screen.
             message["proposalId"] = event.request.clone().into();
+        }
+        if prefs.sound == Some(false) {
+            message["silent"] = true.into();
         }
         serde_json::to_vec(&message).expect("notification JSON")
     };

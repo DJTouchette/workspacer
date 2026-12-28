@@ -508,6 +508,7 @@ fn a_saved_name_outranks_a_late_hub_title(cx: &mut TestAppContext) {
 #[gpui::test]
 fn ending_a_session_asks_first_and_cancel_sends_nothing(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1200.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);

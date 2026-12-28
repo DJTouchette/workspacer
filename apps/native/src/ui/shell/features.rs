@@ -16,7 +16,7 @@ use wks_native::requests::LaunchRequest;
 use wks_native::requests::SessionsRequest;
 use wks_native::requests::TopologyRequest;
 use wks_native::requests::WorkspaceRequest;
-use wks_native::sessions::session::{attention_transition, one_line, wanted};
+use wks_native::sessions::session::{AlertKind, attention_transition, one_line, wanted};
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session with a brief of this one’s work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -697,6 +697,7 @@ pub(in crate::ui) struct Alert {
     pub opens: AlertTarget,
     /// Closes the alert when the other end goes: its request was answered.
     pub settled: Option<async_channel::Receiver<()>>,
+    pub sound: bool,
 }
 
 /// Bodies are markup on Linux and BSD desktops, and a command is not.
@@ -734,6 +735,21 @@ pub(in crate::ui) fn post_attention_alerts(
                     .action("default", "Open");
                 #[cfg(target_os = "windows")]
                 notification.app_id("Workspacer.Native");
+                // Windows and macOS are silent unless a sound is named, by
+                // each platform's own name for its usual one. A Linux desktop
+                // may play one of its own accord.
+                #[cfg(target_os = "windows")]
+                let usual = "Default";
+                #[cfg(target_os = "macos")]
+                let usual = "NSUserNotificationDefaultSoundName";
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let usual = "message-new-instant";
+                if alert.sound {
+                    notification.sound_name(usual);
+                } else {
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    notification.hint(notify_rust::Hint::SuppressSound(true));
+                }
                 let handle = match notification.show() {
                     Ok(handle) => handle,
                     Err(error) => {
@@ -1218,6 +1234,30 @@ impl Workspace {
         });
     }
 
+    /// Whether something of `kind` in this session may raise an OS alert.
+    pub(in crate::ui) fn alerts(&self, kind: AlertKind, session: &str) -> bool {
+        self.settings.notifications
+            && !self.settings.alerts_off.contains(&kind)
+            && !self.muted(session)
+    }
+
+    pub(in crate::ui) fn muted(&self, session: &str) -> bool {
+        let muted = self.settings.muted.get(&self.project_scope);
+        muted.is_some_and(|ids| ids.contains(session))
+    }
+
+    pub(in crate::ui) fn set_muted(&mut self, session: &str, on: bool, cx: &mut Context<Self>) {
+        let scope = self.project_scope.clone();
+        let muted = self.settings.muted.entry(scope).or_default();
+        if on {
+            muted.insert(session.to_owned());
+        } else {
+            muted.remove(session);
+        }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// OS notifications for sessions that newly need the user, while this
     /// window is in the background.
     fn alert_attention(&mut self, next: &View, cx: &mut Context<Self>) {
@@ -1234,21 +1274,24 @@ impl Workspace {
                     .roster
                     .iter()
                     .find(|old| old.id == s.id)?;
-                let title = attention_transition(old, s)?;
+                let wants = |kind| self.alerts(kind, s.id.as_str());
+                let (kind, title) = attention_transition(old, s, wants)?;
                 // A child's result goes to its parent, and a turn that only
                 // handed work to agents is not done: neither waits on you.
                 let unfinished = s
                     .last_turn
                     .as_ref()
-                    .filter(|turn| turn.outcome.fell_short() && old.last_turn.is_none());
+                    .filter(|turn| turn.outcome.fell_short() && old.last_turn.is_none())
+                    .filter(|_| kind == AlertKind::Problems);
                 if (title == wks_native::sessions::session::WORK_COMPLETED || unfinished.is_some())
                     && (!s.parent_session_id.as_str().is_empty()
                         || delegated(s, &next.sessions.roster) == Some(Delegated::Agents))
                 {
                     return None;
                 }
-                let request = (s.approval.is_some() && s.approval != old.approval)
-                    || (s.questions.is_some() && s.questions != old.questions);
+                let request = kind == AlertKind::Requests
+                    && ((s.approval.is_some() && s.approval != old.approval)
+                        || (s.questions.is_some() && s.questions != old.questions));
                 let name = self.session_title(s);
                 let (body, settled) = if request {
                     let (open, settled) = async_channel::bounded(1);
@@ -1271,6 +1314,7 @@ impl Workspace {
                     body,
                     opens: AlertTarget::Session(s.id.to_string()),
                     settled,
+                    sound: self.settings.alert_sound,
                 })
             })
             .collect();
@@ -1712,6 +1756,8 @@ impl Workspace {
         let resume = s.clone();
         let busy = self.view.shell.busy || !self.view.shell.connected;
         let archived = self.archived(s.id.as_str());
+        let muted = self.muted(s.id.as_str());
+        let mute = id.clone();
         let confirming = self.extras.confirm_end.as_ref() == Some(&s.id);
         // One rhythm for every fact: a fixed label column, the value, and an
         // optional action at the row's end. Rows share a height and divider.
@@ -2004,6 +2050,22 @@ impl Workspace {
                 )
                 .when(!has_carry_on, |d| d.border_t_0()),
             )
+            .child(manage_row(
+                if muted { "Muted" } else { "Alerts" },
+                if muted {
+                    "This device shows no notifications about it."
+                } else {
+                    "Muting it stops this device's notifications about it."
+                },
+                self.button("mute-session", if muted { "Unmute" } else { "Mute" }, true)
+                    .debug_selector(|| "mute-session".into())
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_muted(mute.as_str(), !muted, cx)
+                        }),
+                    )
+                    .into_any_element(),
+            ))
             .when(!s.stopped(), |d| {
                 d.child(manage_row(
                     "End session",
