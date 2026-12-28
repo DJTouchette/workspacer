@@ -58,6 +58,24 @@ use workspacer_kernel::{events, methods};
 
 pub(crate) use shared::Shared;
 
+/// Whether `row` says other agents work for its session (subagents,
+/// teammates, workflows), as the list reads it. `None` when it does not say.
+pub(crate) fn agents_at_work(row: &Value) -> Option<bool> {
+    let says = [
+        "subagents",
+        "background_tasks",
+        "backgroundTasks",
+        "background_task_list",
+    ]
+    .iter()
+    .any(|key| row.get(*key).is_some());
+    says.then(|| {
+        let mut session = Session::default();
+        session.merge(row);
+        workspacer_kernel::sidebar::Row::work(&session).agents
+    })
+}
+
 /// How long one read keeps the list worked out and published.
 const WANTED_FOR: Duration = Duration::from_secs(5 * 60);
 /// Changes this close together go out as one.
