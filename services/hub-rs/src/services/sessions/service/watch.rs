@@ -18,7 +18,10 @@ use super::{
     Sessions, pace::Pace, pull_request_watch::PullRequests, send::MessageOutcome,
     ticket_watch::Tickets,
 };
-use crate::services::{sessions::row::SessionRow, workspace::tickets};
+use crate::services::{
+    sessions::row::SessionRow,
+    workspace::tickets::{self, tracker::TrackerId},
+};
 use anyhow::Result;
 use claudemon::session::Delivery;
 use futures_util::FutureExt;
@@ -289,13 +292,24 @@ impl Sessions {
             .pull_requests
             .clone()
             .map(|service| PullRequests::new(&self, service));
-        let mut tickets = tickets
+        // One for each tracker: a slow or failing one does not hold up news
+        // from the others' for longer than its own reads take.
+        let mut tickets: Vec<Tickets> = tickets
             .zip(self.references.clone())
-            .map(|(service, references)| {
-                let record = self.config_dir.as_ref();
-                let record = record.map(|dir| dir.join("ticket-watch.json"));
-                Tickets::new(&self, service, references, record)
-            });
+            .into_iter()
+            .flat_map(|(service, references)| {
+                TrackerId::ALL.map(|on| {
+                    let record = self.config_dir.as_ref();
+                    let record = record.map(|dir| {
+                        dir.join(match on {
+                            TrackerId::Jira => "ticket-watch.json".to_owned(),
+                            _ => format!("ticket-watch-{}.json", on.id()),
+                        })
+                    });
+                    Tickets::new(on, &self, service.clone(), references.clone(), record)
+                })
+            })
+            .collect();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -315,7 +329,7 @@ impl Sessions {
             if !ticked {
                 continue;
             }
-            if let Some(tickets) = &mut tickets {
+            for tickets in &mut tickets {
                 contained("tickets", tickets.look()).await;
                 watch.pass(&*self, tickets).await;
             }

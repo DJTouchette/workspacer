@@ -230,6 +230,7 @@ impl Desk {
     /// The watch as a hub that has just started has it: everything is due.
     fn tickets(&self) -> Tickets<'_> {
         Tickets::new(
+            TrackerId::Jira,
             &self.rig.sessions,
             self.service.clone(),
             self.references.clone(),

@@ -1,12 +1,12 @@
-//! Changes to Jira that agents ask for and the user decides, in
+//! Changes to tickets that agents ask for and the user decides, in
 //! `<config>/ticket-proposals.json`.
 //!
-//! An agent only ever proposes: nothing reaches Jira until the server's
+//! An agent only ever proposes: nothing reaches the tracker until the server's
 //! owner, or a paired device they let do it ([`decider`]), approves the exact
 //! revision that was shown. Its session is the one
 //! its token names (`admission::sanitize`), never a parameter of its own.
 //!
-//! - A proposal is checked with Jira when it is made and when it is edited
+//! - A proposal is checked with the tracker when it is made and when it is edited
 //!   ([`Service::describe`], reads only), so an agent hears at once of a bad
 //!   key, a missing field or a move the ticket cannot make.
 //! - Approving sends it once ([`Service::apply_shown`], under a request id
@@ -19,7 +19,7 @@
 use super::{
     Service,
     forms::{Answers, Field, FieldAnswer, FieldKind, Move, Presence},
-    jira,
+    tracker::{self, TicketProvider, TrackerId, with_tracker},
     write::{Decider, Outcome, Write, decider, owner},
 };
 use crate::{Caller, Registrar, protocol::Event, services::sessions::snapshots::RowLookup};
@@ -65,11 +65,11 @@ pub(crate) struct Proposer {
 pub(crate) enum State {
     /// Waiting for the user.
     Pending,
-    /// Approved; Jira has not answered yet.
+    /// Approved; the tracker has not answered yet.
     Applying,
-    /// In Jira.
+    /// In the tracker.
     Applied,
-    /// Approved, and nothing changed: Jira refused it or could not be asked.
+    /// Approved, and nothing changed: the tracker refused it or could not be asked.
     /// The user can edit it, approve it again or reject it.
     Failed,
     Rejected,
@@ -126,6 +126,18 @@ pub(crate) struct Shown {
     pub issue_type: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<ShownField>,
+    /// The tracker's name; empty for Jira, which was the only one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tracker: String,
+}
+
+impl Shown {
+    pub(crate) fn tracker(&self) -> &str {
+        match self.tracker.as_str() {
+            "" => TrackerId::Jira.label(),
+            name => name,
+        }
+    }
 }
 
 /// As it is stored and as the owner's clients see it.
@@ -190,7 +202,7 @@ fn words(text: &str, what: &str) -> Result<String> {
 }
 
 impl Proposal {
-    /// "move PROJ-7 to Done": Jira's words and the agent's, on one line.
+    /// "move PROJ-7 to Done": the tracker's words and the agent's, on one line.
     pub(crate) fn summary(&self) -> String {
         let text = match &self.write {
             Write::Comment { key, .. } => format!("comment on {key}"),
@@ -208,10 +220,7 @@ impl Proposal {
 
     /// What the change is on: a ticket's key, or a new ticket's project.
     pub(crate) fn subject(&self) -> &str {
-        match &self.write {
-            Write::Comment { key, .. } | Write::Transition { key, .. } => key,
-            Write::Create { project, .. } => project,
-        }
+        self.write.subject()
     }
 
     /// What its own session sees.
@@ -256,16 +265,16 @@ fn message(outcome: &Outcome) -> Option<&str> {
 }
 
 /// Why a change cannot be proposed, for the agent.
-fn refusal(outcome: Outcome) -> anyhow::Error {
+fn refusal(name: &str, outcome: Outcome) -> anyhow::Error {
     match outcome {
         Outcome::NeedsJira { fields, .. } => anyhow!(
-            "Jira requires {} for this, which Workspacer cannot fill in, so it cannot be proposed. Tell the user what you would change.",
+            "{name} requires {} for this, which Workspacer cannot fill in, so it cannot be proposed. Tell the user what you would change.",
             fields.join(", ")
         ),
-        other => anyhow!(
-            "{}",
-            message(&other).unwrap_or("Jira would not take this change")
-        ),
+        other => match message(&other) {
+            Some(message) => anyhow!("{message}"),
+            None => anyhow!("{name} would not take this change"),
+        },
     }
 }
 
@@ -315,7 +324,7 @@ fn takes(fields: &[Field]) -> String {
 }
 
 /// Answers by field and choice name (or id) as answers by id.
-fn by_name(fields: &[Field], given: Answers) -> Result<Answers> {
+fn by_name(tracker: &str, fields: &[Field], given: Answers) -> Result<Answers> {
     let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
     let mut answers = Answers::new();
     for (name, answer) in given {
@@ -325,7 +334,7 @@ fn by_name(fields: &[Field], given: Answers) -> Result<Answers> {
                 let named: Vec<&Field> = fields.iter().filter(|f| same(&f.name, &name)).collect();
                 match named.as_slice() {
                     [field] => *field,
-                    [] => bail!("Jira does not take the field `{name}` here"),
+                    [] => bail!("{tracker} does not take the field `{name}` here"),
                     several => bail!(
                         "several fields are called `{name}`; use one of the ids {}",
                         several
@@ -346,7 +355,7 @@ fn by_name(fields: &[Field], given: Answers) -> Result<Answers> {
                     .or_else(|| field.options.iter().find(|o| same(&o.name, &text)))
                     .map(|o| o.id.clone())
                     .ok_or_else(|| {
-                        anyhow!("{}: `{}` is not one of Jira's choices", field.name, text)
+                        anyhow!("{}: `{text}` is not one of {tracker}'s choices", field.name)
                     })?,
             ),
             (_, answer) => answer,
@@ -358,7 +367,7 @@ fn by_name(fields: &[Field], given: Answers) -> Result<Answers> {
     Ok(answers)
 }
 
-/// The answers in words, in the order Jira lists the fields.
+/// The answers in words, in the order the tracker lists the fields.
 fn in_words(fields: &[Field], answers: &Answers) -> Vec<ShownField> {
     fields
         .iter()
@@ -433,7 +442,7 @@ fn move_to<'a>(moves: &'a [Move], key: &str, now: &str, status: &str) -> Result<
     }
 }
 
-/// What an agent asks for, in names rather than Jira's ids.
+/// What an agent asks for, in names rather than the tracker's ids.
 #[derive(Clone, Debug, PartialEq)]
 enum Wish {
     Comment {
@@ -455,127 +464,148 @@ enum Wish {
     },
 }
 
-impl Service {
-    /// The ticket's title and status, which also proves that it is there.
-    async fn seen(&self, key: &str) -> Result<super::model::Summary> {
-        let key = jira::key(key)?;
-        let (settings, transport) = self.current().await?;
-        self.jira(&settings, &transport)
-            .find(&key)
-            .await?
-            .ok_or_else(|| anyhow!("Jira has no ticket {key}, or the user cannot see it"))
+impl Wish {
+    fn subject(&self) -> Result<String> {
+        match self {
+            Wish::Comment { key, .. } | Wish::Move { key, .. } => tracker::key(key),
+            Wish::Create { project, .. } => tracker::project(project),
+        }
     }
+}
 
-    /// The change `wish` names, with its ids from Jira.
-    async fn resolve(&self, wish: Wish) -> Result<Write> {
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        jira.token()?;
-        Ok(match wish {
-            Wish::Comment { key, body } => Write::Comment { key, body },
-            Wish::Move {
-                key,
-                status,
-                fields,
-            } => {
-                let ticket = self.seen(&key).await?;
-                let moves = jira.moves(&ticket.key).await?;
-                let chosen = move_to(&moves, &ticket.key, &ticket.status, &status)?;
-                Write::Transition {
-                    fields: by_name(&chosen.fields, fields)
-                        .map_err(|error| anyhow!("{error}. {}", takes(&chosen.fields)))?,
-                    key: ticket.key,
-                    transition_id: chosen.id.clone(),
-                }
+/// The ticket's title and status, which also proves that it is there.
+async fn seen(tracker: &impl TicketProvider, key: &str) -> Result<super::model::Summary> {
+    tracker.find(key).await?.ok_or_else(|| {
+        anyhow!(
+            "{} has no ticket {key}, or the user cannot see it",
+            tracker.id().label()
+        )
+    })
+}
+
+/// The change `wish` names, with its ids from the tracker. `subject` is its
+/// key or project as the tracker spells it.
+async fn resolve(tracker: &impl TicketProvider, subject: String, wish: Wish) -> Result<Write> {
+    let name = tracker.id().label();
+    Ok(match wish {
+        Wish::Comment { body, .. } => Write::Comment { key: subject, body },
+        Wish::Move { status, fields, .. } => {
+            let ticket = seen(tracker, &subject).await?;
+            let moves = tracker.moves(&ticket.key).await?;
+            let chosen = move_to(&moves, &ticket.key, &ticket.status, &status)?;
+            Write::Transition {
+                fields: by_name(name, &chosen.fields, fields)
+                    .map_err(|error| anyhow!("{error}. {}", takes(&chosen.fields)))?,
+                key: ticket.key,
+                transition_id: chosen.id.clone(),
             }
-            Wish::Create {
-                project,
-                issue_type,
+        }
+        Wish::Create {
+            issue_type,
+            title,
+            description,
+            parent,
+            fields,
+            ..
+        } => {
+            let form = tracker.create_form(&subject, issue_type.trim()).await?;
+            Write::Create {
+                fields: by_name(name, &form.fields, fields)
+                    .map_err(|error| anyhow!("{error}. {}", takes(&form.fields)))?,
+                project: subject,
+                issue_type: form.issue_type.id,
                 title,
                 description,
                 parent,
-                fields,
-            } => {
-                let project = jira::project(&project)?;
-                let form = jira.create_form(&project, issue_type.trim()).await?;
-                Write::Create {
-                    fields: by_name(&form.fields, fields)
-                        .map_err(|error| anyhow!("{error}. {}", takes(&form.fields)))?,
-                    project,
-                    issue_type: form.issue_type.id,
-                    title,
-                    description,
-                    parent,
-                }
             }
+        }
+    })
+}
+
+/// `write` checked against the tracker as it is now, sending nothing, with
+/// the words to show it in.
+async fn describe(tracker: &impl TicketProvider, mut write: Write) -> Result<(Write, Shown)> {
+    let name = tracker.id().label();
+    let mut shown = Shown::default();
+    if tracker.id() != TrackerId::Jira {
+        shown.tracker = name.into();
+    }
+    let hint = match &mut write {
+        Write::Comment { key, .. } => {
+            let ticket = seen(tracker, key).await?;
+            (shown.title, shown.url) = (ticket.title, tracker.page(key));
+            String::new()
+        }
+        Write::Transition {
+            key,
+            transition_id,
+            fields,
+        } => {
+            let ticket = seen(tracker, key).await?;
+            (shown.title, shown.url) = (ticket.title, tracker.page(key));
+            let moves = tracker.moves(key).await?;
+            let chosen = moves
+                .iter()
+                .find(|m| m.id == *transition_id)
+                .ok_or_else(|| anyhow!("{key} can no longer make that move"))?;
+            (shown.from, shown.to) = (ticket.status, chosen.status.clone());
+            shown.fields = in_words(&chosen.fields, fields);
+            takes(&chosen.fields)
+        }
+        Write::Create {
+            project,
+            issue_type,
+            parent,
+            fields,
+            ..
+        } => {
+            let form = tracker.create_form(project, issue_type).await?;
+            shown.url = form.url;
+            // The type's id: a renamed or added type cannot change what
+            // was approved.
+            *issue_type = form.issue_type.id;
+            shown.issue_type = form.issue_type.name;
+            if let (Some(parent), false) = (&*parent, form.parent == Presence::Absent) {
+                seen(tracker, parent).await?;
+            }
+            shown.fields = in_words(&form.fields, fields);
+            takes(&form.fields)
+        }
+    };
+    // Last: every check a submit makes, on what a submit would send.
+    tracker.prepare(&write).await.map_err(|outcome| {
+        let missing = matches!(outcome, Outcome::Rejected { .. }) && !hint.is_empty();
+        let error = refusal(name, outcome);
+        if missing {
+            anyhow!("{error} {hint}")
+        } else {
+            error
+        }
+    })?;
+    let size = serde_json::to_vec(&(&write, &shown))?.len();
+    if size > MAX_SIZE {
+        bail!("the change is too long to propose");
+    }
+    Ok((write, shown))
+}
+
+impl Service {
+    async fn resolve(&self, wish: Wish) -> Result<Write> {
+        let (on, subject) = self.route(&wish.subject()?)?;
+        let tracker = self.tracker(on).await?;
+        with_tracker!(&tracker, |t| {
+            t.writable()?;
+            resolve(t, subject, wish).await
         })
     }
 
-    /// `write` checked against Jira as it is now, sending nothing, with the
-    /// words to show it in.
     async fn describe(&self, write: Write) -> Result<(Write, Shown)> {
-        let mut write = write.checked()?;
-        let mut shown = Shown::default();
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        let (_, site) = jira.token()?;
-        let hint = match &mut write {
-            Write::Comment { key, .. } => {
-                let ticket = self.seen(key).await?;
-                (shown.title, shown.url) = (ticket.title, format!("{site}/browse/{key}"));
-                String::new()
-            }
-            Write::Transition {
-                key,
-                transition_id,
-                fields,
-            } => {
-                let ticket = self.seen(key).await?;
-                (shown.title, shown.url) = (ticket.title, format!("{site}/browse/{key}"));
-                let moves = jira.moves(key).await?;
-                let chosen = moves
-                    .iter()
-                    .find(|m| m.id == *transition_id)
-                    .ok_or_else(|| anyhow!("{key} can no longer make that move"))?;
-                (shown.from, shown.to) = (ticket.status, chosen.status.clone());
-                shown.fields = in_words(&chosen.fields, fields);
-                takes(&chosen.fields)
-            }
-            Write::Create {
-                project,
-                issue_type,
-                parent,
-                fields,
-                ..
-            } => {
-                let form = jira.create_form(project, issue_type).await?;
-                shown.url = form.url;
-                // The type's id: a renamed or added type cannot change what
-                // was approved.
-                *issue_type = form.issue_type.id;
-                shown.issue_type = form.issue_type.name;
-                if let (Some(parent), false) = (&*parent, form.parent == Presence::Absent) {
-                    self.seen(parent).await?;
-                }
-                shown.fields = in_words(&form.fields, fields);
-                takes(&form.fields)
-            }
-        };
-        // Last: every check a submit makes, on what a submit would send.
-        self.prepare(&write).await.map_err(|outcome| {
-            let missing = matches!(outcome, Outcome::Rejected { .. }) && !hint.is_empty();
-            let error = refusal(outcome);
-            if missing {
-                anyhow!("{error} {hint}")
-            } else {
-                error
-            }
-        })?;
-        let size = serde_json::to_vec(&(&write, &shown))?.len();
-        if size > MAX_SIZE {
-            bail!("the change is too long to propose");
-        }
-        Ok((write, shown))
+        let (on, write) = self.checked(write)?;
+        let tracker = self.tracker(on).await?;
+        with_tracker!(&tracker, |t| {
+            t.writable()?;
+            describe(t, write).await
+        })
     }
 }
 
@@ -640,7 +670,10 @@ impl Proposals {
             proposal.state = State::Uncertain;
             proposal.updated = now();
             proposal.outcome = Some(Outcome::Uncertain {
-                message: "Workspacer stopped before Jira answered, so this may have been done. Check Jira.".into(),
+                message: format!(
+                    "Workspacer stopped before {0} answered, so this may have been done. Check {0}.",
+                    proposal.shown.tracker()
+                ),
                 url: proposal.shown.url.clone(),
             });
         }
@@ -658,9 +691,10 @@ impl Proposals {
         Arc::new(proposals)
     }
 
-    /// Over a file, with no Jira, no sessions and nobody listening.
+    /// Over a file, with no tracker, no sessions and nobody listening.
     #[cfg(test)]
     pub(crate) fn for_tests(path: PathBuf) -> Arc<Self> {
+        use super::jira;
         let nowhere = jira::Transport::Rest {
             site: "http://127.0.0.1:9".into(),
             api: jira::Api::Cloud,
@@ -761,7 +795,7 @@ impl Proposals {
         if reason.is_empty() {
             bail!("reason is required: say in a sentence why the ticket should change");
         }
-        // Before Jira is asked anything, and again when it is stored.
+        // Before the tracker is asked anything, and again when it is stored.
         room(&self.list(), session)?;
         let write = self.tickets.resolve(wish).await?;
         let (write, shown) = self.tickets.describe(write).await?;
@@ -806,9 +840,10 @@ impl Proposals {
                 json!({
                     "title": format!("Ticket change proposed: {}", proposal.subject()),
                     "body": format!(
-                        "{} wants to {}. Nothing changes in Jira until you approve it.",
+                        "{} wants to {}. Nothing changes in {} until you approve it.",
                         cut(who, 80),
-                        cut(&proposal.summary(), 160)
+                        cut(&proposal.summary(), 160),
+                        proposal.shown.tracker()
                     ),
                     "level": "info",
                     "key": format!("ticket-proposal-{}", proposal.id),
@@ -817,11 +852,14 @@ impl Proposals {
             ));
         }
         let mut answer = proposal.for_agent();
-        answer["note"] = json!(if new {
-            "Proposed. Nothing has changed in Jira: the user decides, and you will get a message when they have. Do not make this change another way."
+        answer["note"] = if new {
+            json!(format!(
+                "Proposed. Nothing has changed in {}: the user decides, and you will get a message when they have. Do not make this change another way.",
+                proposal.shown.tracker()
+            ))
         } else {
-            "You already proposed exactly this; it is still open, and nothing was added."
-        });
+            json!("You already proposed exactly this; it is still open, and nothing was added.")
+        };
         Ok(answer)
     }
 
@@ -880,7 +918,7 @@ impl Proposals {
     }
 
     /// `tickets.editProposal`: the user's version of the change, checked with
-    /// Jira like the agent's.
+    /// the tracker like the agent's.
     pub(super) async fn edit(&self, id: &str, revision: &str, write: Write) -> Result<Value> {
         let was = undecided(&self.list(), id, revision)?.clone();
         let (write, shown) = self.tickets.describe(write).await?;
@@ -894,7 +932,7 @@ impl Proposals {
             bail!("an edit cannot turn a proposal into a change to something else");
         }
         let edited = self.change(|list| {
-            // Decided or edited elsewhere while Jira was asked?
+            // Decided or edited elsewhere while the tracker was asked?
             undecided(list, id, revision)?;
             let proposal = found(list, id)?;
             if proposal.write != write {
@@ -950,13 +988,13 @@ impl Proposals {
             let running = Running {
                 proposals: &service,
                 id: &proposal.id,
-                url: &proposal.shown.url,
+                shown: &proposal.shown,
                 outcome: None,
             };
             service.send(running, &proposal).await
         })
         .await
-        .map_err(|_| anyhow!("the hub failed while changing Jira; check Jira"))?;
+        .map_err(|_| anyhow!("the hub failed while changing the ticket; look at it there"))?;
         let list = self.list();
         list.iter()
             .find(|p| p.id == id)
@@ -987,7 +1025,7 @@ impl Proposals {
         })
     }
 
-    /// `tickets.resolveProposal`: the user looked in Jira.
+    /// `tickets.resolveProposal`: the user looked in the tracker.
     pub(crate) fn resolve(&self, id: &str, done: bool, by: Decider) -> Result<Value> {
         self.decide(id, by, |proposal| {
             if proposal.state != State::Uncertain {
@@ -1058,8 +1096,11 @@ fn undecided<'a>(list: &'a [Proposal], id: &str, revision: &str) -> Result<&'a P
         .ok_or_else(|| anyhow!("no proposal {id:?}"))?;
     match proposal.state {
         State::Pending | State::Failed => {}
-        State::Applying => bail!("it is being sent to Jira"),
-        State::Uncertain => bail!("it may already be in Jira; look there first"),
+        State::Applying => bail!("it is being sent to {}", proposal.shown.tracker()),
+        State::Uncertain => bail!(
+            "it may already be in {}; look there first",
+            proposal.shown.tracker()
+        ),
         State::Withdrawn => bail!("the agent took this proposal back"),
         _ => bail!("this proposal was already decided"),
     }
@@ -1090,7 +1131,7 @@ fn room(list: &[Proposal], session: &str) -> Result<()> {
 struct Running<'a> {
     proposals: &'a Proposals,
     id: &'a str,
-    url: &'a str,
+    shown: &'a Shown,
     outcome: Option<Outcome>,
 }
 
@@ -1098,9 +1139,11 @@ impl Drop for Running<'_> {
     fn drop(&mut self) {
         // No outcome: the work failed, perhaps after sending.
         let outcome = self.outcome.take().unwrap_or_else(|| Outcome::Uncertain {
-            message: "The hub failed while changing Jira, so this may have been done. Check Jira."
-                .into(),
-            url: self.url.to_owned(),
+            message: format!(
+                "The hub failed while changing {0}, so this may have been done. Check {0}.",
+                self.shown.tracker()
+            ),
+            url: self.shown.url.clone(),
         });
         self.proposals.settle(|list| {
             if let Ok(proposal) = found(list, self.id) {
@@ -1379,7 +1422,7 @@ struct RejectCall {
     reason: String,
 }
 
-/// `tickets.resolveProposal { id, done }`: whether the user found it in Jira.
+/// `tickets.resolveProposal { id, done }`: whether the user found it there.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResolveCall {

@@ -174,4 +174,4 @@ pub(crate) fn object_name(text: &str) -> bool {
 
 #[cfg(test)]
 #[path = "review_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

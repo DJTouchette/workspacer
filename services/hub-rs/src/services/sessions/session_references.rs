@@ -25,7 +25,7 @@
 //!
 //! The document is `<data>/session-references.json`,
 //! `{sessions: {sessionId: [reference…]}}`.
-use crate::services::workspace::pull_requests::remote;
+use crate::services::workspace::{pull_requests::remote, tickets};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,12 +110,12 @@ pub enum Updates {
 }
 
 /// For each of a session's references: `None` when it has no updates to
-/// report (only Jira tickets do).
+/// report (only a [`Reference::watched_key`]'s has).
 pub fn updates(list: &[Reference]) -> Vec<Option<Updates>> {
     let mut on = 0;
     list.iter()
         .map(|reference| {
-            reference.jira_key()?;
+            reference.watched_key()?;
             if !reference.notifies() {
                 return Some(Updates::Muted);
             }
@@ -148,23 +148,33 @@ pub fn shown(list: &[Reference]) -> Value {
 }
 
 impl Reference {
-    /// The Jira ticket this names, upper-cased. A key alone may be any
-    /// tracker's, so a web address must be a Jira one; which site it is on
-    /// is the watch's to check.
-    pub fn jira_key(&self) -> Option<String> {
+    /// The ticket this names, as its tracker spells it, when it may be on one
+    /// whose changes are read: Jira, or a GitLab or Gitea server. Which site
+    /// it is on, and whether that is one the user set up, is the watch's to
+    /// check.
+    pub fn watched_key(&self) -> Option<String> {
         if self.kind != Kind::Ticket {
             return None;
         }
-        let key = crate::services::workspace::tickets::jira::key(&self.key).ok()?;
-        let jira = self.url.as_deref().is_none_or(|url| {
-            url::Url::parse(url).is_ok_and(|url| {
-                let host = url.host_str().unwrap_or_default();
-                url.path().contains("/browse/")
-                    || host.ends_with(".atlassian.net")
-                    || host.ends_with(".jira.com")
-            })
-        });
-        jira.then_some(key)
+        let url = match self.url.as_deref().map(url::Url::parse) {
+            None => return tickets::jira::key(&self.key).ok(),
+            Some(url) => url.ok()?,
+        };
+        let host = url.host_str().unwrap_or_default();
+        // A key alone may be any tracker's, so the address must be Jira's.
+        if url.path().contains("/browse/")
+            || host.ends_with(".atlassian.net")
+            || host.ends_with(".jira.com")
+        {
+            return tickets::jira::key(&self.key).ok();
+        }
+        if host == "github.com" {
+            return None;
+        }
+        // An issue's page: the key may be written shorter (`#12`).
+        ticket_key(&url)
+            .filter(|key| key.contains('/'))
+            .and_then(|key| tickets::tracker::key(&key).ok())
     }
 
     fn notifies(&self) -> bool {
@@ -561,8 +571,8 @@ impl SessionReferences {
             else {
                 bail!("{key} is not attached to this session");
             };
-            if reference.jira_key().is_none() {
-                bail!("only Jira tickets report what changes on them");
+            if reference.watched_key().is_none() {
+                bail!("only Jira, GitLab and Gitea tickets report what changes on them");
             }
             changed = reference.notifies() != notify;
             reference.notify = Some(notify);
@@ -571,7 +581,7 @@ impl SessionReferences {
         Ok(changed)
     }
 
-    /// The Jira tickets whose changes `session`'s agent is told: (key, web
+    /// The tickets whose changes `session`'s agent is told: (key, web
     /// address).
     pub fn notifying(&self, session: &str) -> Vec<(String, Option<String>)> {
         let state = self.state.lock().unwrap();
@@ -579,7 +589,7 @@ impl SessionReferences {
         list.iter()
             .zip(updates(list))
             .filter(|(_, updates)| *updates == Some(Updates::On))
-            .filter_map(|(r, _)| Some((r.jira_key()?, r.url.clone())))
+            .filter_map(|(r, _)| Some((r.watched_key()?, r.url.clone())))
             .collect()
     }
 

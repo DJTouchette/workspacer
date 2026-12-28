@@ -103,7 +103,7 @@ async fn send(
 }
 
 /// The provider's own error message when it sent one, else a short excerpt.
-fn message(text: &str) -> String {
+pub(crate) fn message(text: &str) -> String {
     serde_json::from_str::<Value>(text)
         .ok()
         .and_then(|v| said(&v["message"]).or_else(|| said(&v["error"])))

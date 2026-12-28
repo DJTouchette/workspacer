@@ -34,7 +34,7 @@ pub(crate) mod credentials;
 pub(crate) mod gitea;
 pub(crate) mod github;
 pub(crate) mod gitlab;
-mod http;
+pub(crate) mod http;
 pub(crate) mod links;
 pub(crate) mod model;
 pub(crate) mod remote;

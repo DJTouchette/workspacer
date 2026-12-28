@@ -290,10 +290,10 @@ pub(crate) fn names_me(answers: &Answers) -> bool {
         .any(|a| matches!(a, FieldAnswer::Text(t) if t.trim() == "me"))
 }
 
-impl Jira<'_> {
+impl Jira {
     /// The token transport's API and site, or why Jira cannot be changed.
     pub(crate) fn token(&self) -> Result<(Api, &str)> {
-        match self.transport {
+        match &*self.transport {
             Transport::Rest { api, site, .. } => Ok((*api, site)),
             Transport::Acli(_) => bail!(jira::NEEDS_TOKEN),
         }
