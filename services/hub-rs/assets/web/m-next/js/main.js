@@ -59,16 +59,20 @@ function route() {
   destroy();
   viewKey = key;
   const [head, id, sub, agent] = parts;
-  if (head === 's' && id && sub === 'a' && agent) view = childView.mount(app, ctx, id, agent);
-  else if (head === 's' && id) view = chatView.mount(app, ctx, id);
-  else if (head === 'new') view = newView.mount(app, ctx, params);
-  else if (head === 'history') view = historyView.mount(app, ctx);
-  else if (head === 'projects') view = projectsView.mount(app, ctx);
-  else if (head === 'jobs') view = jobsView.mount(app, ctx);
-  else if (head === 'tickets') view = ticketsView.mount(app, ctx, id || '');
-  else if (head === 'settings') view = settingsView.mount(app, ctx);
-  else if (head === 'briefs') view = briefsView.mount(app, ctx);
-  else view = sessionsView.mount(app, ctx);
+  // Each screen in an element of its own, which goes with it: a listener it
+  // left on a shared one would act for a chat that is no longer open.
+  const place = document.createElement('div');
+  app.replaceChildren(place);
+  if (head === 's' && id && sub === 'a' && agent) view = childView.mount(place, ctx, id, agent);
+  else if (head === 's' && id) view = chatView.mount(place, ctx, id);
+  else if (head === 'new') view = newView.mount(place, ctx, params);
+  else if (head === 'history') view = historyView.mount(place, ctx);
+  else if (head === 'projects') view = projectsView.mount(place, ctx);
+  else if (head === 'jobs') view = jobsView.mount(place, ctx);
+  else if (head === 'tickets') view = ticketsView.mount(place, ctx, id || '');
+  else if (head === 'settings') view = settingsView.mount(place, ctx);
+  else if (head === 'briefs') view = briefsView.mount(place, ctx);
+  else view = sessionsView.mount(place, ctx);
 }
 function destroy() {
   if (view && view.destroy) view.destroy();
