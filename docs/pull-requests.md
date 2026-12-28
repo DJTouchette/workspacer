@@ -33,6 +33,8 @@ gitServers:
   not supported, and neither are two servers of one kind.
 - The token is sent to that site only. A repository on another host is not
   recognised, whatever its remote is called.
+- Only you can change `gitServers`: a save from an agent, a plugin or a paired
+  device leaves it as it is.
 - To push a branch for a new pull request, git needs a sign-in of its own, such
   as an SSH key or a credential helper. The token is not used for that.
 
