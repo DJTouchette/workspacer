@@ -338,7 +338,9 @@ keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
 - **Resurfaced by the hub only** (`services/hub-rs/src/services/sessions/session_triage.rs`),
   from the same observed local rows as `sessionSeen` (paired workers'
   proxy rows included): a request the user has not seen, or a turn that
-  failed or was cut off since, brings back the lineage's Later and Done. A client restores Done when the user sends a
+  failed or was cut off since, brings back the lineage's Later and Done (a
+  paired worker's proxy does not carry how its turn ended, so its failure
+  reaches its manager only). A client restores Done when the user sends a
   message into the lineage. Peer rows never touch it.
 - **Dropped with the session.** Archive, cleanup and forget remove a session's
   triage entries; undoing an archive does not restore them.

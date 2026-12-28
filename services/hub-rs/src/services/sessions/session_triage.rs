@@ -495,7 +495,10 @@ impl Observed {
         }
         let stopped = crate::services::sessions::roster::ended(row);
         let ended = stopped && !crate::services::sessions::session_open::idle_stopped(row);
-        let phase = phase(row);
+        // A paired worker's row can say only this, as while its machine is
+        // away.
+        let ambient = || phase(&json!({"mode": row["ambientState"]}));
+        let phase = phase(row).or_else(ambient);
         let held = self.held.entry(id.to_owned()).or_insert(Held {
             phase: None,
             ended,
@@ -1622,6 +1625,17 @@ mod tests {
         // Set aside knowing it: no later restart brings it back.
         t.later(target_later("root")).unwrap();
         assert!(!restart().1);
+    }
+
+    #[test]
+    fn a_paired_workers_row_counts_by_its_ambient_state() {
+        let t = SessionTriage::open(None, None);
+        t.done(target("root")).unwrap();
+        // Its machine is away: no mode.
+        t.learn(&json!({"sessionId": "leaf", "parentSessionId": "root", "ambientState": "idle"}));
+        assert!(t.observe(&ended_turn(row("root", "input"), "failed", now_ms() + 1)));
+        t.later(target_later("root")).unwrap();
+        assert!(t.get()["later"]["root"].get("running").is_none());
     }
 
     #[test]

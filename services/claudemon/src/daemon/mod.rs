@@ -513,13 +513,18 @@ async fn reattach_shims(
         stop_later(older);
     }
     let mut replays = Vec::new();
-    // How each one's last turn ended, as the previous engine left it.
-    let recorded: Vec<_> = dormant
-        .iter()
-        .map(|found| &found.record.session_id)
-        .chain(newest.keys())
-        .filter_map(|id| Some((id.clone(), store.get(id)?.last_turn?)))
-        .collect();
+    // Replays one, however long it takes, then puts back how its last turn
+    // ended as the previous engine left it.
+    let replaying = |session_id: &str, replayed: tokio::sync::oneshot::Receiver<()>, recorded| {
+        let (store, session_id) = (store.clone(), session_id.to_owned());
+        tokio::spawn(async move {
+            let _ = replayed.await;
+            if let Some(turn) = recorded {
+                store.keep_turn_end(&session_id, turn);
+            }
+        })
+    };
+    let recorded = |session_id: &str| store.get(session_id).and_then(|state| state.last_turn);
     // Sessions with no process between turns; a turn in flight is a shim of
     // the same session, handed over with it. Oldest first: a newer record
     // of the same session supersedes an older one.
@@ -534,10 +539,11 @@ async fn reattach_shims(
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
         conv.set_decisions(&session_id, db.decisions(&session_id));
+        let turn_end = recorded(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, "reviving a session from a previous engine");
-                replays.push(replayed);
+                replays.push(replaying(&session_id, replayed, turn_end));
             }
             None => {
                 tracing::warn!(session = %session_id, %provider, "a dormant session this engine cannot drive; dropping it");
@@ -551,6 +557,7 @@ async fn reattach_shims(
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
         let companion = companions.remove(&session_id);
+        let turn_end = recorded(&session_id);
         store.note_found_running(&session_id);
         let reattached = if provider == crate::daemon::spawn::NATIVE_PTY_PROVIDER {
             // A terminal agent's state comes from its hooks, and the last of
@@ -573,7 +580,7 @@ async fn reattach_shims(
         match reattached {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
-                replays.push(replayed);
+                replays.push(replaying(&session_id, replayed, turn_end));
             }
             None => tracing::warn!(
                 session = %session_id,
@@ -596,9 +603,6 @@ async fn reattach_shims(
         tracing::warn!(
             "reattached agents still replaying after {REATTACH_LIMIT:?}; continuing boot"
         );
-    }
-    for (session_id, turn) in recorded {
-        store.keep_turn_end(&session_id, turn);
     }
     tracing::info!(
         count,

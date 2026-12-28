@@ -898,7 +898,7 @@ impl SessionOpen {
                 .unwrap_or_default()
         };
         // Subscribed first, so nothing between the prime and the stream is lost.
-        self.prime(&client, local(), &shells()).await;
+        self.prime(&client, &local, &shells()).await;
         let mut retry = tokio::time::interval(Duration::from_secs(5));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -916,13 +916,13 @@ impl SessionOpen {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        self.prime(&client, local(), &shells()).await;
+                        self.prime(&client, &local, &shells()).await;
                     }
                     Err(_) => { if self.closing.load(Ordering::Acquire) { return Ok(()); } bail!("session sidebar observer disconnected") }
                 },
                 // Another process may register `sessions.snapshots` after us.
                 _ = retry.tick(), if self.seed_pending() => {
-                    self.prime(&client, local(), &shells()).await;
+                    self.prime(&client, &local, &shells()).await;
                 }
             }
         }
@@ -934,7 +934,7 @@ impl SessionOpen {
     async fn prime(
         self: &Arc<Self>,
         client: &crate::client::Client,
-        local: Vec<Value>,
+        local: &(impl Fn() -> Vec<Value> + Sync),
         shells: &BTreeSet<String>,
     ) {
         let listed = match tokio::time::timeout(
@@ -946,6 +946,8 @@ impl SessionOpen {
             Ok(Ok(Value::Array(rows))) => Some(rows),
             _ => None,
         };
+        // After that wait: older rows would undo what was observed since.
+        let local = local();
         if listed.is_none() && local.is_empty() {
             return;
         }
