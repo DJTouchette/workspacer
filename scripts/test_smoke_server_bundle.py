@@ -203,7 +203,7 @@ class BundleSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'examples').mkdir()
-            for name in ('workspacer', 'workspacer-rust', 'claudemon', 'README.md'):
+            for name in ('workspacer', 'workspacer-rust', 'claudemon', 'wks-tui', 'README.md'):
                 (root / name).write_bytes(b'fixture')
             stamp = 'component=server\ninstall=release\ncommit=abc\nplatform=linux-x64\n'
             (root / 'build-stamp').write_text(stamp)

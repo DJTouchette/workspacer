@@ -26,6 +26,9 @@ if [ -x "$here/lib/workspacer-native/wks-shim" ]; then
     put 755 "$here/lib/workspacer-native/wks-shim" "$lib/wks-shim"
 fi
 put 644 "$here/lib/workspacer-native/build-stamp.json" "$lib/build-stamp.json"
+for tool in workspacer wks-tui; do
+    put 755 "$here/lib/workspacer-native/$tool" "$lib/$tool"
+done
 put 755 "$here/uninstall.sh" "$lib/uninstall.sh"
 put 644 "$here/README.txt" "$prefix/share/doc/workspacer-native/README.txt"
 for license in "$here"/share/licenses/workspacer-native/*; do
@@ -33,6 +36,12 @@ for license in "$here"/share/licenses/workspacer-native/*; do
 done
 put 644 "$here/share/icons/hicolor/scalable/apps/workspacer-native.svg" \
     "$prefix/share/icons/hicolor/scalable/apps/workspacer-native.svg"
+
+for completion in bash-completion/completions/workspacer bash-completion/completions/wks-tui \
+    zsh/site-functions/_workspacer zsh/site-functions/_wks-tui \
+    fish/vendor_completions.d/workspacer.fish fish/vendor_completions.d/wks-tui.fish; do
+    put 644 "$here/share/$completion" "$prefix/share/$completion"
+done
 
 # The launcher names the installed binary by full path: ~/.local/bin is not
 # on every desktop session's PATH.
@@ -44,9 +53,21 @@ chmod 644 "$desktop"
 printf '%s\n' "$desktop" >>"$manifest.new"
 
 mkdir -p "$prefix/bin"
-for link in wks-native:wks-native wks-native-uninstall:uninstall.sh; do
-    ln -sf "$lib/${link#*:}" "$prefix/bin/${link%%:*}"
-    printf '%s\n' "$prefix/bin/${link%%:*}" >>"$manifest.new"
+link() { # link <name> <file in lib>
+    ln -sf "$lib/$2" "$prefix/bin/$1"
+    printf '%s\n' "$prefix/bin/$1" >>"$manifest.new"
+}
+link wks-native wks-native
+link wks-native-uninstall uninstall.sh
+# A command somebody else put there (`workspacer install-cli` from the server
+# download, say) stays theirs.
+for tool in workspacer wks-tui; do
+    there=$prefix/bin/$tool
+    if [ -e "$there" ] && [ "$(readlink -f -- "$there")" != "$(readlink -f -- "$lib/$tool")" ]; then
+        echo "Note: left $there as it is; this version's is $lib/$tool"
+    else
+        link "$tool" "$tool"
+    fi
 done
 
 mv "$manifest.new" "$manifest"

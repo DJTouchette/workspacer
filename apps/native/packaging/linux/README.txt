@@ -18,6 +18,14 @@ Run it without installing:
 
     ./lib/workspacer-native/wks-native --local
 
+Command line tools, on your PATH once ~/.local/bin is:
+
+    workspacer --help     start, follow and answer agents; run a hub
+    wks-tui               the terminal client
+
+Completions for bash and fish are found by themselves; for zsh, add
+~/.local/share/zsh/site-functions to fpath before compinit.
+
 Requirements: a Vulkan-capable graphics driver, and X11 or Wayland with
 libxkbcommon. Agent providers (Claude Code, Codex) are separate installs.
 
@@ -27,8 +35,11 @@ it against the release's SHA-256, unpacks lib/workspacer-native beside the
 install as .workspacer-native.staged, and swaps it in when the app closes.
 The version it replaced is kept as .workspacer-native.previous for 14 days,
 so Settings > About can roll back to it (a rollback does not undo data or
-config upgrades). Only lib/workspacer-native is replaced; the launcher, icon
-and README are the ones this install.sh wrote. An install this user cannot
+config upgrades). Only lib/workspacer-native is replaced; the launcher, icon,
+completions, README and links in bin are the ones this install.sh wrote. An
+older install therefore gets workspacer and wks-tui there but no links to
+them: run ./install.sh from the new archive once, or
+lib/workspacer-native/workspacer install-cli for the first of them. An install this user cannot
 write (made with sudo, say) is updated by unpacking the new archive and
 running ./install.sh again the same way. wks-native-uninstall also removes
 the kept, staged and stale copies.

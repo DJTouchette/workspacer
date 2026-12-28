@@ -15,6 +15,8 @@ pub fn current() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {
         std::env::current_exe()
+            // The stamp is beside the program, not beside a link to it.
+            .map(|exe| exe.canonicalize().unwrap_or(exe))
             .ok()
             .and_then(|exe| stamped(exe.parent()?))
             .unwrap_or_else(|| format!("{SOURCE} (development build)"))

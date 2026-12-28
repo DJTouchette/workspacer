@@ -15,6 +15,7 @@ export function stagePayload({ root, stage, crt, version, commit = null, backend
   // data folder, so an update can replace this one while agents run.
   copy(path.join(root, 'apps/native/target/release/wks-shim.exe'));
   copy(path.join(root, 'services/hub-rs/target/release/workspacer-rust.exe'));
+  copy(path.join(root, 'apps/native/target/release/wks-tui.exe'));
   copy(path.join(root, 'LICENSE'), 'LICENSE.txt');
   copy(path.join(root, 'apps/native/packaging/icons/icon.ico'));
   copy(path.join(root, 'apps/native/packaging/windows/README.txt'));

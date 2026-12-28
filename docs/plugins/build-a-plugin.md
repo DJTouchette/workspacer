@@ -382,7 +382,7 @@ If your plugin needs a page, let its program serve one on its own port and open 
 
 ## Developing with hot-reload
 
-The `workspacer` command has a mode for this. It comes with the server download and the Windows installer, or build it with `make build-cli`.
+The `workspacer` command has a mode for this. It comes with every download, or build it with `make build-cli`.
 
 ```
 workspacer plugin dev ./my-hello --hub-only
