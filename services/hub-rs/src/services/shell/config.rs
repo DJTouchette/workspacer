@@ -45,11 +45,19 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // sends the Jira token to, tokenFile which file it reads as one.
         // A bus caller that could set them would receive the token.
         root.remove("tickets");
+        // The user's GitLab and Gitea: each gitServers.<kind>.site is the
+        // host that server's token goes to, its tokenFile the file read as
+        // one. Same reason as `tickets`.
+        root.remove("gitServers");
         // Remote access: remote.legacyTokenLinks decides whether a bearer
         // in a URL is still honoured, and tlsCert/tlsKey choose the identity
         // phones trust. A bus caller that could set them could downgrade
         // the share path for everyone. Owner only.
         root.remove("remote");
+        // The MCP port: facade.untokenedAccess is what a caller with no
+        // token may do there. An agent that could set it would open the
+        // user's sessions to every program on the machine.
+        root.remove("facade");
         // Configured ACP agents: each entry's command is argv[0] of an agent
         // process, its args the argv and its env that process's environment.
         root.remove("acp");
@@ -64,6 +72,8 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
             ("terminal", "shell"),
             ("terminal", "shells"),
             ("editor", "terminalCommand"),
+            // A host the hub itself calls, for as long as it is awake.
+            ("server", "heartbeatUrl"),
         ] {
             if let Some(map) = root.get_mut(section).and_then(Value::as_object_mut) {
                 map.remove(key);
@@ -71,6 +81,26 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         }
     }
     partial
+}
+
+/// `projects.<path>.worktreeSetup` as only the owner may change it: each entry
+/// is shell text the hub runs in a new worktree. `projects` is replaced
+/// wholesale, and a client sends all of it back to rename or pin one, so the
+/// stored commands are put back rather than dropped with what was sent.
+fn keep_worktree_setup(current: &Value, partial: &mut Value) {
+    const KEY: &str = "worktreeSetup";
+    let Some(projects) = partial.get_mut("projects").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (path, project) in projects {
+        let Some(project) = project.as_object_mut() else {
+            continue;
+        };
+        match current["projects"][path].get(KEY) {
+            Some(stored) => project.insert(KEY.into(), stored.clone()),
+            None => project.remove(KEY),
+        };
+    }
 }
 
 /// What a caller other than the hub owner reads in place of each
@@ -149,6 +179,7 @@ pub fn merge_patch(current: &Value, mut partial: Value, owner: bool) -> Result<V
     }
     if !owner {
         partial = drop_host_trusted(partial);
+        keep_worktree_setup(current, &mut partial);
     }
     keep_redacted_env(current, &mut partial);
     preserve_workflows(current, &mut partial)?;

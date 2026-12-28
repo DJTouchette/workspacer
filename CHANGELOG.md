@@ -826,6 +826,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   this release for a Triage phone to message their sessions.
 - The limit on wrong pairing codes no longer trusts the `Fly-Client-IP` header,
   which a client could forge to lock everyone else out of pairing.
+- Only the hub's owner can now change these keys in `config.yaml`: the project
+  setup commands (`projects.<path>.worktreeSetup`), what an MCP client without a
+  token may do (`facade.untokenedAccess`) and the server's heartbeat address
+  (`server.heartbeatUrl`). Before, an agent, a plugin or a paired device with
+  operator access could set them too. The new `gitServers` section, which says
+  where your GitLab and Gitea tokens go, is guarded the same way.
 
 ## [0.171.0] - 2026-12-08
 
