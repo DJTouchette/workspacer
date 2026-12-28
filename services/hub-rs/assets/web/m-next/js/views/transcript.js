@@ -612,6 +612,7 @@ export function transcriptBlocks(turns, ctx) {
       const link = !fleet && !t.command && parseLinkUpdate(t.content);
       const agent = !fleet && !link && !t.command && parseAgentMessage(t.content);
       if (ctx.asks && !fleet && !link && !agent) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
+      if (ctx.marks) ctx.marks.push({ block: out.length, at: t.timestamp || 0 });
       out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) })
         : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t, badgeHtml(reactions(t.messageId).agent, titleOf(s)), agent));
       top = out.length;
@@ -641,7 +642,8 @@ export function transcriptBlocks(turns, ctx) {
     if (text && ctx.asks && ctx.asks.length) ctx.asks.at(-1).answer = text;
     if (text) {
       flushWork();
-      const blocks = assistantHtml(t.content, { key: keyFor(i), open });
+      let blocks = assistantHtml(t.content, { key: keyFor(i), open });
+      if (ctx.said && t.timestamp) blocks = blocks.map((b) => b.replace(/^<\w+/, `$& data-said="${Number(t.timestamp)}"`));
       // Not while it is still being written.
       const able = !!ctx.canReact && !!t.messageId && !(ctx.working && i === turns.length - 1);
       const mine = reactHtml(t.messageId, reactions(t.messageId).user, { able, picking: ctx.picking === t.messageId });
