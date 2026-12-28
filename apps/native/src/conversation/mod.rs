@@ -21,3 +21,5 @@ pub mod timing;
 pub mod tool_preview;
 pub mod transcript;
 pub mod turn_work;
+
+pub use workspacer_kernel::agent_message::agent_message;

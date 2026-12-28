@@ -8,7 +8,7 @@ import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName,
 import { renderMarkdown, assistantBlocks, namedPictures } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
 import { placeTurns } from '../changes.js';
-import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
+import { parseAgentMessage, parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
 import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf } from '../store.js';
@@ -150,23 +150,24 @@ function sentParts(text) {
   return parts;
 }
 /** Your message: a bubble as wide as its words, and a quiet line under it.
- *  `under`: what that line says, as markup. */
-export function sentHtml(content, under = '', pending = false) {
+ *  `under`: what that line says, as markup. `from`: the agent message it is
+ *  (parseAgentMessage), when you did not write it. */
+export function sentHtml(content, under = '', pending = false, from = null) {
   const { text, files } = splitAttachments(content);
   const { quotes, own } = splitQuotes(text);
   const chips = files.map((f) => `<span class="att">${ic(f.kind === 'Image' ? 'image' : 'file', 's12')}${esc(f.name)}</span>`);
   const said = own ? sentParts(own).map((p) => (p.code === undefined ? `<div class="tx">${esc(p.text)}</div>` : `<pre class="uc">${esc(p.code)}</pre>`)) : [];
-  return `<div class="you${pending ? ' pending' : ''}"><div class="bub">${chips.length ? `<div class="atts">${chips.join('')}</div>` : ''}` +
+  return `<div class="you${pending ? ' pending' : ''}">${from ? `<div class="from">${from.assistant ? mark('juno', 's12') : ''}From ${esc(from.from)}</div>` : ''}<div class="bub">${chips.length ? `<div class="atts">${chips.join('')}</div>` : ''}` +
     `${quotes.map((q) => `<div class="uq">${esc(q)}</div>`).join('')}${said.join('')}</div>${under ? `<div class="under">${under}</div>` : ''}</div>`;
 }
-function userHtml(t, badge = '') {
+function userHtml(t, badge = '', agent = null) {
   const under = badge + (t.timestamp ? `<span>${esc(when(t.timestamp))}</span>` : '');
   if (t.command) {
     const c = t.command;
     return `<div class="cmd"><div class="you"><div class="bub mono">${ic('square-terminal', 's14 t-accent')}<span>/${esc(c.name)}${c.args ? ' ' + esc(c.args) : ''}</span></div>${under ? `<div class="under">${under}</div>` : ''}</div>` +
       (c.output ? `<div class="cmdout"><span>Command output</span><pre class="${c.outputIsError ? 't-error' : ''}">${esc(String(c.output).slice(0, 2000))}</pre></div>` : '') + '</div>';
   }
-  return sentHtml(t.content, under);
+  return agent ? sentHtml(agent.text, under, false, agent) : sentHtml(t.content, under);
 }
 
 // Markdown is the costly part of a render and a turn's text rarely changes
@@ -476,7 +477,7 @@ export function chatRows(turns, { simple, working, waiting, switched } = {}) {
     });
     if (end < turns.length) {
       const t = turns[end], hidden = switched && isTakeover(t);
-      const told = !t.command && (parseFleetMessage(t.content) || parseLinkUpdate(t.content));
+      const told = !t.command && (parseFleetMessage(t.content) || parseLinkUpdate(t.content) || parseAgentMessage(t.content));
       rows.push({ kind: hidden ? 'quiet' : told ? 'message' : 'mine', at: t.timestamp || 0, joined: !!hidden });
     }
     start = end + 1;
@@ -609,9 +610,10 @@ export function transcriptBlocks(turns, ctx) {
       if (ctx.switched && isTakeover(t)) { top = out.length; quiet = isQuiet(i + 1); continue; }
       const fleet = !t.command && parseFleetMessage(t.content);
       const link = !fleet && !t.command && parseLinkUpdate(t.content);
-      if (ctx.asks && !fleet && !link) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
+      const agent = !fleet && !link && !t.command && parseAgentMessage(t.content);
+      if (ctx.asks && !fleet && !link && !agent) ctx.asks.push({ block: out.length, text: askText(t), answer: '' });
       out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) })
-        : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t, badgeHtml(reactions(t.messageId).agent, titleOf(s))));
+        : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t, badgeHtml(reactions(t.messageId).agent, titleOf(s)), agent));
       top = out.length;
       quiet = isQuiet(i + 1);
       continue;

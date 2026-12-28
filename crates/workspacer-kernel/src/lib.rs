@@ -23,6 +23,8 @@
 //!   ([`app_protocol_mismatch`]);
 //! - **hub blocks** ([`hub_blocks`]): the blocks the Hub puts before the
 //!   user's words in a message to the Lookout, which every client hides;
+//! - **agent messages** ([`agent_message`]): the line that names who wrote a
+//!   message one agent sends another, which every client shows as its sender;
 //! - **sidebar** ([`sidebar`], [`model_name`]): the rules of the session list
 //!   (sections, order, status words, menu) that native runs itself and the Hub
 //!   runs for the phone;
@@ -46,6 +48,7 @@ mod wire_enum;
 #[macro_use]
 mod string_newtype;
 
+pub mod agent_message;
 pub mod hub_blocks;
 mod ids;
 pub mod model_name;

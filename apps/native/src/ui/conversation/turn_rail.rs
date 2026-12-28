@@ -10,7 +10,9 @@
 use super::*;
 use gpui::{Bounds, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, fill};
 use std::{ops::Range, rc::Rc, time::Duration};
-use wks_native::conversation::{link_updates, presentation as content, transcript::Row};
+use wks_native::conversation::{
+    agent_message, link_updates, presentation as content, transcript::Row,
+};
 
 /// The rail's width: the narrowest the chat's gutter gets, and what it takes
 /// when the centred column leaves more.
@@ -102,11 +104,15 @@ fn turns_showing(turns: &[usize], first: usize, last: usize) -> Range<usize> {
     from..turns.partition_point(|row| *row <= last)
 }
 
-/// Whether the row is something the user said, rather than a wake or an
-/// update the hub delivered as their turn (those draw as cards).
+/// Whether the row is something the user said, rather than a wake, an update
+/// or another agent's message the hub delivered as their turn.
 fn asked(row: &Row) -> bool {
     match row.role.as_str() {
-        "You" => !content::is_fleet(&row.text) && !link_updates::is_link_update(&row.text),
+        "You" => {
+            !content::is_fleet(&row.text)
+                && !link_updates::is_link_update(&row.text)
+                && agent_message(&row.text).is_none()
+        }
         "Command" => true,
         _ => false,
     }
@@ -522,6 +528,10 @@ mod tests {
         assert!(asked(&row("Command", "/review")));
         assert!(!asked(&row("Assistant", "Done")));
         assert!(!asked(&row("You", "[fleet] Worker finished:\n- A — done")));
+        assert!(!asked(&row(
+            "You",
+            "[fleet] session:j (Juno) says:\nRun it again"
+        )));
         assert!(!asked(&row(
             "You",
             "[ticket] Updates on PROJ-7 Login (1 new):"

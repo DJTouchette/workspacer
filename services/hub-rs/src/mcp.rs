@@ -342,8 +342,12 @@ pub(crate) fn supports_owned_launch() -> bool {
 /// Whether `session` is the hub's current Lookout (`lookout.status`), or
 /// an error when the hub could not say. A session-less caller never is.
 async fn lookout_check(client: &Client, session: &str) -> anyhow::Result<bool> {
+    Ok(lookout_name(client, session).await?.is_some())
+}
+/// The assistant's display name when `session` is the hub's current Lookout.
+async fn lookout_name(client: &Client, session: &str) -> anyhow::Result<Option<String>> {
     if session.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let status = client
         .call_with_timeout(
@@ -352,7 +356,12 @@ async fn lookout_check(client: &Client, session: &str) -> anyhow::Result<bool> {
             std::time::Duration::from_secs(5),
         )
         .await?;
-    Ok(status["sessionId"] == session)
+    Ok((status["sessionId"] == session).then(|| {
+        status["name"]
+            .as_str()
+            .unwrap_or(crate::services::shell::config::DEFAULT_LOOKOUT_NAME)
+            .to_owned()
+    }))
 }
 /// [`lookout_check`] where an unknown answer may read as "not the
 /// Lookout" (it only decides whether a spawn is parented).
@@ -818,6 +827,22 @@ impl ServerHandler for Adapter {
             } else {
                 if pending::handles(&request.name) {
                     pending::named(&client, &request.name, &method, &params).await?;
+                }
+                // A linked machine drops the stamp that names the sender, so
+                // the assistant's message carries its name from here.
+                if delegated_send
+                    && method.starts_with("hub:")
+                    && let Ok(Some(name)) = lookout_name(&client, &identity.session_id).await
+                    && let Some(text) = params["text"].as_str().filter(|text| !text.is_empty())
+                {
+                    params["text"] = format!(
+                        "{}{text}",
+                        workspacer_kernel::agent_message::assistant_message_header(
+                            &identity.session_id,
+                            &format!("{name} on a linked machine"),
+                        )
+                    )
+                    .into();
                 }
                 // An agent's message (stamped with its session) never
                 // starts the Lookout's fresh conversation, only the user's

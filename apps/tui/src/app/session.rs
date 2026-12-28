@@ -68,7 +68,7 @@ impl App {
             .turns()
             .iter()
             .rev()
-            .find(|t| t.role == crate::types::Role::User)
+            .find(|t| t.role == crate::types::Role::User && t.from.is_none())
             .is_some_and(|t| {
                 t.parts
                     .iter()

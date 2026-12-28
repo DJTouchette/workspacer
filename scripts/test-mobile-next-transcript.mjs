@@ -31,6 +31,16 @@ const render = (turns, more = {}) =>
 const lines = (blocks) => blocks.filter((b) => b.startsWith('<div class="workline'));
 const label = (blocks) => (/class="h"[^>]*>([^<]*)</.exec(lines(blocks)[0]) || [])[1];
 
+// Another agent's message says who sent it, and is not one of your questions.
+const asked = [];
+const sentBy = (who) => render([{ role: 'user', content: `[fleet] session:j (${who}) says:\nRun <it> again`, timestamp: 1000 }], { asks: asked })[0];
+const fromJuno = sentBy("Juno, the user's assistant");
+assert.ok(fromJuno.includes('From Juno') && fromJuno.includes('Run &lt;it&gt; again') && !fromJuno.includes('[fleet]'), fromJuno);
+// Its mark is the assistant's alone, whatever another agent is called.
+assert.ok(fromJuno.includes('#b-juno') && !fromJuno.includes('the user'), fromJuno);
+assert.ok(sentBy('Juno').includes('From Juno') && !sentBy('Juno').includes('#b-juno'));
+assert.equal(asked.length, 0);
+
 // One line for the turn, then its reply.
 const turn = [user, says('I will look first.', read), says('Now the edit.', edit), says('Now the tests.', bash), says('All done.')];
 let out = render(turn);

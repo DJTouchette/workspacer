@@ -686,6 +686,85 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     failed_peer.shutdown().unwrap();
 }
 
+/// A linked machine drops the stamp that names a message's sender, so what the
+/// assistant sends there says who wrote it already; what it sends on this
+/// machine is stamped and gets its sender line here.
+#[tokio::test]
+async fn the_assistants_message_to_a_linked_machine_names_it() {
+    use std::time::Duration;
+    use workspacer_hub::{client::Client, federation::Peer};
+    let echo = |_: workspacer_hub::Caller, params: Value| async move { anyhow::Ok(params) };
+    let mut remote_options = Options::default().handler("sessions.sendMessage", echo);
+    remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
+    remote_options.token = "peer-fixture".into();
+    let remote = Hub::start(remote_options).unwrap();
+    let remote_address = remote.ready().await.unwrap().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let tokens = directory.path().join("tokens.json");
+    let assistant = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    let mut options = Options::default()
+        .handler("sessions.sendMessage", echo)
+        .handler("lookout.status", |_, _| async {
+            Ok(json!({"state":"idle","sessionId":"juno","name":"Iris"}))
+        });
+    options.control_plane_only = true;
+    options.token = "host-fixture".into();
+    options.scoped_tokens = Some(tokens);
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.federation_peers = vec![Peer {
+        name: "worker".into(),
+        url: format!("ws://{remote_address}/bus"),
+        token: "peer-fixture".into(),
+        dispatch: false,
+    }];
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let bus = Client::connect(&hub.handle()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while bus.call("federation.peers", json!({})).await.unwrap()[0]["connected"] != true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("MCP unavailable"),
+    };
+    let client = reqwest::Client::new();
+    let send = |arguments: Value| {
+        let (client, address, token) = (&client, &address, &assistant.token);
+        async move {
+            let reply = result(
+                rpc(
+                    client,
+                    address,
+                    token,
+                    "tools/call",
+                    json!({"name":"send_message","arguments":arguments}),
+                )
+                .await,
+            )
+            .await;
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            serde_json::from_str::<Value>(text).unwrap_or_else(|_| panic!("{reply}"))
+        }
+    };
+    let there = send(json!({"sessionId":"w1","text":"Run it again.","hub":"worker"})).await;
+    assert_eq!(
+        there["text"],
+        "[fleet] session:juno (Iris on a linked machine, the user's assistant) says:\nRun it again."
+    );
+    let here = send(json!({"sessionId":"w1","text":"Run it again."})).await;
+    assert_eq!(here["text"], "Run it again.");
+    assert_eq!(here["callerSessionId"], "juno");
+    hub.shutdown().unwrap();
+    remote.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn progress_identity_comes_from_the_verified_session_token() {
     let directory = tempfile::tempdir().unwrap();

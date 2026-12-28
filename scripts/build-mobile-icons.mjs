@@ -34,10 +34,10 @@ for (const n of names) {
     .map(([k, v]) => `${k}="${v}"`).join(' ') + '/>').join('');
   out += `<symbol id="i-${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</symbol>\n`;
 }
-for (const b of ['claude', 'openai', 'antigravity']) {
+for (const b of ['claude', 'openai', 'antigravity', 'juno']) {
   const svg = fs.readFileSync(path.join(brands, b + '.svg'), 'utf8');
   const inner = svg.replace(/^[\s\S]*?<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '');
   out += `<symbol id="b-${b}" viewBox="0 0 24 24" fill="currentColor">${inner}</symbol>\n`;
 }
 fs.writeFileSync(path.join(ROOT, 'services/hub-rs/assets/web/m-next/icons.svg'), out + '</svg>\n');
-console.log('icons:', names.length + 3);
+console.log('icons:', names.length + 4);

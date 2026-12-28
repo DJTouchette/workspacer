@@ -130,6 +130,15 @@ pub(in crate::ui) fn provider_glyph(provider: &Provider, size: f32, p: Palette) 
     }
 }
 
+/// The mark of the user's assistant (Juno, unless they renamed it).
+pub(in crate::ui) fn assistant_mark(size: f32, p: Palette) -> gpui::Svg {
+    gpui::svg()
+        .path("brand/juno.svg")
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(rgb(p.accent))
+}
+
 /// The badge for any provider and display name (sessions and child agents).
 pub(in crate::ui) fn brand_badge(provider: &Provider, name: String, p: Palette, size: f32) -> Div {
     let source = provider_glyph_source(provider, p);

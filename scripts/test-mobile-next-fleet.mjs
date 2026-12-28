@@ -7,11 +7,22 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { parseFleetMessage, buildResultView, fleetCardHtml } = await import(
+const { parseAgentMessage, parseFleetMessage, buildResultView, fleetCardHtml } = await import(
   pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/fleet.js')).href
 );
 const { cases } = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts/fleet-message-cases.json'), 'utf8'));
 const failures = [];
+// Another agent's message names who wrote it.
+const agents = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts/agent-message-cases.json'), 'utf8'));
+// The older /m page keeps its own copy of the parser.
+const older = /\n  function parseAgentMessage[\s\S]*?\n  }\n/.exec(fs.readFileSync(path.join(ROOT, 'services/hub-rs/assets/web/mobile.html'), 'utf8'))[0];
+for (const parse of [parseAgentMessage, new Function(`${older}; return parseAgentMessage;`)()]) {
+  for (const c of agents.messages) {
+    const got = parse(c.wire);
+    if (!got || got.session !== c.session || got.from !== c.sender || got.assistant !== c.assistant || got.text !== c.text) failures.push(`agent message ${JSON.stringify(c.wire)}: ${JSON.stringify(got)}`);
+  }
+  for (const text of agents.others) if (parse(text)) failures.push(`${JSON.stringify(text)} read as an agent's message`);
+}
 const fields = ['label', 'sessionId', 'cwd', 'blockedOn', 'stopped', 'ended', 'running', 'failed', 'crossed', 'needsDecision'];
 for (const c of cases) {
   const parsed = parseFleetMessage(c.expected);
