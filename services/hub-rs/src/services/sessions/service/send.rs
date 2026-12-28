@@ -310,7 +310,10 @@ impl Sessions {
         }
         open.end(id)?;
         // Nor is it started again once its usage limit resets.
-        self.queue.set_at_reset(id, None).await?;
+        // (`carry_on` looks again, so this only keeps its row true.)
+        if let Err(error) = self.queue.set_at_reset(id, None).await {
+            tracing::warn!(session = %id, %error, "an ended session's reset was not cancelled");
+        }
         // The row says Paused too; linked machines read only that.
         let row = self.rows.read().unwrap().get(id).cloned();
         if let Some(row) = row {

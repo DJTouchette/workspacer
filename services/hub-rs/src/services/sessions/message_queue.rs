@@ -705,7 +705,8 @@ impl Queues {
         }
         let turn = {
             let mut state = self.state.lock().unwrap();
-            state.remove(from);
+            // Emptied, not forgotten: its next row says so to who shows it.
+            state.insert(from.to_owned(), Queue::default());
             state.insert(to.to_owned(), queue);
             let mut turns = self.turns.lock().unwrap();
             let earlier = turns.remove(from);
@@ -1995,6 +1996,16 @@ mod tests {
         assert_eq!(texts(&queues, "s1"), ["two"]);
         queues.clear("s1").await.unwrap();
         assert_eq!(queues.enrich(row)["queuePaused"], false);
+    }
+
+    #[tokio::test]
+    async fn a_queue_handed_over_leaves_a_row_that_says_it_is_empty() {
+        let queues = Queues::default();
+        queues.add("s1", "later").await.unwrap();
+        queues.hand_over("s1", "s2").await.unwrap();
+        assert_eq!(texts(&queues, "s2"), ["later"]);
+        let left = queues.enrich(row("input"));
+        assert_eq!(left["queuedMessages"], json!([]));
     }
 
     #[tokio::test]
