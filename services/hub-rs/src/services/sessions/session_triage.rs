@@ -17,7 +17,8 @@
 //! counts only for entries made before this hub run started (it may have
 //! arrived while the hub was down).
 //! It clears the same marks when a session's turn ends in a way that needs
-//! the user (`lastTurn`: it failed, or was cut off), once no agent works for
+//! the user (`lastTurn`: it failed, was cut off, or was refused a permission
+//! it needed), once no agent works for
 //! it any more, as the sidebar's Needs you counts it. The turn's own end time
 //! decides: a mark set after it stands, whoever restarts in between. An entry
 //! also names the sessions at work when it was made (`running`): whatever end
@@ -436,7 +437,7 @@ struct Held {
     /// Its process is gone, paused by the idle shutdown or for good.
     stopped: bool,
     /// When its last turn ended, for one that needs the user since (it
-    /// failed, or was cut off).
+    /// failed, was cut off, or was blocked).
     failed: Option<i64>,
     /// Provider subagents or other agent tasks run for it.
     agents: bool,
@@ -1516,6 +1517,7 @@ mod tests {
             ("failed", true),
             ("sign_in", true),
             ("interrupted", true),
+            ("blocked", true),
             // A limit lifts by itself, and a stop was somebody's choice.
             ("limit", false),
             ("stopped", false),

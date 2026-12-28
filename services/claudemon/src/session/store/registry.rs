@@ -914,6 +914,14 @@ impl SessionStore {
         }
     }
 
+    /// The tool call the running turn was refused and has not got past, or
+    /// `None` once it has.
+    pub(crate) fn note_turn_blocked(&self, session_id: &str, blocked: Option<String>) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.turn.blocked = blocked;
+        }
+    }
+
     /// How the provider of this life ended, when Workspacer did not stop it.
     /// Said with the row's stop, which the caller publishes next.
     pub(crate) fn note_exit(&self, session_id: &str, generation: u64, how: String) {

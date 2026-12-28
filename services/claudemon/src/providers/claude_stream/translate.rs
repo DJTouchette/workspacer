@@ -1,10 +1,12 @@
 //! Pure translation of stream-json events into [`AgentUpdate`]s.
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use workspacer_kernel::sidebar::status::{asks_tool, one_line};
 
+use super::control::approval_summary;
 use super::*;
 use crate::providers::AgentUpdate;
-use crate::session::conversation::{ConversationItem, TaskFold};
+use crate::session::conversation::{ConversationItem, Decision, TaskFold};
 use crate::session::evidence::SessionUse;
 use crate::session::state::{
     Capabilities, ContextInventory, ContextItem, CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
@@ -68,6 +70,189 @@ pub struct StreamTotals {
     pub(super) scripts: ScriptCalls,
     /// What the session was used for, this life included.
     pub(super) used: UseTally,
+    /// The calls Claude refused by itself. See [`Refusals`].
+    pub(super) refusals: Refusals,
+}
+
+/// Tool calls the CLI refused without asking anybody: Auto mode's safety
+/// check, a deny rule, `dontAsk`. Each is one `system/permission_denied` frame
+/// (observed live on CLI 2.1.358), sent after the `assistant` frame that makes
+/// the call and before its error result:
+///
+/// ```json
+/// {"type":"system","subtype":"permission_denied","tool_name":"Bash",
+///  "tool_use_id":"toolu_…","decision_reason_type":"classifier",
+///  "decision_reason_code":"auto_mode_no_check_in_session",
+///  "decision_reason":"…","message":"…to the model…","agent_id":"…subagent…"}
+/// ```
+///
+/// The turn is stuck on the last refusal until a call the agent made *after
+/// seeing it* works. A call beside it in the same API message was made without
+/// knowing (its frame can still follow the refusal), so it proves nothing.
+#[derive(Debug, Default)]
+pub(super) struct Refusals {
+    /// The API message whose calls came last.
+    message: String,
+    /// What that message's calls ask for, by id.
+    asked: std::collections::HashMap<String, Option<String>>,
+    /// While stuck: the message that made the refused call.
+    stuck: Option<String>,
+    /// The calls made since, not answered yet.
+    since: std::collections::HashSet<String>,
+}
+
+impl Refusals {
+    /// The main thread calls `name`; `message` is the API message it is part
+    /// of, or `None` for a call a script makes.
+    fn call(&mut self, id: &str, name: &str, input: &Value, message: Option<&str>) {
+        if let Some(message) = message {
+            if message != self.message {
+                self.message = message.to_owned();
+                self.asked.clear();
+            }
+        }
+        self.asked
+            .insert(id.to_owned(), approval_summary(&json!({ "input": input })));
+        // Keeping its checklist is not getting on with the work.
+        let bookkeeping = matches!(
+            name,
+            "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite"
+        );
+        let later = match (&self.stuck, message) {
+            (None, _) => false,
+            (Some(stuck), Some(message)) => message.is_empty() || stuck != message,
+            (Some(_), None) => true,
+        };
+        if later && !bookkeeping {
+            self.since.insert(id.to_owned());
+        }
+    }
+
+    /// Follow the calls and answers among `updates`, and say after the one
+    /// that gets the turn past its refusal that it did. `message`: as
+    /// [`Self::call`]'s.
+    fn follow(&mut self, updates: Vec<AgentUpdate>, message: Option<&str>) -> Vec<AgentUpdate> {
+        let mut out = Vec::with_capacity(updates.len());
+        for update in updates {
+            let past = match &update {
+                AgentUpdate::ToolUse { id, name, input } => {
+                    self.call(id, name, input, message);
+                    false
+                }
+                AgentUpdate::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    ..
+                } => self.answered(tool_use_id, *is_error),
+                _ => false,
+            };
+            out.push(update);
+            if past {
+                out.push(AgentUpdate::Unblocked);
+            }
+        }
+        out
+    }
+
+    /// A call was answered. Whether the turn gets past its refusal with it.
+    fn answered(&mut self, id: &str, is_error: bool) -> bool {
+        let past = self.since.remove(id) && !is_error;
+        if past {
+            self.stuck = None;
+            self.since.clear();
+        }
+        past
+    }
+
+    /// `text` was sent to the agent. The user's own words answer a refusal;
+    /// what the hub or another agent tells it does not. Whether the turn is
+    /// no longer stuck because of it.
+    pub(super) fn told(&mut self, text: &str) -> bool {
+        // As the hub words them: its `is_user_request`.
+        const NOT_THE_USER: [&str; 7] = [
+            "[fleet]",
+            "[supervisor]",
+            "[Message from the assistant on",
+            "[pull request] New review comments on ",
+            "[pull request] Updates on ",
+            "[ticket] Updates on ",
+            "[ticket proposal] The user decided on ",
+        ];
+        let text = text.trim_start();
+        if NOT_THE_USER.iter().any(|mark| text.starts_with(mark)) {
+            return false;
+        }
+        self.since.clear();
+        self.stuck.take().is_some()
+    }
+
+    /// One `system/permission_denied` frame.
+    fn refuse(&mut self, frame: &Value) -> AgentUpdate {
+        let text = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or("").trim();
+        let (call, tool) = (text("tool_use_id"), text("tool_name"));
+        let own = text("agent_id").is_empty()
+            && frame.get("parent_tool_use_id").is_none_or(Value::is_null);
+        let auto = text("decision_reason_type") == "classifier";
+        // `message` is written to the model; the rest is for people.
+        let why = match (text("decision_reason_code"), text("decision_reason")) {
+            ("auto_mode_no_check_in_session", _) => {
+                "its safety check does not run in this session. Another permission mode would let it ask you"
+            }
+            (_, "") if auto => "its safety check refused it",
+            (_, "") => text("message"),
+            (_, reason) => reason,
+        };
+        let why = one_line(why);
+        let why = why.as_str();
+        let who = if auto { "Auto mode" } else { "Claude" };
+        let summary = self.asked.get(call).cloned().flatten().filter(|_| own);
+        let holds = own.then(|| {
+            self.stuck = Some(self.message.clone());
+            self.since.clear();
+            let what = asks_tool(tool, summary.as_deref().unwrap_or("").trim());
+            let what = what.trim_end_matches('.');
+            match why {
+                "" => format!("{who} blocked {what}"),
+                why => format!("{who} blocked {what} ({})", why.trim_end_matches('.')),
+            }
+        });
+        let note = match (auto, why) {
+            (true, why) => format!("Auto mode: {why}"),
+            (false, why) => why.to_owned(),
+        };
+        let note = if own {
+            note
+        } else {
+            format!("A subagent’s call. {note}")
+        };
+        AgentUpdate::Blocked {
+            decision: Decision::blocked(call, tool, summary.as_deref(), &note, own),
+            holds,
+        }
+    }
+}
+
+/// Whether a `result` is an error only by name: the turn ran to its end, but
+/// Auto mode could not check some of its calls and refused them. `result` then
+/// holds the agent's closing words, not an error's, and `is_error` is set.
+fn only_unchecked(result: &Value) -> bool {
+    result.get("subtype").and_then(Value::as_str) == Some("success")
+        && result.get("terminal_reason").and_then(Value::as_str) == Some("completed")
+        && result
+            .get("permission_denials")
+            .and_then(Value::as_array)
+            .is_some_and(|denials| {
+                denials.iter().any(|denial| {
+                    denial
+                        .get("auto_mode_unchecked")
+                        .is_some_and(Value::is_string)
+                })
+            })
+}
+
+/// Whether a `result` says an error ended the turn.
+fn failed(result: &Value) -> bool {
+    result.get("is_error").and_then(Value::as_bool) == Some(true) && !only_unchecked(result)
 }
 
 /// The running count of a stream session's use: what no hook reports on this
@@ -268,7 +453,14 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
     // A Code Mode script's own tool calls carry the script's tool use as their
     // parent, like sub-agent traffic does, but they are the main thread's work.
     if value.get("type").and_then(Value::as_str) == Some("tool_progress") {
-        return script_call(value, &mut totals.scripts);
+        let calls = script_call(value, &mut totals.scripts);
+        return totals.refusals.follow(calls, None);
+    }
+    // Before the subagent filter: one of a subagent's is told of too.
+    if value.get("type").and_then(Value::as_str) == Some("system")
+        && value.get("subtype").and_then(Value::as_str) == Some("permission_denied")
+    {
+        return vec![totals.refusals.refuse(value)];
     }
     // Sub-agent (Task tool) traffic is tagged with the spawning tool_use id —
     // it belongs to the sub-agent's own run, not the main timeline (the same
@@ -423,6 +615,7 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                 out.push(AgentUpdate::Plan(totals.tasks.to_plan(None)));
             }
             let message_id = msg.get("id").and_then(Value::as_str).unwrap_or_default();
+            let calls_from = out.len();
             for b in blocks(msg.get("content").unwrap_or(&Value::Null)) {
                 // A thinking block whose text did NOT already stream (no
                 // partial messages for it): the whole block lands here.
@@ -463,6 +656,8 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     });
                 }
             }
+            let calls = out.split_off(calls_from);
+            out.extend(totals.refusals.follow(calls, Some(message_id)));
             if let Some(context_tokens) = context_tokens_from(msg.get("usage")) {
                 totals.context_tokens = Some(context_tokens);
                 // The request this frame answers read or wrote the prompt
@@ -516,6 +711,7 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     });
                 }
             }
+            out = totals.refusals.follow(out, None);
             out.extend(plan);
         }
         // Turn over: ready for input again, plus the turn's telemetry.
@@ -541,12 +737,7 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
             });
             totals.context_tokens = None;
             let aborted = was_aborted(value);
-            if value
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                && !aborted
-            {
+            if failed(value) && !aborted {
                 let msg = value
                     .get("errors")
                     .and_then(Value::as_array)
@@ -752,11 +943,7 @@ fn was_aborted(result: &Value) -> bool {
 /// user-Esc reports `aborted_streaming`; genuine failures set `is_error`.
 pub(super) fn result_is_abort_or_error(value: &Value) -> bool {
     value.get("type").and_then(Value::as_str) == Some("result")
-        && (was_aborted(value)
-            || value
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false))
+        && (was_aborted(value) || failed(value))
 }
 
 /// Extract the session's capabilities from the stream `system/init` frame.

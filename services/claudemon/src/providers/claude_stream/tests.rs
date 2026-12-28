@@ -2523,6 +2523,7 @@ mod replay {
         let initialized = replay_journal(
             records,
             &line.store,
+            &line.conv,
             "sid-e",
             &line.out_tx,
             &mut status,
@@ -3091,6 +3092,51 @@ mod replay {
         assert_eq!(count((0, 0), None), (2, 2));
     }
 
+    /// Refused while no engine looked: only the journal has it.
+    #[test]
+    fn a_refusal_only_the_journal_has_reaches_the_chat_once_and_is_stored() {
+        use crate::session::state::TurnOutcome;
+        let journal = |told: &str| {
+            let user = json!({ "type": "user", "message": { "role": "user", "content": "push" } });
+            let mut steer = user.clone();
+            steer["message"]["content"] = json!(told);
+            vec![
+                sent(user),
+                out(
+                    json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m1",
+                    "content": [{ "type": "tool_use", "id": "a", "name": "Bash",
+                        "input": { "command": "git push" } }] } }),
+                ),
+                out(
+                    json!({ "type": "system", "subtype": "permission_denied", "tool_name": "Bash",
+                    "tool_use_id": "a", "decision_reason_type": "classifier", "decision_reason": "No review" }),
+                ),
+                sent(steer),
+                out(
+                    json!({ "type": "result", "subtype": "success", "is_error": false, "result": "ok" }),
+                ),
+            ]
+        };
+        for (told, outcome) in [
+            ("[fleet] Worker finished:", TurnOutcome::Blocked),
+            ("leave it", TurnOutcome::Finished),
+        ] {
+            let kept = Arc::new(std::sync::Mutex::new(0));
+            let (line, count) = (Line::new(false), kept.clone());
+            line.conv
+                .set_decision_store(move |_, _| *count.lock().unwrap() += 1);
+            let line = replay_into(line, false, journal(told)).line;
+            let line = replay_into(line, false, journal(told)).line;
+            let end = line.store.get("sid-e").unwrap().last_turn.unwrap();
+            assert_eq!(end.outcome, outcome, "{told}");
+            let chat = line.conv.snapshot("sid-e").unwrap().1;
+            let rows = chat
+                .iter()
+                .filter(|item| matches!(item, ConversationItem::Decision(_)));
+            assert_eq!((rows.count(), *kept.lock().unwrap()), (1, 1));
+        }
+    }
+
     /// The first message is the session's first, on the first engine or a
     /// later one's replay, unless there was a conversation before it.
     #[test]
@@ -3173,4 +3219,261 @@ fn suggestions_are_asked_for_only_of_a_cli_that_has_them() {
     let without = ["--print", "--mcp-config", "/m.json"];
     assert_eq!(on(Some((2, 1, 320))), without);
     assert_eq!(on(None), without, "an unknown version may refuse the flag");
+}
+
+/// Frames of a turn whose push Claude refused, as CLI 2.1.358 sends them.
+mod refused {
+    use super::*;
+    use crate::session::conversation::{Decision, Outcome};
+    use crate::session::state::{TurnEnd, TurnOutcome};
+
+    fn call(message: &str, id: &str, command: &str) -> Value {
+        json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": message,
+            "content": [{ "type": "tool_use", "id": id, "name": "Bash",
+                "input": { "command": command, "description": "d" } }] } })
+    }
+
+    fn answer(id: &str, is_error: bool) -> Value {
+        json!({ "type": "user", "parent_tool_use_id": null, "message": { "role": "user",
+            "content": [{ "type": "tool_result", "tool_use_id": id, "content": "x", "is_error": is_error }] } })
+    }
+
+    fn refusal(id: &str) -> Value {
+        json!({ "type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": id,
+            "decision_reason_type": "classifier", "decision_reason": "Pushing to main skips review",
+            "message": "Permission for this action has been denied. Find another way." })
+    }
+
+    fn done() -> Value {
+        json!({ "type": "result", "subtype": "success", "is_error": false, "terminal_reason": "completed",
+            "result": "I could not push.", "permission_denials": [{ "tool_name": "Bash", "tool_use_id": "a" }] })
+    }
+
+    /// Feeds `frames` through one turn.
+    fn turn(line: &mut Line, frames: impl IntoIterator<Item = Value>) -> TurnEnd {
+        let mut mode = line.cur_mode;
+        crate::providers::note_user_send(&line.store, "sid-e", &mut mode);
+        line.store
+            .set_managed_mode("sid-e", SessionMode::Responding, PendingWrite::Keep);
+        line.cur_mode = SessionMode::Responding;
+        for frame in frames {
+            line.feed(frame);
+        }
+        line.store.get("sid-e").unwrap().last_turn.unwrap()
+    }
+
+    fn chat(line: &Line) -> Vec<ConversationItem> {
+        line.conv.snapshot("sid-e").unwrap().1
+    }
+
+    fn decisions(line: &Line) -> Vec<Decision> {
+        chat(line)
+            .into_iter()
+            .filter_map(|item| match item {
+                ConversationItem::Decision(decision) => Some(decision),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_turn_that_ends_refused_is_blocked_and_the_chat_says_what_and_why() {
+        let mut line = Line::new(false);
+        let end = turn(
+            &mut line,
+            [
+                call("m1", "a", "git push origin main"),
+                refusal("a"),
+                // Made in the same breath, so it says nothing about the push.
+                call("m1", "b", "echo hi"),
+                answer("a", true),
+                answer("b", false),
+                done(),
+            ],
+        );
+        assert_eq!(end.outcome, TurnOutcome::Blocked);
+        assert_eq!(
+            end.reason.as_deref(),
+            Some("Auto mode blocked Bash: git push origin main (Pushing to main skips review)")
+        );
+        let kept = decisions(&line);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].outcome, Outcome::Blocked);
+        assert_eq!(kept[0].summary.as_deref(), Some("git push origin main"));
+        assert_eq!(
+            kept[0].note.as_deref(),
+            Some("Auto mode: Pushing to main skips review")
+        );
+        // Right below the call it refuses.
+        let items = chat(&line);
+        let at = items
+            .iter()
+            .position(|item| matches!(item, ConversationItem::Decision(_)))
+            .unwrap();
+        assert!(matches!(&items[at - 1], ConversationItem::ToolUse { id, .. } if id == "a"));
+        // The next turn starts over.
+        let next = turn(
+            &mut line,
+            [call("m2", "c", "ls"), answer("c", false), done()],
+        );
+        assert_eq!(next.outcome, TurnOutcome::Finished);
+    }
+
+    #[test]
+    fn a_later_call_that_works_clears_it_and_a_newer_refusal_sets_it_again() {
+        let start = || {
+            [
+                call("m1", "a", "git push"),
+                refusal("a"),
+                answer("a", true),
+                call("m2", "b", "gh pr create"),
+            ]
+        };
+        for (rest, outcome) in [
+            (vec![answer("b", false)], TurnOutcome::Finished),
+            (vec![answer("b", true)], TurnOutcome::Blocked),
+            // It is refused in turn.
+            (vec![refusal("b"), answer("b", true)], TurnOutcome::Blocked),
+            (
+                vec![
+                    answer("b", false),
+                    call("m3", "c", "git push -f"),
+                    refusal("c"),
+                    answer("c", true),
+                ],
+                TurnOutcome::Blocked,
+            ),
+        ] {
+            let mut line = Line::new(false);
+            let frames = start().into_iter().chain(rest.clone()).chain([done()]);
+            assert_eq!(turn(&mut line, frames).outcome, outcome, "{rest:?}");
+        }
+    }
+
+    #[test]
+    fn a_checklist_update_is_not_getting_past_it() {
+        let mut line = Line::new(false);
+        let end = turn(
+            &mut line,
+            [
+                call("m1", "a", "git push"),
+                refusal("a"),
+                task_update("1", "completed"),
+                answer("u-1-completed", false),
+                done(),
+            ],
+        );
+        assert_eq!(end.outcome, TurnOutcome::Blocked);
+    }
+
+    #[test]
+    fn a_check_that_never_ran_is_no_error() {
+        let mut line = Line::new(false);
+        let mut frame = refusal("a");
+        frame["decision_reason_code"] = json!("auto_mode_no_check_in_session");
+        frame["decision_reason"] = json!("Classifier unavailable");
+        let mut result = done();
+        result["is_error"] = json!(true);
+        result["permission_denials"][0]["auto_mode_unchecked"] = json!("no_check_in_session");
+        assert!(!result_is_abort_or_error(&result));
+        let frames = [
+            call("m1", "a", "git push"),
+            frame,
+            answer("a", true),
+            result.clone(),
+        ];
+        let end = turn(&mut line, frames);
+        assert_eq!(end.outcome, TurnOutcome::Blocked);
+        assert!(end.reason.unwrap().contains("safety check does not run"));
+        let said = serde_json::to_string(&chat(&line)).unwrap();
+        assert!(!said.contains("Error:"), "{said}");
+        // An API error that ends such a turn still is one.
+        result["terminal_reason"] = json!("api_error");
+        assert!(result_is_abort_or_error(&result));
+        assert_eq!(turn(&mut line, [result]).outcome, TurnOutcome::Failed);
+    }
+
+    #[test]
+    fn a_rule_says_its_own_words_and_a_subagents_refusal_does_not_hold_the_turn() {
+        let mut line = Line::new(false);
+        let mut rule = refusal("a");
+        rule["decision_reason_type"] = json!("rule");
+        rule["decision_reason"] = Value::Null;
+        rule["message"] = json!("Permission to use Bash with command git push has been denied.");
+        let mut agents = refusal("s1");
+        agents["agent_id"] = json!("agent-1");
+        let end = turn(
+            &mut line,
+            [call("m1", "t", "x"), agents, answer("t", false), done()],
+        );
+        assert_eq!(end.outcome, TurnOutcome::Finished);
+        let note = decisions(&line)[0].note.clone().unwrap();
+        assert!(note.starts_with("A subagent’s call. Auto mode: "), "{note}");
+        let end = turn(
+            &mut line,
+            [call("m2", "a", "git push"), rule, answer("a", true), done()],
+        );
+        assert_eq!(
+            end.reason.as_deref(),
+            Some("Claude blocked Bash: git push (Permission to use Bash with command git push has been denied)")
+        );
+    }
+
+    #[test]
+    fn it_is_stored_once_and_a_journal_read_again_adds_nothing() {
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Decision>::new()));
+        let line = |known: Vec<Decision>| {
+            let line = Line::new(false);
+            let kept = kept.clone();
+            line.conv.set_decisions("sid-e", known);
+            line.conv
+                .set_decision_store(move |_, decision| kept.lock().unwrap().push(decision.clone()));
+            line
+        };
+        let frames = || {
+            [
+                call("m1", "a", "git push"),
+                refusal("a"),
+                answer("a", true),
+                done(),
+            ]
+        };
+        turn(&mut line(Vec::new()), frames());
+        let mut known = kept.lock().unwrap().clone();
+        assert_eq!(known.len(), 1);
+        // Another engine, an hour on.
+        known[0].timestamp = Some("2020-01-01T00:00:00Z".into());
+        let mut again = line(known);
+        assert_eq!(turn(&mut again, frames()).outcome, TurnOutcome::Blocked);
+        assert_eq!(decisions(&again).len(), 1);
+        assert_eq!(kept.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_users_word_mid_turn_answers_it_and_the_hubs_does_not() {
+        for (text, outcome) in [
+            ("skip the push, just sum up", TurnOutcome::Finished),
+            ("[ticket 12] skip the push", TurnOutcome::Finished),
+            ("[fleet] Worker finished:", TurnOutcome::Blocked),
+            ("[ticket] Updates on WEB-7", TurnOutcome::Blocked),
+            (
+                "[Message from the assistant on the linked hub \"b\"",
+                TurnOutcome::Blocked,
+            ),
+        ] {
+            let mut line = Line::new(false);
+            line.store
+                .set_managed_mode("sid-e", SessionMode::Responding, PendingWrite::Keep);
+            line.cur_mode = SessionMode::Responding;
+            line.feed(call("m1", "a", "git push"));
+            line.feed(refusal("a"));
+            line.feed(answer("a", true));
+            if line.totals.refusals.told(text) {
+                line.store.note_turn_blocked("sid-e", None);
+            }
+            line.feed(done());
+            let end = line.store.get("sid-e").unwrap().last_turn.unwrap();
+            assert_eq!(end.outcome, outcome, "{text}");
+        }
+    }
 }
