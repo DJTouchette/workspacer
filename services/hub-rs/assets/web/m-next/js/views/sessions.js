@@ -4,7 +4,7 @@
 // right-click menu opens on a long press.
 import { bus, can, reconnectNow, offlineLabel, awayText } from '../bus.js';
 import {
-  peers, usage, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
+  peers, loadUsage, proposals, cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
   lookoutRow, canOpenLookout, openLookout, canTriage, doneRoot, seesJobs,
 } from '../store.js';
 import {
@@ -14,10 +14,11 @@ import {
 import { projectList, sameDir } from '../projects.js';
 import * as tickets from '../tickets.js';
 import { archiveSession } from '../actions.js';
-import { esc, ic, mark, spinner, brand, basename, resetsIn } from '../util.js';
+import { esc, ic, mark, spinner, brand, basename } from '../util.js';
 import { notice, patchRows, setHtml } from '../ui.js';
 import { pushOk, permission, ensurePush } from '../push.js';
 import { nodesHtml, bindNodes } from './nodes.js';
+import { usageHtml, openUsage } from './usage.js';
 import { openSessionMenu } from './sessionmenu.js';
 
 // Kept while the app is open, like a sidebar left as it was.
@@ -151,58 +152,6 @@ function listBlocks(now = Date.now()) {
   return parts;
 }
 
-// ── usage meters (native usage.rs `accounts`) ────────────────────────────
-const WINDOWS = [['five_hour', '5h'], ['seven_day', 'Week'], ['monthly', 'Month']];
-function accounts(report) {
-  const out = [];
-  const now = Math.floor(Date.now() / 1000);
-  for (const p of (report && report.providers) || []) {
-    for (const a of p.accounts || []) {
-      if (a.source === 'transcript' || a.label === 'unattributed') continue;
-      const windows = [];
-      for (const [key, label] of WINDOWS) {
-        const w = a.windows && a.windows[key];
-        if (!w || (w.used_percent && w.used_percent.state === 'unavailable')) continue;
-        const resets = w.resets_at > 0 ? w.resets_at : null;
-        if (w.is_current === false || (resets && resets <= now)) continue;
-        const pct = w.used_percent && w.used_percent.state === 'ok' && resets ? w.used_percent.value : null;
-        if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 100) continue;
-        const pace = w.pace && w.pace.known === true ? w.pace : null;
-        windows.push({ label, pct, resets, expected: pace && typeof pace.expectedPct === 'number' ? pace.expectedPct : null });
-      }
-      const failure = a.failure && a.failure.detail;
-      let unmeasured = null;
-      if (!windows.length) {
-        const states = WINDOWS.map(([k]) => a.windows && a.windows[k] && a.windows[k].used_percent).filter(Boolean);
-        if (!failure && states.every((w) => w.state === 'unavailable')) continue;
-        const reauth = (a.failure && a.failure.kind === 'needs_reauth');
-        unmeasured = reauth ? 'Sign in again' : failure ? 'Refresh failed' : 'No reading yet';
-      }
-      const name = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[p.provider] || p.provider;
-      const title = a.is_default || !a.label || a.label === 'default' ? name : `${name} · ${a.label}`;
-      out.push({ provider: p.provider, title, windows, unmeasured, stale: a.fresh === false });
-    }
-  }
-  return out;
-}
-/** One line per measured account with its shortest window, then who has
- *  to sign in again (on the computer: this page cannot). */
-function usageHtml() {
-  const list = accounts(usage);
-  const rows = list.filter((a) => a.windows.length).map((a) => {
-    const w = a.windows[0];
-    const tone = w.pct >= 90 ? 'error' : w.pct >= 70 ? 'warning' : 'success';
-    return `<div class="u">
-      <span class="nm">${mark(a.provider)}<span class="${a.provider === 'claude' ? 't-clay' : ''}">${esc(a.title)}</span></span>
-      <span class="muted" title="Resets in ${esc(resetsIn(w.resets))}">${esc(w.label)}</span>
-        <span class="meter"><i style="width:${w.pct}%;background:var(--wks-${tone})"></i>${w.expected != null ? `<b style="left:${Math.min(100, w.expected)}%"></b>` : ''}</span>
-        <span class="t-${tone} pct">${Math.round(w.pct)}%</span>
-    </div>`;
-  }).concat(list.filter((a) => a.unmeasured === 'Sign in again').map((a) =>
-    `<div class="u muted">${ic('user-round', 's14 t-accent')}Sign in to ${esc(a.title)}</div>`));
-  return rows.length ? `<div class="card usage" aria-label="Usage">${rows.join('')}</div>` : '';
-}
-
 /** The same row across updates: a session's (or subagent's), a section that
  *  folds, the Lookout's. Anything else is redrawn whole when it changes. */
 const rowKey = ({ dataset: d }) => (d.id ? 'row ' + d.id : d.fold ? 'fold ' + d.fold : d.lookout !== undefined ? 'lookout' : '');
@@ -252,6 +201,7 @@ export function mount(root, ctx) {
       if (t.closest('.rowwrap') === was) return;
     }
     if (d.open) ctx.go('#/s/' + encodeURIComponent(d.open));
+    else if (d.usage !== undefined) openUsage();
     else if (d.childOpen) ctx.go(`#/s/${encodeURIComponent(d.childOpen)}/a/${encodeURIComponent(d.agent)}`);
     else if (d.archive) { closeSwipe(); say(await archiveSession(d.archive, true), 'archive the session', 'Archived — find it in History'); }
     else if (d.clear) { closeSwipe(); say(await clearChildren(JSON.parse(d.clear)), 'clear it'); }

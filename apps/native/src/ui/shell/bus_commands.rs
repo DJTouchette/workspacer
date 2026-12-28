@@ -1,6 +1,8 @@
 //! Navigation requests are consumed only by the visible workspace. Unsupported
 //! panes remain explicit; an event never substitutes an invisible backend job.
 use super::*;
+use wks_native::kernel::SessionId;
+use wks_native::shell::navigation::SessionSection;
 use wks_native::shell::ui_requests::{Effect, Intent, TerminalRequest, effect};
 #[derive(Default)]
 pub(in crate::ui) struct UiState {
@@ -471,10 +473,10 @@ impl Workspace {
 }
 
 /// Jump to next waiting, when no session is.
-pub(in crate::ui) const NOBODY_WAITING: &str = "No visible session is waiting for a decision.";
+pub(in crate::ui) const NOBODY_WAITING: &str = "No visible session needs you.";
 
 impl Workspace {
-    /// Ctrl/Cmd+J: the next session waiting on a decision, after the open one.
+    /// Ctrl/Cmd+J: the next session that needs you, after the open one.
     pub(in crate::ui) fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.select_next_waiting(window, cx) {
             // Its card is answered from the keyboard, so the composer does
@@ -489,31 +491,42 @@ impl Workspace {
     /// Open the next waiting session in the sidebar's order; `false` when
     /// none is.
     fn select_next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // The Lookout's own Session is behind its row in the Triage view:
-        // its questions come first.
-        let ids: Vec<_> = self
-            .lookout_needing_answer(cx)
-            .into_iter()
-            .chain(
-                self.visible_sessions(cx)
-                    .into_iter()
-                    .map(|i| &self.view.sessions.roster[i]),
-            )
-            .collect();
-        let start = ids
-            .iter()
-            .position(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
-            .map(|n| n + 1)
-            .unwrap_or(0);
-        let next = (0..ids.len())
-            .map(|offset| ids[(start + offset) % ids.len()])
-            .find(|s| s.approval.is_some() || s.questions.is_some())
-            .map(|s| s.id.clone());
-        let Some(id) = next else {
+        let Some(id) = self.next_needing_you(cx) else {
             return false;
         };
         self.show_screen(Screen::Conversation, window, cx);
         self.command(Command::Select(id), cx);
         true
+    }
+
+    /// The next listed session, after the open one, that Needs you counts: it
+    /// asks something, failed or was cut off, or finished unread. One set
+    /// aside or done is passed over unless it asks something.
+    pub(in crate::ui) fn next_needing_you(&self, cx: &App) -> Option<SessionId> {
+        // The Lookout's own Session is behind its row in the Triage view:
+        // its questions come first.
+        let mut rows: Vec<_> = self
+            .lookout_needing_answer(cx)
+            .into_iter()
+            .map(|s| (s, true))
+            .collect();
+        for (section, listed) in self.session_sections(cx) {
+            rows.extend(listed.into_iter().map(|(ix, _)| {
+                let session = &self.view.sessions.roster[ix];
+                // Later and Done are what `collapsible` names.
+                let unseen = !section.collapsible() && self.sidebar_unseen(ix);
+                let needs = SessionSection::of(session, unseen) == SessionSection::NeedsYou;
+                (session, needs)
+            }));
+        }
+        let start = rows
+            .iter()
+            .position(|(s, _)| Some(&s.id) == self.view.sessions.selected.as_ref())
+            .map(|n| n + 1)
+            .unwrap_or(0);
+        (0..rows.len())
+            .map(|offset| rows[(start + offset) % rows.len()])
+            .find(|(_, needs)| *needs)
+            .map(|(s, _)| s.id.clone())
     }
 }

@@ -67,6 +67,13 @@ export function when(ts) {
   if (d.toDateString() === y.toDateString()) return 'yesterday';
   return DAY.format(d);
 }
+const WEEKDAY = new Intl.DateTimeFormat([], { weekday: 'short' });
+/** A time to come: "3:05 PM", "tomorrow 9:00 AM", "Fri 9:00 AM", "Jan 4, 9:00 AM". */
+export function whenNext(ts, nowMs = Date.now()) {
+  const d = new Date(ts), day = (at) => { const x = new Date(at); return new Date(x.getFullYear(), x.getMonth(), x.getDate()); };
+  const days = Math.round((day(ts) - day(nowMs)) / 86400000), clock = CLOCK.format(d);
+  return days <= 0 ? clock : days === 1 ? `tomorrow ${clock}` : days < 7 ? `${WEEKDAY.format(d)} ${clock}` : `${DAY.format(d)}, ${clock}`;
+}
 /** "2h 14m", "3d 4h", "12m" until a reset (seconds). */
 export function resetsIn(resetsAtSec, nowMs = Date.now()) {
   const secs = Math.max(0, resetsAtSec - Math.floor(nowMs / 1000));
