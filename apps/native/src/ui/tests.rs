@@ -15,6 +15,7 @@ use wks_native::{
     sessions::session::Session,
 };
 
+mod acp_agents;
 mod archiving;
 mod background_tasks;
 mod boards;

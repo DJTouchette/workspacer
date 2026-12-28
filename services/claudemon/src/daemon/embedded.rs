@@ -76,6 +76,12 @@ fn command_timeout(command: &Command) -> std::time::Duration {
         Command::Request { path, .. } if is_ask(path) => {
             crate::providers::claude_stream::ask::ASK_TIMEOUT + COMMAND_TIMEOUT
         }
+        // A test of an ACP agent gives it as long to start as a session.
+        Command::Request { path, .. }
+            if path.starts_with("/providers/acp/models?") && path.contains("test=true") =>
+        {
+            crate::providers::acp::driver::HANDSHAKE_TIMEOUT + COMMAND_TIMEOUT
+        }
         // Bounds itself by the `timeout_secs` it was asked with.
         Command::Request { path, .. } if path == "/oneshot" => {
             super::oneshot::MAX_TIMEOUT + COMMAND_TIMEOUT
@@ -793,6 +799,11 @@ async fn dispatch(router: Router, command: Command) -> Result<Value> {
     )
     .await
 }
+/// Marks a request the host itself made in this process. One that comes over
+/// HTTP, from any local program, cannot carry it.
+#[derive(Clone, Copy, Debug)]
+pub struct HostCommand;
+
 async fn dispatch_request(
     router: Router,
     method: &str,
@@ -802,6 +813,7 @@ async fn dispatch_request(
     let request = Request::builder()
         .method(method)
         .uri(path)
+        .extension(HostCommand)
         .header("content-type", "application/json")
         .body(Body::from(
             payload.map(|p| p.to_string()).unwrap_or_default(),
