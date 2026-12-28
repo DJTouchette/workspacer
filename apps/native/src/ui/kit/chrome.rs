@@ -1274,7 +1274,6 @@ impl Workspace {
         };
         // The live rail's own Changes cell stands in for the plain one.
         let counted = floating
-            && self.rail_card() == wks_native::shell::navigation::RailCard::Live
             && self
                 .selected_session()
                 .is_some_and(|session| self.rail_changes(session).is_some());

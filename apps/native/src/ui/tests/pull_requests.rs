@@ -94,13 +94,13 @@ fn open_page(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn a_linked_session_shows_its_pull_request_in_the_title(cx: &mut TestAppContext) {
+fn a_linked_session_shows_its_pull_request_on_the_live_rail(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1400.), px(800.)));
     show(&workspace, &mut visual, session_view(true));
     effects(&mut commands);
-    assert!(visual.debug_bounds("title-pr").is_some());
-    tap(&mut visual, "title-pr");
+    assert!(visual.debug_bounds("rail-live-pr").is_some());
+    tap(&mut visual, "rail-live-pr");
     assert!(matches!(
         requests(&mut commands).as_slice(),
         [ContextRequest::Workspace(WorkspaceRequest::PrDetails(a)),

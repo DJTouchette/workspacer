@@ -5,9 +5,9 @@
 pub(super) mod decisions;
 pub(super) mod island;
 pub(super) mod lines;
+mod live_rail;
 pub(super) mod plan;
 pub(super) mod quotes;
-mod rail_card;
 mod reactions;
 pub(super) mod tools;
 pub(super) mod transcript;
@@ -18,7 +18,6 @@ use crate::ui::sessions::attachments;
 use wks_native::kernel::turn::TurnOutcome;
 use wks_native::sessions::approval::Approval;
 use wks_native::sessions::message_queue::Op as QueueOp;
-use wks_native::shell::navigation::RailCard;
 
 /// What sending does while a plan waits.
 const KEEP_PLANNING: &str = "Keep planning with this note";
@@ -130,7 +129,7 @@ pub(in crate::ui) fn pending_frame<E: gpui::Styled>(
 }
 
 /// The tool rail's width and its gap from the chat's right edge.
-const RAIL_ROOM: f32 = 56.;
+const RAIL_ROOM: f32 = 70.;
 
 impl Workspace {
     pub(super) fn render_conversation(
@@ -267,9 +266,9 @@ impl Workspace {
                     .children(self.render_turn_rail(cx))
             })
             .child(header)
-            .when(
-                self.tools_float(narrow) && selected.is_some() && self.viewed_child().is_none(),
-                |d| d.child(self.render_tool_rail(enabled, cx)),
+            .when_some(
+                selected.as_ref().filter(|_| self.live_rail_shows(narrow)),
+                |d, session| d.child(self.render_tool_rail(session, enabled, cx)),
             )
             .child(self.watch_decision(cx))
             .map(|d| match self.render_waiting_pill(cx) {
@@ -323,15 +322,12 @@ impl Workspace {
     /// Whether the live rail shows, and with it the task list, the pull
     /// request and the background work, which the title then leaves out.
     pub(in crate::ui) fn live_rail_shows(&self, narrow: bool) -> bool {
-        self.tools_float(narrow)
-            && self.rail_card() == RailCard::Live
-            && self.viewed_child().is_none()
+        self.tools_float(narrow) && self.viewed_child().is_none()
     }
 
     /// The session's tools in a floating pill at the chat's right edge,
     /// centred between the title and the composer.
-    fn render_tool_rail(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.palette();
+    fn render_tool_rail(&self, session: &Session, enabled: bool, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .top(self.header_bounds.size.height)
@@ -339,19 +335,7 @@ impl Workspace {
             .right_3()
             .flex()
             .items_center()
-            .child(match self.rail_card() {
-                RailCard::Tools => div()
-                    .debug_selector(|| "tool-rail".into())
-                    .occlude()
-                    .p_1()
-                    .rounded_full()
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .shadow(chrome::floating_shadow(p))
-                    .child(self.chat_actions(enabled, true, cx)),
-                card => self.render_rail_card(card, enabled, cx),
-            })
+            .child(self.render_live_rail(session, enabled, cx))
     }
 
     /// The title capsule over a transparent fade rather than a ruled strip:
@@ -384,9 +368,7 @@ impl Workspace {
         };
         let title_island = self.render_title_island(title_bar, title_actions, notice, window, cx);
         // The rail shows the task list itself, off the conversation.
-        let railed = self.live_rail_shows(layout.narrow)
-            || self.tools_float(layout.narrow) && self.rail_card() == RailCard::Work;
-        let plan = (!railed)
+        let plan = (!self.live_rail_shows(layout.narrow))
             .then(|| self.render_pinned_plan(layout.compact, window, cx))
             .flatten();
         // A header that grows or shrinks while reading history keeps the

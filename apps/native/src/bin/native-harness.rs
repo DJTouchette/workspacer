@@ -104,10 +104,9 @@ enum Command {
         /// A scripted built-in browser with recordings (no Chromium).
         #[arg(long)]
         browser: bool,
-        /// With --rich-transcript: cost, usage windows, cache and a task list on
-        /// the first session, for tool-rail card captures.
+        /// Give the first session a task list, for live rail captures.
         #[arg(long)]
-        vitals: bool,
+        task_list: bool,
     },
     /// Measure the real turn-footer summary path, excluding GPUI layout/GPU work.
     BenchTurnSummary {
@@ -241,7 +240,7 @@ async fn main() -> Result<()> {
             catalog,
             sidebar_mix,
             browser,
-            vitals,
+            task_list,
         } => {
             let listener = tokio::net::TcpListener::bind(&bind).await?;
             println!("Fixture hub: ws://{}/bus", listener.local_addr()?);
@@ -259,7 +258,7 @@ async fn main() -> Result<()> {
                     catalog,
                     sidebar_mix,
                     browser,
-                    vitals,
+                    task_list,
                 },
             )
             .await?;

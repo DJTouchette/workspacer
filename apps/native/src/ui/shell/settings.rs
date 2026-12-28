@@ -196,7 +196,7 @@ impl SettingsSection {
             group(
                 "LAYOUT",
                 DEVICE,
-                &["sidebar-view", "window-layout", "tool-rail", "rail-card"],
+                &["sidebar-view", "window-layout", "tool-rail"],
             ),
             group("TERMINAL", HUB_OWNER, &["terminal-shell"]),
         ];
@@ -779,7 +779,7 @@ impl Workspace {
             S::General,
             "tool-rail",
             "Floating tool rail",
-            "On wide windows, the session's tools (changes, files, terminal, history, details, model, continue with) float at the chat's right edge instead of showing when you hover the title. Narrow windows always keep them in the title.",
+            "On wide windows, the session's tools (changes, files, terminal, history, details, model, continue with) float at the chat's right edge instead of showing when you hover the title, along with the task list, line counts, pull request and background tasks. Narrow windows always keep them in the title.",
             "tools toolbar rail floating actions title capsule pill buttons right side",
             Layout::Row,
             Switch::new("settings-tool-rail")
@@ -790,28 +790,6 @@ impl Workspace {
                     this.save_settings(cx);
                 })),
         ));
-        entries.push(Entry::new(
-            S::General,
-            "rail-card",
-            "Tool rail content",
-            "Experimental. What the floating tool rail shows beside its tools. The cards need about 1440 px of conversation width; with less, the plain tools show.",
-            "card stats context cost pull request tasks quick actions next vitals ship live",
-            Layout::Block,
-            div().flex().child(self.segmented(
-                "rail-card",
-                wks_native::shell::navigation::RailCard::ALL
-                    .into_iter()
-                    .map(|card| (card, card.label().to_owned()))
-                    .collect(),
-                self.settings.rail_card,
-                |this, card, _, cx| {
-                    this.settings.rail_card = card;
-                    this.save_settings(cx);
-                },
-                cx,
-            )),
-        ));
-
         entries.push(Entry::new(
             S::Appearance,
             "interface-font",

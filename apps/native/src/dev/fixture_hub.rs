@@ -141,9 +141,8 @@ pub struct Options {
     /// A scripted built-in browser: the first session's agent at work in
     /// it, a site question, and two recordings.
     pub browser: bool,
-    /// The first session also reports cost, its account's windows, a warm
-    /// prompt cache and a task list, for tool-rail card captures (rich only).
-    pub vitals: bool,
+    /// The first session also has a task list, for live rail captures.
+    pub task_list: bool,
 }
 
 /// One connection's fixture hub: what it serves and remembers between frames.
@@ -1346,8 +1345,8 @@ impl Fixture {
                 snapshot["statusLine"]["fiveHourResetsAt"] = json!(reset);
                 snapshot["statusLine"]["sevenDayPct"] = json!(61.0);
             }
-            if i == 0 && self.options.vitals {
-                add_vitals(&mut snapshot);
+            if i == 0 && self.options.task_list {
+                add_task_list(&mut snapshot);
             }
             if i == 0
                 && let Some(row) = &self.finished_parent
@@ -2107,16 +2106,9 @@ fn fixture_pull_request(details: bool) -> Value {
     pr
 }
 
-/// [`Options::vitals`]: what a session some way into its work reports.
-fn add_vitals(snapshot: &mut Value) {
+/// [`Options::task_list`]: a list half done.
+fn add_task_list(snapshot: &mut Value) {
     let now = chrono::Utc::now().timestamp_millis();
-    snapshot["statusLine"] = json!({"contextUsedPct": 68.0, "contextWindowSize": 200000,
-        "totalInputTokens": 412_000, "totalOutputTokens": 38_400, "costUSD": 1.84,
-        "fiveHourPct": 47.0, "fiveHourResetsAt": now / 1000 + 8_050,
-        "sevenDayPct": 78.0, "sevenDayResetsAt": now / 1000 + 180_000});
-    snapshot["promptCache"] = json!({"ttlSeconds": 3600, "lastRequestAt": now - 1_100_000,
-        "expiresAt": now + 2_500_000, "contextTokens": 136_000, "estimated": false,
-        "coldCostUSD": 0.85, "warmCostUSD": 0.04});
     let step = |content: &str, status: &str| json!({"content": content, "status": status});
     snapshot["plan"] = json!({"updatedAt": now, "steps": [
         step("Read the saved layout once", "completed"),

@@ -118,7 +118,7 @@ fn a_shell_log_reads_the_tail_then_follows_from_where_it_stopped(cx: &mut TestAp
         &mut visual,
         with_tasks(serde_json::json!({"background_tasks":2,"background_task_list":task_rows()})),
     );
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     assert!(
         visual.debug_bounds("tasks-panel").is_some(),
         "docked when it fits"
@@ -184,7 +184,7 @@ fn a_redirected_shell_follows_its_log_file_and_can_switch_back(cx: &mut TestAppC
         &mut visual,
         with_tasks(serde_json::json!({"background_tasks":1,"background_task_list":rows})),
     );
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     drain(&mut commands);
     let source = |commands: &[Command]| {
         commands.iter().find_map(|c| match c {
@@ -232,7 +232,7 @@ fn an_agent_task_opens_its_own_conversation(cx: &mut TestAppContext) {
         &mut visual,
         with_tasks(serde_json::json!({"background_tasks":2,"background_task_list":task_rows()})),
     );
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     drain(&mut commands);
     click(&mut visual, "task-row-ag1");
     let issued = drain(&mut commands);
@@ -253,7 +253,7 @@ fn stopping_asks_first_and_sends_the_task_stop(cx: &mut TestAppContext) {
         &mut visual,
         with_tasks(serde_json::json!({"background_tasks":2,"background_task_list":task_rows()})),
     );
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     assert!(
         visual.debug_bounds("task-stop-old").is_none(),
         "a finished task offers no stop"
@@ -334,7 +334,7 @@ fn diagnose_sends_the_open_log_and_offers_an_issue_for_our_bugs(cx: &mut TestApp
         &mut visual,
         with_tasks(serde_json::json!({"background_tasks":2,"background_task_list":task_rows()})),
     );
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     click(&mut visual, "task-row-sh1");
     log_answer(
         &workspace,
@@ -413,7 +413,7 @@ fn switching_to_another_session_closes_the_panel(cx: &mut TestAppContext) {
     let on_a =
         with_tasks(serde_json::json!({"background_tasks":2,"background_task_list":task_rows()}));
     show(&workspace, &mut visual, on_a.clone());
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     click(&mut visual, "task-row-sh1");
     assert!(visual.debug_bounds("tasks-panel").is_some());
 
@@ -455,6 +455,6 @@ fn switching_to_another_session_closes_the_panel(cx: &mut TestAppContext) {
     // Coming back finds it closed too: the chip opens it again.
     show(&workspace, &mut visual, on_a);
     assert!(!workspace.read_with(&visual, |this, _| this.tasks_showing()));
-    click(&mut visual, "title-tasks");
+    click(&mut visual, "rail-live-tasks");
     assert!(workspace.read_with(&visual, |this, _| this.tasks_showing()));
 }
