@@ -79,8 +79,12 @@ One rule decides, and every command uses it, `status`, `jobs`, `fleet`, `token` 
 5. Otherwise there is none.
 
 With no hub, `run` starts one in the background (`--no-start` turns that off)
-and says so. Two `run`s at once start one hub between them. Every other command fails with exit code 3: listing or messaging
-agents on a hub started a moment ago would answer "none" and hide the mistake.
+and says so. Two `run`s at once start one hub between them. Commands that need a hub fail with exit code 3:
+listing or messaging agents on a hub started a moment ago would answer "none" and
+hide the mistake. `status` reports it as down and exits 1. `cleanup-agents` then
+asks the engine at `http://127.0.0.1:7891`; when none answers it deletes nothing,
+lists the worktrees as skipped and exits 0. With a `--hub` that does not answer it
+exits 3.
 Nothing is started for an explicit `--hub`, nor inside a session.
 
 Two commands work on files, so they refuse a hub on another machine and say to run
