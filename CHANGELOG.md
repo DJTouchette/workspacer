@@ -801,7 +801,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   the launch may have run.
 - Terminals show accented letters, emoji and box drawing when Workspacer was
   started without a locale, as from a desktop launcher or in a container: they
-  now start with a UTF-8 `LC_CTYPE` then. A locale you set yourself is left alone.
+  now start with a UTF-8 `LC_CTYPE` then. A locale Workspacer was started with is
+  left alone.
 
 ### Removed
 - The limit on how many queued agents a host runs (`queue.maxAgents`, "session
@@ -829,12 +830,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   this release for a Triage phone to message their sessions.
 - The limit on wrong pairing codes no longer trusts the `Fly-Client-IP` header,
   which a client could forge to lock everyone else out of pairing.
-- Only the hub's owner can now change these keys in `config.yaml`: the project
-  setup commands (`projects.<path>.worktreeSetup`), what an MCP client without a
-  token may do (`facade.untokenedAccess`) and the server's heartbeat address
-  (`server.heartbeatUrl`). Before, an agent, a plugin or a paired device with
-  operator access could set them too. The new `gitServers` section, which says
-  where your GitLab and Gitea tokens go, is guarded the same way.
+- Settings saved by an agent, a plugin or a paired device can no longer change a
+  project's setup commands (`projects.<path>.worktreeSetup`), what an MCP client
+  without a token may do (`facade.untokenedAccess`) or the server's heartbeat
+  address (`server.heartbeatUrl`), nor erase the program paths and commands that
+  were already guarded. The new `gitServers` section, which says where your
+  GitLab and Gitea tokens go, is guarded the same way.
 
 ## [0.171.0] - 2026-12-08
 

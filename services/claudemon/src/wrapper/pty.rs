@@ -195,8 +195,7 @@ fn spawn_shim(
     command.args(&argv[1..]).current_dir(cwd);
     // The same environment `spawn` builds: the daemon's own, what terminal
     // this is, the caller's overrides on top, never a host authority key.
-    command.envs(TERMINAL_ENV);
-    command.envs(missing_locale(extra_env));
+    command.envs(terminal_env(extra_env));
     if let Some(path) = crate::child_env::grown_path() {
         command.env("PATH", path);
     }
@@ -229,6 +228,13 @@ fn spawn_shim(
 /// started from a desktop launcher it has none (no colour, `clear` and `less`
 /// complain), and from a terminal it names that one.
 const TERMINAL_ENV: [(&str, &str); 2] = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
+
+/// [`TERMINAL_ENV`] and [`missing_locale`], for either way of spawning.
+fn terminal_env(
+    extra_env: &std::collections::HashMap<String, String>,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    TERMINAL_ENV.into_iter().chain(missing_locale(extra_env))
+}
 
 /// A UTF-8 character set for a program that would start without any: a
 /// desktop launcher or a container often sets no locale, and programs then
@@ -294,10 +300,7 @@ pub fn spawn(
             cmd.env(k, v);
         }
     }
-    for (k, v) in TERMINAL_ENV {
-        cmd.env(k, v);
-    }
-    if let Some((k, v)) = missing_locale(extra_env) {
+    for (k, v) in terminal_env(extra_env) {
         cmd.env(k, v);
     }
     if let Some(path) = crate::child_env::grown_path() {

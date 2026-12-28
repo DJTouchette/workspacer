@@ -62,6 +62,11 @@
     "open, so an agent must not turn it on. (homepage, bookmarks and hibernateAfter beside them belonged to the",
     "retired Electron app; nothing reads them over the bus.)",
     "",
+    "Writable on purpose, because paired devices change them in Settings: the folders",
+    "agents.worktreeRoot and agents.lookout.cwd, and the switches that let agents run",
+    "without asking (agents.*FullAccess, agents.lookout.fullAccess,",
+    "claude.skipPermissionsDefault, claude.defaultPermissionMode).",
+    "",
     "Both bus entry points must agree: the Go brain (dropHostTrusted, the default under",
     "DELEGATE_CATALOG_TO_BRAIN) and the desktop's own bus handler (hubCapabilities.ts).",
     "The desktop's in-process Settings write does NOT go through either and is unaffected."
@@ -284,7 +289,7 @@
       }
     },
     {
-      "name": "a host-trusted path with a non-object parent is left alone",
+      "name": "a host-trusted path with a non-object parent is dropped: merged, it would erase the key",
       "partial": {
         "agents": "not-an-object",
         "ui": {
@@ -292,7 +297,6 @@
         }
       },
       "expected": {
-        "agents": "not-an-object",
         "ui": {
           "theme": "dark"
         }

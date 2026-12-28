@@ -137,8 +137,14 @@ impl Workspace {
             let text = Kept::text(self.composer.read(cx).value().as_ref());
             now.insert(disk::draft_key(id), text);
         }
+        // Those a resume is taking to the hub go with its text, which the
+        // composer let go of too.
+        let out = self.extras.resume_out.as_ref();
         for (id, quotes) in &self.extras.quotes {
-            now.entry(disk::draft_key(id)).or_default().quotes = quotes.clone();
+            let out = out.filter(|(session, _)| session == id);
+            let mut quotes = quotes.clone();
+            quotes.retain(|quote| !out.is_some_and(|(_, sent)| sent.quotes.contains(quote)));
+            now.entry(disk::draft_key(id)).or_default().quotes = quotes;
         }
         let prompt = Kept::text(self.prompt.read(cx).value().as_ref());
         now.insert(disk::NEW_SESSION.to_owned(), prompt);

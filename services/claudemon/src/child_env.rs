@@ -100,7 +100,11 @@ mod tests {
         String::from_utf8_lossy(&bytes)
             .lines()
             .map(|line| line.trim_end().to_owned())
-            .filter(|line| line.starts_with("LANG=") || line.starts_with("LC_"))
+            .filter(|line| {
+                ["LANG=", "LC_ALL=", "LC_CTYPE="]
+                    .iter()
+                    .any(|key| line.starts_with(key))
+            })
             .collect()
     }
     #[test]
@@ -200,6 +204,33 @@ mod tests {
         assert_eq!(
             std::env::var("WKS_MCP_HUB_TOKEN").unwrap(),
             "parent-upstream-facade"
+        );
+    }
+    #[test]
+    fn inherited_locale_fixture() {
+        if std::env::var("WKS_CHILD_LOCALE_FIXTURE").as_deref() == Ok("1") {
+            assert_eq!(terminal_locale(&HashMap::new()), ["LANG=C"]);
+        }
+    }
+    /// A locale Workspacer itself was started with stays, UTF-8 or not.
+    #[test]
+    fn a_terminal_keeps_the_locale_workspacer_started_with() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "child_env::tests::inherited_locale_fixture",
+                "--nocapture",
+            ])
+            .env("WKS_CHILD_LOCALE_FIXTURE", "1")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env("LANG", "C")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
         );
     }
     #[test]
