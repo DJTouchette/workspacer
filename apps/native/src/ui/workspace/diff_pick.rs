@@ -180,7 +180,7 @@ impl Workspace {
             return;
         };
         self.extras.diff_pick = None;
-        self.hold_quote(id.as_str(), quote);
+        self.hold_quote(id.as_str(), quote, cx);
         if self.screen != Screen::Conversation {
             self.show_screen(Screen::Conversation, window, cx);
         }

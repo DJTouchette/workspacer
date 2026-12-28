@@ -182,3 +182,70 @@ fn half_typed_answers_come_back_but_secrets_are_never_written(cx: &mut TestAppCo
         })
     });
 }
+
+/// Quotes waiting above the composer are part of the draft: they come back
+/// with it, alone too, and go when they are removed.
+#[gpui::test]
+fn quotes_above_the_composer_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let home = Home::new("quotes");
+    let settle = |visual: &mut VisualTestContext| {
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+    };
+    {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        home.open(&workspace, &mut visual, state("b"));
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.add_quote("only a quote".into(), window, cx);
+                this.update_view(Arc::new(state("a")), window, cx);
+            })
+        });
+        type_in(&workspace, &mut visual, "about this");
+        // Nothing else is typed after the quote, and then it crashes.
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.add_quote("first passage".into(), window, cx);
+                this.add_quote("second\npassage".into(), window, cx);
+            })
+        });
+        settle(&mut visual);
+    }
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    home.open(&workspace, &mut visual, state("a"));
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value().as_ref(), "about this");
+        assert_eq!(this.draft_quotes(), ["first passage", "second\npassage"]);
+        assert_eq!(this.extras.quotes["b"], ["only a quote"]);
+    });
+    click(&mut visual, "remove-quote-0");
+    settle(&mut visual);
+    assert!(!home.file().contains("first passage"), "{}", home.file());
+    assert!(home.file().contains("second"));
+
+    // Another hub's quotes never show here.
+    let other = home.0.join("native-settings.json");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.configure_settings(Settings::default(), Some(other), "two".into(), window, cx);
+            assert!(this.draft_quotes().is_empty());
+        })
+    });
+
+    // Deleted for good, a session's quotes go with it.
+    home.open(&workspace, &mut visual, state("a"));
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::ForgetSession {
+            session: "b".into(),
+        }),
+        1,
+        serde_json::json!({"ok": true}),
+    );
+    settle(&mut visual);
+    assert!(!home.file().contains("only a quote"), "{}", home.file());
+    assert!(home.file().contains("second"));
+}

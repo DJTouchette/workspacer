@@ -56,6 +56,7 @@ impl Workspace {
         if self.extras.kept.path.is_some() {
             self.save_kept_drafts(cx);
             self.drafts.clear();
+            self.extras.quotes.clear();
         }
         let saved = path.as_deref().map(disk::load).unwrap_or_default();
         for (key, kept) in &saved {
@@ -63,6 +64,10 @@ impl Workspace {
                 self.drafts
                     .entry(session.to_owned())
                     .or_insert_with(|| kept.text.clone());
+                if !kept.quotes.is_empty() {
+                    let quotes = self.extras.quotes.entry(session.to_owned());
+                    quotes.or_insert_with(|| kept.quotes.clone());
+                }
             } else if key == disk::NEW_SESSION && self.prompt.read(cx).value().is_empty() {
                 let text = kept.text.clone();
                 self.prompt
@@ -132,6 +137,9 @@ impl Workspace {
             let text = Kept::text(self.composer.read(cx).value().as_ref());
             now.insert(disk::draft_key(id), text);
         }
+        for (id, quotes) in &self.extras.quotes {
+            now.entry(disk::draft_key(id)).or_default().quotes = quotes.clone();
+        }
         let prompt = Kept::text(self.prompt.read(cx).value().as_ref());
         now.insert(disk::NEW_SESSION.to_owned(), prompt);
         now.retain(|_, kept| !kept.is_empty());
@@ -199,6 +207,7 @@ impl Workspace {
     /// `session` was deleted for good: nothing typed for it is kept.
     pub(in crate::ui) fn forget_kept_drafts(&mut self, session: &str) {
         self.drafts.remove(session);
+        self.extras.quotes.remove(session);
         let kept = &mut self.extras.kept.answers;
         kept.retain(|key, _| !disk::of_session(key, session));
     }

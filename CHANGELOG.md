@@ -95,7 +95,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - **Start an agent in a worktree from the phone.** New agent has a Worktree
   switch, suggested when another agent already works in that folder. The phone
   shows the worktree's setup, and waits for setup that takes longer than a minute.
-- Projects lists each folder's worktrees with their branch, session, uncommitted files, unpushed commits and whether they are merged. Open a session or start a new one there. Deleting a session for good names the work its worktree still holds.
+- Projects lists each folder's worktrees with their branch, session, uncommitted files (new ones too), unpushed commits and whether they are merged. Open a session or start a new one there. Deleting a session for good names the work its worktree still holds.
 - Provider setup shows each missing CLI's official install command, with Copy, a link and Run in terminal, and offers Sign in when a CLI is signed out, for Codex too. A start that fails because the CLI is missing has a Provider setup button.
 - Queued work and work sent to a linked machine can have its own worktree. An older Workspacer on the other machine refuses such work instead of running it in the project folder.
 - Closing Workspacer while agents are working or waiting for you now names
@@ -490,7 +490,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   this note", and it never approves the plan. Before, the message reached the
   agent only after you had decided. Queue still holds it for later.
 - Stage all no longer stages files that still have merge conflicts, and a commit with conflict markers in it is refused. Changes lists conflicts first, says why Commit is off, and can ask the agent to resolve them.
-- Unsent messages, half-typed answers and a new session's first message are kept when the app quits, crashes or updates.
+- Unsent messages with the quotes above them, half-typed answers and a new session's first message are kept when the app quits, crashes or updates.
 - Changes says when a folder isn't a Git repository, with a button to start tracking it. The worktree switch is off, with the reason, in a repository that has no commits.
 - Queued messages wait when a turn ends in a usage limit, an error or your own
   stop, instead of being sent one after another. The queue says why it is held,
@@ -799,6 +799,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   they are still connecting.
 - Starting an agent whose program is not installed says that, instead of that
   the launch may have run.
+- Terminals show accented letters, emoji and box drawing when Workspacer was
+  started without a locale, as from a desktop launcher or in a container: they
+  now start with a UTF-8 `LC_CTYPE` then. A locale you set yourself is left alone.
 
 ### Removed
 - The limit on how many queued agents a host runs (`queue.maxAgents`, "session

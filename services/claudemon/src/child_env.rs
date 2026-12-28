@@ -78,6 +78,31 @@ mod tests {
             Some(&"http://127.0.0.1/mcp?t=session-scoped")
         );
     }
+    /// The locale variables a program in a PTY sees.
+    fn terminal_locale(extra: &HashMap<String, String>) -> Vec<String> {
+        let handle = crate::wrapper::pty::spawn(
+            &["/bin/sh".into(), "-c".into(), "env".into()],
+            std::env::temp_dir().to_str().unwrap(),
+            portable_pty::PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            extra,
+        )
+        .unwrap();
+        let local = handle.local().unwrap();
+        let mut reader = local.master.lock().unwrap().try_clone_reader().unwrap();
+        let mut bytes = Vec::new();
+        let _ = reader.by_ref().take(1024 * 1024).read_to_end(&mut bytes);
+        local.child.lock().unwrap().wait().unwrap();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .filter(|line| line.starts_with("LANG=") || line.starts_with("LC_"))
+            .collect()
+    }
     #[test]
     fn isolated_environment_fixture() {
         if std::env::var("WKS_CHILD_ENV_FIXTURE").as_deref() != Ok("1") {
@@ -149,6 +174,27 @@ mod tests {
                 "{line}"
             );
         }
+        // Nor a locale (this process has none here): text is UTF-8.
+        let locale = |own: &[(&str, &str)]| {
+            let extra = own
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            terminal_locale(&extra)
+        };
+        let shown = locale(&[]);
+        assert!(
+            matches!(&shown[..], [line] if line.starts_with("LC_CTYPE=") && line.ends_with("UTF-8")),
+            "{shown:?}"
+        );
+        // One that is set is the user's own, UTF-8 or not.
+        for own in [
+            ("LANG", "de_DE.ISO-8859-1"),
+            ("LC_CTYPE", "ja_JP.eucJP"),
+            ("LC_ALL", "C"),
+        ] {
+            assert_eq!(locale(&[own]), [format!("{}={}", own.0, own.1)]);
+        }
         assert_eq!(std::env::var("HUB_TOKEN").unwrap(), "parent-owner");
         assert_eq!(std::env::var("WKS_MCP_TOKEN").unwrap(), "parent-mcp-owner");
         assert_eq!(
@@ -166,6 +212,9 @@ mod tests {
             ])
             .env("WKS_CHILD_ENV_FIXTURE", "1")
             .env_remove("SHELL")
+            .env_remove("LANG")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
             .env("HUB_TOKEN", "parent-owner")
             .env("WKS_MCP_TOKEN", "parent-mcp-owner")
             .env("WKS_MCP_HUB_TOKEN", "parent-upstream-facade")
