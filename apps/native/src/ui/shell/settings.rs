@@ -9,6 +9,7 @@ use chrome::ControlTextStyle;
 use gpui::AnyElement;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::requests::ShellRequest;
+use wks_native::shell::hub_settings::GitServer;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) enum AgentsTab {
@@ -262,7 +263,12 @@ impl SettingsSection {
             group(
                 "ISSUE TRACKER",
                 HUB_OWNER,
-                &["jira-tickets", "ticket-updates"],
+                &[
+                    "jira-tickets",
+                    "gitlab-server",
+                    "gitea-server",
+                    "ticket-updates",
+                ],
             ),
             group("CODE REVIEW", HUB_OWNER, &["pull-requests"]),
             group(
@@ -931,6 +937,24 @@ impl Workspace {
             "jira tickets issues tracker atlassian site email token file jql projects hash #",
             Layout::Block,
             self.render_jira_settings(cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "gitlab-server",
+            "GitLab",
+            "Sign in to GitLab for merge requests, and show its issues as tickets.",
+            "gitlab tickets issues tracker merge pull requests site token file projects gitServers",
+            Layout::Block,
+            self.render_git_server(GitServer::Gitlab, cx),
+        ));
+        entries.push(Entry::new(
+            S::Integrations,
+            "gitea-server",
+            "Gitea",
+            "Sign in to Gitea for pull requests, and show its issues as tickets.",
+            "gitea forgejo tickets issues tracker pull requests site token file projects gitServers",
+            Layout::Block,
+            self.render_git_server(GitServer::Gitea, cx),
         ));
         entries.push(Entry::new(
             S::Integrations,
