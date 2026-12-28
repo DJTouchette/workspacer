@@ -202,16 +202,20 @@ impl Refusals {
             (_, "") => text("message"),
             (_, reason) => reason,
         };
-        let why = one_line(why);
-        let why = why.as_str();
         let who = if auto { "Auto mode" } else { "Claude" };
         let summary = self.asked.get(call).cloned().flatten().filter(|_| own);
         let holds = own.then(|| {
             self.stuck = Some(self.message.clone());
             self.since.clear();
-            let what = asks_tool(tool, summary.as_deref().unwrap_or("").trim());
+            // An alert has room for one line, and the reason must fit too.
+            let about = summary.as_deref().unwrap_or("").trim();
+            let about = about.lines().next().unwrap_or("");
+            let mut what = asks_tool(tool, about);
+            if what.chars().count() > WHAT_CHARS {
+                what = what.chars().take(WHAT_CHARS).collect::<String>() + "…";
+            }
             let what = what.trim_end_matches('.');
-            match why {
+            match one_line(why).as_str() {
                 "" => format!("{who} blocked {what}"),
                 why => format!("{who} blocked {what} ({})", why.trim_end_matches('.')),
             }
@@ -231,6 +235,9 @@ impl Refusals {
         }
     }
 }
+
+/// How much of a refused call its turn's reason names.
+const WHAT_CHARS: usize = 70;
 
 /// Whether a `result` is an error only by name: the turn ran to its end, but
 /// Auto mode could not check some of its calls and refused them. `result` then

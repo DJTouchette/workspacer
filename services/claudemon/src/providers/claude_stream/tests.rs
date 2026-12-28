@@ -3277,6 +3277,28 @@ mod refused {
     }
 
     #[test]
+    fn a_long_command_leaves_room_for_why() {
+        let mut line = Line::new(false);
+        let command = format!("git commit -m {}\nmore\nlines", "x".repeat(300));
+        let end = turn(
+            &mut line,
+            [
+                call("m1", "a", &command),
+                refusal("a"),
+                answer("a", true),
+                done(),
+            ],
+        );
+        let reason = end.reason.unwrap();
+        assert!(
+            reason.ends_with("x… (Pushing to main skips review)"),
+            "{reason}"
+        );
+        assert!(reason.chars().count() < 140, "{reason}");
+        assert!(!reason.contains('\n'));
+    }
+
+    #[test]
     fn a_turn_that_ends_refused_is_blocked_and_the_chat_says_what_and_why() {
         let mut line = Line::new(false);
         let end = turn(
