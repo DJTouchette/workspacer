@@ -81,9 +81,10 @@ download. The Linux archive and the AUR package put both on your `PATH`, with
 shell completions. For the others:
 
 - **macOS:** `/Applications/Workspacer.app/Contents/MacOS/workspacer install-cli`
-- **AppImage:** `./Workspacer-*.AppImage workspacer ps`, or make a link to it
-  named `workspacer` or `wks-tui`
-- **Windows:** `workspacer-rust.exe install-cli` in the install folder
+- **AppImage:** `./Workspacer-*.AppImage workspacer install-cli`. A link to the
+  AppImage named `workspacer` or `wks-tui` starts that tool
+- **Windows:** `workspacer-rust.exe install-cli` in the install folder. It makes
+  a copy, so run it again after an update
 - **No app:** `./workspacer install-cli` in the unpacked server download
   (`workspacer-server-<os>-<arch>`, for Linux x64, Apple Silicon Mac and Windows)
 

@@ -36,6 +36,7 @@ on:
       - 'crates/workspacer-shim/.cargo/**'
       - 'packaging/**'
       - 'scripts/smoke-server-bundle.py'
+      - 'scripts/test-aur-package.sh'
       - 'scripts/write-build-stamp.sh'
       - 'services/claudemon/Cargo.toml'
       - 'services/hub-rs/Cargo.toml'
@@ -886,12 +887,25 @@ jobs:
           test "$("./$appimage" workspacer --version)" = "workspacer $version"
           ln -s "$package/$appimage" "$work/wks-tui"
           "$work/wks-tui" --help | grep -q 'Terminal client'
+          # Links to the image, not into the mount that goes with this start.
+          "./$appimage" workspacer install-cli --dir "$work/bin"
+          test "$("$work/bin/workspacer" --version)" = "workspacer $version"
       # What the release's `aur` job publishes, built and installed by Arch's
       # own tools from the archive made here. The PKGBUILD takes stable
       # versions only, and Arch's image is x86_64 only.
       - name: Build, install and start the AUR package (Arch container)
         if: matrix.arch == 'x64' && needs.gate.outputs.nightly != 'true'
-        run: scripts/test-aur-package.sh
+        run: |
+          # Docker Hub being down is no reason to hold back a release.
+          for wait in 10 30 60 0; do
+            docker pull -q archlinux:base-devel && break
+            sleep "$wait"
+          done
+          if docker image inspect archlinux:base-devel >/dev/null 2>&1; then
+            scripts/test-aur-package.sh
+          else
+            echo "::warning::The AUR package was not tested: Docker Hub did not give out the Arch image."
+          fi
       - name: Upload native Linux archive and AppImage
         uses: actions/upload-artifact@v4
         with:

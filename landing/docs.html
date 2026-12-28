@@ -565,10 +565,10 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
 <p>The <code>workspacer</code> command starts an agent from a terminal or a script and lets you walk away. It is the same kind of session as in the app.</p>
 <h3>Get the command</h3>
 <ul>
-<li><strong>Linux:</strong> <code>./install.sh</code> and the AUR package put it on your <code>PATH</code>, with completions for bash, zsh and fish. An older install that updated itself has the command but no link to it: run <code>~/.local/lib/workspacer-native/workspacer install-cli</code> once. With the AppImage, put the name first: <code>./Workspacer-*.AppImage workspacer ps</code>.</li>
+<li><strong>Linux:</strong> <code>./install.sh</code> and the AUR package put it on your <code>PATH</code>, with completions for bash, zsh and fish. An older install that updated itself has the command but no link to it: run <code>~/.local/lib/workspacer-native/workspacer install-cli</code> once. With the AppImage, put the name first: <code>./Workspacer-*.AppImage workspacer install-cli</code>.</li>
 <li><strong>macOS:</strong> run <code>/Applications/Workspacer.app/Contents/MacOS/workspacer install-cli</code> once.</li>
 <li><strong>Without the app</strong> (Linux x64, Apple Silicon Mac, Windows x64): download <code>workspacer-server-&lt;os&gt;-&lt;arch&gt;</code> from the <a href="https://github.com/DJTouchette/workspacer/releases">releases page</a>, unpack it, and run <code>./workspacer install-cli</code> in its folder. On Linux and macOS this makes a link to that folder, so keep it where it is.</li>
-<li><strong>Windows with the app:</strong> the installer already brought it. Run <code>workspacer-rust.exe install-cli</code> in <code>%LOCALAPPDATA%\Programs\Workspacer Native</code>.</li>
+<li><strong>Windows with the app:</strong> the installer already brought it. Run <code>workspacer-rust.exe install-cli</code> in <code>%LOCALAPPDATA%\Programs\Workspacer Native</code>. It makes a copy, so run it again after an update.</li>
 <li><strong>Completions</strong> for a shell: <code>workspacer completions zsh</code> prints them.</li>
 </ul>
 <h3>Start one and come back</h3>

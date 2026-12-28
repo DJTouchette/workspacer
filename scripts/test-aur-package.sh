@@ -27,7 +27,8 @@ pacman -U --noconfirm --nodeps --nodeps /home/builder/workspacer-bin-"$VERSION"-
 # Every file is world-readable, and nothing is left dangling.
 test -z "$(pacman -Qlq workspacer-bin | xargs -d '\n' -I{} find {} -maxdepth 0 ! -perm -444)"
 test -z "$(pacman -Qlq workspacer-bin | xargs -d '\n' -I{} find {} -maxdepth 0 -xtype l)"
-su builder -c 'cd ~
+su builder -c 'set -euo pipefail
+    cd ~
     test "$(workspacer --version)" = "workspacer '"$VERSION"'"
     wks-tui --help | grep -q "Terminal client"
     /usr/lib/workspacer-native/wks-shim --help >/dev/null 2>&1 || test $? -ne 127

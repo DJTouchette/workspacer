@@ -17,9 +17,11 @@ From this folder:
 
 wks-native.exe without --local connects to a hub that is already running.
 workspacer-rust.exe is the standalone server and command-line client. To use
-it as `workspacer` from any folder, run it once with install-cli.
+it as `workspacer` from any folder, run it with install-cli. That makes a copy:
+run it again after an update.
 wks-tui.exe is the terminal client: it joins the running app, or starts a hub
-of its own until you quit it.
+of its own until you quit it. Close it before you update the app, which waits
+for every program running from this folder.
 
 Updates
   The app checks for new releases and installs them in place from
