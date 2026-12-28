@@ -122,7 +122,7 @@ impl Workspace {
         }
     }
 
-    fn toggle_plan(&mut self, compact: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_plan(&mut self, compact: bool, cx: &mut Context<Self>) {
         let (Some(session), Some(steps)) =
             (self.view.sessions.selected.clone(), self.pinned_plan())
         else {

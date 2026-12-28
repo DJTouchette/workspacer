@@ -141,6 +141,8 @@ pub struct Options {
     /// A scripted built-in browser: the first session's agent at work in
     /// it, a site question, and two recordings.
     pub browser: bool,
+    /// The first session also has a task list, for live rail captures.
+    pub task_list: bool,
 }
 
 /// One connection's fixture hub: what it serves and remembers between frames.
@@ -1343,6 +1345,9 @@ impl Fixture {
                 snapshot["statusLine"]["fiveHourResetsAt"] = json!(reset);
                 snapshot["statusLine"]["sevenDayPct"] = json!(61.0);
             }
+            if i == 0 && self.options.task_list {
+                add_task_list(&mut snapshot);
+            }
             if i == 0
                 && let Some(row) = &self.finished_parent
             {
@@ -2099,6 +2104,19 @@ fn fixture_pull_request(details: bool) -> Value {
         pr["unresolved"] = json!(1);
     }
     pr
+}
+
+/// [`Options::task_list`]: a list half done.
+fn add_task_list(snapshot: &mut Value) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let step = |content: &str, status: &str| json!({"content": content, "status": status});
+    snapshot["plan"] = json!({"updatedAt": now, "steps": [
+        step("Read the saved layout once", "completed"),
+        step("Put panes back before start", "completed"),
+        step("Restore drafts per session", "completed"),
+        step("Cover the empty workspace", "in_progress"),
+        step("Run the real-window smoke test", "pending"),
+        step("Update the workspace guide", "pending")]});
 }
 
 fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {

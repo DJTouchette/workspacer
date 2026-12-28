@@ -1490,7 +1490,7 @@ fn wide_windows_float_the_tools_at_the_chats_right_edge(cx: &mut TestAppContext)
     visual.run_until_parked();
     settle_title(&workspace, &mut visual);
     let rail = visual
-        .debug_bounds("tool-rail")
+        .debug_bounds("rail-live")
         .expect("rail on a wide window");
     assert!(rail.right() > px(1600. - 40.), "{rail:?}");
     let bar = visual.debug_bounds("title-bar").unwrap();

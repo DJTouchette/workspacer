@@ -5,6 +5,7 @@
 pub(super) mod decisions;
 pub(super) mod island;
 pub(super) mod lines;
+mod live_rail;
 pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
@@ -128,7 +129,7 @@ pub(in crate::ui) fn pending_frame<E: gpui::Styled>(
 }
 
 /// The tool rail's width and its gap from the chat's right edge.
-const RAIL_ROOM: f32 = 56.;
+const RAIL_ROOM: f32 = 70.;
 
 impl Workspace {
     pub(super) fn render_conversation(
@@ -265,9 +266,9 @@ impl Workspace {
                     .children(self.render_turn_rail(cx))
             })
             .child(header)
-            .when(
-                self.tools_float(narrow) && selected.is_some() && self.viewed_child().is_none(),
-                |d| d.child(self.render_tool_rail(enabled, cx)),
+            .when_some(
+                selected.as_ref().filter(|_| self.live_rail_shows(narrow)),
+                |d, session| d.child(self.render_tool_rail(session, enabled, cx)),
             )
             .child(self.watch_decision(cx))
             .map(|d| match self.render_waiting_pill(cx) {
@@ -318,10 +319,15 @@ impl Workspace {
         self.settings.tool_rail && !narrow && self.chat_width >= px(CHAT_WIDTH + 2. * RAIL_ROOM)
     }
 
+    /// Whether the live rail shows, and with it the task list, the pull
+    /// request and the background work, which the title then leaves out.
+    pub(in crate::ui) fn live_rail_shows(&self, narrow: bool) -> bool {
+        self.tools_float(narrow) && self.viewed_child().is_none()
+    }
+
     /// The session's tools in a floating pill at the chat's right edge,
     /// centred between the title and the composer.
-    fn render_tool_rail(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.palette();
+    fn render_tool_rail(&self, session: &Session, enabled: bool, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .top(self.header_bounds.size.height)
@@ -329,18 +335,7 @@ impl Workspace {
             .right_3()
             .flex()
             .items_center()
-            .child(
-                div()
-                    .debug_selector(|| "tool-rail".into())
-                    .occlude()
-                    .p_1()
-                    .rounded_full()
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .shadow(chrome::floating_shadow(p))
-                    .child(self.chat_actions(enabled, true, cx)),
-            )
+            .child(self.render_live_rail(session, enabled, cx))
     }
 
     /// The title capsule over a transparent fade rather than a ruled strip:
@@ -372,7 +367,10 @@ impl Workspace {
             ),
         };
         let title_island = self.render_title_island(title_bar, title_actions, notice, window, cx);
-        let plan = self.render_pinned_plan(layout.compact, window, cx);
+        // The rail shows the task list itself, off the conversation.
+        let plan = (!self.live_rail_shows(layout.narrow))
+            .then(|| self.render_pinned_plan(layout.compact, window, cx))
+            .flatten();
         // A header that grows or shrinks while reading history keeps the
         // same message under the reader's eye.
         let header_size = chrome::measure(cx.entity().downgrade(), |this: &mut Self, bounds, _| {

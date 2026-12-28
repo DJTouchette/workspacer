@@ -1213,7 +1213,11 @@ impl Workspace {
                     .map(|s| self.status_chips(s, narrow, cx))
                     .unwrap_or_default(),
             )
-            .children(session.and_then(|session| self.render_tasks_chip(session, cx)))
+            .children(
+                session
+                    .filter(|_| !self.live_rail_shows(narrow))
+                    .and_then(|session| self.render_tasks_chip(session, cx)),
+            )
             .children(session.and_then(|session| self.render_browser_chip(session, cx)))
     }
 
@@ -1268,13 +1272,18 @@ impl Workspace {
         } else {
             self.title_tools_that_fit()
         };
+        // The live rail's own Changes cell stands in for the plain one.
+        let counted = floating
+            && self
+                .selected_session()
+                .is_some_and(|session| self.rail_changes(session).is_some());
         div()
             .flex()
             .when(floating, |d| d.flex_col())
             .items_center()
             .gap(px(2.))
             .flex_shrink_0()
-            .children((fits > 0).then(|| {
+            .children((fits > 0 && !counted).then(|| {
                 self.icon_button("open-changes", here("Changes"), IconName::Replace, local)
                     .debug_selector(|| "open-changes".into())
                     .when(local, |d| {

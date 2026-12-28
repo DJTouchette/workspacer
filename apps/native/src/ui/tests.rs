@@ -43,6 +43,7 @@ mod job_list;
 mod kept_drafts;
 mod kept_sessions;
 mod linked_machines;
+mod live_rail;
 mod long_chat;
 mod lookout_row;
 mod message_queue;

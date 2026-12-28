@@ -51,6 +51,25 @@ pub(in crate::ui) struct TasksUi {
     clock: Option<Task<()>>,
 }
 
+/// How many of the session's background tasks run, with the words for it;
+/// `None` when it has had none.
+pub(in crate::ui) fn background_count(session: &Session) -> Option<(usize, SharedString)> {
+    if session.tasks.is_empty() && session.background_tasks == 0 {
+        return None;
+    }
+    let running = if session.tasks.is_empty() {
+        session.background_tasks as usize
+    } else {
+        bg::running(&session.tasks)
+    };
+    let tip = match running {
+        0 => "Background tasks".into(),
+        1 => "1 background task running".into(),
+        n => format!("{n} background tasks running").into(),
+    };
+    Some((running, tip))
+}
+
 fn kind_icon(kind: Kind) -> IconName {
     match kind {
         Kind::Shell => IconName::SquareTerminal,
@@ -373,21 +392,9 @@ impl Workspace {
         session: &Session,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if session.tasks.is_empty() && session.background_tasks == 0 {
-            return None;
-        }
+        let (running, tip) = background_count(session)?;
         let p = self.palette();
-        let running = if session.tasks.is_empty() {
-            session.background_tasks as usize
-        } else {
-            bg::running(&session.tasks)
-        };
         let open = self.tasks.open;
-        let tip: SharedString = match running {
-            0 => "Background tasks".into(),
-            1 => "1 background task running".into(),
-            n => format!("{n} background tasks running").into(),
-        };
         Some(
             interactive_control(div().id("title-tasks"), p, true)
                 .debug_selector(|| "title-tasks".into())

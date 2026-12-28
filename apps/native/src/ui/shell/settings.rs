@@ -779,7 +779,7 @@ impl Workspace {
             S::General,
             "tool-rail",
             "Floating tool rail",
-            "On wide windows, the session's tools (changes, files, terminal, history, details, model, continue with) float at the chat's right edge instead of showing when you hover the title. Narrow windows always keep them in the title.",
+            "On wide windows, the session's tools (changes, files, terminal, history, details, model, continue with) float at the chat's right edge instead of showing when you hover the title, along with the task list, line counts, pull request and background tasks. Narrow windows always keep them in the title.",
             "tools toolbar rail floating actions title capsule pill buttons right side",
             Layout::Row,
             Switch::new("settings-tool-rail")
@@ -790,7 +790,6 @@ impl Workspace {
                     this.save_settings(cx);
                 })),
         ));
-
         entries.push(Entry::new(
             S::Appearance,
             "interface-font",

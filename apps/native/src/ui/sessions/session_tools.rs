@@ -1451,7 +1451,9 @@ impl Workspace {
         }
         // Running hooks stay out of the title: most finish in a moment, so
         // a chip for each one only flickered the bar.
-        if let Some(link) = &session.pull_request {
+        if let Some(link) = &session.pull_request
+            && !self.live_rail_shows(narrow)
+        {
             let tip = SharedString::from(pull_request::chip_tip(link, p));
             let (text, color) = pull_request::chip_text(link, p);
             chips.push(
