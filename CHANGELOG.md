@@ -7,14 +7,9 @@ rolling `nightly` prerelease tracks `main` between tagged releases.
 
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.172.0] - 2026-12-28
 
 ### Added
-- Notes about you: with shared memory on, Claude and Codex agents also save what
-  they learn about you, and read it in every project. Settings, Providers, Shared
-  memory (called Project memory in 0.172.0) lists these notes apart from each
-  project's, and any of them can be deleted. After the first change, 0.172.0 can
-  no longer read the notes file, and leaves it as it is.
 - A built-in browser. Agents get tools to open the pages they build, click, type,
   look at them and read the console and network, each session in a browser of its
   own. The native app shows the same page beside the chat while the agent works
@@ -33,7 +28,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   opens your own stylesheet and rules. "Boards" in the palette lists them all with a
   small picture of each, to rename, keep or delete. One nobody opened or updated for 30 days expires, unless you keep
   it; Settings changes how long.
-  Not on the phone page or in the terminal client yet. See
+  The phone page shows a Board's title and summary, and the terminal client does
+  not show Boards yet. See
   `docs/architecture/boards.md`.
 - A card in the chat for each time an agent uses the built-in browser. While it
   works: a small live picture, the site and the current step, with Watch, Join
@@ -50,69 +46,67 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   (Settings, Chat), because each one is a short extra request that counts toward
   your usage. Needs Claude Code 2.1.321 or newer and a session started or
   resumed after you turn it on.
-
-### Fixed
-- A terminal hidden and shown again at once no longer sometimes stays blank and
-  dead to typing. One the hub has stopped sending output for now comes back by
-  itself within seconds.
-- The session list no longer waits for usage totals. On the first start after an
-  update that changed prices, or after a month, every transcript was read before
-  the list showed: seconds with a lot of history. The list now shows at once and
-  each session's cost and context fill in behind it. Updates that only change
-  prices no longer re-read transcripts at all. This update still does once, in
-  the background, because the saved totals are kept in a new form.
-- A message sent the moment the assistant, or any new session, opens is no longer
-  refused because its CLI is still starting.
-- Showing the title's tools in a narrow chat no longer keeps the window redrawing
-  while the context figures come and go.
-- The title's tools stay inside the capsule in narrow windows. Tools that do not
-  fit are in the command palette, and the context figures move to the composer.
-- `workspacer send --wait` waits for the answer to its own message. When another
-  message reached the agent first, or right after, it printed the answer to that
-  one.
-- `workspacer send --wait` to a paused agent no longer says now and then that
-  it ended without a reply, just as the message resumed it.
-- A terminal whose shell fails as it starts says so. It used to open and stay
-  blank.
-- On Windows, settings no longer refuse to save for ten seconds when a scanner
-  has the lock file open at the moment it is released, however long it does.
-- Keyboard shortcuts in the native app keep working after a click removes the
-  button that was clicked.
-- On a slow machine, several writers of one project brief wait for each other
-  instead of the last giving up after three seconds.
-- A session deleted from History just after it stopped no longer comes back.
-
-### Removed
-- The limit on how many queued agents a host runs (`queue.maxAgents`, "session
-  slots"). A host now takes work while its measured load allows, starting
-  queued agents at least ten seconds apart so each one's load shows before the
-  next. "Best fit" picks the host with the most free CPU and memory instead of
-  the most free slots. A new limit, sustained CPU use (`queue.maxCpuUsage`,
-  90%), covers macOS and Windows, which report no pressure. A config file that
-  still has `maxAgents` loads; the value is ignored. The limit on scripts
-  running at once stays.
-
-### Changed
-- Agents on Claude run Workspacer's read-only tools side by side instead of one at
-  a time, so checking several linked machines, pull requests or tickets takes as
-  long as the slowest one.
-- Automatic titles written by Claude send no tools: the request is about a fifth of
-  its size, and the title model can no longer try to run calls it reads in your
-  message.
-- The assistant starts with its everyday tools loaded, without a request to look
-  them up first.
-- Native app: the open file diffs under a finished turn, the Conversation history
-  page and an open subagent transcript draw only what is on screen, so a large
-  one no longer makes the whole window stutter while it is open. A reply that
-  follows hundreds of edits streams in more smoothly. On Linux, new text is laid
-  out about twice as fast, which shows most when resizing.
-
-## [0.172.0] - 2026-12-25
-
-### Added
+- When several agents of one project wait on the very same command, the
+  approval offers Allow for all of them at once.
+- The chat shows where each new day starts, and where the messages you have not
+  seen start ("3 new"). Opening a chat goes to that line, which stays while you
+  read and goes away when you send a message or come back later. The native app
+  and the phone page agree on what you have seen. Jobs history and shared
+  memory now also name the last week's days ("Monday").
+- After a usage limit, "Continue at the reset" sends the queued messages, or
+  "continue", as soon as the limit resets, for Claude and Codex, and tells you
+  once. It also works while no window is open, as long as the hub is running.
+- **Pull requests on GitLab and Gitea.** Add your server and a token to
+  `config.yaml`, and merge requests there are linked, watched, opened, answered
+  and reviewed like pull requests on GitHub and Azure DevOps. See
+  [pull requests](docs/pull-requests.md).
+- **GitLab and Gitea issues as tickets.** List your repositories and their
+  issues show beside your Jira tickets, or instead of them: start work, comment,
+  close, create, and decide what agents propose. See
+  [tickets](docs/tickets.md).
+- On wide windows the native app's floating tool rail also shows what is going
+  on in the session: a ring for the task list, lines changed, the pull request
+  and background tasks. The task list opens beside the rail, by itself where
+  there is room, instead of covering the top of the conversation, and the title
+  bar no longer repeats the pull request and background tasks.
+- A merged pull request offers what is left to do: move its ticket to Done, archive the session, and update the local main. They show on the pull request page and on the message that told the agent.
+- A message Juno sends another agent says it is from Juno, by the name you gave
+  it, in the native app, on the phone and in the terminal client. The app and
+  the phone show Juno's new icon beside it. So does a message that picks a
+  stopped session back up or goes to a linked machine. Messages between other
+  agents on this machine name their sender the same way.
+- Ctrl+K has "Open Juno", in every view.
+- **Allow a site from your phone.** When an agent's browser asks to open a new
+  site, the chat on your phone shows which one, and whether you can answer
+  there. It is off for every phone until you turn on **Can allow sites for
+  agents** for it in Settings → Remote → Paired devices. The phone needs Full
+  control, and it can allow a site once, not for good.
+- **Pictures, files and Boards on your phone.** With Full control, pictures an
+  agent shows you are drawn in the chat, and the files it links to open
+  read-only. A Board shows its title and summary on every phone; you open it on
+  your computer.
+- **Your phone shows a session's pull request.** The session menu says its
+  number, whether it is open, and how its checks are doing. Tap it to open it on
+  the web.
+- **See and manage queued messages on your phone.** What waits for an agent's
+  turn to end is listed above the message box, where you can remove it, send it
+  now or clear it. **Queue** next to Send leaves a new message for later, and
+  held messages say so.
+- **Start an agent in a worktree from the phone.** New agent has a Worktree
+  switch, suggested when another agent already works in that folder. The phone
+  shows the worktree's setup, and waits for setup that takes longer than a minute.
+- Projects lists each folder's worktrees with their branch, session, uncommitted files, unpushed commits and whether they are merged. Open a session or start a new one there. Deleting a session for good names the work its worktree still holds.
+- Provider setup shows each missing CLI's official install command, with Copy, a link and Run in terminal, and offers Sign in when a CLI is signed out, for Codex too. A start that fails because the CLI is missing has a Provider setup button.
+- Queued work and work sent to a linked machine can have its own worktree. An older Workspacer on the other machine refuses such work instead of running it in the project folder.
+- Closing Workspacer while agents are working or waiting for you now names
+  them and offers Stop them, Keep them running or Cancel. An agent that was
+  cut off reads Interrupted afterwards, with a Continue button on its row.
+- An agent that shows no sign of life for five minutes, with no command
+  running, reads "No activity for 5 min". If it leaves an interrupt
+  unanswered, the chat offers End and resume.
 - Agents from the command line, with no window open. `workspacer run "…"` starts
   one and returns its id; `ps`, `logs`, `send`, `wait`, `approve`, `deny`,
-  `answer` and `stop` do the rest. `run` starts a hub in the background when none
+  `answer`, `stop` and `resume` do the rest. `run` starts a hub in the background when none
   is running, or do it yourself with `workspacer serve --detach`; `workspacer
   shutdown` stops it. `workspacer link-app` shows those agents in the desktop
   app. See `docs/background-agents-cli.md`.
@@ -240,7 +234,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   session's model menu, pick a model on the other provider and the
   conversation carries on there. The hub writes its digest of the session,
   a new agent starts in the same folder with it (`launch.spawn
-  {continuesFrom}`), and the old agent ends. The chat shows the earlier
+  {continuesFrom}`), and the old agent ends. Queued
+  messages, unsent text, the pull request, tickets, links, parent and child agents
+  go along; if the new agent cannot start, they stay where they were. The chat shows the earlier
   messages above a "Switched to Codex · GPT-6 Astra" divider, and the
   sidebar keeps one row.
 - A handoff brief names a transcript beside it with every retained message in
@@ -257,15 +253,29 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - When an agent's process ends without anyone stopping it, the chat says how.
 - When Claude is signed out, its reply comes with a Sign in button.
 - Settings can tell whether any current Codex version is signed in.
-- Project memory: Claude and Codex agents can share what they learn about a
-  project, whichever of the two saved it. Off by default; turn it on in Settings,
-  Providers, Project memory (`agents.sharedMemory`), where the notes are listed
-  and can be deleted. While it is on, new sessions outside a terminal use these
-  notes instead of Claude's or Codex's own memory, which stays on disk. A note
-  that looks like it holds a password or key is refused. Not yet tried with a
-  real Codex model.
+- Shared memory: Claude and Codex agents can share what they learn about a
+  project and about you, whichever of the two saved it. Notes about you are read
+  in every project. Off by default; turn it on in Settings, Providers, Shared
+  memory (`agents.sharedMemory`), where the notes are listed, yours apart from
+  each project's, and can be deleted. While it is on, new sessions outside a
+  terminal use these notes instead of Claude's or Codex's own memory, which stays
+  on disk. A note that looks like it holds a password or key is refused. Not yet
+  tried with a real Codex model.
 
 ### Changed
+- Agents on Claude run Workspacer's read-only tools side by side instead of one at
+  a time, so checking several linked machines, pull requests or tickets takes as
+  long as the slowest one.
+- Automatic titles written by Claude send no tools: the request is about a fifth of
+  its size, and the title model can no longer try to run calls it reads in your
+  message.
+- The assistant starts with its everyday tools loaded, without a request to look
+  them up first.
+- Native app: the open file diffs under a finished turn, the Conversation history
+  page and an open subagent transcript draw only what is on screen, so a large
+  one no longer makes the whole window stutter while it is open. A reply that
+  follows hundreds of edits streams in more smoothly. On Linux, new text is laid
+  out about twice as fast, which shows most when resizing.
 - The phone page shows the native app's sidebar: the same sections, order,
   nesting, names, status words, counts and menu, in both the Status and Triage
   views, with the host and project filters. Hold a row for its menu. The rules
@@ -418,7 +428,160 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   higher. GPT-5.x and GPT-6 models show no cost, because their prices could not
   be confirmed; add them in `~/.workspacer/model-rates.json` to have one.
 
+### Improved
+- Archiving a session at work offers Undo for a few seconds before its agent
+  ends. `workspacer ps --all` lists archived sessions too.
+- Changes fetches when it opens and on Refresh, so "3 behind main" and Pull show up when they should. **Ask the agent to update from main**, **Ask to fix checks** and **Ask to resolve conflicts** send the agent a prepared message.
+- Create pull request says how many uncommitted files will not be included, with a way to commit them first.
+- **Your phone says when your computer is not answering.** After about 20
+  seconds of trying, it tells you when it last heard from the computer and why
+  that may be. The Remote settings on the computer say what a phone needs, with
+  **Keep running when closed** next to it.
+- Sessions that need you say what for under their title: the command, the
+  question, why the turn failed, or how the reply began.
+- When an agent's browser waits for you to allow a site, every session list
+  says so and phones get the notification. The agent is told before its own
+  time limit runs out. You answer in the desktop app, or on a phone
+  you let do it.
+
 ### Fixed
+- A terminal hidden and shown again at once no longer sometimes stays blank and
+  dead to typing. One the hub has stopped sending output for now comes back by
+  itself within seconds.
+- The session list no longer waits for usage totals. On the first start after an
+  update that changed prices, or after a month, every transcript was read before
+  the list showed: seconds with a lot of history. The list now shows at once and
+  each session's cost and context fill in behind it. Updates that only change
+  prices no longer re-read transcripts at all. This update still does once, in
+  the background, because the saved totals are kept in a new form.
+- A message sent the moment the assistant, or any new session, opens is no longer
+  refused because its CLI is still starting.
+- Showing the title's tools in a narrow chat no longer keeps the window redrawing
+  while the context figures come and go.
+- The title's tools stay inside the capsule in narrow windows. Tools that do not
+  fit are in the command palette, and the context figures move to the composer.
+- A terminal whose shell fails as it starts says so. It used to open and stay
+  blank.
+- On Windows, settings no longer refuse to save for ten seconds when a scanner
+  has the lock file open at the moment it is released, however long it does.
+- Keyboard shortcuts in the native app keep working after a click removes the
+  button that was clicked.
+- On a slow machine, several writers of one project brief wait for each other
+  instead of the last giving up after three seconds.
+- A session deleted from History just after it stopped no longer comes back.
+- Quitting, updating or restarting Workspacer no longer loses what agents wait
+  for. Juno's watches are kept, and a child that finished meanwhile is still
+  reported. When you go on with an agent whose children were cut off, your
+  message starts with which ones, and it sees them in its own list of agents.
+- A fresh Juno conversation keeps the watches the last one set.
+- `workspacer serve` starts again after the desktop app has been used: its window settings no longer count as a lost hub ("STATE LOSS").
+  When a hub's credential really is gone, start it with `--allow-new-token`.
+- `workspacer status`, `jobs`, `fleet`, `token` and `cleanup-agents` use the hub
+  that `--hub` names, and otherwise the one running on this machine, the desktop
+  app's included. They could act on another hub before, and `token` could write to
+  a store no hub reads.
+  `cleanup-agents` exits 3 when the hub named with `--hub` does not answer. With
+  no hub running and none named, it deletes nothing, lists each worktree it finds
+  as skipped, and exits 0.
+- A session you close no longer comes back to the sidebar when one of its last
+  updates arrives while the close is being saved.
+- Sending from the composer while a plan waits for you now keeps the agent
+  planning with your words as the note. The button says "Keep planning with
+  this note", and it never approves the plan. Before, the message reached the
+  agent only after you had decided. Queue still holds it for later.
+- Stage all no longer stages files that still have merge conflicts, and a commit with conflict markers in it is refused. Changes lists conflicts first, says why Commit is off, and can ask the agent to resolve them.
+- Unsent messages, half-typed answers and a new session's first message are kept when the app quits, crashes or updates.
+- Changes says when a folder isn't a Git repository, with a button to start tracking it. The worktree switch is off, with the reason, in a repository that has no commits.
+- Queued messages wait when a turn ends in a usage limit, an error or your own
+  stop, instead of being sent one after another. The queue says why it is held,
+  with Send and Clear.
+- The usage limit card goes away once the limit has reset.
+- Juno and parent agents are told how an agent really ended: it failed and why,
+  you stopped it, its process ended, or the app closed under it. The card says
+  so too, instead of a green "Finished".
+- An agent that is only waiting for its own children no longer counts as
+  finished for Juno. Its parent is told how many are still running.
+- A job's card always says what its sessions may do, warns when a job will stop and wait for your approval or runs with full access, and lets you pick the access when you approve it. The guide agents read no longer says a job's permission mode is lowered: it is used as written.
+- A job's run now lasts as long as its agent works. It shows Running, Needs approval, Finished with the agent's last reply, or Failed with the reason, instead of Succeeded as soon as the agent started. The next run is skipped meanwhile, a failure notifies you, and a restart does not lose the run.
+- A run in a job's history opens its session, archived ones included.
+- A chat opened just after its turn finished now shows that turn's changes
+  once they are recorded.
+- At a usage limit, **Continue with Codex** or **Continue with Claude** switches at once from a quick summary, instead of waiting two and a half minutes for the agent that is out of usage. A handoff also stops waiting as soon as the agent's turn fails.
+- A linked machine's `ws://` or `wss://` address works without `/bus` at the end.
+- A linked machine where nothing is running offers the folders its last sessions
+  worked in, not only its configured projects.
+- An agent that finished on a linked machine no longer keeps showing as working
+  when the link is slow. The text of open chats is no longer sent over links,
+  where nothing used it, and a machine whose updates did not fit says so, so its
+  list is read again. Update both machines to get all of it.
+- After a linked machine restarts, the desktop app can continue its sessions: a
+  message resumes the session on that machine. Until then it reads "Paused"
+  there and in the lists of linked machines, not "Ended".
+- Workspacer uses less memory when it runs for days: on Linux, the memory of
+  paused and ended chats now goes back to the system.
+- A session whose worktree was deleted says which folder is gone. Recreate the worktree from its branch and resume, or continue in the project.
+- The desktop app started without an address no longer waits forever when no hub
+  is running: it offers "Start Workspacer on this computer". The Linux installer
+  and the server download's README show commands that work.
+- An agent that paused after sitting idle while its child worked is now told
+  when the child finishes, asks for something or sends a progress note: the
+  message brings it back, as yours does. So does a watch Juno set. A message
+  the agent could not take is tried again instead of dropped.
+- **Your assistant's chat on the phone shows the sessions it started.** Tap one
+  to open it.
+- **Changes stay visible on the phone after a commit.** With Full control, a
+  turn's card and diffs show what changed on disk, shell commands included, and
+  Changes has a Branch view. Other phones still see an estimate, which no longer
+  counts edits that were denied or failed.
+- **A phone with Triage can continue a paused agent.** Sending it a message now
+  picks up where it left off, as on the computer. A phone that can't restart an
+  agent says so, instead of inviting a message it can't send.
+- **Jobs work on a phone with Full control.** It can list your jobs, see what
+  they did, pause them and run them. Approving or changing a job stays on the
+  computer, and other phones no longer show the button.
+- The phone shows a linked machine's paused session as paused, not ended, and
+  says that a message continues it.
+- **"Needs you" notifications leave your phone once they are dealt with.**
+  Opening the app closes those of sessions that no longer wait for you.
+- Lines of a diff can be picked, in Changes and on a turn's card: click one, or
+  drag or Shift+click for a range. "Quote in message" puts them and their place
+  in your next message, "Copy" copies them, and "Open in editor" goes to that
+  line. Opening a file from Changes goes to its first change, not to line 1.
+- A CLI you install while Workspacer is open is found on Recheck or on your next start, and new sessions start with a provider you have when Claude is not installed and you never chose a default.
+- When checks fail, a reviewer comments or a conflict appears before the first look at a pull request its session just opened, the agent is now told, and the app alerts. The branch is also looked up as soon as a turn ends, not only every five minutes.
+- The terminal client shows a waiting plan whole, as a formatted document. There,
+  `n` on a plan now asks what to change and
+  sends it, and `d` does the same for any request.
+- A half-typed refusal no longer appears on another agent's request. It waits
+  with the request you wrote it for.
+- "Rewind files to here" on Claude no longer drops your later edits unsaid and
+  leaves behind what shell commands changed. It now restores Workspacer's own
+  snapshot from before the turn: it covers every file, warns about files
+  changed since, and can be undone. The same restore is on the changes card of
+  Claude and Codex turns too. Claude's own rewind is used only when a turn has
+  no snapshot, and says what it misses.
+- A session whose pull request was merged or closed picks up the next one it opens. A pull request of a session that has ended keeps showing how it went.
+- The session database stays small. It no longer keeps the output of every tool
+  call of terminal sessions, output stored earlier is removed, and the file
+  shrinks. Chats are not affected: they are read from the provider's transcript.
+- When agents share a folder, a turn's changes card and its restore now say
+  whose work they may include, instead of showing another agent's changes as
+  this one's.
+- An agent is told when a worker it started finishes, even if the worker's turn was so short that a busy hub never saw it running.
+- Agents wait for Workspacer's slower tools, such as starting an agent or
+  opening a page you have to allow. Claude used to give up after a minute and
+  report a failure for something that then happened anyway.
+- A message you send while Claude is working stays in the chat after the
+  session stops.
+- The terminal client reads everything from its hub, so it also works with a hub
+  on another machine or port, wss included, and starts no engine beside it. It
+  shows and keeps the names every other client shows, lists agents under the one
+  that started them, and counts only approvals and questions as "needs you".
+- A turn that failed, hit a usage limit or was stopped no longer reads as a
+  green "Finished". Sessions say Failed, Limit, Stopped or Interrupted, with the
+  reason, in the desktop app, on the phone, in `wks-tui`, in `workspacer ps`
+  and in alerts. Failed and interrupted sessions stay in Needs you.
+- A new worktree starts from the newest commit of the project's default branch on its remote, instead of whatever the project folder was last updated to. The new session page and `workspacer run` say where it starts ("Starting from origin/main (abc1234)"), and you can pick another base there or with `--base`. Offline it starts from the folder as before, and says so.
 - An always-on host goes to sleep when idle: Workspacer's own library
   watcher counted as a client, so it never did. A host with a scheduled job stays
   awake for it, since nothing could wake it in time.
@@ -429,9 +592,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - A linked machine that cannot connect says why (a refused token, an untrusted
   certificate, nothing listening, a name that does not resolve) instead of only
   "Unreachable".
-- `workspacer token` changes the tokens of the hub that is running, the desktop
-  app's included, or warns when it cannot tell, instead of writing to a store no
-  hub reads.
 - A Node that cannot start says which step is missing instead of "backend
   readiness timed out".
 - The share screen says what Triage allows.
@@ -599,8 +759,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Pull requests, Jira, plugin downloads and the update check work behind a
   proxy, or against a server, whose certificate comes from a private authority
   your system trusts. Before, only the public authorities built in were used.
-- Hosts and New session say how many queue slots are in use ("0/4 queue slots
-  in use") where they said "0/4 sessions" with a session running.
 - Starting the native app with `--demo` no longer replaces the logs of your
   own app. The demo's are in `demo/logs` in the data directory.
 - Queueing a message for a session that has only just started no longer fails
@@ -643,6 +801,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   the launch may have run.
 
 ### Removed
+- The limit on how many queued agents a host runs (`queue.maxAgents`, "session
+  slots"). A host now takes work while its measured load allows, starting
+  queued agents at least ten seconds apart so each one's load shows before the
+  next. "Best fit" picks the host with the most free CPU and memory instead of
+  the most free slots. A new limit, sustained CPU use (`queue.maxCpuUsage`,
+  90%), covers macOS and Windows, which report no pressure. A config file that
+  still has `maxAgents` loads; the value is ignored. The limit on scripts
+  running at once stays.
 - The "Make a workspacer plugin" starter is hidden in the Library until plugins
   work in the native app. A copy you edited stays.
 - The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and

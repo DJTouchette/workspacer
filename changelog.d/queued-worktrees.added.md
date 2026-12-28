@@ -1,1 +1,0 @@
-- Queued work and work sent to a linked machine can have its own worktree. An older Workspacer on the other machine refuses such work instead of running it in the project folder.

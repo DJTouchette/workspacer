@@ -1,1 +1,0 @@
-- When checks fail, a reviewer comments or a conflict appears before the first look at a pull request its session just opened, the agent is now told, and the app alerts. The branch is also looked up as soon as a turn ends, not only every five minutes.

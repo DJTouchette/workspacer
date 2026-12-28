@@ -1,1 +1,0 @@
-- Ctrl+K has "Open Juno", in every view.

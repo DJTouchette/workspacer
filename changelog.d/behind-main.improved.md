@@ -1,1 +1,0 @@
-- Changes fetches when it opens and on Refresh, so "3 behind main" and Pull show up when they should. **Ask the agent to update from main**, **Ask to fix checks** and **Ask to resolve conflicts** send the agent a prepared message.

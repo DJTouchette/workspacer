@@ -1,1 +1,0 @@
-- Switching a conversation to another provider takes along its queued messages, unsent text, pull request, tickets and links, parent and child agents. If the new agent can't start, they stay where they were.
