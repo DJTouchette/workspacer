@@ -20,6 +20,7 @@ pub mod memory;
 pub mod project_groups;
 pub mod pull_requests;
 pub mod search;
+pub(crate) mod servers;
 pub(crate) mod tickets;
 pub mod worktrees;
 
@@ -36,10 +37,12 @@ type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
 pub(crate) fn open_pull_requests(
     directory: &Path,
     config: Arc<Config>,
+    home: Option<std::path::PathBuf>,
     writer: Option<Arc<dyn pull_requests::create::DraftWriter>>,
 ) -> Arc<pull_requests::Service> {
     Arc::new(pull_requests::Service::new(
         config,
+        home,
         Arc::new(pull_requests::links::Links::open(
             directory.join("pr-links.json"),
         )),

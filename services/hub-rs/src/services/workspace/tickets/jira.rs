@@ -16,7 +16,9 @@ use super::{
     adf,
     model::{Attachment, Comment, List, StatusCategory, Summary, Ticket},
 };
-use crate::services::{platform::owned_process, shell::provider_utilities::tools::on_path};
+use crate::services::{
+    platform::owned_process, shell::provider_utilities::tools::on_path, workspace::servers,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde_json::Value;
@@ -124,13 +126,13 @@ impl Settings {
                 .map(str::to_owned)
         };
         if let Some(site) = text("site") {
-            match site_url(&site) {
+            match servers::site_url(&site, "tickets.jira.site") {
                 Ok(site) => settings.site = Some(site),
                 Err(error) => settings.problems.push(error.to_string()),
             }
         }
         settings.email = text("email");
-        settings.token_file = text("tokenFile").map(|path| expand(&path, home));
+        settings.token_file = text("tokenFile").map(|path| servers::expand(&path, home));
         settings.api = match text("api").as_deref() {
             None => None,
             Some("cloud") => Some(Api::Cloud),
@@ -200,40 +202,6 @@ impl Settings {
     }
 }
 
-/// The site as `scheme://host[:port][/path]`, https unless it is this
-/// machine (a token is never sent in the clear to another host).
-fn site_url(raw: &str) -> Result<String> {
-    let with_scheme = if raw.contains("://") {
-        raw.to_owned()
-    } else {
-        format!("https://{raw}")
-    };
-    let url = url::Url::parse(&with_scheme)
-        .map_err(|_| anyhow!("tickets.jira.site `{raw}` is not a URL"))?;
-    let host = url.host_str().unwrap_or_default();
-    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
-    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
-        bail!("tickets.jira.site must be an https URL");
-    }
-    if !url.username().is_empty() || url.password().is_some() || host.is_empty() {
-        bail!("tickets.jira.site must be a plain https URL without credentials");
-    }
-    let mut site = format!("{}://{}", url.scheme(), host);
-    if let Some(port) = url.port() {
-        site.push_str(&format!(":{port}"));
-    }
-    site.push_str(url.path().trim_end_matches('/'));
-    Ok(site)
-}
-
-fn expand(path: &str, home: Option<&Path>) -> PathBuf {
-    match (path.strip_prefix("~/").or(path.strip_prefix("~\\")), home) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ if path == "~" => home.map(Path::to_path_buf).unwrap_or_else(|| path.into()),
-        _ => PathBuf::from(path),
-    }
-}
-
 /// The API token: `JIRA_API_TOKEN`, else the token file.
 pub(crate) fn token(settings: &Settings) -> Result<Option<String>> {
     if let Some(token) = std::env::var("JIRA_API_TOKEN")
@@ -246,22 +214,7 @@ pub(crate) fn token(settings: &Settings) -> Result<Option<String>> {
     let Some(path) = &settings.token_file else {
         return Ok(None);
     };
-    // The owner chose the path (bus callers cannot set it), so a symlink
-    // (a dotfile manager's) is followed; the file read is bounded.
-    let bytes = std::fs::canonicalize(path)
-        .map_err(anyhow::Error::from)
-        .and_then(|real| crate::services::workspace::files::bounded_bytes(&real, 16 * 1024))
-        .map_err(|error| {
-            anyhow!(
-                "could not read tickets.jira.tokenFile {}: {error:#}",
-                path.display()
-            )
-        })?;
-    let token = String::from_utf8_lossy(&bytes).trim().to_owned();
-    if token.is_empty() {
-        bail!("tickets.jira.tokenFile {} is empty", path.display());
-    }
-    Ok(Some(token))
+    servers::token_file(path, "tickets.jira.tokenFile").map(Some)
 }
 
 /// Runs acli with the given arguments; tests stand in for the binary.
@@ -1149,16 +1102,16 @@ mod tests {
     #[test]
     fn sites_must_be_https_unless_local() {
         assert_eq!(
-            site_url("https://jira.corp.test:8443/jira/").unwrap(),
+            servers::site_url("https://jira.corp.test:8443/jira/", "tickets.jira.site").unwrap(),
             "https://jira.corp.test:8443/jira"
         );
         assert_eq!(
-            site_url("http://localhost:8080").unwrap(),
+            servers::site_url("http://localhost:8080", "tickets.jira.site").unwrap(),
             "http://localhost:8080"
         );
-        assert!(site_url("http://jira.corp.test").is_err());
-        assert!(site_url("https://me:pw@jira.corp.test").is_err());
-        assert!(site_url("ftp://jira.corp.test").is_err());
+        assert!(servers::site_url("http://jira.corp.test", "tickets.jira.site").is_err());
+        assert!(servers::site_url("https://me:pw@jira.corp.test", "tickets.jira.site").is_err());
+        assert!(servers::site_url("ftp://jira.corp.test", "tickets.jira.site").is_err());
     }
 
     #[test]

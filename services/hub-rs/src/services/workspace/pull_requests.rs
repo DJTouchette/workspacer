@@ -1,10 +1,10 @@
-//! Pull requests on GitHub and Azure DevOps, behind one `GitProvider` trait.
+//! Pull requests on GitHub, Azure DevOps, GitLab and Gitea, behind one `GitProvider` trait.
 //!
 //! The provider for a working directory comes from its project's `git`
 //! settings in config.yaml (`projects.<path>.git.provider`: `github`,
-//! `azure-devops`, or absent for automatic) and otherwise from the git
-//! remote's host. Credentials come from the provider CLIs (see
-//! `credentials`). Bus methods:
+//! `azure-devops`, `gitlab`, `gitea`, or absent for automatic) and otherwise
+//! from the git remote's host. Credentials come from the provider CLIs, and
+//! for GitLab and Gitea from `gitServers` (see `credentials`). Bus methods:
 //!
 //! - `pr.providers` — each provider's CLI and sign-in state
 //! - `pr.detect {cwd}` — the project's provider, remotes, repository, branch
@@ -31,7 +31,9 @@
 //! republishes the session's snapshot with its `pullRequest`.
 pub(crate) mod azure;
 pub(crate) mod credentials;
+pub(crate) mod gitea;
 pub(crate) mod github;
+pub(crate) mod gitlab;
 mod http;
 pub(crate) mod links;
 pub(crate) mod model;
@@ -39,6 +41,7 @@ pub(crate) mod remote;
 
 use crate::Registrar;
 use crate::runtime::params::lenient;
+use crate::services::workspace::servers;
 use anyhow::{Result, anyhow, bail};
 use credentials::Credentials;
 use model::{Comment, PullRequest, Reading, Threads};
@@ -138,7 +141,7 @@ pub(crate) struct Head {
 /// Where a pull request's head can be fetched from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HeadRef {
-    /// `refs/pull/<number>/head` of its own repository.
+    /// The ref its own repository keeps for it (`refs/pull/<number>/head`).
     Pull,
     /// A branch of its own repository or of a fork.
     Branch { repo: Repo, branch: String },
@@ -146,7 +149,7 @@ pub(crate) enum HeadRef {
 
 pub(crate) struct ReviewTarget {
     /// What the provider takes a review by: the pull request's node
-    /// (GitHub), the reviewer (Azure DevOps).
+    /// (GitHub), the reviewer (Azure DevOps, GitLab).
     pub id: String,
     pub head: String,
 }
@@ -168,7 +171,7 @@ pub(crate) struct NewReview<'a> {
 /// What a submitted review left at the provider.
 pub(crate) enum Sent {
     Whole,
-    /// Azure DevOps took the text as a comment, but not the vote.
+    /// The provider took the text as a comment, but not the verdict.
     CommentOnly(String),
 }
 
@@ -264,6 +267,14 @@ macro_rules! with_provider {
                 let $provider = &$service.azure;
                 $body
             }
+            Kind::Gitlab => {
+                let $provider = &$service.gitlab;
+                $body
+            }
+            Kind::Gitea => {
+                let $provider = &$service.gitea;
+                $body
+            }
         }
     };
 }
@@ -324,8 +335,11 @@ impl Detected {
 pub(crate) struct Service {
     github: github::GitHub,
     azure: azure::Azure,
+    gitlab: gitlab::Gitlab,
+    gitea: gitea::Gitea,
     credentials: Arc<Credentials>,
     config: Option<Arc<crate::services::shell::config::Config>>,
+    home: Option<PathBuf>,
     pub(crate) links: Arc<links::Links>,
     /// Writes `pr.draft {generate: true}` descriptions (the shell's provider
     /// utilities), when this hub has a model to ask.
@@ -356,15 +370,22 @@ pub(crate) struct Settings {
 impl Service {
     pub(crate) fn new(
         config: Arc<crate::services::shell::config::Config>,
+        home: Option<PathBuf>,
         links: Arc<links::Links>,
         writer: Option<Arc<dyn create::DraftWriter>>,
     ) -> Self {
-        let credentials = Arc::new(Credentials::cli());
+        let credentials = Arc::new(Credentials::cli({
+            let (config, home) = (config.clone(), home.clone());
+            Box::new(move || servers::all(&config.get(), home.as_deref()))
+        }));
         Self {
             github: github::GitHub::new(credentials.clone(), None),
             azure: azure::Azure::new(credentials.clone(), None),
+            gitlab: gitlab::Gitlab::new(credentials.clone(), None),
+            gitea: gitea::Gitea::new(credentials.clone(), None),
             credentials,
             config: Some(config),
+            home,
             links,
             writer,
             opened_linker: Default::default(),
@@ -398,14 +419,19 @@ impl Service {
                     Kind::AzureDevops,
                     credentials::Auth::Basic("ado-token".into()),
                 ),
+                (Kind::Gitlab, credentials::Auth::Bearer("gl-token".into())),
+                (Kind::Gitea, credentials::Auth::Bearer("gt-token".into())),
             ]
             .into(),
         ));
         Self {
             github: github::GitHub::new(credentials.clone(), Some(format!("{base}/github"))),
             azure: azure::Azure::new(credentials.clone(), Some(format!("{base}/azure"))),
+            gitlab: gitlab::Gitlab::new(credentials.clone(), Some(format!("{base}/gitlab"))),
+            gitea: gitea::Gitea::new(credentials.clone(), Some(format!("{base}/gitea"))),
             credentials,
             config: None,
+            home: None,
             links,
             writer: None,
             opened_linker: Default::default(),
@@ -449,6 +475,29 @@ impl Service {
         project_git(&config.get(), cwd)
     }
 
+    /// The repository a remote names. One on a configured server is that
+    /// server's whatever the hint, reached at the address it is configured
+    /// with: an ssh remote says nothing of its web port.
+    pub(crate) fn repository(&self, url: &str, hint: Option<Kind>) -> Option<Repo> {
+        let name = |host: &str| {
+            let url = url::Url::parse(&servers::base(host)).ok()?;
+            url.host_str().map(str::to_owned)
+        };
+        for server in (self.credentials.servers)() {
+            let Some(mut repo) = remote::parse_remote(url, Some(server.kind)) else {
+                continue;
+            };
+            let ssh = !url.trim().starts_with("http");
+            if repo.kind == server.kind
+                && (repo.host == server.host || ssh && name(&repo.host) == name(&server.host))
+            {
+                repo.host = server.host;
+                return Some(repo);
+            }
+        }
+        remote::parse_remote(url, hint)
+    }
+
     pub(crate) async fn detect(&self, cwd: &Path) -> Result<Detected> {
         let settings = self.project_git(cwd);
         let names = crate::services::workspace::git::read(cwd, &["remote"])
@@ -459,7 +508,7 @@ impl Service {
             if let Some(url) =
                 crate::services::workspace::git::read(cwd, &["remote", "get-url", name]).await?
             {
-                let repo = remote::parse_remote(&url, settings.provider);
+                let repo = self.repository(&url, settings.provider);
                 remotes.push((name.to_owned(), url, repo));
             }
         }
@@ -474,7 +523,7 @@ impl Service {
             (Some((name, _, None)), _) => (
                 None,
                 Some(format!(
-                    "Remote `{name}` is not a GitHub or Azure DevOps repository"
+                    "Remote `{name}` is not on GitHub or Azure DevOps, nor on a GitLab or Gitea server set up in gitServers"
                 )),
             ),
             (Some((name, _, Some(repo))), Some(wanted)) if repo.kind != wanted => (
@@ -520,8 +569,9 @@ impl Service {
 
     /// Parses a pull request URL; `hint` lets a GitHub Enterprise URL through.
     pub(crate) fn parse(&self, url: &str, hint: Option<Kind>) -> Result<PrRef> {
-        remote::parse_pull_request(url, hint)
-            .ok_or_else(|| anyhow!("not a GitHub or Azure DevOps pull request URL: {url}"))
+        remote::parse_pull_request(url, hint).ok_or_else(|| {
+            anyhow!("not a GitHub, Azure DevOps, GitLab or Gitea pull request URL: {url}")
+        })
     }
 
     /// `pr.search`: pull requests of the repository `cwd` is in.
@@ -580,7 +630,27 @@ impl Service {
             credentials::status(&self.credentials, Kind::Github, "github.com"),
             credentials::status(&self.credentials, Kind::AzureDevops, "dev.azure.com"),
         );
-        json!([github, azure])
+        let mut listed = vec![github, azure];
+        // The user's own servers show once they are set up.
+        let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
+        for kind in servers::KINDS {
+            match servers::read(&config, kind, self.home.as_deref()) {
+                Ok(None) => {}
+                Ok(Some(server)) => {
+                    listed.push(credentials::status(&self.credentials, kind, &server.host).await)
+                }
+                Err(error) => listed.push(json!({
+                    "id": kind.id(),
+                    "label": kind.label(),
+                    "cli": credentials::cli(kind),
+                    "available": true,
+                    "signedIn": false,
+                    "install": credentials::install_hint(kind),
+                    "error": error.to_string(),
+                })),
+            }
+        }
+        json!(listed)
     }
 
     /// `pr.detect`: the repository and provider of a working directory.
@@ -951,5 +1021,7 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod live_tests;
 #[cfg(test)]
 pub(crate) mod tests;
