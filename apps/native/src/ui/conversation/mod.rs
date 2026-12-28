@@ -320,8 +320,8 @@ impl Workspace {
         self.settings.tool_rail && !narrow && self.chat_width >= px(CHAT_WIDTH + 2. * RAIL_ROOM)
     }
 
-    /// Whether the live rail shows, and with it the pull request and the
-    /// background work, which the title then leaves out.
+    /// Whether the live rail shows, and with it the task list, the pull
+    /// request and the background work, which the title then leaves out.
     pub(in crate::ui) fn live_rail_shows(&self, narrow: bool) -> bool {
         self.tools_float(narrow)
             && self.rail_card() == RailCard::Live
@@ -383,8 +383,10 @@ impl Workspace {
             ),
         };
         let title_island = self.render_title_island(title_bar, title_actions, notice, window, cx);
-        // The rail's In flight card already shows the task list.
-        let plan = (!(self.tools_float(layout.narrow) && self.rail_card() == RailCard::Work))
+        // The rail shows the task list itself, off the conversation.
+        let railed = self.live_rail_shows(layout.narrow)
+            || self.tools_float(layout.narrow) && self.rail_card() == RailCard::Work;
+        let plan = (!railed)
             .then(|| self.render_pinned_plan(layout.compact, window, cx))
             .flatten();
         // A header that grows or shrinks while reading history keeps the

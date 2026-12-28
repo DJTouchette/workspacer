@@ -19,6 +19,11 @@ const CARD_WIDTH: f32 = 252.;
 const LIVE_WIDTH: f32 = 50.;
 /// From the chat's edge to the card, and from the card to the column.
 const GAPS: f32 = 20.;
+/// Between the live rail and the task list beside it.
+const BESIDE: f32 = 8.;
+/// The open task list scrolls past this.
+const PLAN_HEIGHT: f32 = 300.;
+const RING: f32 = 22.;
 const BAR: f32 = 4.;
 /// Rows of one list a card shows before it says how many more there are.
 const ROWS: usize = 3;
@@ -134,6 +139,48 @@ fn limit(label: &'static str, window: Limit, p: Palette) -> Option<Div> {
             .child(heading(label, format!("{}%{left}", pct.round()), p))
             .child(bar((pct / 100.) as f32, color, p)),
     )
+}
+
+/// How much of the task list is done, as a ring.
+fn ring(share: f32, color: u32, p: Palette) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let line = px(3.);
+            let center = bounds.center();
+            let radius = (bounds.size.width - line) / 2.;
+            let at = |share: f32| {
+                let turn = share * std::f32::consts::TAU;
+                gpui::point(
+                    center.x + radius * turn.sin(),
+                    center.y - radius * turn.cos(),
+                )
+            };
+            let mut arc = |share: f32, color: gpui::Hsla| {
+                let mut path = gpui::PathBuilder::stroke(line);
+                path.move_to(at(0.));
+                // Two halves: an arc of a whole turn has no direction.
+                for to in [share.min(0.5), share] {
+                    path.arc_to(
+                        gpui::point(radius, radius),
+                        gpui::px(0.),
+                        false,
+                        true,
+                        at(to),
+                    );
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            arc(0.999, chrome::tonal(p, alpha::HOVER));
+            if share > 0. {
+                arc(share.min(0.999), rgb(color).into());
+            }
+        },
+    )
+    .w(px(RING))
+    .h(px(RING))
 }
 
 impl Workspace {
@@ -729,11 +776,20 @@ impl Workspace {
         };
         let icon = |icon: Icon, color: u32| icon.size(px(icon_size::XL)).text_color(rgb(color));
         let tasks = background_count(session);
+        let steps = self.pinned_plan().filter(|steps| !steps.is_empty());
+        // Open by itself only where it covers nothing: in the margin beside
+        // the column. Elsewhere it waits for a click.
+        let covers =
+            self.chat_width < px(CHAT_WIDTH + 2. * (LIVE_WIDTH + BESIDE + CARD_WIDTH + GAPS));
+        let listed = steps
+            .clone()
+            .filter(|steps| self.plan_open(session.id.as_str(), steps, covers));
         // Context stays out: the title's gauge has it.
-        let figures = tasks.is_some()
+        let figures = steps.is_some()
+            || tasks.is_some()
             || session.pull_request.is_some()
             || self.rail_changes(session).is_some();
-        div()
+        let rail = div()
             .debug_selector(|| "rail-live".into())
             .occlude()
             .w(px(LIVE_WIDTH))
@@ -748,6 +804,21 @@ impl Workspace {
             .flex_col()
             .items_center()
             .gap_1()
+            .when_some(steps, |d, steps| {
+                let (done, total) = task_plan::progress(&steps);
+                let tip = match task_plan::active(&steps) {
+                    Some(step) => format!("Tasks: {}", step.label()),
+                    None if done == total => "All tasks done".into(),
+                    None => format!("{} tasks to do", total - done),
+                };
+                d.child(
+                    cell("rail-live-plan", tip.into())
+                        .when(listed.is_some(), |d| d.bg(rgb(p.selected)))
+                        .child(ring(done as f32 / total as f32, p.success, p))
+                        .child(format!("{done}/{total}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_plan(covers, cx))),
+                )
+            })
             .when_some(self.rail_changes(session), |d, (all, _, turns)| {
                 d.child(
                     cell(
@@ -790,6 +861,40 @@ impl Workspace {
             .when(figures, |d| {
                 d.child(div().w(px(20.)).h(px(1.)).bg(rgb(p.border)))
             })
-            .child(self.chat_actions(enabled, true, cx))
+            .child(self.chat_actions(enabled, true, cx));
+        div()
+            .relative()
+            .children(listed.map(|steps| {
+                let (done, total) = task_plan::progress(&steps);
+                div()
+                    .debug_selector(|| "rail-plan".into())
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .right(px(LIVE_WIDTH + BESIDE))
+                    .w(px(CARD_WIDTH))
+                    .p_3()
+                    .rounded(px(p.panel_radius))
+                    .bg(rgb(p.surface))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .shadow(chrome::floating_shadow(p))
+                    .text_color(rgb(p.text))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading("Tasks", format!("{done} of {total}"), p))
+                    .child(
+                        div()
+                            .id("rail-plan-steps")
+                            .max_h(px(PLAN_HEIGHT))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.))
+                            .children(steps.iter().map(|step| plan::step_row(step, p, true))),
+                    )
+            }))
+            .child(rail)
     }
 }

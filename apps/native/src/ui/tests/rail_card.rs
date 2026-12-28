@@ -16,6 +16,9 @@ fn open(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, card: Rai
     {
         session.pull_request = link.clone();
         session.background_tasks = 2;
+        session.plan = wks_native::conversation::plan::Plan::from_row(&serde_json::json!({
+            "steps": [{"content": "Read", "status": "completed"},
+                {"content": "Write", "status": "in_progress"}]}));
     }
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -74,6 +77,40 @@ fn the_live_rail_and_the_title_never_both_count(cx: &mut TestAppContext) {
     assert_eq!(shown(&mut visual), [true, true, false, false]);
     open(&workspace, &mut visual, RailCard::Tools, 1800.);
     assert_eq!(shown(&mut visual), [true, true, false, false]);
+}
+
+/// The task list leaves the chat for the rail: open beside it where the
+/// margin has room, else behind its ring until asked for.
+#[gpui::test]
+fn the_live_rail_holds_the_task_list(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let shown = |visual: &mut VisualTestContext| {
+        visual.update(|window, _| {
+            window.clear_debug_bounds();
+            window.refresh();
+        });
+        visual.run_until_parked();
+        ["pinned-plan", "rail-live-plan", "rail-plan"].map(|id| visual.debug_bounds(id).is_some())
+    };
+    open(&workspace, &mut visual, RailCard::Live, 1300.);
+    assert_eq!(shown(&mut visual), [true, false, false]);
+    open(&workspace, &mut visual, RailCard::Live, 1700.);
+    assert_eq!(shown(&mut visual), [false, true, false]);
+    click(&mut visual, "rail-live-plan");
+    assert_eq!(shown(&mut visual), [false, true, true]);
+    click(&mut visual, "rail-live-plan");
+    assert_eq!(shown(&mut visual), [false, true, false]);
+}
+
+#[gpui::test]
+fn the_task_list_opens_itself_only_in_the_free_margin(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    open(&workspace, &mut visual, RailCard::Live, 1920.);
+    let list = visual
+        .debug_bounds("rail-plan")
+        .expect("open beside the rail");
+    let column = visual.debug_bounds("chat-composer").unwrap();
+    assert!(list.left() >= column.right(), "{list:?} over {column:?}");
 }
 
 /// A suggested request is written into the composer, never sent.
