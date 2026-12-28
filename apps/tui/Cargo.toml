@@ -19,6 +19,7 @@ ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
 directories = "5"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }

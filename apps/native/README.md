@@ -89,8 +89,9 @@ make package-native-linux     # apps/native/target/package/workspacer-<version>-
 checksum beside the archive. Unpacked, it runs in place
 (`lib/workspacer-native/wks-native --local`) or installs for the current user
 with `./install.sh` (into `~/.local`; set `PREFIX` for another place): the
-binary and its `build-stamp.json`, a launcher that starts it with `--local`,
-the icon and the licences. The installer records every file it writes, and
+binary and its `build-stamp.json`, the command line tools `workspacer` and
+`wks-tui` with their shell completions, a launcher that starts the app with
+`--local`, the icon and the licences. The installer records every file it writes, and
 `wks-native-uninstall` removes exactly those; sessions, settings and logs are
 kept. `--no-build` packs an existing `target/release/wks-native`, and
 `--version` overrides the release version read from the root `VERSION` file.
@@ -115,7 +116,7 @@ make package-native-appimage  # also apps/native/target/package/Workspacer-<vers
 ```
 
 `scripts/package-appimage.sh` turns the archive above into an AppImage, so it
-carries the same `wks-native`, `wks-shim`, `build-stamp.json`, launcher, icon
+carries the same `wks-native`, `wks-shim`, `workspacer`, `wks-tui`, `build-stamp.json`, launcher, icon
 and licences; run `package-linux.sh` first (the make target does). It
 downloads appimagetool 1.9.1 and the static type 2 runtime once into
 `target/appimage-tools/`, pinned by SHA-256, and refuses any other bytes.
@@ -133,7 +134,9 @@ chmod +x Workspacer-*-linux-x64.AppImage
 
 Its `AppRun` adds `--local` when started with no arguments (a double-click,
 or a launcher made by an AppImage integration tool such as Gear Lever or
-AppImageLauncher) and passes any arguments through. It installs nothing; to
+AppImageLauncher) and passes any arguments through. `workspacer` or `wks-tui`
+as the first argument, or as the name of a link to the AppImage, starts that
+tool instead. It installs nothing; to
 get a menu entry, use one of those tools or the archive's `./install.sh`.
 No update information is embedded: the app updates the AppImage itself from
 Settings → About, replacing the file at its own path (so a launcher that
@@ -151,9 +154,10 @@ yay -S workspacer-bin        # or paru, or: git clone https://aur.archlinux.org/
 ```
 
 `packaging/aur/workspacer-bin/PKGBUILD` installs the release archive's
-binary unchanged, the same one `./install.sh` installs: `wks-native`,
-`wks-shim` and `build-stamp.json` in `/usr/lib/workspacer-native`, linked as
-`/usr/bin/wks-native`, plus the launcher, icon and licences, for x86_64 and
+binaries unchanged, the same ones `./install.sh` installs: `wks-native`,
+`wks-shim`, `workspacer`, `wks-tui` and `build-stamp.json` in
+`/usr/lib/workspacer-native`, with the app and the two command line tools
+linked into `/usr/bin`, plus their shell completions, the launcher, icon and licences, for x86_64 and
 aarch64. Its `depends` are what the binary links (libxkbcommon,
 libxkbcommon-x11, libxcb, freetype2) and loads at run time (fontconfig,
 wayland, vulkan-icd-loader and a `vulkan-driver`). Update it with your AUR
@@ -185,7 +189,9 @@ scripts/aur-update.py --version 0.171.0 --from-dir ~/Downloads --out /tmp/worksp
 The committed PKGBUILD keeps placeholder `pkgver` and `SKIP` checksums; after
 editing anything else in it, run `scripts/aur-update.py --srcinfo` to rewrite
 its `.SRCINFO` (`--check` verifies, and runs in CI with
-`scripts/test_aur_update.py`).
+`scripts/test_aur_update.py`). `scripts/test-aur-package.sh` builds the package
+from the archive in `target/package/`, then installs, starts and removes it in
+an Arch container; the release workflow runs it too.
 
 Started from the desktop launcher (`--local`, no terminal on stdin), the app
 takes its `PATH` from your login shell (`$SHELL -ilc`), because a desktop

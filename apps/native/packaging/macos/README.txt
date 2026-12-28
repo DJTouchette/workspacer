@@ -17,6 +17,13 @@ Then open Workspacer normally. It runs its own local engine and picks up the
 PATH from your login shell, so Claude Code, Codex, Node and Git are found the
 same way as in a terminal. Agent providers are separate installs.
 
+The command line tools are inside the app. This puts `workspacer` on your PATH
+(it starts, follows and answers agents from a terminal):
+
+    /Applications/Workspacer.app/Contents/MacOS/workspacer install-cli
+
+The terminal client is wks-tui in the same folder.
+
 Updates: Workspacer checks for new releases and, when Workspacer.app is in a
 folder you can write (Applications normally is for an administrator),
 installs them from Settings > About > Install and restart. The new .dmg is

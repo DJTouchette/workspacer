@@ -5,10 +5,11 @@
 # release (release.yml's `aur` job does this on every stable release and
 # pushes the result to the AUR). Edit the rest here, never on the AUR.
 #
-# Installs the release archive's binary, unchanged, the same one
-# install.sh installs per user: wks-native and its agent shim wks-shim in
-# /usr/lib/workspacer-native (the app finds the shim and build-stamp.json
-# beside its own executable), linked into /usr/bin.
+# Installs the release archive's binaries, unchanged, the same ones
+# install.sh installs per user: wks-native, its agent shim wks-shim, and the
+# command line tools workspacer and wks-tui, in /usr/lib/workspacer-native
+# (each finds the shim and build-stamp.json beside its own executable). The
+# app and the tools are linked into /usr/bin.
 pkgname=workspacer-bin
 pkgver=0.170.1
 pkgrel=1
@@ -59,6 +60,16 @@ package() {
     install -Dm644 lib/workspacer-native/build-stamp.json "$pkgdir$lib/build-stamp.json"
     install -d "$pkgdir/usr/bin"
     ln -s "$lib/wks-native" "$pkgdir/usr/bin/wks-native"
+    local tool
+    for tool in workspacer wks-tui; do
+        install -Dm755 "lib/workspacer-native/$tool" "$pkgdir$lib/$tool"
+        ln -s "$lib/$tool" "$pkgdir/usr/bin/$tool"
+        install -Dm644 -t "$pkgdir/usr/share/bash-completion/completions" \
+            "share/bash-completion/completions/$tool"
+        install -Dm644 -t "$pkgdir/usr/share/zsh/site-functions" "share/zsh/site-functions/_$tool"
+        install -Dm644 -t "$pkgdir/usr/share/fish/vendor_completions.d" \
+            "share/fish/vendor_completions.d/$tool.fish"
+    done
 
     # The launcher runs `wks-native --local`, found on PATH in /usr/bin.
     install -Dm644 share/applications/workspacer-native.desktop \

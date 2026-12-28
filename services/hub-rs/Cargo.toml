@@ -15,6 +15,7 @@ anyhow = "1"
 base64 = "0.22"
 axum = { version = "0.7", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 claudemon = { path = "../claudemon" }
 # Shared kernel: ids, Provider/Transport/SessionMode, bus method consts (domain-model §4).
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
