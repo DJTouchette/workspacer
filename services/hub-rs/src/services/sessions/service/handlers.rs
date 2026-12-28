@@ -5,7 +5,7 @@
 //! messages are the bus contract), then parses them leniently (see
 //! `runtime::params`): a missing or wrongly typed optional field reads as
 //! absent, exactly as the old `params["x"].as_str()` indexing did.
-use super::{Sessions, params, segment, send, snapshots};
+use super::{Sessions, params, segment, send, sent, snapshots};
 use crate::Registrar;
 use crate::runtime::params::{lenient, parse};
 use anyhow::{Result, anyhow, bail};
@@ -759,7 +759,8 @@ fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str
 /// closing app paused resumes with it. Counts only on the user's own send.
 /// `messageUuid` is the caller's own UUID for the message; the reply names
 /// it back (`messageUuid`) when the session's driver stamps it, resumed by
-/// the message or not, and says nothing when it does not.
+/// the message or not, and says nothing when it does not. Sent again under
+/// it, the message is not delivered twice (see `sent`).
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SendMessage {
@@ -1108,6 +1109,14 @@ impl Sessions {
         // a route could start a fresh conversation for it). Checking has
         // no effect to lose, so it is simply cut at the budget.
         let images = within(deadline, send::confined_images_off_thread(&params.images)).await?;
+        // One this hub was sent before is answered, not delivered again.
+        let mut claim = None;
+        if let Some(uuid) = params.message_uuid.as_deref() {
+            match self.sent.admit(id, uuid, deadline).await? {
+                sent::Admission::Delivered(reply) => return Ok(reply),
+                sent::Admission::Send(taken) => claim = Some(taken),
+            }
+        }
         // The user's own message to the Lookout carries what happened since
         // it last looked (see `LookoutObserver::user_message`); what it was
         // shown is marked read only once the send succeeded.
@@ -1180,6 +1189,7 @@ impl Sessions {
                 images,
                 user,
                 wake_paused,
+                claim.map(|claim| (claim, fresh.clone())),
             ),
         )
         .await;
@@ -1209,6 +1219,7 @@ impl Sessions {
         images: Vec<String>,
         user: bool,
         wake_paused: bool,
+        mut claim: Option<(sent::Claim, Option<String>)>,
     ) -> Result<Value> {
         let mut delivered = None;
         if user
@@ -1239,6 +1250,9 @@ impl Sessions {
             written.insert_str(0, &note);
             children = Some((wakes.clone(), parent));
         }
+        if let Some((claim, _)) = &mut claim {
+            claim.sending();
+        }
         let result = self
             .send_message(
                 &id,
@@ -1250,6 +1264,16 @@ impl Sessions {
                 wake_paused,
             )
             .await;
+        if let Some((claim, fresh)) = claim {
+            match &result {
+                send::MessageOutcome::Delivered(wire) => {
+                    let reply = where_it_went(Ok(wire.clone()), fresh.as_deref())?;
+                    claim.settle(Some(reply)).await;
+                }
+                send::MessageOutcome::Rejected(_) => claim.settle(None).await,
+                send::MessageOutcome::Uncertain(_) => drop(claim),
+            }
+        }
         if let Some((wakes, parent)) = children {
             // One that may have arrived is not told twice.
             let refused = matches!(result, send::MessageOutcome::Rejected(_));
@@ -2046,6 +2070,7 @@ mod tests {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),

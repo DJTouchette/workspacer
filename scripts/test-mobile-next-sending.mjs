@@ -68,6 +68,8 @@ await settle();
 await store.seed();
 await settle();
 const s = (id) => store.sessions.get(id);
+// Sent by a tap just now, as the outbox (js/outbox.js) does.
+const say = (id, text) => act.send(id, text, { uuid: 'u1', fresh: true });
 const sent = () => calls.filter((c) => c.method === 'sessions.sendMessage').at(-1)?.params;
 const spawned = () => calls.filter((c) => c.method === 'launch.spawn');
 const as = (scope) => socket.frame({ op: 'hello', scope, methods: SCOPES[scope] });
@@ -79,11 +81,11 @@ const linked = (extra) => ({ ...row('paused'), hub: 'studio', ...extra });
 check("a linked machine's session is paused as its own hub says", store.isPaused(linked({ paused: true })) && !store.isPaused(linked()));
 // Triage: a paused session goes on, without the right to start agents.
 check('triage may message a paused session', act.cannotSend(s('paused')) === '', act.cannotSend(s('paused')));
-check('a paused session is sent to with resumePaused', await act.send('paused', 'go on') === true && sent().resumePaused === true && sent().text === 'go on', JSON.stringify(sent()));
+check('a paused session is sent to with resumePaused', (await say('paused', 'go on')).ok === true && sent().resumePaused === true && sent().text === 'go on' && sent().messageUuid === 'u1', JSON.stringify(sent()));
 check('and nothing is started from the phone', !spawned().length);
 check('triage cannot resume an ended one, and is told where to', /can’t start it again/.test(act.cannotSend(s('ended'))) && /computer/.test(act.cannotSend(s('ended'))));
 refuse = ended('ended');
-check('a refusal does not turn into a launch it may not make', await act.send('paused', 'again') === false && !spawned().length);
+check('a refusal does not turn into a launch it may not make', /can’t start it again/.test((await say('paused', 'again')).refused) && !spawned().length);
 refuse = null;
 
 as('view');
@@ -94,14 +96,15 @@ check('full control may resume an ended one', act.cannotSend(s('ended')) === '')
 check('but not one with full access', /full access/.test(act.cannotSend(s('mode'))), act.cannotSend(s('mode')));
 for (const code of ['ended', 'gone', '']) {
   refuse = ended(code); calls.length = 0;
-  await act.send('paused', 'go on');
+  await say('paused', 'go on');
   check(`a paused session the hub will not bring back (${code || 'an older hub'}) is resumed`, spawned().length === 1 && spawned()[0].params.resumeSessionId === 'paused' && spawned()[0].params.message === 'go on', JSON.stringify(spawned()));
 }
 refuse = ended('ended'); calls.length = 0;
-await act.send('juno', 'hello');
+check('nor is one that waited started by itself', /has ended/.test((await act.send('paused', 'go on', { uuid: 'u2' })).refused) && !spawned().length);
+await say('juno', 'hello');
 check("the assistant's place is never the phone's to choose", !spawned().length);
 refuse = new Error('the disk is full'); calls.length = 0;
-check('any other refusal starts nothing', await act.send('paused', 'go on') === false && !spawned().length);
+check('any other refusal starts nothing', (await say('paused', 'go on')).refused === 'the disk is full' && !spawned().length);
 
 // How a new worktree's setup is told.
 const { setupLabel } = await mod('views/newagent.js');

@@ -97,6 +97,7 @@ impl Rig {
             queue: Default::default(),
             announced: Default::default(),
             idle_resumes: Default::default(),
+            sent: Default::default(),
             evicted: Default::default(),
             usage_pending: Default::default(),
             turn_ends: Default::default(),

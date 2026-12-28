@@ -287,9 +287,9 @@ check('sending into an unmarked lineage writes nothing', callsOf('sessionTriage.
 // conversation; the reply says where, and the client follows it.
 reply('sessions.sendMessage', (params) => (params.sessionId === 'lk-old' ? { ok: true, sessionId: 'lk-new', redirected: true } : { ok: true }));
 const moved = await Promise.all([act.send('lk-old', 'are we there yet?'), settle(200)]).then(([r]) => r);
-check('a redirected send resolves to the new conversation', moved === 'lk-new', String(moved));
+check('a redirected send resolves to the new conversation', moved.ok && moved.to === 'lk-new', JSON.stringify(moved));
 const stayed = await Promise.all([act.send('r3', 'plain'), settle(200)]).then(([r]) => r);
-check('an ordinary send resolves true', stayed === true, String(stayed));
+check('an ordinary send resolves to that it was taken', stayed.ok === true && !stayed.to, JSON.stringify(stayed));
 check('redirectedTo reads only a redirect to another session',
   act.redirectedTo('a', { redirected: true, sessionId: 'b' }) === 'b' && act.redirectedTo('a', { sessionId: 'b' }) === ''
   && act.redirectedTo('a', { redirected: true, sessionId: 'a' }) === '' && act.redirectedTo('a', null) === '');
@@ -742,7 +742,7 @@ check('skills: a narrower token reads but never deletes', S.canReadSkills() === 
   check('read-only: not this hub\'s own Lookout row', !S.readOnlyLookout({ sessionId: 'lk', lookout: true }));
   const sentBefore = calls.length;
   const results = await Promise.all([
-    act.send('peerlook', 'hi'), act.approve('peerlook', 'yes'), act.answer('peerlook', ['1'], ['A']),
+    act.send('peerlook', 'hi').then((r) => (r.refused ? false : r)), act.approve('peerlook', 'yes'), act.answer('peerlook', ['1'], ['A']),
     act.interrupt('peerlook'), act.endSession('peerlook'), act.setModel('peerlook', 'opus'),
     act.setEffort('peerlook', 'high'), act.setAccess('peerlook', 'yolo'), settle(50),
   ]);
@@ -817,22 +817,21 @@ const noticeEl = { classList: { remove() {} }, setAttribute() {}, set innerHTML(
 const findEl = document.getElementById;
 document.getElementById = (id) => (id === 'notice' ? noticeEl : null);
 reply('sessions.sendMessage', () => SILENT);
+// The outbox (js/outbox.js) keeps the message and says which it is.
 let answered = 'waiting';
 const slow = act.send('lk', 'start afresh').then((r) => { answered = r; });
 await settle(16000);
 check('a send is still waited for past the usual budget', answered === 'waiting' && shown === null, String(answered));
 mock.timers.tick(425000);
 await slow;
-check('a send with no answer resolves false', answered === false, String(answered));
-check('a send with no answer says it may have gone through', /may have been sent/.test(shown || '') && !/Not sent/.test(shown || ''), String(shown));
+check('a send with no answer is not known to have arrived', answered.unknown === true && !answered.final, JSON.stringify(answered));
+check('and is not called refused', !answered.refused && !answered.ok && !/Not sent/.test(shown || ''), String(shown));
 reply('sessions.sendMessage', () => { throw new Error('call timed out; outcome is unknown, do not automatically retry'); });
-shown = null;
-await Promise.all([act.send('lk', 'stalled'), settle(200)]);
-check('the hub\'s own timeout is not "Not sent" either', /may have been sent/.test(shown || '') && !/Not sent/.test(shown || ''), String(shown));
+const [stalled] = await Promise.all([act.send('lk', 'stalled'), settle(200)]);
+check('the hub\'s own timeout is not "Not sent" either', stalled.unknown === true && !stalled.final, JSON.stringify(stalled));
 reply('sessions.sendMessage', () => { throw new Error('session is gone'); });
-shown = null;
-await Promise.all([act.send('lk', 'refused'), settle(200)]);
-check('a refused send says it was not sent', /Not sent: session is gone/.test(shown || ''), String(shown));
+const [gone] = await Promise.all([act.send('lk', 'refused'), settle(200)]);
+check('a refused send says why', gone.refused === 'session is gone', JSON.stringify(gone));
 document.getElementById = findEl;
 
 // ── Simplified chat: the hub's `ui.simpleChat` ────────────────────────────────
