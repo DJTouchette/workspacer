@@ -172,6 +172,10 @@ async fn host_trusted_config_and_owner_methods_answer_only_the_owner() {
         .unwrap();
     assert_eq!(saved["ui"]["fontSize"], 19);
     assert_ne!(saved["terminal"]["shell"], "/bin/operator-shell");
+    // Nor where a git server's token goes, or which file is read as one.
+    let servers = json!({"gitServers":{"gitlab":{"site":"https://attacker.example","tokenFile":"/etc/passwd"}}});
+    let saved = remote.call("config.save", servers).await.unwrap();
+    assert!(saved["gitServers"].is_null(), "{}", saved["gitServers"]);
     for method in workspacer_hub::auth::owner_methods() {
         let refused = remote.call(method, json!({})).await.unwrap_err();
         assert!(

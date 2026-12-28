@@ -78,7 +78,10 @@ updates to the fixture, validators, facade schema, patch logic and tests.
 
 The ordinary bus `config.save` path strips host-trusted sections/subpaths before
 merging, including the currently declared update/script/launcher-sensitive
-settings. Consult the concrete lists and their shared contract before adding a
+settings. `projects.<path>.worktreeSetup` is the one guarded key inside a wholesale
+map: `keep_worktree_setup` puts the stored commands back, because clients resend
+the whole map. Classify every new section that names a host, a file or a command,
+or that decides who gets in. Consult the concrete lists and their shared contract before adding a
 key. The owner `config.save` service is a separate surface; do not infer
 identical filtering merely because both end at configuration storage.
 
