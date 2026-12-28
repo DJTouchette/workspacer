@@ -39,7 +39,7 @@ function fakeBus([source, scope, methods]) {
     row('over', { ...limit(now - 90 * min), ...line(100, sec - 600) }),
     row('said', limit(now - min, 'You’ve hit your usage limit. Try again in 10 minutes.')),
     row('credits', limit(now - min, 'Credit balance is too low')),
-    row('ended', { ...limit(now - min), ...line(100, sec + 7500), status: 'ended', mode: 'stopped', ambientState: 'stopped', continuesAt: now + 7515000 }),
+    row('ended', { ...limit(now - min), ...line(100, sec + 7500), status: 'ended', mode: 'stopped', ambientState: 'stopped', continuesAt: now + 7515000, queuedMessages: [{ id: 'q', text: 'Later' }], queuePaused: true }),
     row('spent', line(100, sec + 7500)),
     row('quiet', { ...work, quietSince: now - 12 * min }),
     row('deaf', { ...work, quietSince: now - 7 * min, interruptUnanswered: now - min }),
@@ -156,11 +156,14 @@ check(String(await does()) === 'Continue at the reset', 'a refusal is said, and 
 await chat('credits');
 check(/Stopped by a usage limit.*Credit balance/.test(await card()) && !(await does()).length, 'with no reset known, no button that could only fail', `${await card()} / ${await does()}`);
 await chat('ended');
-check(!/continues/.test(await card()) && !(await does()).length, 'an ended session is not said to go on', await card());
+check(!/continues/.test(await card()) && !(await does()).length && !/when the usage limit resets/.test(await page.evaluate(() => document.querySelector('.queue').textContent)), 'an ended session is not said to go on', await card());
 await chat('limited');
 await page.evaluate(() => window.__row('limited', { queuedMessages: [{ id: 'q', text: 'And the docs' }], queuePaused: true, continuesAt: Date.now() + 7515000 }));
 await waits(() => document.querySelector('.queue'));
 await page.evaluate(() => window.__row('limited', {}, ['queuedMessages', 'queuePaused', 'continuesAt']));
+await page.waitForTimeout(80);
+check(await page.evaluate(() => !!document.querySelector('.queue')), 'an event that says nothing of the queue does not empty it');
+await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.__socket.readyState = 3; window.__socket.onclose({}); });
 await waits(() => !document.querySelector('.queue') && !/continues/.test(document.querySelector('[data-stuck]')?.textContent || ''));
 check(true, 'a queue the hub no longer has does not stay');
 await chat('spent');

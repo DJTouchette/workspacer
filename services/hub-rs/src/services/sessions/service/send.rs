@@ -309,6 +309,8 @@ impl Sessions {
             return Ok(false);
         }
         open.end(id)?;
+        // Nor is it started again once its usage limit resets.
+        self.queue.set_at_reset(id, None).await?;
         // The row says Paused too; linked machines read only that.
         let row = self.rows.read().unwrap().get(id).cloned();
         if let Some(row) = row {

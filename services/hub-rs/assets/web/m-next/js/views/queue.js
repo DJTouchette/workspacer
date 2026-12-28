@@ -2,7 +2,7 @@
 // sessions/message_queue.rs). The hub holds and sends them, the same queue on
 // every screen; the row says what is in it and this asks for changes.
 import { bus, can, call } from '../bus.js';
-import { qualify, readOnlyLookout, hubDown, isWorking } from '../store.js';
+import { qualify, readOnlyLookout, hubDown, isWorking, isLive, isPaused } from '../store.js';
 import { esc, ic, errText, oneLine } from '../util.js';
 import { notice, ask } from '../ui.js';
 import { askText } from './transcript.js';
@@ -10,7 +10,7 @@ import { askText } from './transcript.js';
 const of = (s) => ({
   entries: (Array.isArray(s.queuedMessages) ? s.queuedMessages : []).filter((e) => e && e.id),
   paused: s.queuePaused === true, error: String(s.queueError || '').trim(),
-  unsure: s.queueUncertain && s.queueUncertain.id ? s.queueUncertain : null, atReset: s.continuesAt > 0 && !isWorking(s),
+  unsure: s.queueUncertain && s.queueUncertain.id ? s.queueUncertain : null, atReset: s.continuesAt > 0 && !isWorking(s) && (isLive(s) || isPaused(s)),
 });
 /** What waits above the composer; '' when nothing does. */
 export function queueHtml(s) {
