@@ -304,6 +304,8 @@ pub(in crate::ui) struct Extras {
     pub jira_jql: Entity<InputState>,
     pub jira_api: String,
     pub jira_applied: Option<wks_native::shell::hub_settings::JiraSettings>,
+    /// The GitLab and Gitea forms, in the order of `GitServer::ALL`.
+    pub git_servers: [crate::ui::shell::git_servers::GitServerForm; 2],
     /// Settings' "Assistant name" field (`agents.lookout.name`), and the
     /// hub's name last copied into it, so a status event never overwrites
     /// an edit in progress unless the name itself changed.
@@ -606,6 +608,7 @@ impl Extras {
             }),
             jira_api: String::new(),
             jira_applied: None,
+            git_servers: crate::ui::shell::git_servers::forms(window, cx),
             assistant_name: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(wks_native::sessions::lookout::DEFAULT_ASSISTANT_NAME)
@@ -1084,6 +1087,7 @@ impl Workspace {
                 self.extras.hub_settings = hub.value.clone();
                 self.adopt_simple_chat(next, cx);
                 self.sync_jira_settings(window, cx);
+                self.sync_git_servers(next, window, cx);
                 self.sync_assistant_folder(window, cx);
                 self.sync_browser_path(window, cx);
                 if matches!(

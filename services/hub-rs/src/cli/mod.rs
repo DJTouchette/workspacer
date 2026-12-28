@@ -142,6 +142,8 @@ pub enum Command {
         #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
         dir: Option<PathBuf>,
     },
+    /// Print the completion script for a shell
+    Completions { shell: clap_complete::Shell },
     /// Develop a plugin
     Plugin {
         #[command(subcommand)]
@@ -634,6 +636,14 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
             }
         },
         Command::InstallCli { dir } => install::run(dir.as_deref(), out),
+        Command::Completions { shell } => {
+            // Whole, then written: the generator panics on a closed pipe.
+            let mut script = Vec::new();
+            let mut command = <CommandLine as clap::CommandFactory>::command();
+            clap_complete::generate(*shell, &mut command, "workspacer", &mut script);
+            out.write_all(&script)?;
+            Ok(0)
+        }
     }
 }
 pub(super) fn print_json(out: &mut dyn Write, value: &serde_json::Value) -> Result<()> {

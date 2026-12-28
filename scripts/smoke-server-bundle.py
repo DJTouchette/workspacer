@@ -70,7 +70,7 @@ def extract(archive, destination):
 def validate_bundle(bundle, commit, platform):
     suffix = '.exe' if platform == 'windows-x64' else ''
     for name in ('workspacer' + suffix, 'workspacer-rust' + suffix,
-                 'claudemon' + suffix, 'README.md', 'build-stamp'):
+                 'claudemon' + suffix, 'wks-tui' + suffix, 'README.md', 'build-stamp'):
         require((bundle / name).is_file(), 'missing server payload: ' + name)
     require((bundle / 'examples').is_dir(), 'missing plugin examples')
     fields = {}

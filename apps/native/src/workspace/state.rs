@@ -98,6 +98,8 @@ pub struct WorkspaceState {
     pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
     /// How the hub reaches the issue tracker.
     pub ticket_providers: Slot<Trackers, WorkspaceRequest>,
+    /// The last test of the user's GitLab and Gitea servers.
+    pub git_servers: Slot<Trackers, WorkspaceRequest>,
     /// The notes agents share, about the user and each project.
     pub project_memory: Slot<ProjectMemory, WorkspaceRequest>,
     /// A note's deletion, answered with the refreshed list.
@@ -195,6 +197,7 @@ crate::typed_slots!(WorkspaceState {
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,
     "ticket-providers" => ticket_providers,
+    "git-servers" => git_servers,
     "project-memory" => project_memory,
     "project-memory-forget" => note_forget,
     "pr-search" => pr_search,

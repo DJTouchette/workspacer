@@ -16,6 +16,13 @@ while IFS= read -r path; do
     rmdir -p -- "$(dirname -- "$path")" 2>/dev/null || true
 done <"$manifest"
 rm -f -- "$manifest"
+# Links made since, by `workspacer install-cli`.
+for tool in workspacer wks-tui; do
+    link=$(dirname -- "$(dirname -- "$lib")")/bin/$tool
+    if [ -L "$link" ] && [ "$(readlink -m -- "$link")" = "$lib/$tool" ]; then
+        rm -f -- "$link"
+    fi
+done
 # What in-app updates leave beside the install: the version kept for a
 # rollback, a prepared update, and copies that could not be deleted.
 parent=$(dirname -- "$lib")

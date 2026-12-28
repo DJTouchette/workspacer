@@ -170,7 +170,10 @@ fn build_settings(db_path: &Path) -> anyhow::Result<Settings> {
     private_dir(&state_root)?;
     let source = match std::env::var_os(BIN_ENV) {
         Some(path) => PathBuf::from(path),
-        None => std::env::current_exe()?
+        // macOS names the link a command was started through; the shim is
+        // beside the program itself.
+        None => std::env::current_exe()
+            .map(|exe| exe.canonicalize().unwrap_or(exe))?
             .parent()
             .map(|dir| dir.join(BIN_NAME))
             .ok_or_else(|| anyhow::anyhow!("executable has no directory"))?,

@@ -109,6 +109,14 @@ pub fn bus_url(address: &str) -> String {
     format!("{scheme}://{rest}{path}")
 }
 
+/// The backend a package put in `directory`: the app's packages carry it as
+/// the `workspacer` command alone. Elsewhere that name proves nothing.
+fn backend_beside(directory: &Path) -> Option<PathBuf> {
+    ["workspacer-rust", "workspacer"]
+        .map(|name| directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .into_iter()
+        .find(|path| path.is_file())
+}
 fn rust_backend_bin() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("WKS_RUST_BACKEND_BIN") {
         return Some(path.into());
@@ -120,8 +128,9 @@ fn rust_backend_bin() -> Option<PathBuf> {
     };
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
-        .filter(|path| path.is_file())
+        // Beside this program, not beside a link to it.
+        .map(|exe| exe.canonicalize().unwrap_or(exe))
+        .and_then(|exe| backend_beside(exe.parent()?))
         .or_else(|| {
             let path = repo_root()
                 .join("services/hub-rs/target/release")
@@ -378,6 +387,20 @@ fn claudemon_bin() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_may_carry_the_backend_as_the_workspacer_command() {
+        let dir = std::env::temp_dir().join(format!("wks-tui-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(backend_beside(&dir), None);
+        let name = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(name("workspacer"), "").unwrap();
+        assert_eq!(backend_beside(&dir), Some(name("workspacer")));
+        std::fs::write(name("workspacer-rust"), "").unwrap();
+        assert_eq!(backend_beside(&dir), Some(name("workspacer-rust")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn rust_is_the_normal_local_bus_bootstrap_and_explicit_modes_keep_ownership() {

@@ -61,14 +61,14 @@ impl Workspace {
         self.extras.hub_settings.as_deref()
     }
 
-    fn hub_writable(&self) -> bool {
+    pub(super) fn hub_writable(&self) -> bool {
         self.view.shell.connected
             && !self.demo
             && self.hub_value().is_some()
             && !self.view.loading("hub-settings")
     }
 
-    fn change_hub(&mut self, change: HubChange, cx: &mut Context<Self>) {
+    pub(super) fn change_hub(&mut self, change: HubChange, cx: &mut Context<Self>) {
         if !self.hub_writable() {
             return;
         }
@@ -77,14 +77,14 @@ impl Workspace {
 
     /// The status for one group: a failed write shows only under the group
     /// whose setting it was; reading and offline show under every group.
-    fn hub_status(&self, prefixes: &[&str]) -> Option<(String, chrome::Tone)> {
+    pub(super) fn hub_status(&self, prefixes: &[&str]) -> Option<(String, chrome::Tone)> {
         let state = self.view.shell.hub_settings.status();
         if let Some(state) = state.filter(|s| !s.loading)
             && let Some(error) = state.error
         {
             let mine = match state.request {
                 ShellRequest::HubSettings { set: Some(change) } => {
-                    prefixes.iter().any(|p| change.pointer.starts_with(p))
+                    prefixes.iter().any(|p| change.touches(p))
                 }
                 // A failed read leaves every group unknown.
                 _ => true,
@@ -1418,7 +1418,7 @@ impl Workspace {
                     )),
             );
         let providers = &self.view.workspace.ticket_providers;
-        // Jira's: the others are set up in config.yaml.
+        // Jira's: the others have forms of their own (`git_servers`).
         let tracker = providers.value.as_ref().and_then(|t| t.of(""));
         let signed_in = tracker.is_some_and(|t| t.available && t.signed_in);
         let status = if let Some(hub_status) = self.hub_status(&["/tickets/jira"]) {
