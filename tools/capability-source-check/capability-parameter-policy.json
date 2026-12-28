@@ -1798,16 +1798,16 @@
       "known": "A caller-held map of sessionId to row hash, read only by fleet_list::delta, which compares each entry with the hash the hub computes from its own row and names a match in same instead of sending the row again. Keys and values are never stored, echoed, joined into a path or passed to a process; same carries ids from the hub's rows, and a forged or stale entry can only make a row be sent again or named as unchanged to the caller who sent it"
     },
     "tickets.transition": {
-      "fields": "A map of Jira field id to text or a list of words. forms::fill refuses an id the move Jira offers does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids Jira listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
+      "fields": "A map of the tracker's field id to text or a list of words. forms::fill refuses an id the move the tracker offers does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids the tracker listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
     },
     "tickets.create": {
-      "fields": "A map of Jira field id to text or a list of words. forms::fill refuses an id the type's create screen does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids Jira listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
+      "fields": "A map of the tracker's field id to text or a list of words. forms::fill refuses an id the type's create screen does not have, and turns each answer into JSON by the field's kind: inert text, one of the option ids the tracker listed, me/unassigned, or labels. Keys and values go only into the JSON body sent to the configured site; none becomes a path, URL, argv or file"
     },
     "tickets.propose": {
-      "fields": "A map of Jira field name or id to text or a list of words. proposals::by_name refuses a name the move or type Jira lists does not have and turns a choice's name into its id; forms::fill then checks each answer by the field's kind. Keys and values are stored and shown as text; none becomes a path, URL, argv or file"
+      "fields": "A map of the tracker's field name or id to text or a list of words. proposals::by_name refuses a name the move or type the tracker lists does not have and turns a choice's name into its id; forms::fill then checks each answer by the field's kind. Keys and values are stored and shown as text; none becomes a path, URL, argv or file"
     },
     "tickets.editProposal": {
-      "write": "The typed change (tickets::write::Write: comment, transition or create) that tickets.comment, tickets.transition and tickets.create take as flat parameters. Write::checked bounds and normalises it and Service::describe checks it with Jira before it is stored; it is sent only by tickets.approveProposal"
+      "write": "The typed change (tickets::write::Write: comment, transition or create) that tickets.comment, tickets.transition and tickets.create take as flat parameters. Write::checked bounds and normalises it and Service::describe checks it with the tracker before it is stored; it is sent only by tickets.approveProposal"
     },
     "launch.prewarm": {
       "$": "The launch.spawn payload, as agents.spawn's: transformed into a provider launch plan by agent_spawn::spawn_owned (Role::Prewarm), which refuses templates, so templateParams never render. cancel and resumeSessionId on the discard form only select which held pre-warm is discarded."

@@ -1726,7 +1726,7 @@ fn link_updates_render_as_workspacer_cards_not_user_bubbles(cx: &mut TestAppCont
 #[gpui::test]
 fn ticket_updates_render_as_workspacer_cards(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);
-    let text = "[ticket] Updates on PROJ-7 Fix login https://acme.atlassian.net/browse/PROJ-7 (2 new):\n\n- Status changed from Open to Done by lead (event ticket-done)\n\n- New comment (event comment)\n  ada:\n  > Thanks\n\nThis is information from Jira.";
+    let text = "[ticket] Updates on PROJ-7 Fix login https://acme.atlassian.net/browse/PROJ-7 (2 new):\n\n- Status changed from Open to Done by lead (event ticket-done)\n\n- New comment (event comment)\n  ada:\n  > Thanks\n\nThis is information from the issue tracker.";
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(fleet_wake_view(text, false)), window, cx)

@@ -181,7 +181,7 @@ impl Workspace {
         }
         if inbox.sources.is_empty() {
             return page.child(features::empty_note(
-                "None of your projects has a GitHub or Azure DevOps remote.",
+                "None of your projects has a remote on a pull request provider.",
                 p,
             ));
         }

@@ -39,10 +39,10 @@ function changeHtml(p) {
 function actionsHtml(p, { more }) {
   const off = tickets.stale || tickets.sending.size || !bus.connected ? ' disabled' : '';
   const id = esc(p.id), kind = tickets.sending.get(p.id);
-  if (kind) return `<div class="tk-wait">${spinner()}<span>${kind === 'approve' ? 'Sending to Jira…' : 'Sending…'}</span></div>`;
+  if (kind) return `<div class="tk-wait">${spinner()}<span>${kind === 'approve' ? `Sending to ${esc(tickets.tracker(p))}…` : 'Sending…'}</span></div>`;
   if (p.state === 'uncertain') {
     return `<div class="row2"><button class="btn block" data-tk-resolve="no" data-id="${id}" data-tk-settle${off}>Put away</button>
-      <button class="btn block" data-tk-resolve="yes" data-id="${id}" data-tk-settle${off}>It is in Jira</button></div>`;
+      <button class="btn block" data-tk-resolve="yes" data-id="${id}" data-tk-settle${off}>It is in ${esc(tickets.tracker(p))}</button></div>`;
   }
   if (tickets.waits(p)) {
     return `<div class="row2 ratio"><button class="btn block" data-tk-reject data-id="${id}"${off}>Reject…</button>
@@ -78,7 +78,7 @@ export function cardHtml(p, { chat = false, more = 0 } = {}) {
     ${out ? `<div class="tk-out${out[0] ? ` t-${out[0]}` : ''}" role="status">${esc(out[1])}</div>` : ''}
     ${by ? `<div class="faint small">${esc(by)}</div>` : ''}
     ${note ? `<div class="tk-out t-error" role="alert">${esc(plain(note))}</div>` : ''}
-    ${url ? `<a class="tk-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic('external-link', 's14')}Open in Jira</a>` : ''}
+    ${url ? `<a class="tk-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic('external-link', 's14')}Open in ${esc(tickets.tracker(p))}</a>` : ''}
     ${actionsHtml(p, { more })}
   </div>`;
 }
@@ -199,7 +199,7 @@ export function mount(root, ctx, id) {
   }
   let last = '';
   function update() {
-    $('[data-lead]').textContent = 'Agents propose; nothing changes in Jira until you approve it.' + (bus.connected ? '' : ' Reconnecting…');
+    $('[data-lead]').textContent = 'Agents propose; nothing changes in your tracker until you approve it.' + (bus.connected ? '' : ' Reconnecting…');
     const now = html();
     if (now !== last) { box.innerHTML = now; last = now; }
     settle.after();

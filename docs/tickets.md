@@ -1,9 +1,14 @@
-# Jira tickets
+# Tickets
 
-Workspacer reads Jira as you: tickets assigned to you, one ticket's
-description, comments and attachments, and search. From the native app you
-can also comment on a ticket, move it and create one. It changes Jira only
-when you press the button for it, or approve what an agent proposes.
+Workspacer reads your issue tracker as you: tickets assigned to you, one
+ticket's description, comments and attachments, and search. The tracker can be
+Jira, or the issues of a GitLab or Gitea server. From the native app you can
+also comment on a ticket, move it and create one. It changes a ticket only when
+you press the button for it, or approve what an agent proposes.
+
+This page says Jira where it is about Jira's own settings or limits. The rest
+works the same on GitLab and Gitea; see
+[what differs](#what-differs-on-gitlab-and-gitea).
 
 ## Set up Jira
 
@@ -30,6 +35,27 @@ Then sign in, one of two ways:
   can only be read: changing them needs an API token.
 
 The Tickets page shows who you are signed in as, or what is missing.
+
+## Set up GitLab or Gitea issues
+
+Sign the hub in to the server first, as for
+[pull requests](pull-requests.md#set-up-gitlab-or-gitea). Then list the
+repositories whose issues are your tickets in `config.yaml`:
+
+```yaml
+tickets:
+  gitlab:
+    projects: [group/sub/app]
+  gitea:
+    projects: [owner/repo]
+```
+
+Nothing is read from a repository you did not list, also when an agent or a
+link names it. You can use Jira, GitLab and Gitea at the same time: the lists
+show the tickets of all of them, and say so when one cannot be read.
+
+An issue's key is `owner/repo#12`, with the repository written as it is on the
+server (`group/sub/app#12`).
 
 ## Start work on a ticket
 
@@ -119,7 +145,8 @@ from how the ticket is then: what happened in between is not sent.
 - Only the hub's owner can mute and unmute. An agent cannot.
 - A session gets updates for the first five tickets that are not muted.
   Session details says which are over the limit.
-- Only tickets on the Jira site in `config.yaml` are followed.
+- Only tickets on a site in `config.yaml` are followed; on GitLab and Gitea,
+  only those in a repository listed there.
 
 To turn updates off everywhere, use Settings > Workspace > Ticket updates, or:
 
@@ -127,6 +154,22 @@ To turn updates off everywhere, use Settings > Workspace > Ticket updates, or:
 tickets:
   notifyAgent: false
 ```
+
+## What differs on GitLab and Gitea
+
+- An issue is Open or Closed. Those are its two statuses, so **Start work** has
+  no move to an in-progress status to offer.
+- There is one type, Issue, and one other field when you create one: the
+  assignee, which is you or nobody. There are no parents, sub-tasks or
+  priorities.
+- Text is sent as Markdown. On GitLab, a line that would run a
+  [quick action](https://docs.gitlab.com/user/project/quick_actions/), such as
+  `/close`, is sent so that it stays text.
+- Attachments open in the browser. On GitLab they are links in the text and are
+  not listed.
+- Gitea does not say who edited a description, so an update about one does not
+  either.
+- A search with `#12` or `12` tries that number in every listed repository.
 
 ## What agents can do
 

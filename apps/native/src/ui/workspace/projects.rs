@@ -1807,7 +1807,7 @@ impl Workspace {
                     _ => value
                         .problem
                         .clone()
-                        .unwrap_or_else(|| "No GitHub or Azure DevOps remote found.".to_owned()),
+                        .unwrap_or_else(|| "No remote on a pull request provider found.".to_owned()),
                 }
             }
         });

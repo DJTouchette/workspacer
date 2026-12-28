@@ -1,10 +1,46 @@
 # Pull requests
 
-Workspacer works with pull requests on GitHub and Azure DevOps as you: the
-hub uses the `gh` or `az` sign-in of the machine it runs on. This page covers
-reviewing other people's pull requests from the native app. A pull request
+Workspacer works with pull requests on GitHub, Azure DevOps, GitLab (merge
+requests) and Gitea as you. For GitHub and Azure DevOps the hub uses the `gh`
+or `az` sign-in of the machine it runs on; GitLab and Gitea need a token, see
+below. The rest of this page covers reviewing other people's pull requests
+from the native app. A pull request
 linked to a session is read, watched and answered from that session's Pull
 request page.
+
+## Set up GitLab or Gitea
+
+Add the server to `config.yaml` on the machine the hub runs on. There is no
+form for it in Settings yet.
+
+```yaml
+gitServers:
+  gitlab:
+    site: https://gitlab.acme.com             # left out: https://gitlab.com
+    tokenFile: ~/.config/workspacer/gitlab-token
+  gitea:
+    site: https://git.acme.com
+    tokenFile: ~/.config/workspacer/gitea-token
+```
+
+- Create the token on the server and save it in the file `tokenFile` names,
+  readable only by you. GitLab: a personal access token with the `api` scope.
+  Gitea: one that may read and write repositories and issues, and read the
+  user. `GITLAB_TOKEN` or `GITEA_TOKEN` in the hub's environment works too and
+  goes first.
+- `site` is the server's root. It must be `https`, except on this computer
+  (`http://localhost:3000`). A server under a path (`https://acme.com/git`) is
+  not supported, and neither are two servers of one kind.
+- The token is sent to that site only. A repository on another host is not
+  recognised, whatever its remote is called.
+- To push a branch for a new pull request, git needs a sign-in of its own, such
+  as an SSH key or a credential helper. The token is not used for that.
+
+Forgejo speaks nearly the same language as Gitea and may work with the `gitea`
+settings, but this is not tested.
+
+To use issues of these servers as tickets, see
+[tickets](tickets.md#set-up-gitlab-or-gitea-issues).
 
 ## Pull requests waiting for you
 

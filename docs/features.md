@@ -82,11 +82,11 @@ had is listed under [What is not here](#what-is-not-here).
 |---|---|---|
 | Changes | Everything the branch changed against its base, committed or not, plus changed files, all files and commits. Stage by file, commit, push, pull. Pick lines to quote in a message, copy, or open in the editor. See [branch-review.md](branch-review.md) | Working |
 | Push | Publishes the checked-out branch under its own name. Never forced | Working |
-| Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in. Agents can open one with `create_pull_request` | Partial (not yet tried against the live services) |
+| Create a pull request | Title and description drafted from the commits, or written by a model. Opens it as you on GitHub, GitHub Enterprise or Azure DevOps, with the `gh` or `az` sign-in, or on GitLab or Gitea with a token. Agents can open one with `create_pull_request` | Partial (tried against real GitLab and Gitea servers, not yet against live GitHub or Azure DevOps) |
 | Follow a pull request | A session is linked to its branch's pull request. The agent hears about comments, reviews, failed checks, conflicts and the merge while it is idle, and can answer threads | Working |
 | Review pull requests | The ones waiting for your review and your own. Comment, approve or request changes. "Review with an agent" checks it out in a worktree without its hooks or project settings, and drafts only. See [pull-requests.md](pull-requests.md) | Partial (tested against stand-ins only) |
-| Jira tickets | Read, comment, move and create tickets. "Start work" fills in a session from one. A linked session's agent is told what others change. See [tickets.md](tickets.md) | Partial (tested against a stand-in for Jira only) |
-| Ticket changes from agents | An agent proposes, you approve the exact version shown, in the app or on a phone you allowed to. This covers Workspacer's tools, and not an agent's own shell | Partial (tested against a stand-in for Jira only) |
+| Tickets from Jira, GitLab or Gitea | Read, comment, move and create tickets. "Start work" fills in a session from one. A linked session's agent is told what others change. See [tickets.md](tickets.md) | Partial (tested against real GitLab and Gitea servers, but only against a stand-in for Jira) |
+| Ticket changes from agents | An agent proposes, you approve the exact version shown, in the app or on a phone you allowed to. This covers Workspacer's tools, and not an agent's own shell | Partial (as above) |
 | Files and terminal | A file tree with a code editor and Markdown preview, and one shell per session in its folder | Working |
 
 ## Jobs
@@ -141,7 +141,8 @@ had is listed under [What is not here](#what-is-not-here).
 
 - Line comments on a local diff, staging part of a file, and merging a pull
   request.
-- GitLab, Bitbucket, Azure DevOps Server, and ticket systems other than Jira.
+- Bitbucket, Azure DevOps Server, and ticket systems other than Jira, GitLab
+  and Gitea (so not Linear, GitHub Issues or Azure Boards).
 - User accounts, single sign-on or team administration. One hub serves one person.
 - A sandbox. Worktrees separate branches.
 - Plugins in the app. The hub can load them, but the native app does not support

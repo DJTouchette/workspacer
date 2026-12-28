@@ -125,14 +125,15 @@ async fn gitlab_issues_are_listed_found_and_read() {
         ("Team/app#2", "Closed")
     );
     assert_eq!(ticket.url, format!("{}/Team/app/-/issues/2", desk.site));
-    let asked = desk.seen.lock().unwrap();
-    let list = asked
-        .iter()
-        .find(|s| s.path.ends_with("app/issues"))
-        .unwrap();
-    assert_eq!(decoded(&list.query, "assignee_username"), "dj");
-    assert_eq!(list.auth, "Bearer secret");
-    drop(asked);
+    {
+        let asked = desk.seen.lock().unwrap();
+        let list = asked
+            .iter()
+            .find(|s| s.path.ends_with("app/issues"))
+            .unwrap();
+        assert_eq!(decoded(&list.query, "assignee_username"), "dj");
+        assert_eq!(list.auth, "Bearer secret");
+    }
 
     let found = desk.service.search("1", 50).await.unwrap();
     let keys: Vec<_> = found.tickets.iter().map(|t| t.key.as_str()).collect();
@@ -247,6 +248,39 @@ async fn gitlab_changes_are_sent_once_as_text() {
             .unwrap()
             .starts_with('/')
     );
+}
+
+/// Only a ticket on the configured site, in a listed repository, is read for
+/// news, and only by its own tracker's watch.
+#[tokio::test]
+async fn an_attached_issue_is_watched_on_its_own_site_only() {
+    use crate::services::sessions::session_references::{Draft, Source, admit};
+    let desk = desk(TrackerId::Gitlab, json!({}), gitlab(|_| None)).await;
+    let site = desk.service.site(TrackerId::Gitlab);
+    assert_eq!(site.as_deref(), Some(desk.site.as_str()));
+    let watched = |on: TrackerId, url: &str| {
+        let draft = Draft {
+            url: Some(url.into()),
+            ..Default::default()
+        };
+        let key = admit(draft, Source::User, 1).unwrap().watched_key()?;
+        desk.service.watched(on, site.as_deref(), &key, Some(url))
+    };
+    // As GitLab links it, and as Workspacer does.
+    for page in ["work_items", "issues"] {
+        let url = format!("{}/team/app/-/{page}/1", desk.site);
+        let key = watched(TrackerId::Gitlab, &url);
+        assert_eq!(key.as_deref(), Some("Team/app#1"), "{url}");
+        assert_eq!(watched(TrackerId::Gitea, &url), None);
+        assert_eq!(watched(TrackerId::Jira, &url), None);
+    }
+    for url in [
+        "https://elsewhere.test/team/app/-/issues/1".to_owned(),
+        "https://github.com/team/app/issues/1".to_owned(),
+        format!("{}/other/app/-/issues/1", desk.site),
+    ] {
+        assert_eq!(watched(TrackerId::Gitlab, &url), None, "{url}");
+    }
 }
 
 #[tokio::test]

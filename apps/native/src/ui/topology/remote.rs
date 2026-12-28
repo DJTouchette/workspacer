@@ -488,7 +488,7 @@ impl Workspace {
                 pairing.approves_tickets,
                 busy,
                 "Can approve ticket changes",
-                "Whoever holds this device can approve or reject what agents want to change in Jira, as you.",
+                "Whoever holds this device can approve or reject what agents want to change in your issue tracker, as you.",
                 |id, enabled| RemoteAction::TicketApprovals { id, enabled },
                 cx,
             ));

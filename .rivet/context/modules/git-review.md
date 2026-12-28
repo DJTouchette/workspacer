@@ -302,8 +302,8 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
 
 ## Watching attached tickets (Rust hub)
 
-`sessions/service/ticket_watch.rs` is the Jira `Adapter` of the same watch
-(`docs/tickets.md` has the behaviour). The watch runs when there is a pull
+`sessions/service/ticket_watch.rs` is the ticket `Adapter` of the same watch
+(`docs/tickets.md` has the behaviour), one instance for each tracker. The watch runs when there is a pull
 request service or a ticket service.
 
 - Tickets are read in batches, so the adapter paces itself: `look()` runs
@@ -314,7 +314,8 @@ request service or a ticket service.
   are read in full. Jira refuses the whole search (400) for one key it does
   not know, so a refused batch is halved until the bad keys stand alone. Any
   other error, and 429 with its Retry-After, waits and is never news.
-- What an agent knows of a ticket is in `<config>/ticket-watch.json`: status,
+- What an agent knows of a ticket is in `<config>/ticket-watch.json`
+  (`ticket-watch-gitlab.json`, `ticket-watch-gitea.json`): status,
   a fingerprint of the description, the newest comment ids. It moves only on
   a delivered message. Muting or detaching drops it, so unmuting starts afresh
   instead of sending everything missed.
@@ -329,6 +330,28 @@ request service or a ticket service.
   attaching again would unmute.
   A job runs with the owner's authority too, so `Caller::hub_service` marks the
   hub's own services and `write::in_person` leaves them out.
+
+## Adding a pull request provider or a tracker
+
+- Pull requests: implement `GitProvider` (`pull_requests/`), add the arm to
+  `with_provider!` and a `Kind` in `remote.rs`. Tickets: implement
+  `TicketProvider` (`tickets/tracker.rs`), add the arm to `with_tracker!` and a
+  `TrackerId`. No dynamic dispatch, no provider parameter on a ticket call:
+  `Service::route` reads the tracker from the key (`PROJ-12` is Jira's,
+  `owner/repo#12` belongs to the server whose `projects` list it).
+- `servers.rs` holds what both sides of a self-hosted server share: site and
+  token. A token goes only to the configured site, because a remote or a pasted
+  URL can name any host. `servers::plain` keeps text from running GitLab quick
+  actions; every body sent to GitLab goes through it.
+- `links.rs` keeps an entry of `pr-links.json` it cannot read and writes it
+  back, so an older hub does not lose what a newer one linked.
+- Seen on real servers (GitLab 19.7, Gitea 28.5), not in their docs: Gitea says
+  `mergeable: false` for every draft and while it still computes it; its issue
+  search matches whole words only; `/issues/N` also answers with pull requests;
+  its `updated_at` has whole seconds. GitLab links an issue as
+  `/-/work_items/N`, and `/-/issues/N` still works.
+- `pull_requests/live_tests.rs` says how to run the ignored `live_*` tests
+  against real servers. The stand-in tests were written from their answers.
 
 ## Reviewing other people's pull requests
 

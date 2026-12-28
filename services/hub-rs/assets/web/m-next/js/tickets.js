@@ -20,7 +20,7 @@ export const sending = new Map();
 /** id -> what went wrong with the last decision about it. */
 export const notes = new Map();
 
-/** Jira is read, then written: the hub itself allows 150 s. */
+/** The tracker is read, then written: the hub itself allows 150 s. */
 const ANSWER_MS = 155000;
 const WAITS = ['pending', 'failed', 'uncertain'];
 export const waits = (p) => WAITS.includes(p.state);
@@ -113,16 +113,19 @@ export function headline(p) {
 export const asker = (p) => plain((p.session || {}).name || (p.session || {}).project || 'An agent');
 export const approveLabel = (p) => (p.state === 'failed' ? 'Approve again'
   : { comment: 'Approve and post', transition: 'Approve and move', create: 'Approve and create' }[(p.write || {}).op]);
+/** What the tracker it would change is called; a hub that knows only Jira
+ *  does not say. */
+export const tracker = (p) => plain((p.shown || {}).tracker) || 'Jira';
 /** [tone, words] for how it stands. */
 export function standing(p) {
   switch (p.state) {
     case 'pending': return ['warning', 'Wants your approval'];
-    case 'applying': return ['accent', 'Being sent to Jira'];
-    case 'failed': return ['error', 'Not done: Jira refused it'];
-    case 'uncertain': return ['warning', 'May be in Jira: look before you decide'];
-    case 'applied': return ['success', p.outcome ? 'Done' : 'Done, as you found in Jira'];
+    case 'applying': return ['accent', `Being sent to ${tracker(p)}`];
+    case 'failed': return ['error', `Not done: ${tracker(p)} refused it`];
+    case 'uncertain': return ['warning', `May be in ${tracker(p)}: look before you decide`];
+    case 'applied': return ['success', p.outcome ? 'Done' : `Done, as you found in ${tracker(p)}`];
     case 'rejected': return ['muted', 'Rejected'];
-    case 'dismissed': return ['muted', 'Put away without an answer from Jira'];
+    case 'dismissed': return ['muted', `Put away without an answer from ${tracker(p)}`];
     case 'withdrawn': return ['muted', 'Taken back by the agent'];
     default: return ['muted', plain(p.state)];
   }
@@ -130,7 +133,7 @@ export function standing(p) {
 /** [tone, words] for what came of a decision; null when there is nothing. */
 export function outcome(p) {
   const o = p.outcome;
-  if (p.state === 'applying') return ['', 'Jira has not answered yet.'];
+  if (p.state === 'applying') return ['', `${tracker(p)} has not answered yet.`];
   if (p.state === 'rejected') return p.rejection ? ['', `The agent is told: ${plain(p.rejection)}`] : null;
   if (!o) return null;
   if (o.outcome === 'done') {

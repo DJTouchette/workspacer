@@ -147,7 +147,7 @@ impl ProjectMark {
 }
 
 /// A project's `git` settings in the hub's registry: the pull request
-/// provider (`github`, `azure-devops`; empty = decided from the remote) and
+/// provider (`github`, `azure-devops`, `gitlab`, `gitea`; empty = decided from the remote) and
 /// the remote to read (empty = `origin`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitSettings {
@@ -156,10 +156,12 @@ pub struct GitSettings {
 }
 
 impl GitSettings {
-    pub const PROVIDERS: [(&'static str, &'static str); 3] = [
+    pub const PROVIDERS: [(&'static str, &'static str); 5] = [
         ("", "Automatic"),
         ("github", "GitHub"),
         ("azure-devops", "Azure DevOps"),
+        ("gitlab", "GitLab"),
+        ("gitea", "Gitea"),
     ];
 
     pub(crate) fn parse(value: &Value) -> Self {
@@ -179,7 +181,7 @@ impl GitSettings {
         };
         ensure!(
             Self::PROVIDERS.iter().any(|(id, _)| *id == out.provider),
-            "Choose GitHub, Azure DevOps or Automatic"
+            "Choose GitHub, Azure DevOps, GitLab, Gitea or Automatic"
         );
         ensure!(
             out.remote.len() <= 100
@@ -1459,7 +1461,7 @@ mod tests {
         assert_eq!(saved["projects"]["/a"]["label"], "Renamed");
         for bad in [
             GitSettings {
-                provider: "gitlab".into(),
+                provider: "bitbucket".into(),
                 ..Default::default()
             },
             GitSettings {

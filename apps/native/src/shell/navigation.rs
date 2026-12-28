@@ -158,10 +158,10 @@ pub struct Settings {
     /// Projects whose new agents start in an isolated git worktree, by hub
     /// identity: the New session form's switch, remembered per project.
     pub isolated_worktrees: BTreeMap<String, BTreeSet<String>>,
-    /// The folder work on each Jira project's tickets last started in, by hub
+    /// The folder work on each tracker project's tickets last started in, by hub
     /// identity and project key.
     pub ticket_projects: BTreeMap<String, BTreeMap<String, String>>,
-    /// The Jira project a ticket was last created in, by hub identity.
+    /// The tracker project a ticket was last created in, by hub identity.
     pub ticket_create_project: BTreeMap<String, String>,
     /// "Start work" also moves the ticket to its in-progress status.
     pub ticket_start_moves: bool,
@@ -299,7 +299,7 @@ impl Settings {
         }
     }
 
-    /// The folder tickets of Jira project `key` last started in on hub `scope`.
+    /// The folder tickets of project `key` last started in on hub `scope`.
     pub fn ticket_project(&self, scope: &str, key: &str) -> Option<&str> {
         self.ticket_projects
             .get(scope)?

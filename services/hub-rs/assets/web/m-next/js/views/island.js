@@ -35,7 +35,7 @@ export function prRows(s) {
   const web = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
   const same = (u) => web(u).toLowerCase().replace(/\/+$/, '');
   const pr = s.pullRequest && web(s.pullRequest.url) ? s.pullRequest : null;
-  const rows = pr ? [{ url: pr.url, name: `Pull request${pr.number ? ` ${pr.provider === 'azure-devops' ? '!' : '#'}${pr.number}` : ''}`, text: prText(pr), title: pr.title, bad: pr.state !== 'merged' && pr.state !== 'closed' && !!pr.checks && pr.checks.state === 'failing' }] : [];
+  const rows = pr ? [{ url: pr.url, name: `Pull request${pr.number ? ` ${['azure-devops', 'gitlab'].includes(pr.provider) ? '!' : '#'}${pr.number}` : ''}`, text: prText(pr), title: pr.title, bad: pr.state !== 'merged' && pr.state !== 'closed' && !!pr.checks && pr.checks.state === 'failing' }] : [];
   for (const r of Array.isArray(s.references) ? s.references : []) {
     if (!r || r.kind !== 'pullRequest' || !web(r.url) || rows.some((x) => same(x.url) === same(r.url))) continue;
     const n = (/(\d+)$/.exec(String(r.key || '')) || /\/(\d+)\/?$/.exec(r.url) || [])[1];

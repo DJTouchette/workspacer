@@ -46,7 +46,7 @@ async fn watch(live: Live, on: TrackerId) -> Result<()> {
         let (service, references) = (service.clone(), references.clone());
         let mut tickets = Tickets::new(on, &rig.sessions, service, references, Some(record));
         tickets.look().await;
-        Watch::default().pass(&rig, &mut tickets).await;
+        Watch::default().pass(&rig, &tickets).await;
         std::mem::take(&mut *rig.sent.lock().unwrap())
     };
     assert!(pass(on).await.is_empty(), "what is there is known");

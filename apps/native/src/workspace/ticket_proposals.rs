@@ -167,6 +167,8 @@ pub struct Proposal {
     pub project: String,
     pub reason: String,
     pub change: Change,
+    /// What the tracker it would change is called.
+    pub tracker: &'static str,
     /// The ticket's title; empty for a new ticket.
     pub title: String,
     pub url: String,
@@ -230,6 +232,12 @@ impl Proposal {
             project: text(&row["session"]["project"]),
             reason: text(&row["reason"]),
             change: Change::parse(&row["write"])?,
+            tracker: match shown["tracker"].as_str() {
+                Some("GitLab") => "GitLab",
+                Some("Gitea") => "Gitea",
+                // A hub that knows no other does not say.
+                _ => "Jira",
+            },
             title: text(&shown["title"]),
             url: text(&shown["url"]),
             from: text(&shown["from"]),
