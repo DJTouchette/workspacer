@@ -320,6 +320,14 @@ impl Workspace {
         self.settings.tool_rail && !narrow && self.chat_width >= px(CHAT_WIDTH + 2. * RAIL_ROOM)
     }
 
+    /// Whether the live rail shows, and with it the pull request and the
+    /// background work, which the title then leaves out.
+    pub(in crate::ui) fn live_rail_shows(&self, narrow: bool) -> bool {
+        self.tools_float(narrow)
+            && self.rail_card() == RailCard::Live
+            && self.viewed_child().is_none()
+    }
+
     /// The session's tools in a floating pill at the chat's right edge,
     /// centred between the title and the composer.
     fn render_tool_rail(&self, enabled: bool, cx: &mut Context<Self>) -> Div {

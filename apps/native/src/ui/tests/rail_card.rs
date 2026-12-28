@@ -15,6 +15,7 @@ fn open(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, card: Rai
         .filter(|s| s.id == "a")
     {
         session.pull_request = link.clone();
+        session.background_tasks = 2;
     }
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -51,6 +52,28 @@ fn every_card_keeps_the_tools_and_yields_to_the_pill_when_narrow(cx: &mut TestAp
         assert_eq!(this.rail_card(), RailCard::Tools, "{:?}", this.chat_width)
     });
     assert!(visual.debug_bounds("tool-rail").is_some());
+}
+
+/// The live rail takes the pull request and the background work out of the
+/// title; where it does not fit, the title has them again.
+#[gpui::test]
+fn the_live_rail_and_the_title_never_both_count(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let shown = |visual: &mut VisualTestContext| {
+        visual.update(|window, _| {
+            window.clear_debug_bounds();
+            window.refresh();
+        });
+        visual.run_until_parked();
+        ["title-pr", "title-tasks", "rail-live-pr", "rail-live-tasks"]
+            .map(|id| visual.debug_bounds(id).is_some())
+    };
+    open(&workspace, &mut visual, RailCard::Live, 1800.);
+    assert_eq!(shown(&mut visual), [false, false, true, true]);
+    open(&workspace, &mut visual, RailCard::Live, 1300.);
+    assert_eq!(shown(&mut visual), [true, true, false, false]);
+    open(&workspace, &mut visual, RailCard::Tools, 1800.);
+    assert_eq!(shown(&mut visual), [true, true, false, false]);
 }
 
 /// A suggested request is written into the composer, never sent.

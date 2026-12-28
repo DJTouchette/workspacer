@@ -4,6 +4,7 @@
 //! Settings → General → Layout switches between them. Where the chat is too
 //! narrow for the chosen one, the plain tool pill stands in.
 use super::*;
+use crate::ui::sessions::background_tasks::background_count;
 use crate::ui::usage::cache;
 use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::plan as task_plan;
@@ -710,8 +711,7 @@ impl Workspace {
     /// 5. Live rail: the same pill, its icons carrying their own figures.
     fn render_live_rail(&self, session: &Session, enabled: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let cell = |id: &'static str, tip: String| {
-            let tip = SharedString::from(tip);
+        let cell = |id: &'static str, tip: SharedString| {
             chrome::interactive_control(div().id(id), p, true)
                 .debug_selector(move || id.into())
                 .w_full()
@@ -728,10 +728,11 @@ impl Workspace {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         };
         let icon = |icon: Icon, color: u32| icon.size(px(icon_size::XL)).text_color(rgb(color));
-        let running = bg::running(&session.tasks);
+        let tasks = background_count(session);
         // Context stays out: the title's gauge has it.
-        let figures =
-            running > 0 || session.pull_request.is_some() || self.rail_changes(session).is_some();
+        let figures = tasks.is_some()
+            || session.pull_request.is_some()
+            || self.rail_changes(session).is_some();
         div()
             .debug_selector(|| "rail-live".into())
             .occlude()
@@ -749,12 +750,15 @@ impl Workspace {
             .gap_1()
             .when_some(self.rail_changes(session), |d, (all, _, turns)| {
                 d.child(
-                    cell("rail-live-changes", format!("Changes over {turns} turns"))
-                        .child(icon(lucide("lucide/file-diff.svg"), p.muted))
-                        .child(delta(all.0, all.1, p).flex_col().items_center().gap_0())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_feature(Screen::Changes, window, cx)
-                        })),
+                    cell(
+                        "rail-live-changes",
+                        format!("Changes over {turns} turns").into(),
+                    )
+                    .child(icon(lucide("lucide/file-diff.svg"), p.muted))
+                    .child(delta(all.0, all.1, p).flex_col().items_center().gap_0())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_feature(Screen::Changes, window, cx)
+                    })),
                 )
             })
             .when_some(session.pull_request.as_ref(), |d, link| {
@@ -765,7 +769,7 @@ impl Workspace {
                         pull_request::need_color(*need, p)
                     });
                 d.child(
-                    cell("rail-live-pr", pull_request::chip_tip(link, p))
+                    cell("rail-live-pr", pull_request::chip_tip(link, p).into())
                         .child(icon(pull_request::icon(), color))
                         .child(div().text_color(rgb(color)).child(link.short()))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -773,15 +777,14 @@ impl Workspace {
                         })),
                 )
             })
-            .when(running > 0, |d| {
+            .when_some(tasks, |d, (running, tip)| {
+                let color = if running > 0 { p.busy } else { p.muted };
                 d.child(
-                    cell(
-                        "rail-live-tasks",
-                        format!("{running} running in the background"),
-                    )
-                    .child(icon(Icon::new(IconName::LayoutDashboard), p.busy))
-                    .child(div().text_color(rgb(p.busy)).child(running.to_string()))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_tasks(window, cx))),
+                    cell("rail-live-tasks", tip)
+                        .when(self.tasks.open, |d| d.bg(rgb(p.selected)))
+                        .child(icon(Icon::new(IconName::LayoutDashboard), color))
+                        .child(div().text_color(rgb(color)).child(running.to_string()))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_tasks(window, cx))),
                 )
             })
             .when(figures, |d| {

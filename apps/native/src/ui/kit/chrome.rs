@@ -1204,7 +1204,11 @@ impl Workspace {
                     .map(|s| self.status_chips(s, narrow, cx))
                     .unwrap_or_default(),
             )
-            .children(session.and_then(|session| self.render_tasks_chip(session, cx)))
+            .children(
+                session
+                    .filter(|_| !self.live_rail_shows(narrow))
+                    .and_then(|session| self.render_tasks_chip(session, cx)),
+            )
             .children(session.and_then(|session| self.render_browser_chip(session, cx)))
     }
 
