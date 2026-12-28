@@ -290,7 +290,7 @@ impl Sessions {
     }
 
     /// The user ended `id` after it was paused.
-    fn marked_ended(&self, id: &str) -> bool {
+    pub(super) fn marked_ended(&self, id: &str) -> bool {
         let open = self.roster.open.as_ref();
         open.is_some_and(|open| open.marked_ended(id))
     }

@@ -286,7 +286,7 @@ impl Sessions {
             return;
         };
         let turn = TurnEnd::read(&row["lastTurn"]);
-        let carried = if !turn.is_some_and(|turn| turn.at == reset.turn) {
+        let carried = if !turn.is_some_and(|turn| turn.at == reset.turn) || self.marked_ended(id) {
             // The user went on, or ended it, in the meantime.
             self.queue.set_at_reset(id, None).await
         } else {

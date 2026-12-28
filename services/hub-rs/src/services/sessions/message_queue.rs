@@ -510,6 +510,11 @@ impl Queues {
             return row;
         };
         let held = queue.held(&row);
+        // Once another turn ended after the one it was asked for, nothing is
+        // sent at the reset (see `carry_on`): the row does not say it is.
+        let at_reset = queue
+            .at_reset
+            .filter(|reset| row["lastTurn"]["at"].as_i64() == Some(reset.turn));
         if let Some(object) = row.as_object_mut() {
             object.insert("queuedMessages".into(), queue.wire());
             // A client that knows no hold shows a pause, which it can lift.
@@ -518,7 +523,7 @@ impl Queues {
                 Some(turn) => object.insert("queueHeld".into(), json!(turn)),
                 None => object.remove("queueHeld"),
             };
-            match &queue.at_reset {
+            match at_reset {
                 Some(reset) => object.insert("continuesAt".into(), json!(reset.at)),
                 None => object.remove("continuesAt"),
             };
@@ -2006,7 +2011,14 @@ mod tests {
             queues.set_at_reset("s3", None).await.unwrap();
         }
         let queues = Queues::open(path);
-        assert_eq!(queues.enrich(row("input"))["continuesAt"], 500);
+        let ended = |at: i64| {
+            let mut row = row("input");
+            row["lastTurn"] = json!({"outcome": "limit", "at": at});
+            row
+        };
+        assert_eq!(queues.enrich(ended(7))["continuesAt"], 500);
+        // The user went on, and another turn ended since.
+        assert!(queues.enrich(ended(8)).get("continuesAt").is_none());
         assert!(queues.due(499).is_empty());
         assert_eq!(queues.due(500), ["s1", "s2"]);
         for id in ["s1", "s2"] {
@@ -2015,7 +2027,7 @@ mod tests {
         assert_eq!(texts(&queues, "s1"), ["continue"]);
         assert_eq!(texts(&queues, "s2"), ["queued"]);
         assert!(queues.due(i64::MAX).is_empty());
-        let shown = queues.enrich(row("input"));
+        let shown = queues.enrich(ended(7));
         assert!(shown.get("continuesAt").is_none());
         assert!(shown["continuedAt"].as_i64().unwrap() > 0);
     }
