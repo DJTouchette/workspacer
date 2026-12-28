@@ -73,7 +73,7 @@ fn ctrl_j_opens_the_next_waiting_session_from_the_composer_too(cx: &mut TestAppC
     repaint(&mut visual);
     assert!(effects(&mut commands).is_empty());
     workspace.read_with(&visual, |this, _| {
-        assert!(this.extras.notice.contains("waiting for a decision"))
+        assert!(this.extras.notice.contains("needs you"))
     });
     show(
         &workspace,
@@ -97,6 +97,78 @@ fn ctrl_j_opens_the_next_waiting_session_from_the_composer_too(cx: &mut TestAppC
             .debug_bounds("omni-item-action-next-waiting")
             .is_some()
     );
+}
+
+/// Ctrl+J with `view` shown: the session it opened, if any.
+fn jump(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+    view: View,
+) -> Option<String> {
+    show(workspace, visual, view);
+    effects(commands);
+    visual.simulate_keystrokes("ctrl-j");
+    repaint(visual);
+    effects(commands).into_iter().find_map(|c| match c {
+        Command::Select(id) => Some(id.to_string()),
+        _ => None,
+    })
+}
+
+#[gpui::test]
+fn ctrl_j_goes_to_a_failure_and_an_unread_finish_as_needs_you_lists_them(cx: &mut TestAppContext) {
+    use wks_native::kernel::turn::{TurnEnd, TurnOutcome};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let ended = |outcome| {
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster)[1].last_turn = Some(TurnEnd {
+            outcome,
+            reason: None,
+            reply: None,
+            at: 1_000,
+        });
+        view
+    };
+    for (outcome, goes) in [
+        (TurnOutcome::Failed, true),
+        (TurnOutcome::SignIn, true),
+        (TurnOutcome::Interrupted, true),
+        (TurnOutcome::Limit, false),
+        (TurnOutcome::Stopped, false),
+        (TurnOutcome::Finished, false),
+    ] {
+        let went = jump(&workspace, &mut visual, &mut commands, ended(outcome));
+        assert_eq!(went.as_deref(), goes.then_some("b"), "{outcome:?}");
+    }
+    let unread = || {
+        let mut view = ended(TurnOutcome::Finished);
+        view.sessions
+            .set_unseen(super::finished_turns::unseen(1, &["b"]));
+        view
+    };
+    let went = jump(&workspace, &mut visual, &mut commands, unread());
+    assert_eq!(went.as_deref(), Some("b"));
+    // Set aside, it is not in Needs you: not even while Later is open.
+    let mut later = unread();
+    later.sessions.set_triage(Some(
+        wks_native::wire::dto::session_sets::triage_set(
+            &json!({"version":1,"later":{"b":{"until":null,"at":2_000}}}),
+        )
+        .unwrap(),
+    ));
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings.sidebar_view = wks_native::shell::navigation::SidebarView::Triage;
+            this.triage
+                .open
+                .insert(wks_native::shell::navigation::SessionSection::Later);
+            cx.notify()
+        })
+    });
+    let went = jump(&workspace, &mut visual, &mut commands, later);
+    assert_eq!(went, None);
 }
 
 #[gpui::test]

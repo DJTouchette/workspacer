@@ -295,3 +295,33 @@ async fn an_interrupt_nobody_answers_is_said_so() {
     wait().await;
     assert!(!unanswered(&agent));
 }
+
+/// A restarted engine learns a terminal agent's state from its old hooks,
+/// which must not make an old failure a new one.
+#[test]
+fn a_replay_keeps_when_the_recorded_turn_ended() {
+    let store = SessionStore::new();
+    let hooks = |error: &str| {
+        [
+            hook_with("UserPromptSubmit", "r", serde_json::json!({"prompt": "go"})),
+            hook_with(
+                "StopFailure",
+                "r",
+                serde_json::json!({"error": "server_error", "last_assistant_message": error}),
+            ),
+        ]
+    };
+    for event in hooks("API Error: 529") {
+        store.ingest(event);
+    }
+    let mut recorded = store.get("r").unwrap().last_turn.unwrap();
+    recorded.at -= 3_600_000;
+    store.restore_hook_state("r", &hooks("API Error: 529"));
+    assert_ne!(store.get("r").unwrap().last_turn.unwrap().at, recorded.at);
+    store.keep_turn_end("r", recorded.clone());
+    assert_eq!(store.get("r").unwrap().last_turn, Some(recorded.clone()));
+    // One that ended otherwise since is news.
+    store.restore_hook_state("r", &hooks("API Error: 500"));
+    store.keep_turn_end("r", recorded.clone());
+    assert_ne!(store.get("r").unwrap().last_turn, Some(recorded));
+}
