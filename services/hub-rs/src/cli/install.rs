@@ -71,6 +71,16 @@ fn install_to(source: &Path, directory: &Path, path: &OsStr, out: &mut dyn Write
         "workspacer"
     });
     install_binary(source, &destination, platform_link)?;
+    // The hub looks for the agent shim beside the program itself. A link leads
+    // back to it; a copy (Windows) needs one of its own.
+    let shim = source.with_file_name(format!("wks-shim{}", std::env::consts::EXE_SUFFIX));
+    if shim.is_file() && !std::fs::symlink_metadata(&destination)?.is_symlink() {
+        install_binary(
+            &shim,
+            &directory.join(shim.file_name().unwrap()),
+            platform_link,
+        )?;
+    }
     writeln!(
         out,
         "installed {} -> {}",
@@ -189,6 +199,8 @@ mod tests {
         std::fs::write(&source, b"rust artifact").unwrap();
         let directory = root.path().join("bin");
         std::fs::create_dir(&directory).unwrap();
+        let shim = format!("wks-shim{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(root.path().join(&shim), b"shim").unwrap();
         let alias = directory.join(if cfg!(windows) {
             "workspacer.exe"
         } else {
@@ -204,6 +216,8 @@ mod tests {
         install_to(&source, &directory, &path, &mut out).unwrap();
         assert!(!String::from_utf8(out).unwrap().contains("not on your PATH"));
         assert!(!directory.join("workspacer-rust").exists());
+        // A linked command finds the shim beside the program it leads to.
+        assert_eq!(directory.join(&shim).is_file(), cfg!(windows));
         assert!(!on_path(Path::new(""), OsStr::new("")));
         #[cfg(unix)]
         assert_eq!(
