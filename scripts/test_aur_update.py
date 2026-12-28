@@ -134,6 +134,11 @@ class SrcinfoTests(unittest.TestCase):
 class PackageFunctionTests(unittest.TestCase):
     """package() against the layout package-linux.sh writes."""
 
+    @staticmethod
+    def completions(tool):
+        return (f'share/bash-completion/completions/{tool}', f'share/zsh/site-functions/_{tool}',
+                f'share/fish/vendor_completions.d/{tool}.fish')
+
     def run_package(self, carch, release_arch, shim=True):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -147,6 +152,9 @@ class PackageFunctionTests(unittest.TestCase):
             'share/licenses/workspacer-native/Inter-LICENSE.txt': 0o644,
             'README.txt': 0o644, 'install.sh': 0o755, 'uninstall.sh': 0o755,
         }
+        for tool in ('workspacer', 'wks-tui'):
+            files[f'lib/workspacer-native/{tool}'] = 0o755
+            files.update({path: 0o644 for path in self.completions(tool)})
         if shim:
             files['lib/workspacer-native/wks-shim'] = 0o755
         for name, mode in files.items():
@@ -174,7 +182,12 @@ class PackageFunctionTests(unittest.TestCase):
                 'usr/share/icons/hicolor/scalable/apps/workspacer-native.svg',
                 'usr/share/licenses/workspacer-bin/LICENSE',
                 'usr/share/licenses/workspacer-bin/Inter-LICENSE.txt',
+                *(f'usr/{folder}/{tool}' for folder in ('bin', 'lib/workspacer-native')
+                  for tool in ('workspacer', 'wks-tui')),
+                *(f'usr/{path}' for tool in ('workspacer', 'wks-tui') for path in self.completions(tool)),
             })
+            for tool in ('workspacer', 'wks-tui'):
+                self.assertEqual(os.readlink(pkgdir / 'usr/bin' / tool), f'/usr/lib/workspacer-native/{tool}')
             self.assertEqual(os.readlink(pkgdir / 'usr/bin/wks-native'),
                              '/usr/lib/workspacer-native/wks-native')
             self.assertEqual((pkgdir / 'usr/lib/workspacer-native/wks-shim').stat().st_mode & 0o777, 0o755)

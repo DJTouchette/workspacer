@@ -300,6 +300,9 @@ pub enum Request {
     },
     /// How the hub reaches the issue tracker (`tickets.providers`).
     TicketProviders,
+    /// Whether the user's GitLab and Gitea servers answer
+    /// (`tickets.providers {servers: true}`), for Settings' Test button.
+    GitServers,
     /// The notes agents share, about the user and each project (`memory.list`).
     ProjectMemory,
     /// Delete one of them (`memory.forget`), answered with the refreshed
@@ -505,6 +508,7 @@ impl Policy for Request {
             | Self::PrSearch { .. }
             | Self::TicketSearch { .. }
             | Self::TicketProviders
+            | Self::GitServers
             | Self::ProjectMemory
             | Self::ForgetNote { .. }
             | Self::TicketsMine
@@ -569,6 +573,7 @@ impl Policy for Request {
             Self::PrSearch { .. } => "pr-search",
             Self::TicketSearch { .. } => "ticket-search",
             Self::TicketProviders => "ticket-providers",
+            Self::GitServers => "git-servers",
             Self::ProjectMemory => "project-memory",
             Self::ForgetNote { .. } => "project-memory-forget",
             Self::TicketsMine => "tickets-mine",
@@ -657,7 +662,7 @@ impl Policy for Request {
             Self::PrProviders => Some(methods::PR_PROVIDERS),
             Self::PrSearch { .. } => Some(methods::PR_SEARCH),
             Self::TicketSearch { .. } => Some(methods::TICKETS_SEARCH),
-            Self::TicketProviders => Some(methods::TICKETS_PROVIDERS),
+            Self::TicketProviders | Self::GitServers => Some(methods::TICKETS_PROVIDERS),
             Self::ProjectMemory => Some(methods::MEMORY_LIST),
             Self::ForgetNote { .. } => Some(methods::MEMORY_FORGET),
             Self::TicketsMine => Some(methods::TICKETS_MINE),
@@ -961,6 +966,11 @@ impl Request {
                     .await
             }
             Self::TicketProviders => backend.call(methods::TICKETS_PROVIDERS, json!({})).await,
+            Self::GitServers => {
+                backend
+                    .call(methods::TICKETS_PROVIDERS, json!({"servers": true}))
+                    .await
+            }
             Self::ProjectMemory => backend.call(methods::MEMORY_LIST, json!({})).await,
             Self::ForgetNote { id } => {
                 backend

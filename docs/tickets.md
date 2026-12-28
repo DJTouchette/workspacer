@@ -12,8 +12,8 @@ works the same on GitLab and Gitea; see
 
 ## Set up Jira
 
-The hub talks to Jira, so set this up on the machine the hub runs on. Add
-your site to `config.yaml` (or use Settings > Workspace in the native app):
+The hub talks to Jira, so set this up on the machine the hub runs on. Use
+Settings → Integrations in the native app, or add your site to `config.yaml`:
 
 ```yaml
 tickets:
@@ -39,8 +39,9 @@ The Tickets page shows who you are signed in as, or what is missing.
 ## Set up GitLab or Gitea issues
 
 Sign the hub in to the server first, as for
-[pull requests](pull-requests.md#set-up-gitlab-or-gitea). Then list the
-repositories whose issues are your tickets in `config.yaml`:
+[pull requests](pull-requests.md#set-up-gitlab-or-gitea). The repositories whose
+issues are your tickets go under **Projects whose issues are tickets** in the
+same form, which writes them to `config.yaml`:
 
 ```yaml
 tickets:

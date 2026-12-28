@@ -34,6 +34,7 @@ mod decisions;
 mod finished_turns;
 mod first_tidy;
 mod fresh_branch;
+mod git_servers;
 mod heavy_chat;
 mod history_screen;
 mod history_store;

@@ -7,6 +7,7 @@ pub(super) mod bus_commands;
 pub(super) mod closing;
 pub(super) mod diagnose;
 pub(super) mod features;
+pub(super) mod git_servers;
 pub(super) mod hub_settings;
 pub(super) mod launch_profiles;
 pub(super) mod navigation;

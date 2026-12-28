@@ -11,7 +11,8 @@ use crate::kernel::Provider;
 use crate::requests::Reply;
 use crate::shell::diagnose::Diagnosis;
 use crate::shell::hub_settings::{
-    ArtifactCleanup, HubSettings, JiraSettings, KeepWarm, MANAGER_PROVIDERS,
+    ArtifactCleanup, GitServer, GitServerSettings, HubSettings, JiraSettings, KeepWarm,
+    MANAGER_PROVIDERS,
 };
 use crate::shell::state::{ChildAccess, ExternalMcp, JobAccess};
 use crate::shell::updates::{Downloaded, UpdateCheck};
@@ -154,6 +155,19 @@ impl Reply for HubSettings {
                     .collect(),
                 jql: text(&jira["jql"]),
             },
+            git_servers: GitServer::ALL.map(|kind| {
+                let server = &reply["gitServers"][kind.id()];
+                GitServerSettings {
+                    site: text(&server["site"]),
+                    token_file: text(&server["tokenFile"]),
+                    projects: server["projects"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text)
+                        .collect(),
+                }
+            }),
         })
     }
 }

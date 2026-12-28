@@ -38,7 +38,7 @@ mod ui;
 use std::io::{self, Stdout};
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use crossterm::event::EventStream;
 use crossterm::execute;
 use crossterm::terminal::{
@@ -77,6 +77,10 @@ struct Cli {
     /// Auth token for the hub bus (when it requires one).
     #[arg(long, env = "HUB_TOKEN")]
     bus_token: Option<String>,
+
+    /// Print the completion script for a shell, for a package to install.
+    #[arg(long, hide = true, value_name = "SHELL")]
+    completions: Option<clap_complete::Shell>,
 }
 
 /// Where a hub on this machine listens unless told otherwise.
@@ -87,6 +91,10 @@ const DEFAULT_CLAUDEMON_URL: &str = "http://127.0.0.1:7891";
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(shell, &mut Cli::command(), "wks-tui", &mut io::stdout());
+        return Ok(());
+    }
     // Config is loaded before the daemons come up because it can name the hub
     // (`hubUrl` / `hubToken` in tui.json).
     let config = config::load();

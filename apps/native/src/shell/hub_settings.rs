@@ -36,6 +36,28 @@ impl HubChange {
         )
     }
 
+    /// Replace `gitServers.<kind>` and `tickets.<kind>.projects` with what
+    /// Settings shows, in one save. Blank fields clear a server: a save
+    /// cannot remove a key, and the hub reads a blank one as not set up.
+    pub fn git_server(kind: GitServer, server: &GitServerSettings) -> Self {
+        Self::new(
+            "",
+            json!({
+                "gitServers": {kind.id(): {
+                    "site": server.site,
+                    "tokenFile": server.token_file,
+                }},
+                "tickets": {kind.id(): {"projects": server.projects}},
+            }),
+        )
+    }
+
+    /// Whether the change writes at or under `pointer`.
+    pub fn touches(&self, pointer: &str) -> bool {
+        self.pointer.starts_with(pointer)
+            || self.pointer.is_empty() && self.value.pointer(pointer).is_some()
+    }
+
     pub(crate) fn patch(&self) -> Value {
         self.pointer
             .split('/')
@@ -167,6 +189,34 @@ pub fn hub_settings(config: &Value) -> Value {
             "projects": jira_projects,
             "jql": jira["jql"].as_str().map(str::trim).unwrap_or(""),
         },
+        "gitServers": GitServer::ALL
+            .into_iter()
+            .map(|kind| {
+                let server = &config["gitServers"][kind.id()];
+                let text = |key: &str| server[key].as_str().map(str::trim).unwrap_or("");
+                let projects: Vec<&str> = config["tickets"][kind.id()]["projects"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|project| !project.is_empty())
+                    .collect();
+                // As the hub reads it: left out, GitLab's own; blank with the
+                // token file, cleared.
+                let blank = |key: &str| server[key].is_string() && text(key).is_empty();
+                let public = kind == GitServer::Gitlab
+                    && server.is_object()
+                    && text("site").is_empty()
+                    && !(blank("site") && blank("tokenFile"));
+                let settings = json!({
+                    "site": if public { GITLAB_COM } else { text("site") },
+                    "tokenFile": text("tokenFile"),
+                    "projects": projects,
+                });
+                (kind.id().to_owned(), settings)
+            })
+            .collect::<serde_json::Map<_, _>>(),
     })
 }
 
@@ -233,6 +283,49 @@ pub struct HubSettings {
     pub diagnose_claude_model: String,
     /// `tickets.jira`.
     pub jira: JiraSettings,
+    /// GitLab and Gitea, in the order of [`GitServer::ALL`].
+    pub git_servers: [GitServerSettings; 2],
+}
+
+pub const GITLAB_COM: &str = "https://gitlab.com";
+
+/// A kind of git server the user may run and sign the hub in to by token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitServer {
+    Gitlab,
+    Gitea,
+}
+
+impl GitServer {
+    pub const ALL: [Self; 2] = [Self::Gitlab, Self::Gitea];
+
+    /// As in `gitServers`, `tickets` and the hub's trackers.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Gitlab => "gitlab",
+            Self::Gitea => "gitea",
+        }
+    }
+}
+
+/// `gitServers.<kind>`, and the repositories whose issues are tickets
+/// (`tickets.<kind>.projects`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitServerSettings {
+    pub site: String,
+    pub token_file: String,
+    pub projects: Vec<String>,
+}
+
+/// Parse comma- or whitespace-separated repositories (`"team/app, team/lib"`).
+pub fn parse_repositories(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !part.is_empty() && !out.iter().any(|known| known.eq_ignore_ascii_case(part)) {
+            out.push(part.to_owned());
+        }
+    }
+    out
 }
 
 /// `tickets.jira`: how the hub reaches Jira.
@@ -344,6 +437,10 @@ mod tests {
                     "projects": [],
                     "jql": "",
                 },
+                "gitServers": {
+                    "gitlab": {"site": "", "tokenFile": "", "projects": []},
+                    "gitea": {"site": "", "tokenFile": "", "projects": []},
+                },
             })
         );
         assert_eq!(
@@ -368,6 +465,33 @@ mod tests {
                 "jql": "project = PROJ",
             })
         );
+        let gitea = GitServerSettings {
+            site: "https://git.acme.com".into(),
+            token_file: "~/gitea-token".into(),
+            projects: parse_repositories(" team/app,Team/App\nteam/lib "),
+        };
+        assert_eq!(gitea.projects, ["team/app", "team/lib"]);
+        let change = HubChange::git_server(GitServer::Gitea, &gitea);
+        let mut saved = change.patch();
+        saved["gitServers"]["gitlab"] = json!({"site": "https://gitlab.acme.com"});
+        assert!(change.kept(&saved));
+        assert!(change.touches("/gitServers/gitea") && !change.touches("/gitServers/gitlab"));
+        assert!(!change.touches("/tickets/jira"));
+        let read = hub_settings(&saved);
+        assert_eq!(read["gitServers"]["gitea"]["projects"][1], "team/lib");
+        let parsed = <HubSettings as crate::requests::Reply>::parse(&read).unwrap();
+        assert_eq!(parsed.git_servers[1], gitea);
+        assert_eq!(parsed.git_servers[0].site, "https://gitlab.acme.com");
+        assert!(!change.kept(&json!({"gitServers": {"gitea": {}}})));
+        for (gitlab, site) in [
+            (json!({}), GITLAB_COM),
+            (json!({"site": "", "tokenFile": "~/t"}), GITLAB_COM),
+            (json!({"site": "", "tokenFile": ""}), ""),
+            (json!(null), ""),
+        ] {
+            let read = hub_settings(&json!({"gitServers": {"gitlab": gitlab}}));
+            assert_eq!(read["gitServers"]["gitlab"]["site"], site);
+        }
         assert_eq!(parse_jira_projects("hvms, ops HVMS "), vec!["HVMS", "OPS"]);
         let change = HubChange::new(
             "/tickets/jira",

@@ -436,6 +436,53 @@ async fn gitea_leaves_pull_requests_out_and_changes_with_its_own_calls() {
     );
 }
 
+/// Settings' test button.
+#[tokio::test]
+async fn git_servers_are_tested_with_their_repositories_for_the_owner_only() {
+    // Gitea has nothing but a site: it is for pull requests, and shown.
+    let extra = json!({"gitServers": {"gitea": {"site": "http://127.0.0.1:9", "tokenFile": "/nowhere/token"}},
+        "tickets": {"gitlab": {"projects": ["Team/app", "team/gone"]}}});
+    let desk = desk(TrackerId::Gitlab, extra, gitlab(|_| None)).await;
+    let tested = desk.service.git_servers(&caller()).await.unwrap();
+    assert_eq!(
+        (&tested[0]["id"], &tested[0]["user"]),
+        (&json!("gitlab"), &json!("dj"))
+    );
+    assert_eq!(
+        tested[0]["problems"],
+        json!(["GitLab has no repository team/gone, or you cannot see it"])
+    );
+    assert_eq!(tested[1]["id"], "gitea");
+    assert_eq!(tested[1]["signedIn"], false);
+    let error = tested[1]["error"].as_str().unwrap();
+    assert!(error.contains("/nowhere/token"), "{error}");
+
+    // The Tickets page lists it only once its issues are tickets.
+    let listed = desk.service.providers(&caller()).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["id"] != "gitea"),
+        "{listed}"
+    );
+    desk.seen.lock().unwrap().clear();
+    for stranger in [
+        crate::runtime::Caller {
+            authenticated_host: false,
+            ..caller()
+        },
+        crate::runtime::Caller {
+            federated: true,
+            ..caller()
+        },
+    ] {
+        assert!(desk.service.git_servers(&stranger).await.is_err());
+    }
+    assert!(desk.seen.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 #[ignore = "needs a real server: see pull_requests/live_tests.rs"]
 async fn live_gitlab_tickets() {

@@ -52,6 +52,9 @@ jobs:
           Pop-Location
           if ($shimExit -ne 0) { throw 'Agent shim build failed' }
           Copy-Item crates/workspacer-shim/target/release/wks-shim.exe apps/native/target/release/
+          cargo build --locked --release --manifest-path apps/tui/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Terminal client build failed' }
+          Copy-Item apps/tui/target/release/wks-tui.exe apps/native/target/release/
       # The UI tests use GPUI's test platform; this opens a real DirectX window.
       - name: Open every Settings page and provider tab in the real app
         shell: pwsh

@@ -91,8 +91,8 @@ Every claim is checked against code. If you change one, check it again:
 
 Claims that are easy to get wrong:
 
-- The `workspacer` command is in the server download and the Windows installer.
-  It is not in the macOS or Linux app downloads.
+- The `workspacer` command and `wks-tui` are in every download. Only the Linux
+  archive and the AUR package put them on the `PATH` by themselves.
 - Agents survive a crash or an update of the **app**, for up to 30 minutes. The server download has
   no `wks-shim`, so a hub crash there ends them.
 - Juno, and the agents it starts, have full access by default. Say so next to

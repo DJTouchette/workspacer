@@ -151,6 +151,8 @@ try {
     }
     & (Join-Path $installDir 'workspacer-rust.exe') --help
     if ($LASTEXITCODE -ne 0) { throw 'Installed Rust standalone CLI failed' }
+    & (Join-Path $installDir 'wks-tui.exe') --help
+    if ($LASTEXITCODE -ne 0) { throw 'Installed terminal client failed' }
     & $harness rust-probe --directory $testRoot
     if ($LASTEXITCODE -ne 0) { throw 'Installed Rust backend probe failed' }
     # Restore the shell paths before invoking the uninstall machinery.

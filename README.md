@@ -76,10 +76,17 @@ whose last release was v0.170.0.
 
 ## From the terminal
 
-The `workspacer` command comes with the server download
-(`workspacer-server-<os>-<arch>`, for Linux x64, Apple Silicon Mac and Windows).
-Unpack it and run `./workspacer install-cli` to put it on your `PATH`. The
-Windows installer has it too, as `workspacer-rust.exe` in the install folder.
+The `workspacer` command and the terminal client `wks-tui` come with every
+download. The Linux archive and the AUR package put both on your `PATH`, with
+shell completions. For the others:
+
+- **macOS:** `/Applications/Workspacer.app/Contents/MacOS/workspacer install-cli`
+- **AppImage:** `./Workspacer-*.AppImage workspacer install-cli`. A link to the
+  AppImage named `workspacer` or `wks-tui` starts that tool
+- **Windows:** `workspacer-rust.exe install-cli` in the install folder. It makes
+  a copy, so run it again after an update
+- **No app:** `./workspacer install-cli` in the unpacked server download
+  (`workspacer-server-<os>-<arch>`, for Linux x64, Apple Silicon Mac and Windows)
 
 ```bash
 workspacer run "Fix the flaky login test"        # prints an id and returns
@@ -152,7 +159,7 @@ credentials or starting an agent.
 | Command | What it does |
 | --- | --- |
 | `make dev-native` | The app (debug) against a hub that is already running |
-| `make dev-tui`, `make run-tui` | The terminal client `wks-tui`, debug or release. It is in no download |
+| `make dev-tui`, `make run-tui` | The terminal client `wks-tui`, debug or release |
 | `make build` | Build everything |
 | `make build-cli` | Build `workspacer-rust`, the backend and the `workspacer` command |
 | `make test` | All test suites: hub, claudemon, tui, native and kernel |

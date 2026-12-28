@@ -54,7 +54,11 @@ export const qualify = (id, method) => { const h = sessionHub.get(id); return h 
 export let peers = [];
 
 /** The rest of a queue that its list speaks for (hub message_queue.rs). */
-const QUEUE_REST = ['queuePaused', 'queueError', 'queueUncertain', 'queueConfirmed'];
+// A listed row of a session with no queue carries none of it; an event's may
+// leave it out for another reason (a changed model, live_controls.rs).
+const QUEUE_REST = ['queuePaused', 'queueError', 'queueUncertain', 'queueConfirmed', 'queueHeld', 'continuesAt', 'continuedAt'];
+/** What a row told in full leaves out when it no longer holds. */
+const FULL_REST = ['browserAsk', 'plan', 'lastTurn', 'quietSince', 'interruptUnanswered'];
 // Two providers serve snapshots: rich desktop rows and sparse headless rows.
 // A sparse row must never clobber detail we already hold — merge it over.
 // `whole`: the row as the hub has it, so what it leaves out is gone.
@@ -70,10 +74,12 @@ function fold(snap, whole = false) {
   // The card's id moves with the card: the hub leaves `pendingRequestId` out
   // when a card has none, and a held one would name the card before it.
   if (next !== snap && !('pendingRequestId' in snap) && ['pendingApproval', 'pendingQuestions'].some((k) => k in snap)) delete next.pendingRequestId;
-  if (next !== snap && 'queuedMessages' in snap) for (const k of QUEUE_REST) if (!(k in snap)) delete next[k];
-  // Answered: a row told in full (`compacting`, as the hub's sidebar reads it)
-  // names the site its browser waits for, or there is none.
-  if (next !== snap && (whole || typeof snap.compacting === 'boolean') && !('browserAsk' in snap)) delete next.browserAsk;
+  const full = whole || typeof snap.compacting === 'boolean';
+  if (next !== snap && (whole || 'queuedMessages' in snap)) for (const k of ['queuedMessages', ...QUEUE_REST]) if (!(k in snap)) delete next[k];
+  // A row told in full (`compacting`, as the hub's sidebar reads it) names the
+  // site its browser waits for, how its last turn ended and since when it is
+  // silent, or there is none.
+  if (next !== snap && full) for (const k of FULL_REST) if (!(k in snap)) delete next[k];
   if (next !== snap && whole) for (const k of ['pullRequest', 'references']) if (!(k in snap)) delete next[k];
   sessions.set(snap.sessionId, next);
 }
@@ -1108,7 +1114,7 @@ export function refreshConversation(id) {
   if (!st.inflight) fetchConv(id);
 }
 function resetConv(st) {
-  st.seq = 0; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0;
+  st.seq = 0; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0; st.plan = null;
   st.limit = CONV_FIRST; st.hasOlder = false; st.older = false; st.prefetched = false;
 }
 /** Fold every held item from scratch (a page landed in front, or the window

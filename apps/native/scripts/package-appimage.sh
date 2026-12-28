@@ -3,7 +3,7 @@
 #   package-appimage.sh [--version V] [--tool PATH] [--runtime PATH]
 #
 # The AppImage is made from the archive package-linux.sh wrote, not from a
-# fresh build: the same wks-native, wks-shim, build-stamp.json, launcher,
+# fresh build: the same wks-native, wks-shim, workspacer, wks-tui, build-stamp.json, launcher,
 # icon and licences, so run package-linux.sh first. Output, beside the
 # archive in apps/native/target/package/:
 #   Workspacer-<version>-linux-<arch>.AppImage and its .sha256

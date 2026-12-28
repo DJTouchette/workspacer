@@ -21,6 +21,8 @@ import { openMenu, openModelPicker, openHandoff, openChanges, openTurn, openDiff
 import { followTurns } from '../changes.js';
 import { pictures, openFile } from '../files.js';
 import { queueHtml, queueClick, canQueue, enqueue } from './queue.js';
+import { stuckHtml, stuckClick } from './stuck.js';
+import { planFor, planLine, openPlan, refreshPlan } from './plan.js';
 import { openTasks } from './tasks.js';
 import * as tickets from '../tickets.js';
 import * as sites from '../sites.js';
@@ -57,6 +59,7 @@ export function mount(root, ctx, sessionId) {
       <button class="waiting" data-waiting hidden></button>
       <button class="waiting next" data-next hidden></button>
       <div data-ticket></div>
+      <div data-stuckbox></div>
       <div data-cards></div>
       <div class="composer" data-composer>
         <div class="atts" data-atts></div>
@@ -141,6 +144,8 @@ export function mount(root, ctx, sessionId) {
     }
     if (t.dataset.path && s) { openFile(sessionId, t.dataset.path); return; }
     if (t.dataset.queue && s) { queueClick(t, s); return; }
+    if (t.dataset.stuckDo || t.dataset.stuckX) { stuckClick(t, sessionId); return; }
+    if (t.hasAttribute('data-plan')) { openPlan(sessionId); return; }
     if (t.hasAttribute('data-retry')) { reconnectNow(); return; }
     if (t.dataset.turn && s) { openTurn(s, Number(t.dataset.turn)); return; }
     if (t.dataset.changes && s) { openChanges(s, editedByKey.get(t.dataset.changes)); return; }
@@ -787,7 +792,12 @@ export function mount(root, ctx, sessionId) {
   function renderDock() {
     const s = sessions.get(sessionId);
     if (!s) return;
-    const cards = awayHtml() + cardsHtml(s) + queueHtml(s);
+    const asked = turnsOf(s).findLast((t) => t.role === 'user' && t.timestamp);
+    const cards = awayHtml() + cardsHtml(s) + queueHtml(s) + (isBlocked(s) ? '' : planLine(planFor(s), asked ? asked.timestamp : 0));
+    refreshPlan(s);
+    // Its own box: its times move, and a queue being scrolled must not.
+    const stuck = stuckHtml(s);
+    setHtml($('[data-stuckbox]'), stuck && `<div class="note stack">${stuck}</div>`);
     if (cards !== lastCards) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
     drawAsk(s);
     drawNext(s);
