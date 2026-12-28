@@ -659,11 +659,15 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
 <h3>Actions</h3>
 <p>And exactly one action:</p>
 <ul>
-<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code> and <code>permissionMode</code>. The session appears in your list like any other. Nobody is there to answer it, so unless <code>permissionMode</code> lets it work on its own, it stops at the first approval and waits for you. Every job shows its access in words, and you can change it when you approve.</li>
+<li><strong>spawn</strong>: start an agent. It needs <code>cwd</code> and <code>prompt</code>, and can take <code>provider</code>, <code>model</code>, <code>effort</code>, <code>permissionMode</code> and <a href="#jobs-worktree"><code>worktree</code></a>. The session appears in your list like any other. Nobody is there to answer it, so unless <code>permissionMode</code> lets it work on its own, it stops at the first approval and waits for you. Every job shows its access in words, and you can change it when you approve.</li>
 <li><strong>shell</strong>: a <code>command</code>, run with <code class="n">/bin/sh -c</code>, or <code class="n">cmd /C</code> on Windows, and an optional <code>cwd</code>.</li>
 <li><strong>call</strong>: one hub <code>method</code>, with optional <code>params</code>.</li>
 </ul>
 <p>A run that starts an agent lasts as long as the agent works. It shows <strong>Running</strong>, <strong>Needs approval</strong> while the agent waits for you, then <strong>Finished</strong> with its last reply or <strong>Failed</strong> with the reason. Open the run to get to its session, even after you archived it. Commands, calls and context steps may take up to 15 minutes. A failed run notifies you.</p>
+
+<h3 id="jobs-worktree">A worktree of its own</h3>
+<p>Without it, a job's agent edits the folder you gave it, while you may be working there. Turn on <strong>Work in a worktree of its own</strong> on the job, or when you approve it, and it gets a separate copy on a new branch. The folder must be in a git repository. A run that cannot get a worktree fails, and does not touch your folder.</p>
+<p>A job that runs often does not leave one worktree per run. A run takes one of the same job's earlier worktrees again and moves it to fresh code, but only when no session is open in it, nothing in it is uncommitted, and every commit in it is on a remote or already in the code the run starts from. Otherwise that worktree stays as it is and the run gets a new one. A finished session counts as open until you end it, or until it is paused for being idle, which only Claude in chat and Codex sessions are: end the others yourself, or each run gets a new worktree. Once a later run has taken a worktree, the earlier session cannot go on in it, nor be forked or handed to another provider there; start a new session on its branch instead. A branch you deleted from the remote after a squash merge counts as unpushed, so its worktree is kept. Workspacer never deletes a worktree: you find them on the project's page.</p>
 
 <h3>Check first, then start the agent</h3>
 <p>A spawn can run up to four context steps before the agent exists. Each is a shell command or a call, and its output goes into the prompt at <code>{{output}}</code>, or at <code>{{output.1}}</code>, <code>{{output.2}}</code> and so on when there are several. If the prompt names neither, the output is added at the end. Each step keeps up to 12,000 characters.</p>
@@ -746,6 +750,7 @@ Approved for 3f2a91c0: Bash: make release</code></pre>
       "model": "",                // blank = the provider's default
       "effort": "",               // thinking level, if the provider has one
       "permissionMode": "",       // the provider's own access mode
+      "worktree": false,          // true: a git worktree on its own branch
       "context": [                // optional, max 4, run before the spawn
         {
           "kind": "shell",        // shell | call

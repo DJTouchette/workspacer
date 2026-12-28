@@ -183,6 +183,17 @@ pub async fn load_worktree_cleanup_state(
     })
 }
 
+impl CleanupState {
+    /// The engine's own answers to the two reads above, asked in-process.
+    pub fn read(sessions: Value, held: &Value) -> Result<Self> {
+        Ok(Self {
+            maintenance_supported: true,
+            sessions: valid_sessions(sessions)?,
+            prewarms: prewarm_dirs(held)?,
+        })
+    }
+}
+
 /// The directories of `GET /sessions/prewarm/held`'s `[{session_id, cwd}]`.
 pub fn prewarm_dirs(held: &Value) -> Result<Vec<String>> {
     held.as_array()
@@ -510,7 +521,11 @@ fn timestamp(value: &Value) -> Option<SystemTime> {
 }
 
 /// Why the fleet still protects this worktree, if it does. Idle is live.
-fn inactivity_reason(cwd: &Path, state: &CleanupState, min_age: Duration) -> Option<&'static str> {
+pub(super) fn inactivity_reason(
+    cwd: &Path,
+    state: &CleanupState,
+    min_age: Duration,
+) -> Option<&'static str> {
     const UNVERIFIABLE: &str = "A live session has no verifiable working directory";
     for path in &state.prewarms {
         if !Path::new(path).is_absolute() {

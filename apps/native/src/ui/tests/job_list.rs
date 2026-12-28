@@ -129,6 +129,8 @@ fn a_proposal_is_approved_with_the_access_the_user_picks(cx: &mut TestAppContext
         effects(&mut commands).is_empty(),
         "nothing is sent until it is approved"
     );
+    click(&mut visual, "job-worktree-switch-0");
+    assert!(effects(&mut commands).is_empty());
     click(&mut visual, "job-approve-0");
     let approved = effects(&mut commands)
         .into_iter()
@@ -140,6 +142,43 @@ fn a_proposal_is_approved_with_the_access_the_user_picks(cx: &mut TestAppContext
         })
         .expect("approve saves the proposal");
     assert_eq!(approved["action"]["spawn"]["permissionMode"], "acceptEdits");
+    assert_eq!(approved["action"]["spawn"]["worktree"], true);
+
+    // On an approved job, the switch in its details saves at once.
+    let mut job = approved.clone();
+    job["access"] = serde_json::json!({"mode":"acceptEdits","source":"job"});
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::JobAction(JobAction::Save(approved.clone()))),
+        2,
+        serde_json::json!({"jobs":[job]}),
+    );
+    // Bounds outlive what was drawn there; only the coming frames count.
+    visual.update(|window, cx| {
+        window.clear_debug_bounds();
+        workspace.update(cx, |_, cx| cx.notify());
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("job-worktree-0").is_none());
+    workspace.update(&mut visual, |this, cx| {
+        this.extras.job_expanded = Some("nightly".into());
+        cx.notify();
+    });
+    visual.run_until_parked();
+    click(&mut visual, "job-worktree-switch-0");
+    let saved = effects(&mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Request(ContextRequest::Fleet(FleetRequest::JobAction(JobAction::Save(
+                spec,
+            )))) => Some(spec),
+            _ => None,
+        })
+        .expect("the switch saves the job");
+    assert_eq!(saved["action"]["spawn"]["worktree"], false);
+    assert_eq!(saved["enabled"], true);
+    assert!(saved.get("access").is_none(), "live fields stay out");
 }
 
 #[gpui::test]
