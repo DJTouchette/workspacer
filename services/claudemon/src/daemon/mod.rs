@@ -513,6 +513,13 @@ async fn reattach_shims(
         stop_later(older);
     }
     let mut replays = Vec::new();
+    // How each one's last turn ended, as the previous engine left it.
+    let recorded: Vec<_> = dormant
+        .iter()
+        .map(|found| &found.record.session_id)
+        .chain(newest.keys())
+        .filter_map(|id| Some((id.clone(), store.get(id)?.last_turn?)))
+        .collect();
     // Sessions with no process between turns; a turn in flight is a shim of
     // the same session, handed over with it. Oldest first: a newer record
     // of the same session supersedes an older one.
@@ -589,6 +596,9 @@ async fn reattach_shims(
         tracing::warn!(
             "reattached agents still replaying after {REATTACH_LIMIT:?}; continuing boot"
         );
+    }
+    for (session_id, turn) in recorded {
+        store.keep_turn_end(&session_id, turn);
     }
     tracing::info!(
         count,

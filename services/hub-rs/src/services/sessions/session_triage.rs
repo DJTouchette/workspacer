@@ -547,18 +547,42 @@ impl Observed {
                 })
     }
 
-    /// The sessions in `root`'s lineage (it included) that are still at work,
-    /// themselves or through agents: how their turns end is yet to be seen.
-    fn running(&self, root: &str) -> Vec<String> {
-        self.held
-            .iter()
-            .filter(|(id, held)| {
-                (held.works() || self.delegates(id, MAX_DELEGATION_DEPTH))
-                    && self.ancestry(id).iter().any(|above| above == root)
-            })
-            .take(MAX_RUNNING)
-            .map(|(id, _)| id.clone())
-            .collect()
+    /// For each session, those in the lineage under it (it included) whose
+    /// turn is not over, themselves or through agents: how it ends is yet to
+    /// be seen. One that waits on a request is mid-turn too: it can be cut
+    /// off like any other, and its request with it.
+    fn running(&self) -> BTreeMap<String, Vec<String>> {
+        let mut at_work: BTreeSet<&str> = BTreeSet::new();
+        for (id, held) in self.held.iter().filter(|(_, held)| !held.stopped) {
+            let delegates = held.phase == Some(Phase::Done) && held.agents;
+            if held.phase != Some(Phase::Done) || delegates {
+                at_work.insert(id);
+            }
+            // As `delegates` reads it, from the working session up.
+            if held.works() || delegates {
+                let mut above = self.parents.get(id);
+                for _ in 0..=MAX_DELEGATION_DEPTH {
+                    let Some((id, held)) = above.and_then(|id| self.held.get_key_value(id)) else {
+                        break;
+                    };
+                    if held.stopped || held.phase != Some(Phase::Done) {
+                        break;
+                    }
+                    at_work.insert(id);
+                    above = self.parents.get(id);
+                }
+            }
+        }
+        let mut running: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for id in at_work {
+            for root in self.ancestry(id) {
+                let named = running.entry(root).or_default();
+                if named.len() < MAX_RUNNING {
+                    named.push(id.to_owned());
+                }
+            }
+        }
+        running
     }
 
     fn is_known(&self, id: &str) -> bool {
@@ -753,7 +777,8 @@ impl SessionTriage {
     /// [`Self::guard_hide`] is, so an end that comes meanwhile either is seen
     /// here or finds the entry.
     fn running(&self, root: &str) -> Vec<String> {
-        self.observed.lock().unwrap().running(root)
+        let mut running = self.observed.lock().unwrap().running();
+        running.remove(root).unwrap_or_default()
     }
 
     /// Whether `root`'s lineage may be hidden from the user, as this hub run
@@ -1015,7 +1040,13 @@ impl SessionTriage {
         }
         let mut applied: Vec<String> = Vec::new();
         let (mut document, changed) = self.apply(params.if_version, |doc, now| {
-            let holds = done.then(|| self.observed.lock().unwrap().holds());
+            let (holds, mut running) = match done {
+                true => {
+                    let observed = self.observed.lock().unwrap();
+                    (Some(observed.holds()), observed.running())
+                }
+                false => (None, BTreeMap::new()),
+            };
             for (index, id, root) in &roots {
                 let mut skip_as = |reason: &str| {
                     skipped.push((
@@ -1048,7 +1079,8 @@ impl SessionTriage {
                         skip_as(skip::UNCHANGED);
                         continue;
                     }
-                    let entry = with_running(json!({"at": now}), self.running(root));
+                    let entry =
+                        with_running(json!({"at": now}), running.remove(root).unwrap_or_default());
                     doc.map("done").insert(root.clone(), entry);
                     applied.push(root.clone());
                 } else if doc.bring_back(root, true, now, i64::MAX.into()) {
@@ -1583,6 +1615,10 @@ mod tests {
         let (t, woke) = restart();
         assert!(woke && t.get()["later"].get("root").is_none());
         assert!(t.get()["done"]["other"].is_object(), "failed before it");
+        // Nor does a request that went down with its session keep it hidden.
+        t.observe(&row("asks", "approval"));
+        t.later(target_later("asks")).unwrap();
+        assert_eq!(t.get()["later"]["asks"]["running"], json!(["asks"]));
         // Set aside knowing it: no later restart brings it back.
         t.later(target_later("root")).unwrap();
         assert!(!restart().1);
