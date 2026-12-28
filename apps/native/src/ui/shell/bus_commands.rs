@@ -1,6 +1,8 @@
 //! Navigation requests are consumed only by the visible workspace. Unsupported
 //! panes remain explicit; an event never substitutes an invisible backend job.
 use super::*;
+use wks_native::kernel::SessionId;
+use wks_native::shell::navigation::SessionSection;
 use wks_native::shell::ui_requests::{Effect, Intent, TerminalRequest, effect};
 #[derive(Default)]
 pub(in crate::ui) struct UiState {

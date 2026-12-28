@@ -681,8 +681,7 @@ impl SessionOpen {
         if let Some(triage) = triage {
             local().for_each(|row| triage.learn(row));
             // A turn cut off with the last run has no later row to say so.
-            let ids: Vec<String> = local().filter_map(row_id).map(str::to_owned).collect();
-            triage.wake_failed(&ids);
+            triage.wake_learned();
         }
         let lookout = self.lookout.lock().unwrap().clone();
         if let Some(lookout) = lookout {
@@ -849,16 +848,18 @@ impl SessionOpen {
 
     /// Start observing this hub's `sessions.snapshot` stream. `rows` is the
     /// embedded engine's projection (empty when another process provides
-    /// sessions), read for the upgrade seed.
+    /// sessions), read for the upgrade seed and at startup; `enrichers` add
+    /// what the engine does not know of a row, its parent first of all.
     pub(crate) fn start(
         self: &Arc<Self>,
         hub: Handle,
         terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
         rows: crate::services::Rows,
+        enrichers: super::snapshots::SnapshotEnrichers,
     ) {
         let open = self.clone();
         let task = tokio::spawn(async move {
-            if let Err(error) = open.run(hub, terminals, rows).await {
+            if let Err(error) = open.run(hub, terminals, rows, enrichers).await {
                 eprintln!("session sidebar: observer stopped: {error}");
             }
         });
@@ -870,7 +871,12 @@ impl SessionOpen {
         hub: Handle,
         terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
         raw: crate::services::Rows,
+        enrichers: super::snapshots::SnapshotEnrichers,
     ) -> Result<()> {
+        let local = || -> Vec<Value> {
+            let rows: Vec<Value> = raw.read().unwrap().values().cloned().collect();
+            rows.into_iter().map(|row| enrichers.apply(row)).collect()
+        };
         let mut stopping = self.stop.subscribe();
         if *stopping.borrow() {
             return Ok(());
@@ -892,7 +898,7 @@ impl SessionOpen {
                 .unwrap_or_default()
         };
         // Subscribed first, so nothing between the prime and the stream is lost.
-        self.prime(&client, &raw, &shells()).await;
+        self.prime(&client, local(), &shells()).await;
         let mut retry = tokio::time::interval(Duration::from_secs(5));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -910,13 +916,13 @@ impl SessionOpen {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        self.prime(&client, &raw, &shells()).await;
+                        self.prime(&client, local(), &shells()).await;
                     }
                     Err(_) => { if self.closing.load(Ordering::Acquire) { return Ok(()); } bail!("session sidebar observer disconnected") }
                 },
                 // Another process may register `sessions.snapshots` after us.
                 _ = retry.tick(), if self.seed_pending() => {
-                    self.prime(&client, &raw, &shells()).await;
+                    self.prime(&client, local(), &shells()).await;
                 }
             }
         }
@@ -928,10 +934,9 @@ impl SessionOpen {
     async fn prime(
         self: &Arc<Self>,
         client: &crate::client::Client,
-        raw: &crate::services::Rows,
+        local: Vec<Value>,
         shells: &BTreeSet<String>,
     ) {
-        let local: Vec<Value> = raw.read().unwrap().values().cloned().collect();
         let listed = match tokio::time::timeout(
             Duration::from_secs(10),
             client.call(methods::SESSIONS_SNAPSHOTS, json!({})),

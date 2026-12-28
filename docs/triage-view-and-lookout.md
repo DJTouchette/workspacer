@@ -77,9 +77,11 @@ Everything else on the row is unchanged.
   `failed`, `sign_in` or `interrupted`; a usage limit lifts by itself) clears
   Later and Done set before the turn's own end time, so a failure the user
   set aside stays there, also after a restart. While agents still work for
-  the session it waits, as Needs you does. A turn cut off by a crash dates
-  from the engine's last write of its row (at most 30 seconds old), so a mark
-  made in that gap stands.
+  the session it waits, as Needs you does. An entry also records which
+  sessions of the lineage were at work when it was made (`running`): a
+  failure of one of those clears it whatever time it carries, because a turn
+  cut off by a crash dates from its last sign of life, and one that failed
+  can stay out of sight while its agents work.
 - Archiving (including the cleanup prompt) or forgetting a Session drops its
   triage entries, so an invisible pin never counts against the cap. Undoing
   an archive does not put them back.

@@ -51,7 +51,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Juno | An assistant that watches the other sessions, in the Triage view. Ask what finished or is stuck, have it start work, tidy the list or write jobs. It and the agents it starts have full access unless `agents.lookout.fullAccess` is `false` | Working |
 | Shared memory | Off by default (Settings → Providers → Shared memory). New Claude and Codex sessions outside a terminal save what they learn where the next one finds it, whichever provider it runs on, instead of in Claude's or Codex's own memory: notes about you, read in every project, and notes about a project. Settings lists the notes and deletes them. A note that looks like it holds a password or key is refused. Not yet run with a real Codex model | Partial |
 | Search | `Ctrl/Cmd+K` finds sessions, messages, tickets, pull requests, projects, commands and settings | Working |
-| Next session waiting | `Ctrl/Cmd+J` opens it. `y` allows once and `x` denies | Working |
+| Next session waiting | `Ctrl/Cmd+J` opens the next request, failure or unread finish. `y` allows once and `x` denies | Working |
 | Projects | A named group of folders, kept by the hub. The phone page and the terminal client still list folders. See [projects.md](features/projects.md) | Working |
 | History | Every session the hub knows, grouped by project, with resume | Working |
 

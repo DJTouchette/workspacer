@@ -857,6 +857,8 @@ impl Sessions {
             .iter()
             .filter_map(|row| SessionRow::new(row).id_wire().map(str::to_owned))
             .collect();
+        // With what only this hub knows of them, their parents above all.
+        let read: Vec<Value> = read.into_iter().map(|row| self.enrich(row)).collect();
         let open = open.clone();
         let shells = self.roster.shells();
         let _ = tokio::task::spawn_blocking(move || open.learn_rows(&read, &shells)).await;

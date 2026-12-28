@@ -19,7 +19,11 @@
 //! It clears the same marks when a session's turn ends in a way that needs
 //! the user (`lastTurn`: it failed, or was cut off), once no agent works for
 //! it any more, as the sidebar's Needs you counts it. The turn's own end time
-//! decides: a mark set after it stands, whoever restarts in between.
+//! decides: a mark set after it stands, whoever restarts in between. An entry
+//! also names the sessions at work when it was made (`running`): whatever end
+//! those come to was not yet to be seen, so a failure of theirs clears it even
+//! where the recorded time is older (a turn cut off by a crash dates from its
+//! last sign of life; one that failed can wait on its agents).
 //!
 //! New turns never bring Done back here: most turns are driven by the hub or
 //! by other agents (wakes, the message queue, jobs, orchestrators). A client
@@ -32,8 +36,8 @@
 //! next accepted change moves it into `resurfaced`. There is no timer.
 //!
 //! The document is
-//! `{version, pinned: {id: {order, at}}, later: {id: {until, at}},
-//! done: {id: {at}}, resurfaced: {id: at}}`. `until` is null for "until
+//! `{version, pinned: {id: {order, at}}, later: {id: {until, at, running?}},
+//! done: {id: {at, running?}}, resurfaced: {id: at}}`. `until` is null for "until
 //! brought back by hand". Every accepted change bumps `version`, persists, and
 //! publishes the whole document as `sessionTriage.changed`. Each mutation may
 //! carry `ifVersion`: a different current version refuses the call, so two
@@ -73,6 +77,8 @@ pub const MAX_LATER_AHEAD_MS: i64 = 400 * 24 * 60 * 60 * 1000;
 const MAX_COUNTER: i64 = 1 << 52;
 /// Ids one `sessionTriage.doneMany` or `.restoreMany` call takes at most.
 pub const MAX_BULK: usize = 1_000;
+/// Sessions at work that an entry names at most.
+const MAX_RUNNING: usize = 256;
 /// Longest Lookout reason kept on an entry, in characters.
 pub const MAX_REASON: usize = 200;
 /// The `by` of an entry the Lookout wrote.
@@ -179,6 +185,52 @@ fn entry_at(entry: &Value) -> i64 {
     entry["at"].as_i64().unwrap_or(0)
 }
 
+/// Which entries a wake clears: those made before `at`, and those made while
+/// `member` (whose turn failed) was still at work.
+#[derive(Clone, Copy)]
+struct Before<'a> {
+    at: i64,
+    member: Option<&'a str>,
+}
+
+impl Before<'_> {
+    fn covers(&self, entry: &Value) -> bool {
+        entry_at(entry) < self.at
+            || self.member.is_some_and(|id| {
+                entry["running"]
+                    .as_array()
+                    .is_some_and(|running| running.iter().any(|at_work| at_work == id))
+            })
+    }
+}
+
+impl From<i64> for Before<'_> {
+    fn from(at: i64) -> Self {
+        Self { at, member: None }
+    }
+}
+
+/// `entry` naming the sessions at work while it was made.
+fn with_running(mut entry: Value, running: Vec<String>) -> Value {
+    if !running.is_empty() {
+        entry["running"] = json!(running);
+    }
+    entry
+}
+
+/// The sessions a stored entry names as at work.
+fn read_running(entry: &Value) -> Vec<String> {
+    entry["running"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| valid_id(id))
+        .take(MAX_RUNNING)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn clip_reason(text: &str) -> String {
     let text = text.trim();
     match text.char_indices().nth(MAX_REASON) {
@@ -240,12 +292,18 @@ fn sanitize(value: &Value) -> Value {
             return None;
         }
         Some(keep_attribution(
-            json!({"until": until, "at": e["at"].as_i64()?}),
+            with_running(
+                json!({"until": until, "at": e["at"].as_i64()?}),
+                read_running(e),
+            ),
             e,
         ))
     });
     let mut done = pick("done", &|e| {
-        Some(keep_attribution(json!({"at": e["at"].as_i64()?}), e))
+        Some(keep_attribution(
+            with_running(json!({"at": e["at"].as_i64()?}), read_running(e)),
+            e,
+        ))
     });
     let mut resurfaced = pick("resurfaced", &|e| Some(json!(e.as_i64()?)));
     cap_newest(&mut pinned, MAX_PINNED, entry_at);
@@ -313,12 +371,12 @@ impl Doc<'_> {
             .retain(|_, at| at.as_i64().is_some_and(|at| now - at < RESURFACED_KEEP_MS));
     }
 
-    /// Clear Later (when `later`) and Done for `id`, if set before
-    /// `set_before`. Returns whether anything was cleared.
-    fn bring_back(&mut self, id: &str, later: bool, at: i64, set_before: i64) -> bool {
+    /// Clear Later (when `later`) and Done for `id`, if `before` covers them.
+    /// Returns whether anything was cleared.
+    fn bring_back(&mut self, id: &str, later: bool, at: i64, before: Before) -> bool {
         let take = |doc: &mut Self, key: &str| {
             let map = doc.map(key);
-            if map.get(id).is_some_and(|e| entry_at(e) < set_before) {
+            if map.get(id).is_some_and(|e| before.covers(e)) {
                 map.remove(id);
                 true
             } else {
@@ -375,11 +433,20 @@ struct Seen {
 struct Held {
     phase: Option<Phase>,
     ended: bool,
+    /// Its process is gone, paused by the idle shutdown or for good.
+    stopped: bool,
     /// When its last turn ended, for one that needs the user since (it
     /// failed, or was cut off).
     failed: Option<i64>,
     /// Provider subagents or other agent tasks run for it.
     agents: bool,
+}
+
+impl Held {
+    /// A turn runs, or its process is still starting (no phase to tell yet).
+    fn works(&self) -> bool {
+        !self.stopped && matches!(self.phase, Some(Phase::Working) | None)
+    }
 }
 
 /// Whether a lineage may be hidden from the user.
@@ -426,18 +493,20 @@ impl Observed {
         if self.held.len() >= MAX_TRACKED && !self.held.contains_key(id) {
             self.held.clear();
         }
-        let ended = crate::services::sessions::roster::ended(row)
-            && !crate::services::sessions::session_open::idle_stopped(row);
+        let stopped = crate::services::sessions::roster::ended(row);
+        let ended = stopped && !crate::services::sessions::session_open::idle_stopped(row);
         let phase = phase(row);
         let held = self.held.entry(id.to_owned()).or_insert(Held {
             phase: None,
             ended,
+            stopped,
             failed: None,
             agents: false,
         });
         // A partial row that does not say keeps the last phase it said.
         held.phase = phase.or(held.phase);
         held.ended = ended;
+        held.stopped = stopped;
         // A whole engine row (it always carries `compacting`) without a turn
         // end has none; a partial one does not say.
         if row.get("lastTurn").is_some() || row["compacting"].is_boolean() {
@@ -463,7 +532,7 @@ impl Observed {
         let Some(held) = self
             .held
             .get(id)
-            .filter(|held| !held.ended && held.phase == Some(Phase::Done))
+            .filter(|held| !held.stopped && held.phase == Some(Phase::Done))
         else {
             return false;
         };
@@ -473,11 +542,23 @@ impl Observed {
                 .iter()
                 .filter(|(child, parent)| *parent == id && *child != id)
                 .any(|(child, _)| {
-                    self.held
-                        .get(child)
-                        .is_some_and(|held| !held.ended && held.phase == Some(Phase::Working))
+                    self.held.get(child).is_some_and(Held::works)
                         || depth > 0 && self.delegates(child, depth - 1)
                 })
+    }
+
+    /// The sessions in `root`'s lineage (it included) that are still at work,
+    /// themselves or through agents: how their turns end is yet to be seen.
+    fn running(&self, root: &str) -> Vec<String> {
+        self.held
+            .iter()
+            .filter(|(id, held)| {
+                (held.works() || self.delegates(id, MAX_DELEGATION_DEPTH))
+                    && self.ancestry(id).iter().any(|above| above == root)
+            })
+            .take(MAX_RUNNING)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     fn is_known(&self, id: &str) -> bool {
@@ -668,6 +749,13 @@ impl SessionTriage {
         self.observed.lock().unwrap().is_known(id)
     }
 
+    /// See [`Observed::running`]. Called inside the write, as
+    /// [`Self::guard_hide`] is, so an end that comes meanwhile either is seen
+    /// here or finds the entry.
+    fn running(&self, root: &str) -> Vec<String> {
+        self.observed.lock().unwrap().running(root)
+    }
+
     /// Whether `root`'s lineage may be hidden from the user, as this hub run
     /// last saw its sessions.
     pub(crate) fn hold(&self, root: &str) -> Hold {
@@ -808,6 +896,7 @@ impl SessionTriage {
             if by.session.is_some() {
                 self.guard_hide(&id, "lookout.triage")?;
             }
+            let entry = with_running(entry, self.running(&id));
             doc.map("done").remove(&id);
             doc.map("later").insert(id.clone(), stamped(entry, by));
             cap_newest(doc.map("later"), MAX_ENTRIES, entry_at);
@@ -834,8 +923,8 @@ impl SessionTriage {
                 self.guard_hide(&id, "lookout.triage")?;
             }
             doc.map("later").remove(&id);
-            doc.map("done")
-                .insert(id.clone(), stamped(json!({"at": now}), by));
+            let entry = with_running(json!({"at": now}), self.running(&id));
+            doc.map("done").insert(id.clone(), stamped(entry, by));
             cap_newest(doc.map("done"), MAX_ENTRIES, entry_at);
             Ok(true)
         });
@@ -850,7 +939,7 @@ impl SessionTriage {
     pub fn restore_by(&self, params: Target, by: By) -> Result<(Value, bool)> {
         let id = target(params.session_id.as_ref(), "restore")?;
         let result = self.apply(params.if_version, |doc, now| {
-            Ok(doc.bring_back(&id, true, now, i64::MAX))
+            Ok(doc.bring_back(&id, true, now, i64::MAX.into()))
         });
         self.tell_lookout(&id, "restore", &result, by);
         result
@@ -959,9 +1048,10 @@ impl SessionTriage {
                         skip_as(skip::UNCHANGED);
                         continue;
                     }
-                    doc.map("done").insert(root.clone(), json!({"at": now}));
+                    let entry = with_running(json!({"at": now}), self.running(root));
+                    doc.map("done").insert(root.clone(), entry);
                     applied.push(root.clone());
-                } else if doc.bring_back(root, true, now, i64::MAX) {
+                } else if doc.bring_back(root, true, now, i64::MAX.into()) {
                     applied.push(root.clone());
                 } else {
                     skip_as(skip::UNCHANGED);
@@ -1005,7 +1095,7 @@ impl SessionTriage {
     /// Remember a row read at startup without resurfacing anything: its parent,
     /// so an ended middle session still links its children to their root, and
     /// that it was there at startup (see [`Wake::WaitingAtStart`]).
-    /// Failures read this way wake nothing until [`Self::wake_failed`], which
+    /// Failures read this way wake nothing until [`Self::wake_learned`], which
     /// needs every row of the lineage.
     pub fn learn(&self, row: &Value) {
         let Some(id) = row_id(row) else {
@@ -1031,10 +1121,21 @@ impl SessionTriage {
         self.wake_failed(&lineage) || asked
     }
 
+    /// [`Self::wake_failed`] for every session read so far: a row read later
+    /// can name the parent an earlier one's lineage was missing.
+    pub(crate) fn wake_learned(&self) -> bool {
+        let ids: Vec<String> = {
+            let observed = self.observed.lock().unwrap();
+            let failed = |(id, held): (&String, &Held)| held.failed.map(|_| id.clone());
+            observed.held.iter().filter_map(failed).collect()
+        };
+        self.wake_failed(&ids)
+    }
+
     /// Bring back the ancestry of each of `ids` whose last turn failed or was
     /// cut off after it was set aside. Safe to repeat: a mark set since then
     /// stands. Returns whether the document changed.
-    pub(crate) fn wake_failed(&self, ids: &[String]) -> bool {
+    fn wake_failed(&self, ids: &[String]) -> bool {
         let failed: Vec<(String, Vec<String>, i64)> = {
             let observed = self.observed.lock().unwrap();
             ids.iter()
@@ -1043,7 +1144,11 @@ impl SessionTriage {
         };
         let mut changed = false;
         for (id, chain, at) in failed {
-            if !self.set_aside(&chain, at)
+            let before = Before {
+                at,
+                member: Some(&id),
+            };
+            if !self.set_aside(&chain, before)
                 || self
                     .observed
                     .lock()
@@ -1052,7 +1157,7 @@ impl SessionTriage {
             {
                 continue;
             }
-            match self.bring_back(&chain, at) {
+            match self.bring_back(&chain, before) {
                 Ok(woke) => changed |= woke,
                 // The next row of its lineage tries again.
                 Err(error) => {
@@ -1063,26 +1168,24 @@ impl SessionTriage {
         changed
     }
 
-    /// Whether any of `chain` was set aside (Later or Done) before
-    /// `set_before`: the write path is skipped when none was.
-    fn set_aside(&self, chain: &[String], set_before: i64) -> bool {
+    /// Whether `before` covers an entry (Later or Done) of any of `chain`: the
+    /// write path is skipped when it covers none.
+    fn set_aside(&self, chain: &[String], before: Before) -> bool {
         let document = self.document.lock().unwrap();
         ["done", "later"].iter().any(|key| {
-            chain.iter().any(|id| {
-                document[*key]
-                    .get(id)
-                    .is_some_and(|e| entry_at(e) < set_before)
-            })
+            chain
+                .iter()
+                .any(|id| document[*key].get(id).is_some_and(|e| before.covers(e)))
         })
     }
 
-    /// Clear Later and Done set before `set_before` for each of `chain`, and
-    /// tell the Lookout. Returns whether the document changed.
-    fn bring_back(&self, chain: &[String], set_before: i64) -> Result<bool> {
+    /// Clear the Later and Done `before` covers for each of `chain`, and tell
+    /// the Lookout. Returns whether the document changed.
+    fn bring_back(&self, chain: &[String], before: Before) -> Result<bool> {
         let mut cleared = Vec::new();
         let (_, changed) = self.apply(None, |doc, now| {
             for id in chain {
-                if doc.bring_back(id, true, now, set_before) {
+                if doc.bring_back(id, true, now, before) {
                     cleared.push(id.clone());
                 }
             }
@@ -1124,10 +1227,10 @@ impl SessionTriage {
             Wake::WaitingAtStart => self.started,
             _ => i64::MAX,
         };
-        if !self.set_aside(&chain, set_before) {
+        if !self.set_aside(&chain, set_before.into()) {
             return false;
         }
-        match self.bring_back(&chain, set_before) {
+        match self.bring_back(&chain, set_before.into()) {
             Ok(changed) => changed,
             Err(error) => {
                 // Not saved: forget this sighting so the next row retries it.
@@ -1449,9 +1552,66 @@ mod tests {
         ));
         // The user ended this one: its row no longer says how a turn went.
         t.learn(&row("over", "stopped"));
-        assert!(t.wake_failed(&["root".into(), "leaf".into(), "over".into()]));
+        assert!(t.wake_learned());
         let doc = t.get();
         assert!(doc["later"].get("root").is_none() && doc["done"]["over"].is_object());
+    }
+
+    #[test]
+    fn a_turn_running_when_set_aside_wakes_however_old_its_end_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("triage.json");
+        let t = SessionTriage::open(Some(path.clone()), None);
+        t.observe(&row("root", "input"));
+        t.observe(&child("leaf", "root", "responding"));
+        t.observe(&row("other", "input"));
+        t.later(target_later("root")).unwrap();
+        t.done(target("other")).unwrap();
+        assert_eq!(t.get()["later"]["root"]["running"], json!(["leaf", "root"]));
+        assert!(t.get()["done"]["other"].get("running").is_none());
+        // The machine went down; the silent build had said nothing for an hour.
+        let long_ago = now_ms() - 3_600_000;
+        let restart = || {
+            let t = SessionTriage::open(Some(path.clone()), None);
+            t.learn(&ended_turn(row("other", "stopped"), "failed", long_ago));
+            t.learn(&ended_turn(row("root", "stopped"), "finished", long_ago));
+            let leaf = child("leaf", "root", "stopped");
+            t.learn(&ended_turn(leaf, "interrupted", long_ago));
+            let woke = t.wake_learned();
+            (t, woke)
+        };
+        let (t, woke) = restart();
+        assert!(woke && t.get()["later"].get("root").is_none());
+        assert!(t.get()["done"]["other"].is_object(), "failed before it");
+        // Set aside knowing it: no later restart brings it back.
+        t.later(target_later("root")).unwrap();
+        assert!(!restart().1);
+    }
+
+    #[test]
+    fn a_failure_still_covered_by_agents_when_set_aside_shows_when_they_end() {
+        let t = SessionTriage::open(None, None);
+        let failed = || ended_turn(row("root", "input"), "failed", now_ms() - 60_000);
+        t.observe(&failed());
+        t.observe(&child("leaf", "root", "responding"));
+        t.later(target_later("root")).unwrap();
+        assert!(!t.observe(&failed()));
+        assert!(t.observe(&child("leaf", "root", "input")));
+        assert!(t.get()["later"].get("root").is_none());
+    }
+
+    #[test]
+    fn a_parent_read_after_the_failure_still_wakes() {
+        let t = SessionTriage::open(None, None);
+        t.later(target_later("root")).unwrap();
+        t.learn(&ended_turn(
+            child("leaf", "mid", "stopped"),
+            "interrupted",
+            now_ms() + 1,
+        ));
+        assert!(!t.wake_learned());
+        t.learn(&child("mid", "root", "stopped"));
+        assert!(t.wake_learned());
     }
 
     #[test]
