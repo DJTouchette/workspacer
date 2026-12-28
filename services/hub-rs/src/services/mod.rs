@@ -223,6 +223,7 @@ impl Services {
                 Some(workspace::open_pull_requests(
                     directory,
                     config.clone(),
+                    host.home_dir.clone(),
                     provider_utilities.clone().map(
                         |utilities| -> Arc<dyn workspace::pull_requests::create::DraftWriter> {
                             utilities

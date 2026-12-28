@@ -1,36 +1,39 @@
-//! Changes to Jira: a comment, a move and a new ticket, as one typed
+//! Changes to a tracker: a comment, a move and a new ticket, as one typed
 //! [`Write`].
 //!
-//! A write takes two steps that can be used apart: [`Service::prepare`]
-//! checks it against Jira as it is now and builds the exact request without
+//! A write takes two steps that can be used apart: [`TicketProvider::prepare`]
+//! checks it against the tracker as it is now and builds the exact request without
 //! sending anything, and [`Service::apply`] prepares and sends it, once.
 //! Neither asks who is calling: the bus handlers do ([`owner`]), and so must
 //! any other way in.
 //!
-//! A write is never sent twice by itself. Jira answering says what happened
+//! A write is never sent twice by itself. The tracker answering says what happened
 //! ([`Outcome`]); no answer after the request may have left is
 //! [`Outcome::Uncertain`], for the user to look into, never a retry.
 use super::{
     Service, adf,
     forms::{self, Answers, Presence, Unfilled},
-    jira::{self, Api, Jira, Transport},
+    jira::{Api, Jira},
     ledger::{self, Begin, Expect, Made},
+    tracker::{self, Throttled, TicketProvider, TrackerId, with_tracker},
 };
 use crate::Caller;
 use anyhow::{Result, anyhow, bail};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 
-/// How long Jira has to answer a write.
+/// How long the tracker has to answer a write.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(40);
-/// Jira Cloud's limit on a comment or description, and Server's default.
+/// Jira Cloud's limit on a comment or description, and Server's default. The
+/// other trackers take more; nobody has missed it.
 const MAX_BODY: usize = 32_767;
-/// Jira's limit on a title.
+/// The limit on a title, the same everywhere.
 const MAX_TITLE: usize = 255;
 
-/// One change to Jira, as a form or a proposal states it.
+/// One change to a ticket, as a form or a proposal states it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum Write {
@@ -71,7 +74,7 @@ pub(crate) enum Write {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Outcome {
-    /// Jira made the change.
+    /// The tracker made the change.
     Done {
         /// The ticket it is on; the new one's key after a create.
         key: String,
@@ -85,14 +88,14 @@ pub(crate) enum Outcome {
     },
     /// Nothing changed, and why.
     Rejected { message: String },
-    /// Nothing was sent: Jira requires fields Workspacer has no control for.
+    /// Nothing was sent: the tracker requires fields Workspacer has no control for.
     NeedsJira {
         message: String,
         fields: Vec<String>,
         /// Where to do it instead.
         url: String,
     },
-    /// Nothing changed: Jira is limiting requests.
+    /// Nothing changed: the tracker is limiting requests.
     RateLimited {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,44 +105,53 @@ pub(crate) enum Outcome {
     Uncertain { message: String, url: String },
 }
 
-/// A write checked against Jira, ready to send.
+/// A write checked against its tracker, ready to send.
 #[derive(Clone, Debug)]
 pub(crate) struct Prepared {
-    /// Under `/rest/api/<version>`.
-    path: String,
-    body: Value,
-    effect: Effect,
+    pub(super) method: reqwest::Method,
+    /// Under the tracker's API.
+    pub(super) path: String,
+    pub(super) body: Value,
+    pub(super) effect: Effect,
     /// The ticket's page; the project's for a new ticket.
-    url: String,
+    pub(super) url: String,
 }
 
 #[derive(Clone, Debug)]
-enum Effect {
-    Comment { key: String },
-    Move { key: String, status: String },
-    Create,
+pub(super) enum Effect {
+    Comment {
+        key: String,
+        /// As the tracker gives it back, not as it was typed.
+        text: String,
+    },
+    Move {
+        key: String,
+        status: String,
+    },
+    Create {
+        project: String,
+    },
 }
 
 impl Prepared {
-    /// How a watch would see this on the ticket before (or without) Jira's
-    /// answer to it.
+    /// How a watch would see this on the ticket before (or without) the
+    /// tracker's answer to it.
     fn expect(&self) -> Option<Expect> {
         match &self.effect {
-            // As Jira gives it back, not as it was typed.
-            Effect::Comment { .. } => Some(Expect::Comment {
-                print: ledger::text_print(&adf::body(&self.body["body"])),
+            Effect::Comment { text, .. } => Some(Expect::Comment {
+                print: ledger::text_print(text),
             }),
             Effect::Move { status, .. } => Some(Expect::Status {
                 name: status.clone(),
             }),
-            Effect::Create => None,
+            Effect::Create { .. } => None,
         }
     }
 }
 
 /// Refuses every caller but the server's owner on their own connection. A
 /// session's token has operator scope, so scope alone would let an agent
-/// write to Jira without the user.
+/// change tickets without the user.
 pub(crate) fn owner(caller: &Caller, method: &str) -> Result<()> {
     if owns(caller) {
         return Ok(());
@@ -200,25 +212,33 @@ pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-fn rejected(message: impl Into<String>) -> Outcome {
+pub(super) fn rejected(message: impl Into<String>) -> Outcome {
     Outcome::Rejected {
         message: message.into(),
     }
 }
 
 /// A read before the write failed: nothing was sent.
-fn unread(error: anyhow::Error) -> Outcome {
-    match error.downcast_ref::<jira::Throttled>() {
+pub(super) fn unread(on: TrackerId, error: anyhow::Error) -> Outcome {
+    match error.downcast_ref::<Throttled>() {
         Some(throttled) => throttle(throttled),
-        None => rejected(format!("{error:#}. Nothing was sent to Jira.")),
+        None => rejected(format!("{error:#}. Nothing was sent to {}.", on.label())),
     }
 }
 
-fn throttle(throttled: &jira::Throttled) -> Outcome {
+fn throttle(throttled: &Throttled) -> Outcome {
     Outcome::RateLimited {
         message: format!("{throttled}. Nothing was changed."),
-        retry_after_seconds: throttled.0.map(|wait| wait.as_secs().max(1)),
+        retry_after_seconds: throttled.wait.map(|wait| wait.as_secs().max(1)),
     }
+}
+
+/// The move that was picked is not offered any more.
+pub(super) fn no_such_move(on: TrackerId, key: &str) -> Outcome {
+    rejected(format!(
+        "{key} can no longer make that move; refresh it and pick again. Nothing was sent to {}.",
+        on.label()
+    ))
 }
 
 fn unfilled(unfilled: Unfilled, what: &str, url: &str) -> Outcome {
@@ -235,26 +255,28 @@ fn unfilled(unfilled: Unfilled, what: &str, url: &str) -> Outcome {
     }
 }
 
-fn long_text(text: &str, what: &str) -> Result<String> {
+/// `subject` is the ticket or project it is for.
+fn long_text(text: &str, what: &str, subject: &str) -> Result<String> {
     let text = text.trim_end().trim_start_matches(['\n', '\r']).to_owned();
     if text.chars().count() > MAX_BODY {
-        bail!("{what} is longer than Jira's {MAX_BODY} characters");
+        let whose = if subject.contains('/') { "" } else { "Jira's " };
+        bail!("{what} is longer than {whose}{MAX_BODY} characters");
     }
     Ok(text)
 }
 
 impl Write {
     /// The write with its keys normalised, or what is wrong with it. Says
-    /// nothing about whether Jira will take it.
+    /// nothing about whether the tracker will take it.
     pub(crate) fn checked(self) -> Result<Self> {
         Ok(match self {
             Write::Comment { key, body } => {
-                let body = long_text(&body, "the comment")?;
+                let body = long_text(&body, "the comment", &key)?;
                 if body.trim().is_empty() {
                     bail!("write a comment first");
                 }
                 Write::Comment {
-                    key: jira::key(&key)?,
+                    key: tracker::key(&key)?,
                     body,
                 }
             }
@@ -271,7 +293,7 @@ impl Write {
                     bail!("transitionId must be a number");
                 }
                 Write::Transition {
-                    key: jira::key(&key)?,
+                    key: tracker::key(&key)?,
                     transition_id,
                     fields,
                 }
@@ -296,13 +318,13 @@ impl Write {
                     bail!("issueType is required");
                 }
                 Write::Create {
-                    project: jira::project(&project)?,
+                    description: long_text(&description, "the description", &project)?,
+                    project: tracker::project(&project)?,
                     issue_type,
                     title,
-                    description: long_text(&description, "the description")?,
                     parent: parent
                         .filter(|p| !p.trim().is_empty())
-                        .map(|p| jira::key(&p))
+                        .map(|p| tracker::key(&p))
                         .transpose()?,
                     fields,
                 }
@@ -315,47 +337,64 @@ impl Write {
         hex(serde_json::to_vec(self).unwrap_or_default())
     }
 
-    /// Where the user can look at (or do) this in Jira.
-    fn page(&self, site: &str) -> String {
+    /// The ticket it is on; a new one's project.
+    pub(crate) fn subject(&self) -> &str {
         match self {
-            Write::Comment { key, .. } | Write::Transition { key, .. } => {
-                format!("{site}/browse/{key}")
-            }
-            Write::Create { project, .. } => format!("{site}/browse/{project}"),
+            Write::Comment { key, .. } | Write::Transition { key, .. } => key,
+            Write::Create { project, .. } => project,
+        }
+    }
+
+    /// Where the user can look at (or do) this in the tracker.
+    pub(super) fn page(&self, on: TrackerId, site: &str) -> String {
+        match self {
+            Write::Create { project, .. } => on.project_page(site, project),
+            _ => on.page(site, self.subject()),
         }
     }
 }
 
-impl Jira<'_> {
+impl Jira {
     async fn me(&self, api: Api, answers: &Answers) -> Result<Option<Value>, Outcome> {
         if !forms::names_me(answers) {
             return Ok(None);
         }
-        let myself = self.rest("/myself", &[]).await.map_err(unread)?;
+        let myself = self
+            .rest("/myself", &[])
+            .await
+            .map_err(|error| unread(TrackerId::Jira, error))?;
         Ok(forms::me(api, &myself))
     }
 
     /// `write` against Jira as it is now, reads only.
-    async fn prepare(&self, write: &Write) -> Result<Prepared, Outcome> {
+    pub(super) async fn prepare(&self, write: &Write) -> Result<Prepared, Outcome> {
         let (api, site) = self.token().map_err(|error| rejected(error.to_string()))?;
-        let url = write.page(site);
+        let url = write.page(TrackerId::Jira, site);
         match write {
-            Write::Comment { key, body } => Ok(Prepared {
-                path: format!("/issue/{key}/comment"),
-                body: json!({"body": forms::document(api, body)}),
-                effect: Effect::Comment { key: key.clone() },
-                url,
-            }),
+            Write::Comment { key, body } => {
+                let document = forms::document(api, body);
+                Ok(Prepared {
+                    method: Method::POST,
+                    path: format!("/issue/{key}/comment"),
+                    effect: Effect::Comment {
+                        key: key.clone(),
+                        text: adf::body(&document),
+                    },
+                    body: json!({"body": document}),
+                    url,
+                })
+            }
             Write::Transition {
                 key,
                 transition_id,
                 fields,
             } => {
-                let moves = self.moves(key).await.map_err(unread)?;
+                let moves = self
+                    .moves(key)
+                    .await
+                    .map_err(|error| unread(TrackerId::Jira, error))?;
                 let Some(chosen) = moves.into_iter().find(|m| m.id == *transition_id) else {
-                    return Err(rejected(format!(
-                        "{key} can no longer make that move; refresh it and pick again. Nothing was sent to Jira."
-                    )));
+                    return Err(no_such_move(TrackerId::Jira, key));
                 };
                 let me = self.me(api, fields).await?;
                 let filled = forms::fill(api, &chosen.fields, fields, me.as_ref())
@@ -365,6 +404,7 @@ impl Jira<'_> {
                     body["fields"] = Value::Object(filled);
                 }
                 Ok(Prepared {
+                    method: Method::POST,
                     path: format!("/issue/{key}/transitions"),
                     body,
                     effect: Effect::Move {
@@ -385,7 +425,7 @@ impl Jira<'_> {
                 let form = self
                     .create_form(project, issue_type)
                     .await
-                    .map_err(unread)?;
+                    .map_err(|error| unread(TrackerId::Jira, error))?;
                 let name = &form.issue_type.name;
                 for (label, presence, given) in [
                     ("description", form.description, !description.is_empty()),
@@ -418,108 +458,124 @@ impl Jira<'_> {
                     filled.insert("parent".into(), json!({"key": parent}));
                 }
                 Ok(Prepared {
+                    method: Method::POST,
                     path: "/issue".into(),
                     body: json!({"fields": filled}),
-                    effect: Effect::Create,
+                    effect: Effect::Create {
+                        project: project.clone(),
+                    },
                     url,
                 })
             }
         }
     }
+}
 
-    /// Send a prepared write, once. `client` must not follow redirects (the
-    /// ticket's text would go wherever one points).
-    async fn send(&self, client: &reqwest::Client, prepared: &Prepared) -> Outcome {
-        let Transport::Rest { site, api, auth } = self.transport else {
-            return rejected(jira::NEEDS_TOKEN);
-        };
-        let uncertain = |why: &str| Outcome::Uncertain {
-            message: format!(
-                "{why}. {} Check Jira before trying again.",
-                match prepared.effect {
-                    Effect::Comment { .. } => "The comment may have been posted.",
-                    Effect::Move { .. } => "The ticket may have moved.",
-                    Effect::Create => "The ticket may have been created.",
-                }
-            ),
-            url: prepared.url.clone(),
-        };
-        let request = client
-            .post(format!(
-                "{site}/rest/api/{}{}",
-                api.version(),
-                prepared.path
-            ))
-            .header("Authorization", auth)
-            .header("Accept", "application/json")
-            .timeout(WRITE_TIMEOUT)
-            .json(&prepared.body);
-        let answer = match jira::answer(request).await {
-            Ok(answer) => answer,
-            Err(error) => {
-                // Only a failure to connect proves nothing left.
-                let unsent = error
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|e| e.is_connect() || e.is_builder());
-                return if unsent {
-                    rejected("Could not reach Jira; nothing was sent.")
-                } else {
-                    uncertain("Jira did not answer")
-                };
+/// Send a prepared write, once. `client` must not follow redirects (the
+/// ticket's text would go wherever one points).
+async fn send(
+    tracker: &impl TicketProvider,
+    client: &reqwest::Client,
+    prepared: &Prepared,
+) -> Outcome {
+    let on = tracker.id();
+    let name = on.label();
+    let request = match tracker.request(client, prepared) {
+        Ok(request) => request.timeout(WRITE_TIMEOUT).json(&prepared.body),
+        Err(error) => return rejected(error.to_string()),
+    };
+    let uncertain = |why: &str| Outcome::Uncertain {
+        message: format!(
+            "{why}. {} Check {name} before trying again.",
+            match prepared.effect {
+                Effect::Comment { .. } => "The comment may have been posted.",
+                Effect::Move { .. } => "The ticket may have moved.",
+                Effect::Create { .. } => "The ticket may have been created.",
             }
-        };
-        let status = answer.status;
-        let message = || jira::error_message(&answer.body);
-        match status.as_u16() {
-            200..=299 => {}
-            300..=399 => {
-                return rejected(format!(
-                    "Jira redirected the request ({status}); check tickets.jira.site. Nothing was changed."
-                ));
-            }
-            401 => return rejected(jira::BAD_TOKEN),
-            // The server gave up waiting, or a proxy did.
-            408 => return uncertain(&format!("Jira returned {status}")),
-            429 => return throttle(&jira::Throttled(answer.retry_after)),
-            400..=499 => return rejected(format!("Jira refused it ({status}): {}", message())),
-            _ => return uncertain(&format!("Jira returned {status}")),
+        ),
+        url: prepared.url.clone(),
+    };
+    let answer = match tracker::answer(on, request).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            // Only a failure to connect proves nothing left.
+            let unsent = error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_connect() || e.is_builder());
+            return if unsent {
+                rejected(format!("Could not reach {name}; nothing was sent."))
+            } else {
+                uncertain(&format!("{name} did not answer"))
+            };
         }
-        let made: Value = serde_json::from_str(&answer.body).unwrap_or(Value::Null);
-        match &prepared.effect {
-            Effect::Comment { key } => Outcome::Done {
-                key: key.clone(),
-                url: prepared.url.clone(),
-                comment_id: match &made["id"] {
-                    Value::Number(n) => Some(n.to_string()),
-                    id => id.as_str().map(str::to_owned),
-                },
+    };
+    let status = answer.status;
+    match status.as_u16() {
+        200..=299 => {}
+        300..=399 => {
+            return rejected(format!(
+                "{name} redirected the request ({status}); check {}. Nothing was changed.",
+                on.site_setting()
+            ));
+        }
+        401 => return rejected(tracker.bad_token()),
+        // The server gave up waiting, or a proxy did.
+        408 => return uncertain(&format!("{name} returned {status}")),
+        429 => {
+            return throttle(&Throttled {
+                by: on,
+                wait: answer.retry_after,
+            });
+        }
+        400..=499 => {
+            return rejected(format!(
+                "{name} refused it ({status}): {}",
+                tracker.error_message(&answer.body)
+            ));
+        }
+        _ => return uncertain(&format!("{name} returned {status}")),
+    }
+    let made: Value = serde_json::from_str(&answer.body).unwrap_or(Value::Null);
+    match &prepared.effect {
+        Effect::Comment { key, .. } => Outcome::Done {
+            key: key.clone(),
+            url: prepared.url.clone(),
+            comment_id: match &made["id"] {
+                Value::Number(n) => Some(n.to_string()),
+                id => id.as_str().map(str::to_owned),
+            },
+            status: None,
+        },
+        Effect::Move { key, status } => Outcome::Done {
+            key: key.clone(),
+            url: prepared.url.clone(),
+            comment_id: None,
+            status: Some(status.clone()),
+        },
+        Effect::Create { project } => match tracker.created(project, &made) {
+            Some(key) => Outcome::Done {
+                url: tracker.page(&key),
+                key,
+                comment_id: None,
                 status: None,
             },
-            Effect::Move { key, status } => Outcome::Done {
-                key: key.clone(),
-                url: prepared.url.clone(),
-                comment_id: None,
-                status: Some(status.clone()),
-            },
-            Effect::Create => match made["key"].as_str().map(jira::key) {
-                Some(Ok(key)) => Outcome::Done {
-                    url: format!("{site}/browse/{key}"),
-                    key,
-                    comment_id: None,
-                    status: None,
-                },
-                _ => uncertain("Jira accepted the ticket but did not say which one it is"),
-            },
-        }
+            None => uncertain(&format!(
+                "{name} accepted the ticket but did not say which one it is"
+            )),
+        },
     }
 }
 
 impl Service {
-    /// Check `write` with Jira and build its request, sending nothing: what
+    /// Check `write` with its tracker and build its request, sending nothing: what
     /// a proposal needs before it is shown, and a submit before it is sent.
+    #[cfg(test)]
     pub(crate) async fn prepare(&self, write: &Write) -> Result<Prepared, Outcome> {
-        let (settings, transport) = self.current().await.map_err(unread)?;
-        self.jira(&settings, &transport).prepare(write).await
+        let (on, _) = self
+            .route(write.subject())
+            .map_err(|error| rejected(error.to_string()))?;
+        let tracker = self.tracker(on).await.map_err(|error| unread(on, error))?;
+        with_tracker!(&tracker, |t| t.prepare(write).await)
     }
 
     /// Make `write`, once. `request` names this submit: the same one asked
@@ -548,25 +604,26 @@ impl Service {
         {
             bail!("requestId must be 8-100 letters, digits, `-`, `_`, `.` or `:`");
         }
-        let write = write.checked()?;
+        let (on, write) = self.checked(write)?;
+        let name = on.label();
         let print = write.print();
-        let site = self.settings().site.unwrap_or_default();
-        let unknown = |message: &str| Outcome::Uncertain {
-            message: message.into(),
-            url: write.page(&site),
+        let site = self.site(on).unwrap_or_default();
+        let unknown = |message: String| Outcome::Uncertain {
+            message,
+            url: write.page(on, &site),
         };
         match self.ledger.begin(&request, &print) {
             Begin::New => {}
             Begin::Sent(Some(outcome)) => return Ok(*outcome),
             Begin::Sent(None) => {
-                return Ok(unknown(
-                    "Workspacer stopped before Jira answered, so this may have been done. Check Jira before trying again.",
-                ));
+                return Ok(unknown(format!(
+                    "Workspacer stopped before {name} answered, so this may have been done. Check {name} before trying again."
+                )));
             }
             Begin::Running => {
-                return Ok(unknown(
-                    "This is still being sent. Check Jira before trying again.",
-                ));
+                return Ok(unknown(format!(
+                    "This is still being sent. Check {name} before trying again."
+                )));
             }
             Begin::Twin => return Ok(rejected("The same change is already being sent.")),
             Begin::Reused => bail!("requestId was used for a different change"),
@@ -576,13 +633,16 @@ impl Service {
             // Ends the submit however the work does.
             let running = Running {
                 service: &service,
+                on,
                 request: &request,
                 outcome: None,
             };
             service.run(running, &print, &write, to.as_deref()).await
         })
         .await
-        .map_err(|_| anyhow!("the hub failed while changing Jira; check Jira before trying again"))
+        .map_err(|_| {
+            anyhow!("the hub failed while changing {name}; check {name} before trying again")
+        })
     }
 
     async fn run(
@@ -592,48 +652,62 @@ impl Service {
         write: &Write,
         to: Option<&str>,
     ) -> Outcome {
-        let outcome = match self.current().await {
-            Err(error) => unread(error),
-            Ok((settings, transport)) => {
-                let jira = self.jira(&settings, &transport);
-                match jira.prepare(write).await {
-                    Err(outcome) => outcome,
-                    Ok(Prepared {
-                        effect: Effect::Move { key, status },
-                        ..
-                    }) if to.is_some_and(|to| to != status) => rejected(format!(
-                        "That move now takes {key} to {status}. Nothing was sent to Jira."
-                    )),
-                    Ok(prepared) => {
-                        self.ledger.sending(running.request, print);
-                        let at = chrono::Utc::now().timestamp_millis();
-                        let expect = prepared.expect();
-                        if let Some(expect) = &expect {
-                            self.ledger.expect(&prepared.url, at, expect.clone());
-                        }
-                        let outcome = jira.send(&self.writer, &prepared).await;
-                        self.record(&outcome, &prepared.effect, at);
-                        // Still expected without an answer, or without the
-                        // new comment's id.
-                        let known = match &outcome {
-                            Outcome::Uncertain { .. } => false,
-                            Outcome::Done { comment_id, .. } => {
-                                comment_id.is_some()
-                                    || !matches!(prepared.effect, Effect::Comment { .. })
-                            }
-                            _ => true,
-                        };
-                        if let Some(expect) = &expect
-                            && known
-                        {
-                            self.ledger.answered(&prepared.url, at, expect);
-                        }
-                        outcome
-                    }
-                }
+        let on = running.on;
+        let outcome = match self.tracker(on).await {
+            Err(error) => unread(on, error),
+            Ok(tracker) => {
+                with_tracker!(&tracker, |t| self
+                    .make(t, running.request, print, write, to)
+                    .await)
             }
         };
         running.outcome = Some(outcome.clone());
+        outcome
+    }
+
+    /// Prepare `write` and send it.
+    async fn make(
+        &self,
+        tracker: &impl TicketProvider,
+        request: &str,
+        print: &str,
+        write: &Write,
+        to: Option<&str>,
+    ) -> Outcome {
+        let prepared = match tracker.prepare(write).await {
+            Err(outcome) => return outcome,
+            Ok(Prepared {
+                effect: Effect::Move { key, status },
+                ..
+            }) if to.is_some_and(|to| to != status) => {
+                return rejected(format!(
+                    "That move now takes {key} to {status}. Nothing was sent to {}.",
+                    tracker.id().label()
+                ));
+            }
+            Ok(prepared) => prepared,
+        };
+        self.ledger.sending(request, print);
+        let at = chrono::Utc::now().timestamp_millis();
+        let expect = prepared.expect();
+        if let Some(expect) = &expect {
+            self.ledger.expect(&prepared.url, at, expect.clone());
+        }
+        let outcome = send(tracker, &self.writer, &prepared).await;
+        self.record(&outcome, &prepared.effect, at);
+        // Still expected without an answer, or without the new comment's id.
+        let known = match &outcome {
+            Outcome::Uncertain { .. } => false,
+            Outcome::Done { comment_id, .. } => {
+                comment_id.is_some() || !matches!(prepared.effect, Effect::Comment { .. })
+            }
+            _ => true,
+        };
+        if let Some(expect) = &expect
+            && known
+        {
+            self.ledger.answered(&prepared.url, at, expect);
+        }
         outcome
     }
 
@@ -652,7 +726,7 @@ impl Service {
             Effect::Move { status, .. } => Made::Status {
                 name: status.clone(),
             },
-            Effect::Create => Made::Created,
+            Effect::Create { .. } => Made::Created,
         };
         self.ledger.record(url.clone(), at, made);
     }
@@ -660,6 +734,7 @@ impl Service {
 
 struct Running<'a> {
     service: &'a Service,
+    on: TrackerId,
     request: &'a str,
     outcome: Option<Outcome>,
 }
@@ -667,8 +742,11 @@ struct Running<'a> {
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         // No outcome: the work panicked, perhaps after sending.
-        let outcome = self.outcome.take().unwrap_or(Outcome::Uncertain {
-            message: "The hub failed while changing Jira. Check Jira before trying again.".into(),
+        let name = self.on.label();
+        let outcome = self.outcome.take().unwrap_or_else(|| Outcome::Uncertain {
+            message: format!(
+                "The hub failed while changing {name}. Check {name} before trying again."
+            ),
             url: String::new(),
         });
         self.service.ledger.finish(self.request, &outcome);

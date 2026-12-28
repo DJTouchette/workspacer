@@ -1,11 +1,13 @@
-//! Tickets from an issue tracker (Jira, for now), as the user signed in to
-//! it. Settings live in config.yaml under `tickets.jira`; see `jira` for
-//! how the hub reaches Jira. Bus methods:
+//! Tickets from the user's issue trackers, as they signed in to them: Jira
+//! (`tickets.jira` in config.yaml, see `jira`) and the issues of repositories
+//! on GitLab and Gitea (`tickets.gitlab`, `tickets.gitea`, see `forge`).
+//! `tracker` is what they have in common, and how a key says which it is on.
+//! Bus methods:
 //!
 //! - `tickets.providers` — each tracker's transport, site and sign-in state
 //! - `tickets.mine {limit?}` — open tickets assigned to the user
 //! - `tickets.search {query, limit?}` — for the composer's `#` menu: a key
-//!   (`PROJ-12`), a number (`12`, tried in each configured project), title
+//!   (`PROJ-12`, `owner/repo#12`), a number (`12`, tried in each configured project), title
 //!   words, or nothing (recent tickets)
 //! - `tickets.get {key}` — one ticket with description, comments and
 //!   attachments
@@ -35,25 +37,30 @@
 //! `tickets.rejectProposal` and `tickets.resolveProposal` for the owner.
 pub(crate) mod adf;
 pub(crate) mod changes;
+mod forge;
 mod forms;
 pub(crate) mod jira;
 pub(crate) mod ledger;
 pub(crate) mod markdown;
 pub(crate) mod model;
 pub(crate) mod proposals;
+pub(crate) mod tracker;
 pub(crate) mod write;
 
 use crate::runtime::params::lenient;
+use crate::services::workspace::servers;
 use crate::{Caller, Registrar};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
+use forge::Forge;
 use forms::Answers;
-use jira::{Jira, Query, Settings, Transport};
+use jira::{Jira, Settings, Transport};
 use ledger::Ledger;
 use model::{List, Summary};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use tracker::{Query, TicketProvider, Tracker, TrackerId, with_tracker};
 use workspacer_kernel::methods;
 use write::Write;
 
@@ -115,193 +122,361 @@ impl Service {
         Settings::read(&config, self.home.as_deref())
     }
 
-    /// The settings and the transport they choose, read afresh each call so
-    /// a changed config or token file applies at once.
-    /// Choosing it reads the token file and looks for acli on PATH, off the
-    /// async threads.
-    async fn current(&self) -> Result<(Settings, Arc<Transport>)> {
-        if let Some((settings, transport)) = &self.fixed {
-            return Ok((settings.clone(), transport.clone()));
+    fn forge(&self, on: TrackerId) -> forge::Settings {
+        let config = self.config.as_ref().map(|c| c.get()).unwrap_or_default();
+        let mut settings = forge::Settings::read(&config, on, self.home.as_deref());
+        if on == TrackerId::Gitea && !settings.projects.is_empty() {
+            // A key does not say which server it is on: the first has it.
+            let gitlab = forge::Settings::read(&config, TrackerId::Gitlab, None);
+            settings.projects.retain(|project| {
+                let twice = gitlab.lists(project).is_some();
+                if twice {
+                    settings.problems.push(format!(
+                        "tickets.gitea.projects: {project} is also in tickets.gitlab.projects, which it is read from"
+                    ));
+                }
+                !twice
+            });
         }
-        let settings = self.settings();
+        if settings.server.is_none() && settings.problems.is_empty() {
+            settings.problems.push(servers::hint(forge::kind(on)));
+        }
+        settings
+    }
+
+    /// The trackers the user set up. Jira may also be reached without any
+    /// settings (acli), so it is left out only for somebody who uses another
+    /// and shows no sign of using it.
+    fn trackers(&self) -> Vec<TrackerId> {
+        let mut found: Vec<TrackerId> = TrackerId::ALL
+            .into_iter()
+            .filter(|on| *on != TrackerId::Jira && !self.forge(*on).projects.is_empty())
+            .collect();
+        if found.is_empty() || self.fixed.is_some() || self.uses_jira() {
+            found.insert(0, TrackerId::Jira);
+        }
+        found
+    }
+
+    fn uses_jira(&self) -> bool {
+        self.settings() != Settings::default()
+            || crate::services::shell::provider_utilities::tools::on_path("acli").is_some()
+    }
+
+    /// The tracker `subject` (a checked key or project) is on, and how it
+    /// spells it.
+    fn route(&self, subject: &str) -> Result<(TrackerId, String)> {
+        if !subject.contains('/') {
+            return Ok((TrackerId::Jira, subject.to_owned()));
+        }
+        let (project, number) = match subject.split_once('#') {
+            Some((project, number)) => (project, format!("#{number}")),
+            None => (subject, String::new()),
+        };
+        for on in [TrackerId::Gitlab, TrackerId::Gitea] {
+            if let Some(known) = self.forge(on).lists(project) {
+                return Ok((on, format!("{known}{number}")));
+            }
+        }
+        bail!(
+            "{project} is not one of the repositories whose issues are tickets here; the user can add it to tickets.gitlab.projects or tickets.gitea.projects"
+        )
+    }
+
+    /// The key of the ticket a session has attached, if its changes are read
+    /// from `on`: its web address must be on the configured site, and only
+    /// Jira's keys are known without one.
+    pub(crate) fn watched(
+        &self,
+        on: TrackerId,
+        site: Option<&str>,
+        key: &str,
+        url: Option<&str>,
+    ) -> Option<String> {
+        let on_site = |url: &str| {
+            site.is_none_or(|site| {
+                url.strip_prefix(site)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        if on == TrackerId::Jira {
+            return (!key.contains('/') && url.is_none_or(on_site)).then(|| key.to_owned());
+        }
+        let (found, key) = self.route(key).ok().filter(|_| key.contains('/'))?;
+        (found == on && site.is_some() && url.is_some_and(on_site)).then_some(key)
+    }
+
+    /// `write`, checked and spelled as its tracker does.
+    fn checked(&self, write: Write) -> Result<(TrackerId, Write)> {
+        let mut write = write.checked()?;
+        let (on, subject) = self.route(write.subject())?;
+        match &mut write {
+            Write::Comment { key, .. } | Write::Transition { key, .. } => *key = subject,
+            Write::Create { project, .. } => *project = subject,
+        }
+        Ok((on, write))
+    }
+
+    /// A tracker as its settings say, read afresh each call so a changed
+    /// config or token file applies at once. Reads the token file and may
+    /// look for acli on PATH, off the async threads.
+    async fn tracker(&self, on: TrackerId) -> Result<Tracker> {
+        let client = self.client.clone();
+        if let (TrackerId::Jira, Some((settings, transport))) = (on, &self.fixed) {
+            return Ok(Tracker::Jira(Jira {
+                client,
+                settings: settings.clone(),
+                transport: transport.clone(),
+            }));
+        }
+        if on == TrackerId::Jira {
+            let settings = self.settings();
+            return tokio::task::spawn_blocking(move || {
+                Ok(Tracker::Jira(Jira {
+                    client,
+                    transport: Arc::new(jira::transport(&settings)?),
+                    settings,
+                }))
+            })
+            .await?;
+        }
+        let settings = self.forge(on);
         tokio::task::spawn_blocking(move || {
-            let transport = Arc::new(jira::transport(&settings)?);
-            Ok((settings, transport))
+            let site = settings.site()?;
+            let server = settings.server.as_ref().context("no server")?;
+            Ok(Tracker::Forge(Forge {
+                client,
+                on,
+                site,
+                token: servers::token(server)?,
+                projects: settings.projects,
+            }))
         })
         .await?
     }
 
-    /// `tickets.providers`. Never fails: problems are in the value.
-    /// `canWrite` says whether the caller may change tickets here, and
-    /// `writeProblem` why not.
+    /// The tracker a ticket is on, and how it spells its key.
+    async fn on(&self, key: &str) -> Result<(Tracker, String)> {
+        let (on, key) = self.route(&tracker::key(key)?)?;
+        Ok((self.tracker(on).await?, key))
+    }
+
+    /// The same for a project.
+    async fn on_project(&self, project: &str) -> Result<(Tracker, String)> {
+        let (on, project) = self.route(&tracker::project(project)?)?;
+        Ok((self.tracker(on).await?, project))
+    }
+
+    /// `tickets.providers`: one entry per tracker. Never fails: problems are
+    /// in the value. `canWrite` says whether the caller may change tickets
+    /// here, and `writeProblem` why not.
     async fn providers(&self, caller: &Caller) -> Value {
-        let current = self.current().await;
-        let settings = match &current {
-            Ok((settings, _)) => settings.clone(),
-            Err(_) => self.settings(),
+        let trackers = self.trackers();
+        let entries = trackers.iter().map(|on| self.provider(*on, caller));
+        json!(futures_util::future::join_all(entries).await)
+    }
+
+    async fn provider(&self, on: TrackerId, caller: &Caller) -> Value {
+        let (site, projects, problems, install) = match on {
+            TrackerId::Jira => {
+                let settings = self.settings();
+                (
+                    settings.site,
+                    settings.projects,
+                    settings.problems,
+                    jira::INSTALL_HINT.to_owned(),
+                )
+            }
+            _ => {
+                let settings = self.forge(on);
+                (
+                    settings.site().ok(),
+                    settings.projects,
+                    settings.problems,
+                    servers::hint(forge::kind(on)),
+                )
+            }
         };
         let mut value = json!({
-            "id": "jira",
-            "label": "Jira",
-            "site": settings.site,
-            "projects": settings.projects,
-            "problems": settings.problems,
-            "install": jira::INSTALL_HINT,
+            "id": on.id(),
+            "label": on.label(),
+            "site": site,
+            "projects": projects,
+            "problems": problems,
+            "install": install,
         });
-        match current {
+        let tracker = match self.tracker(on).await {
+            Ok(tracker) => tracker,
             Err(error) => {
                 value["available"] = json!(false);
                 value["signedIn"] = json!(false);
                 value["error"] = json!(error.to_string());
+                return value;
             }
-            Ok((settings, transport)) => {
-                value["available"] = json!(true);
-                value["transport"] = json!(transport.id());
-                value["attachments"] = json!(matches!(*transport, Transport::Rest { .. }));
-                let problem = if !write::owns(caller) {
-                    Some("Only the server's owner can change tickets.")
-                } else if matches!(*transport, Transport::Acli(_)) {
-                    Some(jira::NEEDS_TOKEN)
-                } else {
-                    None
-                };
-                value["canWrite"] = json!(problem.is_none());
-                if let Some(problem) = problem {
-                    value["writeProblem"] = json!(problem);
+        };
+        value["available"] = json!(true);
+        let (transport, attachments) = match &tracker {
+            Tracker::Jira(jira) => (
+                jira.transport.id(),
+                matches!(*jira.transport, Transport::Rest { .. }),
+            ),
+            Tracker::Forge(_) => ("token", false),
+        };
+        value["transport"] = json!(transport);
+        value["attachments"] = json!(attachments);
+        let problem = if !write::owns(caller) {
+            Some("Only the server's owner can change tickets.".to_owned())
+        } else {
+            with_tracker!(&tracker, |t| t.writable())
+                .err()
+                .map(|error| error.to_string())
+        };
+        value["canWrite"] = json!(problem.is_none());
+        if let Some(problem) = problem {
+            value["writeProblem"] = json!(problem);
+        }
+        match with_tracker!(&tracker, |t| t.whoami().await) {
+            Ok(user) => {
+                value["signedIn"] = json!(true);
+                if !user.is_empty() {
+                    value["user"] = json!(user);
                 }
-                match self.jira(&settings, &transport).whoami().await {
-                    Ok(user) => {
-                        value["signedIn"] = json!(true);
-                        if !user.is_empty() {
-                            value["user"] = json!(user);
-                        }
-                    }
-                    Err(error) => {
-                        value["signedIn"] = json!(false);
-                        value["error"] = json!(error.to_string());
-                    }
-                }
+            }
+            Err(error) => {
+                value["signedIn"] = json!(false);
+                value["error"] = json!(error.to_string());
             }
         }
-        json!([value])
+        value
     }
 
     pub(crate) async fn mine(&self, limit: usize) -> Result<List> {
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        jira.search(&settings.mine(), limit).await
-    }
-
-    fn jira<'a>(&'a self, settings: &'a Settings, transport: &'a Transport) -> Jira<'a> {
-        Jira {
-            client: &self.client,
-            settings,
-            transport,
-        }
+        self.gather(limit, None).await
     }
 
     pub(crate) async fn search(&self, query: &str, limit: usize) -> Result<List> {
         let limit = limit.clamp(1, jira::MAX_LIMIT);
-        let (settings, transport) = self.current().await?;
-        let jira = &self.jira(&settings, &transport);
-        match Query::parse(query) {
-            Query::Recent => jira.search(&jira::recent_jql(jira.settings), limit).await,
-            Query::Number(number) if number.is_empty() => {
-                jira.search(&jira::recent_jql(jira.settings), limit).await
-            }
-            Query::Key(key) => Ok(List {
-                tickets: jira.find(&key).await?.into_iter().collect(),
-                truncated: false,
-            }),
-            Query::Number(number) => {
-                // The number in each configured project, then recent tickets
-                // whose number starts with it.
-                let exact = futures_util::future::join_all(
-                    jira.settings
-                        .projects
-                        .iter()
-                        .map(|project| jira.find_quietly(format!("{project}-{number}"))),
-                )
-                .await;
-                let mut tickets: Vec<Summary> = exact.into_iter().flatten().collect();
-                // Recent tickets only add to the exact hits: when they cannot
-                // be read, the exact hits are still the answer.
-                let recent = match jira
-                    .search(&jira::recent_jql(jira.settings), jira::MAX_LIMIT)
-                    .await
-                {
-                    Ok(recent) => recent,
-                    Err(error) if tickets.is_empty() => return Err(error),
-                    Err(_) => List::default(),
-                };
-                for ticket in recent.tickets {
-                    let matches = ticket
-                        .key
-                        .rsplit('-')
-                        .next()
-                        .is_some_and(|n| n.starts_with(&number));
-                    if matches && !tickets.iter().any(|t| t.key == ticket.key) {
-                        tickets.push(ticket);
-                    }
-                }
-                // Only the most recent tickets were looked through.
-                let truncated = recent.truncated || tickets.len() > limit;
-                tickets.truncate(limit);
-                Ok(List { tickets, truncated })
-            }
-            Query::Text(words) => match jira::text_jql(jira.settings, &words) {
-                Some(jql) => jira.search(&jql, limit).await,
-                None => Ok(List::default()),
-            },
+        let query = Query::parse(query);
+        if let Query::Key(key) = &query {
+            let (tracker, key) = self.on(key).await?;
+            return with_tracker!(&tracker, |t| t.look_up(&Query::Key(key), limit).await);
         }
+        self.gather(limit, Some(&query)).await
+    }
+
+    /// What `query` finds (`None`: the user's own open tickets) on every
+    /// tracker. One that cannot be asked does not hide the others' answers.
+    async fn gather(&self, limit: usize, query: Option<&Query>) -> Result<List> {
+        let trackers = self.trackers();
+        let several = trackers.len() > 1;
+        let reads = trackers.into_iter().map(|on| async move {
+            let tracker = self.tracker(on).await?;
+            with_tracker!(&tracker, |t| match query {
+                None => t.mine(limit).await,
+                Some(query) => t.look_up(query, limit).await,
+            })
+            .map_err(|error| match several {
+                // It says so itself in most of its messages, not in all.
+                true if !error.to_string().contains(on.label()) => {
+                    error.context(format!("{} could not be asked", on.label()))
+                }
+                _ => error,
+            })
+        });
+        let mut lists = Vec::new();
+        let mut problems = Vec::new();
+        for read in futures_util::future::join_all(reads).await {
+            match read {
+                Ok(list) => lists.push(list),
+                Err(error) => problems.push(error),
+            }
+        }
+        if lists.is_empty() && !problems.is_empty() {
+            return Err(problems.remove(0));
+        }
+        if !several {
+            return Ok(lists.pop().unwrap_or_default());
+        }
+        let mut all = List {
+            truncated: lists.iter().any(|list| list.truncated),
+            problem: (!problems.is_empty()).then(|| {
+                let problems: Vec<String> = problems.iter().map(|e| format!("{e:#}")).collect();
+                problems.join("; ")
+            }),
+            tickets: lists.into_iter().flat_map(|list| list.tickets).collect(),
+        };
+        // A number's exact hits stay before what only starts with it.
+        let exact = |ticket: &Summary| match query {
+            Some(Query::Number(number)) => {
+                ticket.key.rsplit(['-', '#']).next() == Some(number.as_str())
+            }
+            _ => false,
+        };
+        newest_first(&mut all.tickets);
+        all.tickets.sort_by_key(|ticket| !exact(ticket));
+        all.truncated |= all.tickets.len() > limit;
+        all.tickets.truncate(limit);
+        Ok(all)
     }
 
     async fn get(&self, key: &str) -> Result<model::Ticket> {
-        let key = jira::key(key)?;
-        let (settings, transport) = self.current().await?;
-        self.jira(&settings, &transport).get(&key).await
+        let (tracker, key) = self.on(key).await?;
+        with_tracker!(&tracker, |t| t.get(&key).await)
     }
 
     async fn transitions(&self, key: &str) -> Result<Value> {
-        let key = jira::key(key)?;
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        let (_, site) = jira.token()?;
-        Ok(json!({
-            "key": key,
-            "url": format!("{site}/browse/{key}"),
-            "transitions": jira.moves(&key).await?,
-        }))
+        let (tracker, key) = self.on(key).await?;
+        with_tracker!(&tracker, |t| {
+            t.writable()?;
+            Ok(json!({
+                "key": key,
+                "url": t.page(&key),
+                "transitions": t.moves(&key).await?,
+            }))
+        })
     }
 
     async fn projects(&self, query: &str) -> Result<Value> {
-        let (settings, transport) = self.current().await?;
-        let (projects, truncated) = self.jira(&settings, &transport).projects(query).await?;
-        Ok(json!({"projects": projects, "truncated": truncated}))
+        let mut projects = Vec::new();
+        let (mut truncated, mut failed) = (false, None);
+        for on in self.trackers() {
+            let read = async {
+                let tracker = self.tracker(on).await?;
+                with_tracker!(&tracker, |t| t.projects(query).await)
+            };
+            match read.await {
+                Ok((found, more)) => {
+                    projects.extend(found);
+                    truncated |= more;
+                }
+                // Another tracker's projects can still be picked.
+                Err(error) => failed = failed.or(Some(error)),
+            }
+        }
+        match failed {
+            Some(error) if projects.is_empty() => Err(error),
+            _ => Ok(json!({"projects": projects, "truncated": truncated})),
+        }
     }
 
     async fn issue_types(&self, project: &str) -> Result<Value> {
-        let project = jira::project(project)?;
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        jira.token()?;
-        let types = jira.issue_types(&project).await?;
+        let (tracker, project) = self.on_project(project).await?;
+        let types = with_tracker!(&tracker, |t| t.issue_types(&project).await)?;
         Ok(json!({"project": project, "issueTypes": types}))
     }
 
     async fn create_fields(&self, project: &str, issue_type: &str) -> Result<Value> {
-        let project = jira::project(project)?;
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        Ok(json!(jira.create_form(&project, issue_type).await?))
+        let (tracker, project) = self.on_project(project).await?;
+        let form = with_tracker!(&tracker, |t| t.create_form(&project, issue_type).await)?;
+        Ok(json!(form))
     }
 
     async fn attachment(&self, id: &str) -> Result<Value> {
-        let (settings, transport) = self.current().await?;
-        let download = self
-            .jira(&settings, &transport)
-            .attachment(id.trim())
-            .await?;
+        // Only Jira's can be fetched; the others' open in the browser.
+        let Tracker::Jira(jira) = self.tracker(TrackerId::Jira).await? else {
+            bail!("this attachment opens in the browser");
+        };
+        let download = jira.attachment(id.trim()).await?;
         let mime = if download.mime_type.is_empty() || !download.mime_type.is_ascii() {
             "application/octet-stream".to_owned()
         } else {
@@ -320,19 +495,16 @@ impl Service {
     }
 }
 
-impl Jira<'_> {
-    /// A ticket that may not exist: errors are dropped (a configured
-    /// project that has no such number is not a failure of the search).
-    async fn find_quietly(&self, key: String) -> Option<Summary> {
-        self.find(&key).await.ok().flatten()
-    }
+/// The most recently changed first, whatever way each tracker writes times.
+fn newest_first(tickets: &mut [Summary]) {
+    tickets.sort_by_key(|ticket| std::cmp::Reverse(changes::time(&ticket.updated).unwrap_or(0)));
 }
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // Attachments can take a while; API calls have their own, shorter
-        // limit (jira::API_TIMEOUT).
+        // limit (tracker::read).
         .timeout(Duration::from_secs(60))
         .user_agent("workspacer")
         .build()
@@ -612,6 +784,8 @@ fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow!("{key} is required"))
 }
 
+#[cfg(test)]
+mod forge_tests;
 #[cfg(test)]
 mod proposal_tests;
 #[cfg(test)]

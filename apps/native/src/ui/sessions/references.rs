@@ -15,7 +15,10 @@ use gpui::Task;
 use wks_native::{
     kernel::methods,
     requests::WorkspaceRequest,
-    workspace::references::{self, Choice, ChoiceKind, Token},
+    workspace::{
+        references::{self, Choice, ChoiceKind, Token},
+        tickets::Tracker,
+    },
 };
 
 /// How long typing must pause before the hub is asked.
@@ -82,8 +85,7 @@ impl Workspace {
                 .workspace
                 .ticket_providers
                 .ready()
-                .and_then(|t| t.0.first())
-                .is_some_and(|t| t.available && t.signed_in);
+                .is_some_and(|t| t.ready().is_some());
         (cwd, tickets)
     }
 
@@ -739,15 +741,7 @@ impl Workspace {
 
     /// A ticket's page on the tracker, when the tracker's site is known.
     pub(in crate::ui) fn ticket_url(&self, key: &str) -> Option<String> {
-        let site = &self
-            .view
-            .workspace
-            .ticket_providers
-            .ready()?
-            .0
-            .first()?
-            .site;
-        (!site.is_empty()).then(|| format!("{}/browse/{key}", site.trim_end_matches('/')))
+        self.view.workspace.ticket_providers.ready()?.url(key)
     }
 
     /// Keep the ticket projects chat links in step with what the tracker
@@ -761,12 +755,13 @@ impl Workspace {
             && let Some(trackers) = now.ticket_providers.ready()
         {
             // The tracker's answer replaces what earlier answers taught.
-            let signed_in = trackers.0.iter().any(|t| t.available && t.signed_in);
+            let signed_in = |t: &&Tracker| t.available && t.signed_in;
             references::replace_projects(
-                signed_in,
+                trackers.0.iter().any(|t| signed_in(&t)),
                 trackers
                     .0
                     .iter()
+                    .filter(signed_in)
                     .flat_map(|t| t.projects.iter().map(String::as_str)),
             );
         }

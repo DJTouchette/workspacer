@@ -11,7 +11,7 @@ use wks_native::{
     sessions::session_references::{Attach, Kind},
     workspace::{
         ticket_writes::Move,
-        tickets::{Category, Ticket},
+        tickets::{Category, Ticket, project_of},
     },
 };
 
@@ -41,10 +41,6 @@ pub(in crate::ui) struct TicketStart {
 }
 
 /// The project a ticket belongs to: `PROJ` for `PROJ-7`.
-fn project_key(key: &str) -> &str {
-    key.rsplit_once('-').map_or(key, |(project, _)| project)
-}
-
 fn label(key: &str, title: &str) -> String {
     let text = format!("{key} {title}");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -76,7 +72,7 @@ impl Workspace {
 
     /// Open the New session form for `ticket`: named after it, in a worktree
     /// of its own, with the ticket as the first message, in the folder last
-    /// used for its Jira project. The first time, the user chooses it.
+    /// used for its project on the tracker. The first time, the user chooses it.
     pub(in crate::ui) fn start_ticket(
         &mut self,
         ticket: &Ticket,
@@ -118,11 +114,11 @@ impl Workspace {
         });
         let folder = self
             .settings
-            .ticket_project(&self.project_scope, project_key(&summary.key))
+            .ticket_project(&self.project_scope, project_of(&summary.key))
             .and_then(|folder| self.repository_of(folder));
         match folder {
             Some(folder) => self.select_project(&folder, window, cx),
-            // Nothing says where this Jira project's work happens. A folder
+            // Nothing says where this project's work happens. A folder
             // already chosen in the open form is kept.
             None if fresh => self.select_project("", window, cx),
             None => {}
@@ -133,7 +129,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Jira listed the ticket's moves: keep the one that starts work.
+    /// The tracker listed the ticket's moves: keep the one that starts work.
     pub(in crate::ui) fn sync_start_move(&mut self, next: &View) {
         let Some(start) = &mut self.tickets.start else {
             return;
@@ -175,7 +171,7 @@ impl Workspace {
         }
     }
 
-    /// The session started in `folder`: the next ticket of this Jira project
+    /// The session started in `folder`: the next ticket of this project
     /// starts there too.
     pub(in crate::ui) fn ticket_started(
         &mut self,
@@ -194,7 +190,7 @@ impl Workspace {
         if wks_native::launch::absolute_directory(folder)
             && let Some(folder) = self.repository_of(folder)
         {
-            let project = project_key(&start.key).to_owned();
+            let project = project_of(&start.key).to_owned();
             self.settings
                 .set_ticket_project(&self.project_scope, &project, &folder);
             self.save_settings(cx);
@@ -251,7 +247,7 @@ impl Workspace {
                             div()
                                 .text_size(px(chrome::scale::META))
                                 .text_color(rgb(p.muted))
-                                .child("Changes the ticket in Jira once the session has started."),
+                                .child("Changes the ticket on its tracker once the session has started."),
                         ),
                 )
                 // Shows the state; the row takes the click.
@@ -347,8 +343,8 @@ mod tests {
         assert_eq!(label("PROJ-7", " Fix\n login "), "PROJ-7 Fix login");
         assert_eq!(label("PROJ-7", ""), "PROJ-7");
         assert!(label("PROJ-7", &"é".repeat(200)).len() <= LABEL);
-        assert_eq!(project_key("PROJ-7"), "PROJ");
-        assert_eq!(project_key("A_B-12"), "A_B");
+        assert_eq!(project_of("PROJ-7"), "PROJ");
+        assert_eq!(project_of("A_B-12"), "A_B");
         let mut ticket = Ticket::default();
         ticket.summary.key = "PROJ-7".into();
         ticket.summary.title = "é".repeat(400);

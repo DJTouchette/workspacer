@@ -152,9 +152,9 @@ async fn send(
             }
             Err(error) => return Err(error),
         };
-        // An Azure DevOps vote names no commit: say so when a push slipped
-        // in between.
-        if pr.repo.kind == Kind::AzureDevops
+        // Only GitHub ties a review to a commit for certain: say so when a
+        // push slipped in between.
+        if pr.repo.kind != Kind::Github
             && let Ok(after) = provider.review_target(pr).await
             && !after.head.eq_ignore_ascii_case(commit)
         {
@@ -174,4 +174,4 @@ pub(crate) fn object_name(text: &str) -> bool {
 
 #[cfg(test)]
 #[path = "review_tests.rs"]
-mod tests;
+pub(crate) mod tests;

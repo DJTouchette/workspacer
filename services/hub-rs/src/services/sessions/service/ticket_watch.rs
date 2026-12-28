@@ -1,19 +1,20 @@
-//! Jira tickets as a source of the link watch (`watch`, which holds the
+//! Tickets as a source of the link watch (`watch`, which holds the
 //! rules for when an agent is told): what changed on a ticket attached to a
 //! session is news to its agent, when the user attached it or unmuted it
 //! (`session_references`) and `tickets.notifyAgent` is on.
 //!
 //! News are the comments, moves and new descriptions somebody made, other
-//! than through this hub (`tickets::ledger`). What the user does on Jira's
-//! own site is news: the agent cannot know of it.
+//! than through this hub (`tickets::ledger`). What the user does on the
+//! tracker's own site is news: the agent cannot know of it.
 //!
-//! Reading is cheap when nothing happens: one search answers for every
-//! ticket, and only those whose `updated` moved are read in full. A failed
-//! read is never news, and nothing is asked of Jira while it limits
-//! requests.
+//! There is one [`Tickets`] for each tracker, with a pace and a record of its
+//! own. Reading is cheap when nothing happens: one search answers for every
+//! Jira ticket (GitLab and Gitea are asked for each), and only those whose
+//! `updated` moved are read in full. A failed read is never news, and
+//! nothing is asked of a tracker while it limits requests.
 //!
 //! What an agent knows of a ticket is its [`Known`], kept in
-//! `<config>/ticket-watch.json`. The first read starts it, and it moves on
+//! `<config>/ticket-watch.json` (`ticket-watch-gitlab.json`, …). The first read starts it, and it moves on
 //! only when the agent was told (or there is nothing to tell), so a busy
 //! agent or a restarted hub loses nothing.
 use super::{
@@ -31,6 +32,7 @@ use crate::services::{
         changes::{self, BATCH, Detail, Remark},
         ledger::Change,
         model::StatusCategory,
+        tracker::TrackerId,
     },
 };
 use anyhow::{Result, anyhow};
@@ -46,11 +48,11 @@ use tokio::time::Instant;
 const READ_EVERY: Duration = Duration::from_secs(2 * 60);
 /// Each read starts a process.
 const ACLI_EVERY: Duration = Duration::from_secs(5 * 60);
-/// A finished ticket rarely changes, and one Jira does not show us rarely
+/// A finished ticket rarely changes, and one we are not shown rarely
 /// appears.
 const SETTLED_EVERY: Duration = Duration::from_secs(30 * 60);
 const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
-/// Jira's own clocks may differ by this much (ms).
+/// The trackers' own clocks may differ by this much (ms).
 const CLOCK_SLACK: i64 = 5 * 60 * 1000;
 /// Tickets read in full in one pass; the others follow in the next ones.
 const DETAILS_PER_PASS: usize = 10;
@@ -66,7 +68,7 @@ const DESCRIPTION_LIMIT: usize = 2_000;
 struct Known {
     /// The ticket's page, which says the site too.
     page: String,
-    /// Jira's `updated`, as it was then.
+    /// The tracker's `updated`, as it was then.
     updated: String,
     status: String,
     category: StatusCategory,
@@ -119,7 +121,7 @@ impl Known {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct News {
     moved: Option<Moved>,
-    /// The new description, and who wrote it where Jira says.
+    /// The new description, and who wrote it where the tracker says.
     description: Option<(String, String)>,
     comments: Vec<Remark>,
 }
@@ -364,8 +366,9 @@ impl Memory {
     }
 }
 
-/// The Jira tickets attached to sessions, watched.
+/// The tickets of one tracker attached to sessions, watched.
 pub(super) struct Tickets<'a> {
+    on: TrackerId,
     sessions: &'a Sessions,
     service: Arc<Service>,
     references: Arc<SessionReferences>,
@@ -376,10 +379,10 @@ pub(super) struct Tickets<'a> {
     failed: HashMap<String, u32>,
     /// Tickets that are finished, or not shown to us: read less often.
     settled: BTreeSet<String>,
-    /// Nothing is asked before this: Jira limits requests, or is not
+    /// Nothing is asked before this: the tracker limits requests, or is not
     /// answering.
     not_before: Option<Instant>,
-    /// How often in a row Jira could not be asked at all.
+    /// How often in a row it could not be asked at all.
     outages: u32,
     /// The last full read of each ticket.
     details: HashMap<String, Arc<Detail>>,
@@ -392,22 +395,16 @@ fn after_failures(every: Duration, failures: u32) -> Duration {
     (every * 2u32.pow(failures.min(5))).min(LONGEST_WAIT.max(every))
 }
 
-/// Whether a reference with this address names a ticket on `site`.
-fn on_site(url: Option<&str>, site: &str) -> bool {
-    url.is_none_or(|url| {
-        url.strip_prefix(site)
-            .is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
 impl<'a> Tickets<'a> {
     pub(super) fn new(
+        on: TrackerId,
         sessions: &'a Sessions,
         service: Arc<Service>,
         references: Arc<SessionReferences>,
         record: Option<PathBuf>,
     ) -> Self {
         Self {
+            on,
             sessions,
             service,
             references,
@@ -429,13 +426,12 @@ impl<'a> Tickets<'a> {
         self.references
             .notifying(session)
             .into_iter()
-            .filter(|(_, url)| site.is_none_or(|site| on_site(url.as_deref(), site)))
-            .map(|(key, _)| key)
+            .filter_map(|(key, url)| self.service.watched(self.on, site, &key, url.as_deref()))
             .collect()
     }
 
     fn told_about(&self, session: &str, key: &str) -> bool {
-        let site = self.service.site();
+        let site = self.service.site(self.on);
         self.service.notifies()
             && self
                 .tickets(session, site.as_deref())
@@ -447,7 +443,7 @@ impl<'a> Tickets<'a> {
     pub(super) async fn look(&mut self) {
         self.fresh.clear();
         let on = self.service.notifies();
-        let site = self.service.site();
+        let site = self.service.site(self.on);
         let site = site.as_deref();
         // Forgetting a muted, detached or deleted one also means that what
         // happens until it is back is not news then.
@@ -473,7 +469,7 @@ impl<'a> Tickets<'a> {
         if watching.is_empty() || self.not_before.is_some_and(|at| Instant::now() < at) {
             return;
         }
-        let pace = match self.service.through_acli().await {
+        let pace = match self.service.through_acli(self.on).await {
             Ok(true) => ACLI_EVERY,
             Ok(false) => READ_EVERY,
             // Not set up: look again when it may be.
@@ -495,7 +491,7 @@ impl<'a> Tickets<'a> {
             .collect();
         let mut in_full = 0;
         for batch in due.chunks(BATCH) {
-            let rows = self.service.rows(batch).await;
+            let rows = self.service.rows(self.on, batch).await;
             for key in rows.missing {
                 self.settled.insert(key.clone());
                 self.read.mark(key);
@@ -567,7 +563,7 @@ impl<'a> Tickets<'a> {
         self.not_before = Some(Instant::now() + wait);
     }
 
-    /// Jira limits this account's requests: wait as long as it said, and
+    /// The tracker limits this account's requests: wait as long as it said, and
     /// longer each time when it did not.
     fn limited(&mut self, wait: Option<Duration>) {
         self.outages += 1;
@@ -586,7 +582,7 @@ impl Adapter for Tickets<'_> {
         if self.fresh.is_empty() {
             return vec![];
         }
-        let site = self.service.site();
+        let site = self.service.site(self.on);
         live.iter()
             .flat_map(|session| {
                 self.tickets(session, site.as_deref())
@@ -646,5 +642,7 @@ impl Adapter for Tickets<'_> {
     }
 }
 
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod tests;

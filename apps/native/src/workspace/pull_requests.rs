@@ -1,5 +1,5 @@
 //! A session's linked pull request (the hub's `pullRequest` snapshot field)
-//! and the discussion `pr.threads` returns, for GitHub and Azure DevOps alike.
+//! and the discussion `pr.threads` returns, whichever provider it is on.
 use serde_json::Value;
 
 /// Where a link came from: a person, the session's branch, or the agent.
@@ -159,7 +159,7 @@ impl From<&Link> for Target {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Link {
     pub url: String,
-    /// `github` or `azure-devops`.
+    /// `github`, `azure-devops`, `gitlab` or `gitea`.
     pub provider: String,
     /// "owner/name", or "org/project/name" on Azure DevOps.
     pub repo: String,
@@ -238,9 +238,9 @@ impl Link {
         })
     }
 
-    /// `#123`, or `!123` the way Azure DevOps names pull requests.
+    /// `#123`, or `!123` the way Azure DevOps and GitLab name them.
     pub fn short(&self) -> String {
-        if self.provider == "azure-devops" {
+        if matches!(self.provider.as_str(), "azure-devops" | "gitlab") {
             format!("!{}", self.number)
         } else {
             format!("#{}", self.number)
@@ -361,6 +361,15 @@ pub fn reference_url_for(provider: &str, url: &str, number: u64) -> Option<Strin
             let (base, _) = url.split_once("/_git/")?;
             Some(format!("{base}/_workitems/edit/{number}"))
         }
+        "gitlab" => {
+            let (base, _) = url.split_once("/-/merge_requests/")?;
+            Some(format!("{base}/-/issues/{number}"))
+        }
+        // It sends a pull request's number on to the pull request.
+        "gitea" => {
+            let (base, _) = url.split_once("/pulls/")?;
+            Some(format!("{base}/issues/{number}"))
+        }
         _ => None,
     }
 }
@@ -369,6 +378,8 @@ pub fn provider_label(provider: &str) -> &'static str {
     match provider {
         "github" => "GitHub",
         "azure-devops" => "Azure DevOps",
+        "gitlab" => "GitLab",
+        "gitea" => "Gitea",
         _ => "Pull request",
     }
 }
@@ -691,6 +702,27 @@ mod tests {
             reference_url(&github, 42).as_deref(),
             Some("https://github.com/o/r/issues/42")
         );
+        for (provider, url, number, page) in [
+            (
+                "gitlab",
+                "https://git.test/a/b/app/-/merge_requests/3",
+                "!3",
+                "https://git.test/a/b/app/-/issues/9",
+            ),
+            (
+                "gitea",
+                "https://git.test/a/app/pulls/3",
+                "#3",
+                "https://git.test/a/app/issues/9",
+            ),
+        ] {
+            let link = Link::parse(
+                &json!({"url": url, "provider": provider, "repo": "a/app", "number": 3}),
+            )
+            .unwrap();
+            assert_eq!(link.short(), number);
+            assert_eq!(reference_url(&link, 9).as_deref(), Some(page));
+        }
         let ado = Link::parse(&json!({"url":"https://dev.azure.com/o/p/_git/r/pullrequest/7","provider":"azure-devops","repo":"o/p/r","number":7})).unwrap();
         assert_eq!(
             reference_url(&ado, 42).as_deref(),

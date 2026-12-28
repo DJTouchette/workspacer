@@ -1,4 +1,4 @@
-//! Tickets from the hub's issue tracker (Jira): the list assigned to the
+//! Tickets from the hub's issue trackers (Jira, GitLab, Gitea): the list assigned to the
 //! user (`tickets.mine`), one ticket's details (`tickets.get`), the tracker's
 //! status (`tickets.providers`) and attachments (`tickets.attachment`), as
 //! the Tickets page shows them.
@@ -27,10 +27,37 @@ impl Category {
     }
 }
 
+/// The part of a ticket's key that names its project: `PROJ` of `PROJ-123`,
+/// `owner/repo` of `owner/repo#12`.
+pub fn project_of(key: &str) -> &str {
+    let mark = if key.contains('/') { '#' } else { '-' };
+    key.rsplit_once(mark).map_or(key, |(project, _)| project)
+}
+
+/// How a tracker is called, by the id the hub gives it.
+pub fn tracker_label(id: &str) -> &'static str {
+    match id {
+        "gitlab" => "GitLab",
+        "gitea" => "Gitea",
+        _ => "Jira",
+    }
+}
+
+/// The button that opens a tracker's page.
+pub fn open_label(tracker: &str) -> &'static str {
+    match tracker {
+        "GitLab" => "Open in GitLab",
+        "Gitea" => "Open in Gitea",
+        _ => "Open in Jira",
+    }
+}
+
 /// One ticket as a list row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
-    /// `PROJ-123`.
+    /// The tracker it is on: `jira`, `gitlab` or `gitea`.
+    pub provider: String,
+    /// `PROJ-123`, or `owner/repo#12`.
     pub key: String,
     /// The ticket's page on the tracker; empty when the hub did not know it.
     pub url: String,
@@ -46,11 +73,12 @@ pub struct Summary {
 
 impl Summary {
     pub fn parse(value: &Value) -> Option<Self> {
-        let key = text(value, "key", 64);
+        let key = text(value, "key", 300);
         if key.is_empty() {
             return None;
         }
         Some(Self {
+            provider: text(value, "provider", 32),
             key,
             url: text(value, "url", 2048),
             title: text(value, "title", 500),
@@ -61,6 +89,11 @@ impl Summary {
             assignee: text(value, "assignee", 200),
             updated: text(value, "updated", 64),
         })
+    }
+
+    /// What its tracker is called.
+    pub fn tracker(&self) -> &'static str {
+        tracker_label(&self.provider)
     }
 
     /// "Bug · High", skipping what the tracker left out.
@@ -82,6 +115,8 @@ pub struct TicketList {
     pub tickets: Vec<Summary>,
     /// The tracker had more than it sent.
     pub truncated: bool,
+    /// Why some tracker's tickets are missing from it.
+    pub problem: String,
 }
 
 impl TicketList {
@@ -94,6 +129,7 @@ impl TicketList {
                 .filter_map(Summary::parse)
                 .collect(),
             truncated: value["truncated"] == true,
+            problem: text(value, "problem", 1000),
         })
     }
 }
@@ -217,6 +253,8 @@ impl Ticket {
 /// `tickets.providers`: how the hub reaches the tracker.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tracker {
+    /// `jira`, `gitlab` or `gitea`.
+    pub id: String,
     pub label: String,
     /// The tracker's site, when configured.
     pub site: String,
@@ -263,6 +301,7 @@ impl Trackers {
                 .iter()
                 .take(8)
                 .map(|t| Tracker {
+                    id: text(t, "id", 32),
                     label: text(t, "label", 64),
                     site: text(t, "site", 2048),
                     transport: text(t, "transport", 16),
@@ -284,6 +323,34 @@ impl Trackers {
     /// The first tracker that is set up and signed in.
     pub fn ready(&self) -> Option<&Tracker> {
         self.0.iter().find(|t| t.available && t.signed_in)
+    }
+
+    /// The tracker a ticket or project is on: a GitLab or Gitea repository is
+    /// one its settings list, anything else is Jira's.
+    pub fn of(&self, key: &str) -> Option<&Tracker> {
+        let project = project_of(key);
+        if project.contains('/') {
+            let lists = |t: &&Tracker| t.projects.iter().any(|p| p.eq_ignore_ascii_case(project));
+            return self.0.iter().find(lists);
+        }
+        self.0
+            .iter()
+            .find(|t| !matches!(t.id.as_str(), "gitlab" | "gitea"))
+    }
+
+    /// The page of the ticket `key` on its tracker, when the site is known.
+    pub fn url(&self, key: &str) -> Option<String> {
+        let tracker = self.of(key).filter(|t| !t.site.is_empty())?;
+        let site = tracker.site.trim_end_matches('/');
+        let Some((project, number)) = key.split_once('#') else {
+            return Some(format!("{site}/browse/{key}"));
+        };
+        let issues = if tracker.id == "gitlab" {
+            "-/issues"
+        } else {
+            "issues"
+        };
+        Some(format!("{site}/{project}/{issues}/{number}"))
     }
 }
 
@@ -595,6 +662,31 @@ pub fn day(stamp: &str) -> &str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_key_says_which_tracker_and_page_it_has() {
+        let trackers = Trackers::parse(&serde_json::json!([
+            {"id": "gitlab", "site": "https://git.test", "projects": ["team/sub/app"]},
+            {"id": "gitea", "site": "https://tea.test/", "projects": ["me/app"]},
+            {"id": "jira", "site": "https://acme.atlassian.net", "projects": ["PROJ"]},
+        ]))
+        .unwrap();
+        let page = |key: &str| trackers.url(key);
+        for (key, url) in [
+            (
+                "Team/sub/app#12",
+                "https://git.test/Team/sub/app/-/issues/12",
+            ),
+            ("me/app#3", "https://tea.test/me/app/issues/3"),
+            ("OPS-7", "https://acme.atlassian.net/browse/OPS-7"),
+        ] {
+            assert_eq!(page(key).as_deref(), Some(url));
+        }
+        assert_eq!(page("other/app#1"), None);
+        assert_eq!(project_of("my-team/app#1"), "my-team/app");
+        assert_eq!(project_of("A_B-12"), "A_B");
+        assert_eq!(trackers.of("me/app").unwrap().id, "gitea");
+    }
 
     #[test]
     fn lists_and_tickets_parse_and_skip_rows_without_keys() {

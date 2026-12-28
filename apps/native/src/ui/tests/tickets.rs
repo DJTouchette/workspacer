@@ -164,6 +164,66 @@ fn my_tickets_open_into_details_and_go_to_the_agent(cx: &mut TestAppContext) {
     assert_eq!(screen, Screen::Conversation);
 }
 
+/// Jira is set up but signed out, GitLab works: its issues show, under their
+/// own names and the reason the others are missing.
+#[gpui::test]
+fn gitlab_issues_show_beside_a_jira_that_is_signed_out(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let view = state("a");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    open_page(&workspace, &mut visual, &mut commands);
+    let mut trackers = tracker(false);
+    trackers.as_array_mut().unwrap().push(
+        json!({"id": "gitlab", "label": "GitLab", "site": "https://git.test",
+        "projects": ["team/app"], "problems": [], "available": true, "signedIn": true,
+        "transport": "token", "canWrite": true, "user": "dana"}),
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+        10,
+        trackers,
+    );
+    let mut issue = summary("team/app#12", "Login fails on Safari");
+    issue["provider"] = json!("gitlab");
+    issue["url"] = json!("https://git.test/team/app/-/issues/12");
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketsMine),
+        11,
+        json!({"tickets": [issue.clone()], "truncated": false, "problem": "Jira: sign in"}),
+    );
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("tickets-problem").is_some());
+    tap(&mut visual, "ticket-row-team/app#12");
+    assert!(matches!(
+        requests(&mut commands).as_slice(),
+        [WorkspaceRequest::Ticket { key }] if key == "team/app#12"
+    ));
+    issue["description"] = json!("Steps");
+    let ticket = wks_native::workspace::tickets::Ticket::parse(&issue).unwrap();
+    let brief = crate::ui::workspace::tickets::ticket_brief(&ticket);
+    assert!(brief.contains("quoted from GitLab"), "{brief}");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.can_write_tickets());
+        let url = this.ticket_url("team/app#12");
+        assert_eq!(
+            url.as_deref(),
+            Some("https://git.test/team/app/-/issues/12")
+        );
+        let jira = this.ticket_url("PROJ-7");
+        assert_eq!(
+            jira.as_deref(),
+            Some("https://acme.atlassian.net/browse/PROJ-7")
+        );
+    });
+}
+
 /// A ticket's page says whether the selected session's agent hears about it,
 /// when it is attached there, and mutes it.
 #[gpui::test]

@@ -83,15 +83,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The tracker's status: the last answer stays while a refresh runs.
+    /// The tracker to show: one that works, else the first that does not. The
+    /// last answer stays while a refresh runs.
     pub(super) fn tracker(&self) -> Option<&Tracker> {
-        self.view
-            .workspace
-            .ticket_providers
-            .value
-            .as_ref()?
-            .0
-            .first()
+        let all = self.view.workspace.ticket_providers.value.as_ref()?;
+        all.ready().or(all.0.first())
+    }
+
+    /// What the tracker a ticket or project is on is called.
+    pub(super) fn tracker_name(&self, key: &str) -> &'static str {
+        let all = self.view.workspace.ticket_providers.value.as_ref();
+        let on = all.and_then(|all| all.of(key));
+        tickets::tracker_label(on.map_or("", |tracker| &tracker.id))
     }
 
     fn preview_attachment(&mut self, id: String, cx: &mut Context<Self>) {
@@ -204,7 +207,7 @@ impl Workspace {
         }
     }
 
-    /// Jira is not set up or not signed in: why, and how to fix it.
+    /// The tracker is not set up or not signed in: why, and how to fix it.
     fn render_ticket_setup(&self, tracker: &Tracker, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let mut card = chrome::card(p)
@@ -258,6 +261,14 @@ impl Workspace {
                 p,
             ));
         }
+        if matches!(tracker.id.as_str(), "gitlab" | "gitea") {
+            return card.child(
+                div()
+                    .text_size(px(chrome::scale::META))
+                    .text_color(rgb(p.muted))
+                    .child(tracker.install.clone()),
+            );
+        }
         card.child(
             div()
                 .text_size(px(chrome::scale::META))
@@ -286,8 +297,12 @@ impl Workspace {
         let p = self.palette();
         let slot = &self.view.workspace.tickets_mine;
         let mut list = div().flex().flex_col().gap_1();
-        if let Some(tracker) = self.tracker()
-            && (!tracker.user.is_empty() || !tracker.site.is_empty())
+        let trackers = self.view.workspace.ticket_providers.value.as_ref();
+        for tracker in trackers
+            .iter()
+            .flat_map(|all| &all.0)
+            .filter(|t| t.available && t.signed_in)
+            .filter(|t| !t.user.is_empty() || !t.site.is_empty())
         {
             let via = if tracker.transport == "acli" {
                 " · via acli"
@@ -324,6 +339,12 @@ impl Workspace {
         if slot.is_loading() {
             list = list.child(chrome::notice_line("Refreshing…", chrome::Tone::Loading, p));
         }
+        if !tickets.problem.is_empty() {
+            list = list.child(
+                chrome::notice_line(tickets.problem.clone(), chrome::Tone::Warning, p)
+                    .debug_selector(|| "tickets-problem".into()),
+            );
+        }
         if tickets.tickets.is_empty() {
             return list.child(features::empty_note(
                 "No open tickets are assigned to you.",
@@ -339,7 +360,7 @@ impl Workspace {
                     .pt_2()
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child("Showing the most recently updated; Jira has more."),
+                    .child("Showing the most recently updated; there are more."),
             );
         }
         list
@@ -602,7 +623,7 @@ impl Workspace {
                         d.child(
                             self.quiet_button(
                                 "ticket-open",
-                                "Open in Jira",
+                                tickets::open_label(summary.tracker()),
                                 IconName::ExternalLink,
                                 true,
                             )
@@ -745,7 +766,7 @@ impl Workspace {
                 div()
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child("Previews need a Jira API token on the hub; these open in the browser."),
+                    .child("Previews need an API token on the hub; these open in the browser."),
             );
         }
         rows
@@ -984,7 +1005,10 @@ impl Workspace {
                 div()
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child("Jira has more comments; open the ticket to read them all."),
+                    .child(format!(
+                        "{} has more comments; open the ticket to read them all.",
+                        ticket.summary.tracker()
+                    )),
             );
         }
         rows
@@ -1038,7 +1062,10 @@ pub(in crate::ui) fn ticket_brief(ticket: &Ticket) -> String {
         while !ticket.description.is_char_boundary(end) {
             end -= 1;
         }
-        text.push_str("\n\nThe ticket's description (quoted from Jira):\n\n");
+        text.push_str(&format!(
+            "\n\nThe ticket's description (quoted from {}):\n\n",
+            summary.tracker()
+        ));
         for line in ticket.description[..end].lines() {
             text.push_str(if line.is_empty() { ">" } else { "> " });
             text.push_str(line);
@@ -1062,7 +1089,7 @@ pub(in crate::ui) fn ticket_brief(ticket: &Ticket) -> String {
     text.trim_end().to_owned()
 }
 
-/// `url` when it is a web address (Jira's links are data, and only http
+/// `url` when it is a web address (a tracker's links are data, and only http
 /// and https go to the browser).
 pub(in crate::ui) fn web_url(url: &str) -> Option<String> {
     wks_native::sessions::elicitation::web_url(url).then(|| url.trim().to_owned())

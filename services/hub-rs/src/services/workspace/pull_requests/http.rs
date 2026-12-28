@@ -103,9 +103,43 @@ async fn send(
 }
 
 /// The provider's own error message when it sent one, else a short excerpt.
-fn message(text: &str) -> String {
+pub(crate) fn message(text: &str) -> String {
     serde_json::from_str::<Value>(text)
         .ok()
-        .and_then(|v| v["message"].as_str().map(str::to_owned))
+        .and_then(|v| said(&v["message"]).or_else(|| said(&v["error"])))
         .unwrap_or_else(|| text.chars().take(200).collect())
+}
+
+/// A message is text, or for GitLab also a list, or the problems by field.
+fn said(value: &Value) -> Option<String> {
+    let all: Vec<String> = match value {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(list) => list.iter().filter_map(said).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter_map(|(field, problem)| Some(format!("{field}: {}", said(problem)?)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_providers_message_is_read_in_each_of_its_shapes() {
+        assert_eq!(message(r#"{"message":"no"}"#), "no");
+        assert_eq!(message(r#"{"message":["a","b"]}"#), "a; b");
+        assert_eq!(
+            message(r#"{"message":{"base":["is taken"]}}"#),
+            "base: is taken"
+        );
+        assert_eq!(
+            message(r#"{"error":"insufficient_scope"}"#),
+            "insufficient_scope"
+        );
+        assert_eq!(message("<html>"), "<html>");
+    }
 }

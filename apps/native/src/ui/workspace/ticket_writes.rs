@@ -20,13 +20,13 @@ use wks_native::{
         ticket_writes::{
             self, Answer, Answers, Change, Field, FieldKind, Move, Outcome, Presence, Write,
         },
-        tickets::Ticket,
+        tickets::{self, Ticket},
     },
 };
 
 type Picker = Entity<SelectState<SearchableVec<PickerItem>>>;
 
-/// Typing in the project search pauses this long before Jira is asked.
+/// Typing in the project search pauses this long before the tracker is asked.
 const SEARCH_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 const MENU_WIDTH: f32 = 280.;
 
@@ -266,8 +266,16 @@ impl Workspace {
         self.view.shell.connected
             && self.view.may_call(methods::TICKETS_COMMENT)
             && self
-                .tracker()
-                .is_some_and(|t| t.can_write && t.available && t.signed_in)
+                .view
+                .workspace
+                .ticket_providers
+                .value
+                .as_ref()
+                .is_some_and(|all| {
+                    all.0
+                        .iter()
+                        .any(|t| t.can_write && t.available && t.signed_in)
+                })
     }
 
     fn ticket_write_busy(&self) -> bool {
@@ -419,6 +427,17 @@ impl Workspace {
         if at != place {
             return None;
         }
+        let on = tickets::open_label(
+            self.tracker_name(match place {
+                Place::Comment(key) | Place::Ticket(key) => key,
+                Place::Create => self
+                    .tickets
+                    .writes
+                    .create
+                    .as_ref()
+                    .map_or("", |form| &form.project),
+            }),
+        );
         // An unknown result or a form only the tracker has: the way there.
         let url = (note.tone == chrome::Tone::Warning)
             .then(|| note.url.clone().or(link))
@@ -437,14 +456,9 @@ impl Workspace {
                 )))
                 .when_some(url, |d, url| {
                     d.child(
-                        self.quiet_button(
-                            "ticket-note-open",
-                            "Open in Jira",
-                            IconName::ExternalLink,
-                            true,
-                        )
-                        .debug_selector(|| "ticket-note-open".into())
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        self.quiet_button("ticket-note-open", on, IconName::ExternalLink, true)
+                            .debug_selector(|| "ticket-note-open".into())
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                 }),
         )
@@ -593,8 +607,11 @@ impl Workspace {
         let line = |text: String, tone| chrome::notice_line(text, tone, p).px_2().py_1();
         let rows: Vec<AnyElement> = match mine.then(|| slot.ready_shared().cloned()).flatten() {
             Some(moves) if moves.0.is_empty() => {
-                let text = "Jira offers you no other status for this ticket.";
-                vec![line(text.into(), chrome::Tone::Info).into_any_element()]
+                let text = format!(
+                    "{} offers you no other status for this ticket.",
+                    self.tracker_name(key)
+                );
+                vec![line(text, chrome::Tone::Info).into_any_element()]
             }
             Some(moves) => moves
                 .0
@@ -605,7 +622,10 @@ impl Workspace {
             None => vec![
                 match slot.failure().filter(|_| mine) {
                     Some(error) => line(error.to_owned(), chrome::Tone::Error),
-                    None => line("Asking Jira…".into(), chrome::Tone::Loading),
+                    None => line(
+                        format!("Asking {}…", self.tracker_name(key)),
+                        chrome::Tone::Loading,
+                    ),
                 }
                 .into_any_element(),
             ],
@@ -709,9 +729,10 @@ impl Workspace {
         let missing = ticket_writes::unsupported(&mv.fields);
         if !missing.is_empty() {
             let text = format!(
-                "Moving {key} to {} needs {}, which only Jira's own form can fill in.",
+                "Moving {key} to {} needs {}, which only {}'s own form can fill in.",
                 mv.status,
-                missing.join(", ")
+                missing.join(", "),
+                self.tracker_name(&key)
             );
             let note = Note {
                 text,
@@ -1186,7 +1207,7 @@ impl Workspace {
         self.send_ticket_write(Place::Create, change, cx);
     }
 
-    /// What the chosen project and type take, once Jira said.
+    /// What the chosen project and type take, once the tracker said.
     fn create_form(&self) -> Option<&ticket_writes::CreateForm> {
         let form = self.tickets.writes.create.as_ref()?;
         let slot = &self.view.workspace.ticket_form;
@@ -1214,6 +1235,7 @@ impl Workspace {
         let Some(form) = &self.tickets.writes.create else {
             return div();
         };
+        let on = self.tracker_name(&form.project);
         let creating = matches!(&self.tickets.writes.sent,
             Some((write, _)) if matches!(write.change, Change::Create { .. }));
         let busy = self.ticket_write_busy();
@@ -1248,7 +1270,7 @@ impl Workspace {
             } else {
                 loading.then(|| {
                     chrome::notice_line(
-                        format!("Reading the {what} from Jira…"),
+                        format!("Reading the {what} from {on}…"),
                         chrome::Tone::Loading,
                         p,
                     )
@@ -1266,7 +1288,7 @@ impl Workspace {
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(chrome::notice_line(
                     format!(
-                        "This type needs {}, which only Jira's own form can fill in.",
+                        "This type needs {}, which only {on}'s own form can fill in.",
                         missing.join(", ")
                     ),
                     chrome::Tone::Warning,
@@ -1276,7 +1298,7 @@ impl Workspace {
                     d.child(
                         self.quiet_button(
                             "ticket-create-open",
-                            "Open in Jira",
+                            tickets::open_label(on),
                             IconName::ExternalLink,
                             true,
                         )
@@ -1285,7 +1307,7 @@ impl Workspace {
                 })
         });
         let takes_parent = takes.map(|t| t.parent).unwrap_or_default();
-        // Shown until Jira says the type has none, so typing can start.
+        // Shown until the tracker says the type has none, so typing can start.
         let takes_description = takes.is_none_or(|t| t.description != Presence::Absent);
         chrome::card(p)
             .debug_selector(|| "ticket-create".into())
@@ -1330,7 +1352,7 @@ impl Workspace {
             )
             .when(searchable, |d| {
                 d.child(self.ticket_field(
-                    "Jira has more projects than the list shows",
+                    "There are more projects than the list shows",
                     "ticket-create-search".into(),
                     Input::new(&form.search).small().disabled(creating),
                 ))

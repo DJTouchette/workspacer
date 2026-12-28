@@ -47,7 +47,7 @@ impl Kind {
     }
 }
 
-/// Whether the agent hears what others change on a Jira ticket.
+/// Whether the agent hears what others change on a ticket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Updates {
     On,
@@ -86,7 +86,7 @@ pub struct SessionReference {
     pub title: Option<String>,
     /// The agent attached it (it may also remove it); else a person did.
     pub by_agent: bool,
-    /// `None` for what the hub does not watch: anything but a Jira ticket.
+    /// `None` for what the hub does not watch: anything but a ticket on a tracker.
     pub updates: Option<Updates>,
 }
 

@@ -38,7 +38,10 @@ fn fork_url(fork: &Repo, remote: &str) -> Result<String> {
             encode(project),
             encode(&fork.name)
         )),
-        Kind::Github => bail!("a GitHub fork is fetched from the repository it was forked from"),
+        kind => bail!(
+            "a {} fork is fetched from the repository it was forked from",
+            kind.label()
+        ),
     }
 }
 
@@ -47,7 +50,10 @@ pub(super) fn head_of(pr: &PrRef, from: &HeadRef, remote: &str) -> Result<PullRe
     Ok(match from {
         HeadRef::Pull => PullRequestHead {
             url: remote.to_owned(),
-            reference: format!("refs/pull/{}/head", pr.number),
+            reference: match pr.repo.kind {
+                Kind::Gitlab => format!("refs/merge-requests/{}/head", pr.number),
+                _ => format!("refs/pull/{}/head", pr.number),
+            },
         },
         HeadRef::Branch { repo, branch } => PullRequestHead {
             url: if same(repo, &pr.repo) {
@@ -66,11 +72,11 @@ impl Service {
         let hint =
             super::provider_hint(selection.provider.as_deref())?.or(detected.settings.provider);
         let pr = self.parse(selection.url.trim(), hint)?;
-        // A GitHub Enterprise remote is only recognised with the hint.
+        // Another host's remote is only recognised with the hint.
         let remote = detected.remotes.iter().find_map(|(_, url, repo)| {
             let repo = repo
                 .clone()
-                .or_else(|| super::remote::parse_remote(url, hint))?;
+                .or_else(|| self.repository(url, hint.or(Some(pr.repo.kind))))?;
             same(&repo, &pr.repo).then_some(url)
         });
         let Some(remote) = remote else {

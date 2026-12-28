@@ -3,8 +3,15 @@
 //! `AZURE_DEVOPS_EXT_PAT` the Azure DevOps extension also honours) for Azure
 //! DevOps. They are held in memory only, and dropped on a 401 so the next
 //! call asks the CLI again.
+//!
+//! GitLab and Gitea take a token of the user's own, for the configured site
+//! only (`servers`).
 use super::remote::Kind;
-use crate::services::{platform::owned_process, shell::provider_utilities::tools::on_path};
+use crate::services::{
+    platform::owned_process,
+    shell::provider_utilities::tools::on_path,
+    workspace::servers::{self, Server},
+};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -37,15 +44,20 @@ impl Auth {
     }
 }
 
+/// The configured servers, read afresh each time.
+pub(crate) type Servers = Box<dyn Fn() -> Vec<Server> + Send + Sync>;
+
 pub(crate) struct Credentials {
+    pub(crate) servers: Servers,
     cache: Mutex<HashMap<(Kind, String), (Auth, Instant)>>,
     /// Tests hand out fixed tokens instead of running the CLIs.
     fixed: Option<HashMap<Kind, Auth>>,
 }
 
 impl Credentials {
-    pub(crate) fn cli() -> Self {
+    pub(crate) fn cli(servers: Servers) -> Self {
         Self {
+            servers,
             cache: Default::default(),
             fixed: None,
         }
@@ -54,6 +66,7 @@ impl Credentials {
     #[cfg(test)]
     pub(crate) fn fixed(tokens: HashMap<Kind, Auth>) -> Self {
         Self {
+            servers: Box::new(Vec::new),
             cache: Default::default(),
             fixed: Some(tokens),
         }
@@ -75,6 +88,8 @@ impl Credentials {
         let (auth, ttl) = match kind {
             Kind::Github => (github_token(host).await?, GITHUB_TOKEN_TTL),
             Kind::AzureDevops => azure_token().await?,
+            // Not cached: a changed file or setting applies at once.
+            Kind::Gitlab | Kind::Gitea => return self.server_token(kind, host).await,
         };
         self.cache
             .lock()
@@ -83,39 +98,60 @@ impl Credentials {
         Ok(auth)
     }
 
+    /// The token of the configured server, when `host` is that server.
+    async fn server_token(&self, kind: Kind, host: &str) -> Result<Auth> {
+        let server = (self.servers)()
+            .into_iter()
+            .find(|server| server.kind == kind && server.host == host)
+            .ok_or_else(|| {
+                anyhow!(
+                    "not signed in to {} on {host}. {}",
+                    kind.label(),
+                    servers::hint(kind)
+                )
+            })?;
+        let token = tokio::task::spawn_blocking(move || servers::token(&server)).await??;
+        Ok(Auth::Bearer(token))
+    }
+
     /// The provider refused the token: ask the CLI again next time.
     pub(crate) fn forget(&self, kind: Kind, host: &str) {
         self.cache.lock().unwrap().remove(&(kind, host.to_owned()));
     }
 }
 
-/// The CLI each provider signs in with.
+/// The CLI each provider signs in with, or the setting its token is in.
 pub(crate) fn cli(kind: Kind) -> &'static str {
     match kind {
         Kind::Github => "gh",
         Kind::AzureDevops => "az",
+        Kind::Gitlab => "gitServers.gitlab",
+        Kind::Gitea => "gitServers.gitea",
     }
 }
 
-pub(crate) fn install_hint(kind: Kind) -> &'static str {
-    match kind {
+pub(crate) fn install_hint(kind: Kind) -> String {
+    let hint = match kind {
         Kind::Github => "Install the GitHub CLI (https://cli.github.com), then run `gh auth login`",
         Kind::AzureDevops => {
             "Install the Azure CLI (https://aka.ms/azcli), then run `az login` (or set AZURE_DEVOPS_EXT_PAT)"
         }
-    }
+        Kind::Gitlab | Kind::Gitea => return servers::hint(kind),
+    };
+    hint.to_owned()
 }
 
 /// Is the CLI installed, and is the user signed in? Never fails: problems
 /// are reported in the returned value.
 pub(crate) async fn status(credentials: &Credentials, kind: Kind, host: &str) -> Value {
-    let path = on_path(cli(kind));
+    let server = servers::KINDS.contains(&kind);
+    let path = (!server).then(|| on_path(cli(kind))).flatten();
     let pat = kind == Kind::AzureDevops && azure_pat().is_some();
     let mut value = json!({
         "id": kind.id(),
         "label": kind.label(),
         "cli": cli(kind),
-        "available": path.is_some() || pat,
+        "available": path.is_some() || pat || server,
         "install": install_hint(kind),
     });
     if let Some(path) = path {
@@ -134,7 +170,7 @@ pub(crate) async fn status(credentials: &Credentials, kind: Kind, host: &str) ->
 }
 
 async fn github_token(host: &str) -> Result<Auth> {
-    let gh = on_path("gh").ok_or_else(|| anyhow!(install_hint(Kind::Github)))?;
+    let gh = on_path("gh").ok_or_else(|| anyhow!("{}", install_hint(Kind::Github)))?;
     let mut command = tokio::process::Command::new(gh);
     command.args(["auth", "token", "--hostname", host]);
     let token = run(command, "gh").await?;
@@ -156,7 +192,7 @@ async fn azure_token() -> Result<(Auth, Duration)> {
         let encoded = base64::engine::general_purpose::STANDARD.encode(format!(":{pat}"));
         return Ok((Auth::Basic(encoded), Duration::from_secs(60 * 60)));
     }
-    let az = on_path("az").ok_or_else(|| anyhow!(install_hint(Kind::AzureDevops)))?;
+    let az = on_path("az").ok_or_else(|| anyhow!("{}", install_hint(Kind::AzureDevops)))?;
     let mut command = azure_command(az);
     command.args([
         "account",

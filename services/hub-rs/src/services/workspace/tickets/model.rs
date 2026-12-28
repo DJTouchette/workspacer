@@ -1,5 +1,5 @@
-//! The provider-neutral shape of a ticket, as the bus returns it. Jira maps
-//! onto these; another tracker would too.
+//! The provider-neutral shape of a ticket, as the bus returns it. Each
+//! tracker maps onto these.
 use serde::{Deserialize, Serialize};
 
 /// Where a ticket's status sits, whatever the tracker calls it.
@@ -16,9 +16,10 @@ pub(crate) enum StatusCategory {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Summary {
-    /// `jira`.
+    /// The tracker's id: `jira`, `gitlab` or `gitea`.
     pub provider: String,
-    /// `PROJ-123`.
+    /// `PROJ-123`, or `owner/repo#123` where tickets are a repository's
+    /// issues.
     pub key: String,
     /// The ticket's page on the tracker's site.
     pub url: String,
@@ -102,4 +103,8 @@ pub(crate) struct List {
     pub tickets: Vec<Summary>,
     /// The tracker had more matches than were asked for.
     pub truncated: bool,
+    /// With several trackers: which could not be asked, and why. The tickets
+    /// are the others'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }

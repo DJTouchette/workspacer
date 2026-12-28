@@ -3,9 +3,10 @@
 //! who changed them. Reads only.
 use super::{
     Service, adf,
-    jira::{self, BadRequest, Jira, Throttled, Transport},
+    jira::{self, BadRequest, Jira, Transport},
     ledger::{self, Change},
     model::{Comment, Summary},
+    tracker::{Throttled, TicketProvider, Tracker, TrackerId, with_tracker},
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
@@ -20,7 +21,7 @@ const COMMENTS: usize = 100;
 #[derive(Debug, Default)]
 pub(crate) struct Rows {
     pub found: BTreeMap<String, Summary>,
-    /// Keys Jira does not have, or does not show this account.
+    /// Keys the tracker does not have, or does not show this account.
     pub missing: Vec<String>,
     /// What stopped the reading before every key was asked for.
     pub stopped: Option<anyhow::Error>,
@@ -32,9 +33,9 @@ pub(crate) struct Detail {
     pub summary: Summary,
     /// Markdown.
     pub description: String,
-    /// Who last changed the description, where Jira says.
+    /// Who last changed the description, where the tracker says.
     pub described_by: Option<String>,
-    /// The last move, where Jira says.
+    /// The last move, where the tracker says.
     pub moved: Option<Move>,
     /// Oldest first.
     pub comments: Vec<Remark>,
@@ -67,9 +68,9 @@ impl Detail {
     }
 }
 
-/// How long Jira asked this account to wait, when that is what `error` is.
+/// How long the tracker asked this account to wait, when that is what `error` is.
 pub(crate) fn throttled(error: &anyhow::Error) -> Option<Option<Duration>> {
-    error.downcast_ref::<Throttled>().map(|t| t.0)
+    error.downcast_ref::<Throttled>().map(|t| t.wait)
 }
 
 /// `2026-12-22T04:38:04.000+0000`, as Jira writes times.
@@ -129,28 +130,74 @@ impl Service {
 
     /// Whether tickets are read through acli, which starts a process each
     /// time; an error when there is no way to read them.
-    pub(crate) async fn through_acli(&self) -> Result<bool> {
-        let (_, transport) = self.current().await?;
-        Ok(matches!(*transport, Transport::Acli(_)))
+    pub(crate) async fn through_acli(&self, on: TrackerId) -> Result<bool> {
+        Ok(match self.tracker(on).await? {
+            Tracker::Jira(jira) => matches!(*jira.transport, Transport::Acli(_)),
+            Tracker::Forge(_) => false,
+        })
     }
 
-    /// The configured site.
-    pub(crate) fn site(&self) -> Option<String> {
-        self.settings().site
+    /// The tracker's configured site.
+    pub(crate) fn site(&self, on: TrackerId) -> Option<String> {
+        match on {
+            TrackerId::Jira => self.settings().site,
+            _ => self.forge(on).site().ok(),
+        }
     }
 
+    /// `keys` (at most [`BATCH`]) of one tracker at a glance.
+    pub(crate) async fn rows(&self, on: TrackerId, keys: &[String]) -> Rows {
+        match self.tracker(on).await {
+            Ok(tracker) => with_tracker!(&tracker, |t| t.rows(keys).await),
+            Err(error) => Rows {
+                stopped: Some(error),
+                ..Rows::default()
+            },
+        }
+    }
+
+    /// The ticket `key` in full, with this hub's own comments marked.
+    pub(crate) async fn detail(&self, key: &str) -> Result<Detail> {
+        let (tracker, key) = self.on(key).await?;
+        // Before the read: a move this hub makes from here on is newer.
+        let read_at = chrono::Utc::now().timestamp_millis();
+        let (mut detail, authors) = with_tracker!(&tracker, |t| t.detail(&key).await)?;
+        detail.read_at = read_at;
+        let url = detail.summary.url.clone();
+        // A comment sent without learning its id is told by its author and
+        // text. Asked before the ids: a write that ends meanwhile has its id
+        // recorded first, so it is found one way or the other. (acli names no
+        // accounts to tell it by.)
+        if !authors.is_empty() && self.ledger.expects_comment(&url) {
+            let me = with_tracker!(&tracker, |t| t.my_ids().await)?;
+            for (remark, author) in detail.comments.iter_mut().zip(&authors) {
+                remark.ours = author.iter().any(|id| me.contains(id))
+                    && self.ledger.expected(&url, &remark.comment.body, remark.at);
+            }
+        }
+        for remark in &mut detail.comments {
+            remark.ours |= self.ledger.ours(&url, Change::Comment(&remark.comment.id));
+        }
+        detail.comments.sort_by_key(|remark| remark.at);
+        Ok(detail)
+    }
+}
+
+impl Remark {
+    pub(super) fn new(comment: Comment) -> Self {
+        Self {
+            at: time(&comment.created).unwrap_or(0),
+            comment,
+            ours: false,
+        }
+    }
+}
+
+impl Jira {
     /// `keys` (at most [`BATCH`]) at a glance. One Jira refuses does not cost
     /// the others: the search is split until the bad ones stand alone.
-    pub(crate) async fn rows(&self, keys: &[String]) -> Rows {
+    pub(super) async fn rows(&self, keys: &[String]) -> Rows {
         let mut rows = Rows::default();
-        let (settings, transport) = match self.current().await {
-            Ok(current) => current,
-            Err(error) => {
-                rows.stopped = Some(error);
-                return rows;
-            }
-        };
-        let jira = self.jira(&settings, &transport);
         let mut groups = vec![keys.to_vec()];
         while let Some(group) = groups.pop() {
             if group.is_empty() {
@@ -158,7 +205,7 @@ impl Service {
             }
             let quoted: Vec<String> = group.iter().map(|k| format!("\"{k}\"")).collect();
             let jql = format!("key in ({})", quoted.join(","));
-            match jira.search(&jql, group.len()).await {
+            match self.search(&jql, group.len()).await {
                 Ok(list) => {
                     let mut listed: BTreeMap<String, Summary> = list
                         .tickets
@@ -171,7 +218,7 @@ impl Service {
                         // not indexed yet. Asking for it says which.
                         let found = match listed.remove(&key) {
                             Some(found) => Ok(Some(found)),
-                            None => jira.find(&key).await,
+                            None => self.find(&key).await,
                         };
                         match found {
                             Ok(Some(found)) => {
@@ -202,67 +249,29 @@ impl Service {
         rows
     }
 
-    /// The ticket `key` in full, with this hub's own comments marked.
-    pub(crate) async fn detail(&self, key: &str) -> Result<Detail> {
-        let (settings, transport) = self.current().await?;
-        let jira = self.jira(&settings, &transport);
-        // Before the read: a move this hub makes from here on is newer.
-        let read_at = chrono::Utc::now().timestamp_millis();
-        let (mut detail, authors) = match &*transport {
-            Transport::Rest { .. } => jira.detail(key).await?,
-            Transport::Acli(_) => {
-                // No history: who moved it or rewrote it stays unknown.
-                let ticket = jira.get(key).await?;
-                if ticket.comments_unread {
-                    bail!("acli did not list the comments on {key}");
-                }
-                let comments = ticket.comments.into_iter().map(Remark::new).collect();
-                let detail = Detail {
-                    description: ticket.description,
-                    comments,
-                    older: ticket.comments_truncated,
-                    summary: ticket.summary,
-                    ..Default::default()
-                };
-                (detail, vec![])
-            }
-        };
-        detail.read_at = read_at;
-        let url = detail.summary.url.clone();
-        // A comment sent without learning its id is told by its author and
-        // text. Asked before the ids: a write that ends meanwhile has its id
-        // recorded first, so it is found one way or the other. (acli names no
-        // accounts to tell it by.)
-        if !authors.is_empty() && self.ledger.expects_comment(&url) {
-            let me = jira.rest("/myself", &[]).await?;
-            let me = ids(&me);
-            for (remark, author) in detail.comments.iter_mut().zip(&authors) {
-                remark.ours = author.iter().any(|id| me.iter().any(|m| m == id))
-                    && self.ledger.expected(&url, &remark.comment.body, remark.at);
-            }
-        }
-        for remark in &mut detail.comments {
-            remark.ours |= self.ledger.ours(&url, Change::Comment(&remark.comment.id));
-        }
-        detail.comments.sort_by_key(|remark| remark.at);
-        Ok(detail)
+    pub(super) async fn my_ids(&self) -> Result<Vec<String>> {
+        let me = self.rest("/myself", &[]).await?;
+        Ok(ids(&me).into_iter().map(Into::into).collect())
     }
-}
 
-impl Remark {
-    fn new(comment: Comment) -> Self {
-        Self {
-            at: time(&comment.created).unwrap_or(0),
-            comment,
-            ours: false,
-        }
-    }
-}
-
-impl Jira<'_> {
     /// The ticket with its history and newest comments, and the ids of each
     /// comment's author (as the comments are listed).
-    async fn detail(&self, key: &str) -> Result<(Detail, Vec<Vec<String>>)> {
+    pub(super) async fn detail(&self, key: &str) -> Result<(Detail, Vec<Vec<String>>)> {
+        if let Transport::Acli(_) = &*self.transport {
+            // No history: who moved it or rewrote it stays unknown.
+            let ticket = self.get(key).await?;
+            if ticket.comments_unread {
+                bail!("acli did not list the comments on {key}");
+            }
+            let detail = Detail {
+                description: ticket.description,
+                comments: ticket.comments.into_iter().map(Remark::new).collect(),
+                older: ticket.comments_truncated,
+                summary: ticket.summary,
+                ..Default::default()
+            };
+            return Ok((detail, vec![]));
+        }
         let issue = self
             .rest(
                 &format!("/issue/{key}"),

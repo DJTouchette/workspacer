@@ -80,7 +80,7 @@ pub enum Target {
     Commit,
     /// `#123`: an issue or pull request of the session's repository.
     Reference,
-    /// `PROJ-123`: a ticket of a project the tracker named.
+    /// `PROJ-123`, `owner/repo#12`: a ticket of a project the tracker named.
     Ticket,
 }
 
@@ -120,12 +120,13 @@ pub fn detect(text: &str, source: Source) -> Vec<(Range<usize>, Target)> {
     if source == Source::InlineCode {
         let start = text.len() - text.trim_start().len();
         let token = text.trim();
-        let target = if path_like(token, Rule::Code) {
+        // First: `owner/repo#12` reads like a path too.
+        let target = if crate::workspace::references::ticket_like(token) {
+            Some(Target::Ticket)
+        } else if path_like(token, Rule::Code) {
             Some(Target::Path)
         } else if commit_like(token) {
             Some(Target::Commit)
-        } else if crate::workspace::references::ticket_like(token) {
-            Some(Target::Ticket)
         } else {
             None
         };
@@ -188,6 +189,13 @@ fn token_in(run: &str, rule: Rule, commits: bool) -> Option<(Range<usize>, Targe
         return None;
     }
     for _ in 0..=MAX_TRAILING {
+        if rule == Rule::Prose
+            && let Some(key) = ticket_in(token)
+        {
+            // `#PROJ-7` links its key; `PROJ-7's` links without the `'s`.
+            let skip = token.len() - token.trim_start_matches('#').len();
+            return Some((start + skip..start + skip + key.len(), Target::Ticket));
+        }
         if (separated || rule == Rule::Output) && path_like(token, rule) {
             return Some((start..start + token.len(), Target::Path));
         }
@@ -196,13 +204,6 @@ fn token_in(run: &str, rule: Rule, commits: bool) -> Option<(Range<usize>, Targe
         }
         if rule == Rule::Prose && reference_like(token) {
             return Some((start..start + token.len(), Target::Reference));
-        }
-        if rule == Rule::Prose
-            && let Some(key) = ticket_in(token)
-        {
-            // `#PROJ-7` links its key; `PROJ-7's` links without the `'s`.
-            let skip = token.len() - token.trim_start_matches('#').len();
-            return Some((start + skip..start + skip + key.len(), Target::Ticket));
         }
         token =
             token.strip_suffix(['.', ',', ';', '!', '?', ')', ']', '}', '\'', '"', '`', ':'])?;

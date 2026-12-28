@@ -1,5 +1,5 @@
 //! Review's Create pull request: the branch under review, proposed as a pull
-//! request on its GitHub or Azure DevOps remote.
+//! request on its remote's provider.
 //!
 //! When the branch, its upstream, ahead/behind or the commit checked out
 //! changes, Review asks the hub for a draft (`pr.draft`: a title and

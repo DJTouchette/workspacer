@@ -265,7 +265,7 @@ impl Sessions {
             .flat_map(|(id, _)| references.get(id))
             .filter(|reference| reference.kind == ReferenceKind::Ticket)
             .map(|reference| Ticket {
-                key: reference.jira_key().unwrap_or(reference.key),
+                key: reference.watched_key().unwrap_or(reference.key),
                 url: reference.url,
             })
             .collect()

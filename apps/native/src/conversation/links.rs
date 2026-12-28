@@ -104,8 +104,23 @@ pub fn describe(link: &Link) -> Option<String> {
     }
 }
 
-/// `PROJ-123`: the shape of a ticket key, as the hub accepts it.
+/// `PROJ-123` or `owner/repo#12`: the shape of a ticket key, as the hub
+/// accepts it.
 fn ticket_key(key: &str) -> bool {
+    if let Some((repository, number)) = key.split_once('#') {
+        let part = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        };
+        return key.len() <= 300
+            && repository.contains('/')
+            && repository.split('/').all(part)
+            && (1..=10).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && !number.starts_with('0');
+    }
     key.rsplit_once('-').is_some_and(|(project, number)| {
         (1..=50).contains(&project.len())
             && project.starts_with(|c: char| c.is_ascii_uppercase())

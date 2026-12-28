@@ -39,8 +39,7 @@ pub(in crate::ui) struct PrUi {
 impl PrUi {
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Paste a GitHub or Azure DevOps pull request URL")
+            InputState::new(window, cx).placeholder("Paste a pull request or merge request URL")
         });
         let _watch = cx.subscribe_in(
             &url,

@@ -1,6 +1,6 @@
 //! Omni search / command palette (`Ctrl+K` / `Cmd+K`): jump to any session,
 //! start a new agent (globally or in a project), open any screen, or search
-//! Jira tickets and pull requests from one keyboard-first modal.
+//! tickets and pull requests from one keyboard-first modal.
 use super::*;
 use crate::ui::shell::settings::{SettingsSection, settings_match};
 use gpui::{AnyElement, Task};
@@ -217,7 +217,7 @@ impl Workspace {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
-        // Warm assigned tickets if Jira is signed in and the list isn't loaded yet.
+        // Warm assigned tickets if a tracker is signed in and the list isn't loaded yet.
         if self.omni_tickets_ready()
             && self.view.workspace.tickets_mine.value.is_none()
             && !self.view.workspace.tickets_mine.is_loading()
@@ -258,8 +258,7 @@ impl Workspace {
                 .workspace
                 .ticket_providers
                 .ready()
-                .and_then(|t| t.0.first())
-                .is_some_and(|t| t.available && t.signed_in)
+                .is_some_and(|t| t.ready().is_some())
     }
 
     /// Whether to search what was said for `query`: the hub offers it and
@@ -424,14 +423,14 @@ impl Workspace {
             && let Some(rank) = match_rank(
                 query,
                 "New ticket",
-                &["New ticket", "Create a Jira ticket", "issue bug task file"],
+                &["New ticket", "Create a ticket", "issue bug task file"],
             )
         {
             items.push(OmniItem {
                 id: "action-new-ticket".into(),
                 section: OmniSection::Actions,
                 title: "New ticket".into(),
-                subtitle: "Create a Jira ticket".into(),
+                subtitle: "Create a ticket".into(),
                 badge: String::new(),
                 key_prefix: String::new(),
                 icon: OmniIcon::Ticket,
@@ -593,7 +592,7 @@ impl Workspace {
             }
         }
 
-        // 3. Jira tickets (live search results + assigned tickets, deduplicated)
+        // 3. Tickets (live search results + assigned tickets, deduplicated)
         let ticket_cap = if searching {
             FILTERED_CAP
         } else {
@@ -749,7 +748,7 @@ impl Workspace {
             (
                 "goto-tickets",
                 "Tickets",
-                "Open Jira tickets assigned to you",
+                "Open tickets assigned to you",
                 "g i",
                 OmniIcon::Ticket,
                 OmniAction::OpenScreen(Screen::Tickets),
@@ -1347,7 +1346,7 @@ impl Workspace {
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
                 .child(if remote_loading {
-                    "Searching Jira tickets and pull requests…".to_owned()
+                    "Searching tickets and pull requests…".to_owned()
                 } else {
                     format!("Nothing matches “{query}”.")
                 })

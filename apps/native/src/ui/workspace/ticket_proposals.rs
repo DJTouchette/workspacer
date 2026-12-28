@@ -21,7 +21,7 @@ use wks_native::{
 };
 
 /// What approval does and does not cover, where proposals are listed.
-const COVERS: &str = "Workspacer's own tools only let an agent propose: nothing is sent to Jira until you approve it here. An agent that can use a signed-in acli or Jira's API from its shell can still change tickets without asking.";
+const COVERS: &str = "Workspacer's own tools only let an agent propose: nothing is sent to the issue tracker until you approve it here. An agent that can use a signed-in acli or the tracker's API from its shell can still change tickets without asking.";
 
 /// Decided proposals the page lists.
 const DECIDED: usize = 20;
@@ -51,7 +51,7 @@ pub(in crate::ui) struct EditUi {
     pub text: Option<Entity<InputState>>,
     pub title: Option<Entity<InputState>>,
     parent: Option<Entity<InputState>>,
-    /// The other fields, once Jira said what they are.
+    /// The other fields, once the tracker said what they are.
     pub fields: Option<Vec<FieldUi>>,
     /// The form slot's number before it was asked.
     after: u64,
@@ -111,18 +111,26 @@ impl EditUi {
 }
 
 /// How a proposal stands: a colour and a few words.
-fn standing(proposal: &Proposal, p: Palette) -> (u32, &'static str) {
-    match proposal.state {
+fn standing(proposal: &Proposal, p: Palette) -> (u32, String) {
+    let on = proposal.tracker;
+    let (tone, words) = match proposal.state {
         State::Pending => (p.warning, "Wants your approval"),
-        State::Applying => (p.accent, "Being sent to Jira"),
-        State::Failed => (p.error, "Not done: Jira refused it"),
-        State::Uncertain => (p.warning, "May be in Jira: look before you decide"),
-        State::Applied if proposal.outcome.is_none() => (p.success, "Done, as you found in Jira"),
+        State::Applying => return (p.accent, format!("Being sent to {on}")),
+        State::Failed => return (p.error, format!("Not done: {on} refused it")),
+        State::Uncertain => {
+            return (p.warning, format!("May be in {on}: look before you decide"));
+        }
+        State::Applied if proposal.outcome.is_none() => {
+            return (p.success, format!("Done, as you found in {on}"));
+        }
         State::Applied => (p.success, "Done"),
         State::Rejected => (p.muted, "Rejected"),
-        State::Dismissed => (p.muted, "Put away without an answer from Jira"),
+        State::Dismissed => {
+            return (p.muted, format!("Put away without an answer from {on}"));
+        }
         State::Withdrawn => (p.muted, "Taken back by the agent"),
-    }
+    };
+    (tone, words.to_owned())
 }
 
 /// Agent text as it would be sent: no Markdown, no links, nothing hidden.
@@ -605,7 +613,7 @@ impl Workspace {
         let open = web_url(proposal.page()).map(|url| {
             self.quiet_button(
                 SharedString::from(format!("proposal-open-{id}")),
-                "Open in Jira",
+                wks_native::workspace::tickets::open_label(proposal.tracker),
                 IconName::ExternalLink,
                 true,
             )
@@ -869,7 +877,7 @@ impl Workspace {
                             p,
                         ),
                         None => chrome::notice_line(
-                            "Reading the fields from Jira…",
+                            "Reading the fields from the tracker…",
                             chrome::Tone::Loading,
                             p,
                         ),
@@ -881,12 +889,12 @@ impl Workspace {
         rows
     }
 
-    /// What Jira or the user said about it.
+    /// What the tracker or the user said about it.
     fn render_proposal_outcome(&self, proposal: &Proposal) -> Option<Div> {
         let p = self.palette();
         let (text, tone) = match (&proposal.outcome, proposal.state) {
             (_, State::Applying) => (
-                "Jira has not answered yet.".to_owned(),
+                format!("{} has not answered yet.", proposal.tracker),
                 chrome::Tone::Loading,
             ),
             (_, State::Rejected) if proposal.rejection.is_empty() => return None,
@@ -942,9 +950,17 @@ impl Workspace {
             return Some(
                 row()
                     .child(
-                        self.button(key("done"), "It is in Jira", ready)
-                            .debug_selector(|| "proposal-done".into())
-                            .when(ready, |d| d.on_click(yes)),
+                        self.button(
+                            key("done"),
+                            match proposal.tracker {
+                                "GitLab" => "It is in GitLab",
+                                "Gitea" => "It is in Gitea",
+                                _ => "It is in Jira",
+                            },
+                            ready,
+                        )
+                        .debug_selector(|| "proposal-done".into())
+                        .when(ready, |d| d.on_click(yes)),
                     )
                     .child(
                         self.button(key("dismiss"), "Put away", ready)
@@ -1072,7 +1088,10 @@ impl Workspace {
                     div()
                         .text_size(px(chrome::scale::CAPTION))
                         .text_color(rgb(p.muted))
-                        .child("Nothing changes in Jira until you approve."),
+                        .child(format!(
+                            "Nothing changes in {} until you approve.",
+                            proposal.tracker
+                        )),
                 ),
         )
     }

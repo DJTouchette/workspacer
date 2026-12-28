@@ -40,7 +40,7 @@ fn entry(proposal: &Proposal) -> (String, &'static str) {
                     format!("Approved, and {key} created: {summary}")
                 }
                 Some(_) => format!("Approved and done: {summary}"),
-                None => format!("Done, as the user found in Jira: {summary}"),
+                None => format!("Done, as the user found in the issue tracker: {summary}"),
             };
             let mut entry = event(
                 &if proposal.edited {

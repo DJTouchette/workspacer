@@ -14,9 +14,15 @@
 //! the configured site.
 use super::{
     adf,
+    changes::{Detail, Rows},
+    forms::{CreateForm, IssueType, Move, Project},
     model::{Attachment, Comment, List, StatusCategory, Summary, Ticket},
+    tracker::{self, Query, TicketProvider, TrackerId},
+    write::{Outcome, Prepared, Write},
 };
-use crate::services::{platform::owned_process, shell::provider_utilities::tools::on_path};
+use crate::services::{
+    platform::owned_process, shell::provider_utilities::tools::on_path, workspace::servers,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde_json::Value;
@@ -37,12 +43,6 @@ const DETAIL_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated,
 /// bus message limit.
 pub(crate) const ATTACHMENT_LIMIT: u64 = 11 * 1024 * 1024;
 const ACLI_TIMEOUT: Duration = Duration::from_secs(30);
-/// An API call (not an attachment download), and how much of its answer is read.
-const API_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a read may take in all, waits for a rate limit included: less
-/// than the 30 seconds a bus call has.
-const READ_BUDGET: Duration = Duration::from_secs(24);
-const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 const ACLI_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_LIMIT: usize = 100;
 pub(crate) const INSTALL_HINT: &str = "Set tickets.jira.site and an API token (JIRA_API_TOKEN or tickets.jira.tokenFile), or install Atlassian's CLI (https://developer.atlassian.com/cloud/acli/) and run `acli jira auth login`";
@@ -124,13 +124,13 @@ impl Settings {
                 .map(str::to_owned)
         };
         if let Some(site) = text("site") {
-            match site_url(&site) {
+            match servers::site_url(&site, "tickets.jira.site") {
                 Ok(site) => settings.site = Some(site),
                 Err(error) => settings.problems.push(error.to_string()),
             }
         }
         settings.email = text("email");
-        settings.token_file = text("tokenFile").map(|path| expand(&path, home));
+        settings.token_file = text("tokenFile").map(|path| servers::expand(&path, home));
         settings.api = match text("api").as_deref() {
             None => None,
             Some("cloud") => Some(Api::Cloud),
@@ -200,40 +200,6 @@ impl Settings {
     }
 }
 
-/// The site as `scheme://host[:port][/path]`, https unless it is this
-/// machine (a token is never sent in the clear to another host).
-fn site_url(raw: &str) -> Result<String> {
-    let with_scheme = if raw.contains("://") {
-        raw.to_owned()
-    } else {
-        format!("https://{raw}")
-    };
-    let url = url::Url::parse(&with_scheme)
-        .map_err(|_| anyhow!("tickets.jira.site `{raw}` is not a URL"))?;
-    let host = url.host_str().unwrap_or_default();
-    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
-    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
-        bail!("tickets.jira.site must be an https URL");
-    }
-    if !url.username().is_empty() || url.password().is_some() || host.is_empty() {
-        bail!("tickets.jira.site must be a plain https URL without credentials");
-    }
-    let mut site = format!("{}://{}", url.scheme(), host);
-    if let Some(port) = url.port() {
-        site.push_str(&format!(":{port}"));
-    }
-    site.push_str(url.path().trim_end_matches('/'));
-    Ok(site)
-}
-
-fn expand(path: &str, home: Option<&Path>) -> PathBuf {
-    match (path.strip_prefix("~/").or(path.strip_prefix("~\\")), home) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ if path == "~" => home.map(Path::to_path_buf).unwrap_or_else(|| path.into()),
-        _ => PathBuf::from(path),
-    }
-}
-
 /// The API token: `JIRA_API_TOKEN`, else the token file.
 pub(crate) fn token(settings: &Settings) -> Result<Option<String>> {
     if let Some(token) = std::env::var("JIRA_API_TOKEN")
@@ -246,22 +212,7 @@ pub(crate) fn token(settings: &Settings) -> Result<Option<String>> {
     let Some(path) = &settings.token_file else {
         return Ok(None);
     };
-    // The owner chose the path (bus callers cannot set it), so a symlink
-    // (a dotfile manager's) is followed; the file read is bounded.
-    let bytes = std::fs::canonicalize(path)
-        .map_err(anyhow::Error::from)
-        .and_then(|real| crate::services::workspace::files::bounded_bytes(&real, 16 * 1024))
-        .map_err(|error| {
-            anyhow!(
-                "could not read tickets.jira.tokenFile {}: {error:#}",
-                path.display()
-            )
-        })?;
-    let token = String::from_utf8_lossy(&bytes).trim().to_owned();
-    if token.is_empty() {
-        bail!("tickets.jira.tokenFile {} is empty", path.display());
-    }
-    Ok(Some(token))
+    servers::token_file(path, "tickets.jira.tokenFile").map(Some)
 }
 
 /// Runs acli with the given arguments; tests stand in for the binary.
@@ -369,10 +320,10 @@ pub(crate) fn transport(settings: &Settings) -> Result<Transport> {
     bail!(INSTALL_HINT)
 }
 
-pub(crate) struct Jira<'a> {
-    pub client: &'a reqwest::Client,
-    pub settings: &'a Settings,
-    pub transport: &'a Transport,
+pub(crate) struct Jira {
+    pub client: reqwest::Client,
+    pub settings: Settings,
+    pub transport: Arc<Transport>,
 }
 
 /// One downloaded attachment.
@@ -382,10 +333,10 @@ pub(crate) struct Download {
     pub bytes: Vec<u8>,
 }
 
-impl Jira<'_> {
+impl Jira {
     /// Who the transport is signed in as (REST), or that acli is signed in.
     pub(crate) async fn whoami(&self) -> Result<String> {
-        match self.transport {
+        match &*self.transport {
             Transport::Rest { .. } => {
                 let me = self.rest("/myself", &[]).await?;
                 Ok(person(&me))
@@ -408,7 +359,7 @@ impl Jira<'_> {
         let wanted = (limit + 1).to_string();
         // Jira's own word on whether there were more, where it gives one.
         let mut more = false;
-        let issues = match self.transport {
+        let issues = match &*self.transport {
             Transport::Rest {
                 api: Api::Cloud, ..
             } => {
@@ -464,13 +415,17 @@ impl Jira<'_> {
         let mut tickets: Vec<Summary> = issues.iter().filter_map(|i| self.summary(i)).collect();
         let truncated = more || tickets.len() > limit;
         tickets.truncate(limit);
-        Ok(List { tickets, truncated })
+        Ok(List {
+            tickets,
+            truncated,
+            ..List::default()
+        })
     }
 
     /// One ticket's row, or `None` when Jira has no such ticket (or the user
     /// cannot see it).
     pub(crate) async fn find(&self, key: &str) -> Result<Option<Summary>> {
-        let found = match self.transport {
+        let found = match &*self.transport {
             Transport::Rest { .. } => {
                 match self
                     .rest(&format!("/issue/{key}"), &[("fields", SUMMARY_FIELDS)])
@@ -504,7 +459,7 @@ impl Jira<'_> {
     }
 
     pub(crate) async fn get(&self, key: &str) -> Result<Ticket> {
-        let value = match self.transport {
+        let value = match &*self.transport {
             Transport::Rest { .. } => self
                 .rest(&format!("/issue/{key}"), &[("fields", DETAIL_FIELDS)])
                 .await
@@ -523,7 +478,7 @@ impl Jira<'_> {
             .ticket(&value)
             .ok_or_else(|| anyhow!("Jira sent no ticket for {key}"))?;
         // acli's view may leave comments and attachments out: ask for them.
-        if let Transport::Acli(acli) = self.transport {
+        if let Transport::Acli(acli) = &*self.transport {
             ticket.comments_unread = fields(&value).get("comment").is_none();
             if ticket.comments_unread
                 && let Ok(out) = acli
@@ -568,7 +523,7 @@ impl Jira<'_> {
         if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
             bail!("attachment id must be a number");
         }
-        let Transport::Rest { site, api, auth } = self.transport else {
+        let Transport::Rest { site, api, auth } = &*self.transport else {
             bail!(
                 "acli cannot download attachments; open it in Jira, or set a Jira API token to preview attachments here"
             );
@@ -630,38 +585,20 @@ impl Jira<'_> {
         })
     }
 
-    /// One REST read under `/rest/api/<version>`. A 429 is waited out within
-    /// [`READ_BUDGET`]; a longer wait is reported ([`Throttled`]).
+    /// One REST read under `/rest/api/<version>` (see [`tracker::read`]).
     pub(super) async fn rest(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        let Transport::Rest { site, api, auth } = self.transport else {
+        let Transport::Rest { site, api, auth } = &*self.transport else {
             bail!(NEEDS_TOKEN);
         };
         let url = format!("{site}/rest/api/{}{path}", api.version());
-        let started = tokio::time::Instant::now();
-        let mut backoff = Duration::from_secs(1);
-        let answer = loop {
-            let left = READ_BUDGET.saturating_sub(started.elapsed());
-            let request = self
-                .client
+        let answer = tracker::read(TrackerId::Jira, || {
+            self.client
                 .get(&url)
                 .query(query)
                 .header("Authorization", auth)
                 .header("Accept", "application/json")
-                // The composer's menu waits on searches: fail well before an
-                // attachment download would.
-                .timeout(API_TIMEOUT.min(left));
-            let answer = answer(request).await?;
-            if answer.status != 429 {
-                break answer;
-            }
-            let wait = answer.retry_after.unwrap_or(backoff);
-            // Leave the next try time to answer.
-            if started.elapsed() + wait > READ_BUDGET / 2 {
-                return Err(anyhow!(Throttled(answer.retry_after)));
-            }
-            tokio::time::sleep(wait).await;
-            backoff *= 2;
-        };
+        })
+        .await?;
         let body = answer.body;
         match answer.status.as_u16() {
             200..=299 => serde_json::from_str(&body)
@@ -683,7 +620,7 @@ impl Jira<'_> {
     }
 
     fn site_of(&self, issue: &Value) -> String {
-        match self.transport {
+        match &*self.transport {
             Transport::Rest { site, .. } => site.clone(),
             // acli knows its site; the issue's REST `self` link names it.
             Transport::Acli(_) => self.settings.site.clone().unwrap_or_else(|| {
@@ -710,7 +647,7 @@ impl Jira<'_> {
             .unwrap_or_default()
             .to_owned();
         let f = fields(issue);
-        let downloadable = matches!(self.transport, Transport::Rest { .. });
+        let downloadable = matches!(*self.transport, Transport::Rest { .. });
         let comments_value = &f["comment"];
         let comments: Vec<Comment> = list_items(comments_value, &["comments"])
             .iter()
@@ -751,74 +688,156 @@ impl Jira<'_> {
     }
 }
 
-/// One answer from Jira, read whole (up to [`RESPONSE_LIMIT`]).
-pub(super) struct Answer {
-    pub status: reqwest::StatusCode,
-    /// The `Retry-After` header.
-    pub retry_after: Option<Duration>,
-    pub body: String,
-}
-
-/// Send a request and read its answer. The error keeps the `reqwest::Error`,
-/// which says whether the request could have left this machine.
-pub(super) async fn answer(request: reqwest::RequestBuilder) -> Result<Answer> {
-    let failed = |error: reqwest::Error| {
-        let message = format!("Jira request failed: {error}");
-        anyhow::Error::new(error).context(message)
-    };
-    let mut response = request.send().await.map_err(failed)?;
-    let status = response.status();
-    let retry_after = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(retry_after);
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(failed)? {
-        if bytes.len() + chunk.len() > RESPONSE_LIMIT {
-            bail!(
-                "Jira's answer is larger than {} MiB",
-                RESPONSE_LIMIT / (1024 * 1024)
-            );
-        }
-        bytes.extend_from_slice(&chunk);
+impl TicketProvider for Jira {
+    fn id(&self) -> TrackerId {
+        TrackerId::Jira
     }
-    Ok(Answer {
-        status,
-        retry_after,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
-    })
-}
 
-/// `Retry-After`: seconds, or a date.
-fn retry_after(value: &str) -> Option<Duration> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    let wait = at.signed_duration_since(chrono::Utc::now());
-    Some(wait.to_std().unwrap_or_default())
-}
-
-/// Jira is rate limiting this account; the wait it asked for, if it said.
-#[derive(Debug)]
-pub(super) struct Throttled(pub Option<Duration>);
-
-impl std::fmt::Display for Throttled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(wait) => write!(
-                f,
-                "Jira is limiting requests; try again in {} seconds",
-                wait.as_secs().max(1)
-            ),
-            None => write!(f, "Jira is limiting requests; try again in a minute"),
+    fn site(&self) -> &str {
+        match &*self.transport {
+            Transport::Rest { site, .. } => site,
+            Transport::Acli(_) => self.settings.site.as_deref().unwrap_or_default(),
         }
     }
-}
 
-impl std::error::Error for Throttled {}
+    fn writable(&self) -> Result<()> {
+        self.token().map(|_| ())
+    }
+
+    async fn whoami(&self) -> Result<String> {
+        Jira::whoami(self).await
+    }
+
+    async fn mine(&self, limit: usize) -> Result<List> {
+        self.search(&self.settings.mine(), limit).await
+    }
+
+    async fn look_up(&self, query: &Query, limit: usize) -> Result<List> {
+        let recent = recent_jql(&self.settings);
+        match query {
+            Query::Recent => self.search(&recent, limit).await,
+            Query::Number(number) if number.is_empty() => self.search(&recent, limit).await,
+            Query::Key(key) => Ok(List {
+                tickets: self.find(key).await?.into_iter().collect(),
+                ..List::default()
+            }),
+            Query::Number(number) => {
+                // The number in each configured project, then recent tickets
+                // whose number starts with it. A project that has no such
+                // number is not a failure of the search.
+                let exact = futures_util::future::join_all(self.settings.projects.iter().map(
+                    |project| async move {
+                        self.find(&format!("{project}-{number}"))
+                            .await
+                            .ok()
+                            .flatten()
+                    },
+                ))
+                .await;
+                let mut tickets: Vec<Summary> = exact.into_iter().flatten().collect();
+                // Recent tickets only add to the exact hits: when they cannot
+                // be read, the exact hits are still the answer.
+                let recent = match self.search(&recent, MAX_LIMIT).await {
+                    Ok(recent) => recent,
+                    Err(error) if tickets.is_empty() => return Err(error),
+                    Err(_) => List::default(),
+                };
+                for ticket in recent.tickets {
+                    let matches = ticket
+                        .key
+                        .rsplit('-')
+                        .next()
+                        .is_some_and(|n| n.starts_with(number.as_str()));
+                    if matches && !tickets.iter().any(|t| t.key == ticket.key) {
+                        tickets.push(ticket);
+                    }
+                }
+                // Only the most recent tickets were looked through.
+                let truncated = recent.truncated || tickets.len() > limit;
+                tickets.truncate(limit);
+                Ok(List {
+                    tickets,
+                    truncated,
+                    ..List::default()
+                })
+            }
+            Query::Text(words) => match text_jql(&self.settings, words) {
+                Some(jql) => self.search(&jql, limit).await,
+                None => Ok(List::default()),
+            },
+        }
+    }
+
+    async fn find(&self, key: &str) -> Result<Option<Summary>> {
+        Jira::find(self, key).await
+    }
+
+    async fn get(&self, key: &str) -> Result<Ticket> {
+        Jira::get(self, key).await
+    }
+
+    async fn moves(&self, key: &str) -> Result<Vec<Move>> {
+        Jira::moves(self, key).await
+    }
+
+    async fn projects(&self, query: &str) -> Result<(Vec<Project>, bool)> {
+        Jira::projects(self, query).await
+    }
+
+    async fn issue_types(&self, project: &str) -> Result<Vec<IssueType>> {
+        self.token()?;
+        Jira::issue_types(self, project).await
+    }
+
+    async fn create_form(&self, project: &str, issue_type: &str) -> Result<CreateForm> {
+        Jira::create_form(self, project, issue_type).await
+    }
+
+    async fn rows(&self, keys: &[String]) -> Rows {
+        Jira::rows(self, keys).await
+    }
+
+    async fn detail(&self, key: &str) -> Result<(Detail, Vec<Vec<String>>)> {
+        Jira::detail(self, key).await
+    }
+
+    async fn my_ids(&self) -> Result<Vec<String>> {
+        Jira::my_ids(self).await
+    }
+
+    async fn prepare(&self, write: &Write) -> Result<Prepared, Outcome> {
+        Jira::prepare(self, write).await
+    }
+
+    fn request(
+        &self,
+        client: &reqwest::Client,
+        prepared: &Prepared,
+    ) -> Result<reqwest::RequestBuilder> {
+        let Transport::Rest { site, api, auth } = &*self.transport else {
+            bail!(NEEDS_TOKEN);
+        };
+        Ok(client
+            .request(
+                prepared.method.clone(),
+                format!("{site}/rest/api/{}{}", api.version(), prepared.path),
+            )
+            .header("Authorization", auth)
+            .header("Accept", "application/json"))
+    }
+
+    fn created(&self, _: &str, answer: &Value) -> Option<String> {
+        key(answer["key"].as_str()?).ok()
+    }
+
+    fn error_message(&self, body: &str) -> String {
+        error_message(body)
+    }
+
+    fn bad_token(&self) -> String {
+        BAD_TOKEN.into()
+    }
+}
 
 /// Jira refused the request itself: a search that names a ticket it does not
 /// have, or that the user cannot see, is one.
@@ -1034,35 +1053,6 @@ fn attachment(value: &Value, downloadable: bool) -> Attachment {
     }
 }
 
-/// What `#…` in the composer looks for, as Jira understands it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Query {
-    /// Nothing typed: my open tickets and what I looked at lately.
-    Recent,
-    /// `PROJ-123`.
-    Key(String),
-    /// `123`: that number in each configured project, and recent tickets
-    /// whose number starts with it.
-    Number(String),
-    /// Words of a title.
-    Text(String),
-}
-
-impl Query {
-    pub(crate) fn parse(raw: &str) -> Self {
-        let raw = raw.trim().trim_start_matches('#');
-        if raw.is_empty() {
-            Query::Recent
-        } else if let Ok(key) = key(raw) {
-            Query::Key(key)
-        } else if raw.len() <= 10 && raw.bytes().all(|b| b.is_ascii_digit()) {
-            Query::Number(raw.trim_start_matches('0').to_owned())
-        } else {
-            Query::Text(raw.chars().take(200).collect())
-        }
-    }
-}
-
 /// The JQL for recent tickets.
 pub(crate) fn recent_jql(settings: &Settings) -> String {
     format!(
@@ -1149,16 +1139,16 @@ mod tests {
     #[test]
     fn sites_must_be_https_unless_local() {
         assert_eq!(
-            site_url("https://jira.corp.test:8443/jira/").unwrap(),
+            servers::site_url("https://jira.corp.test:8443/jira/", "tickets.jira.site").unwrap(),
             "https://jira.corp.test:8443/jira"
         );
         assert_eq!(
-            site_url("http://localhost:8080").unwrap(),
+            servers::site_url("http://localhost:8080", "tickets.jira.site").unwrap(),
             "http://localhost:8080"
         );
-        assert!(site_url("http://jira.corp.test").is_err());
-        assert!(site_url("https://me:pw@jira.corp.test").is_err());
-        assert!(site_url("ftp://jira.corp.test").is_err());
+        assert!(servers::site_url("http://jira.corp.test", "tickets.jira.site").is_err());
+        assert!(servers::site_url("https://me:pw@jira.corp.test", "tickets.jira.site").is_err());
+        assert!(servers::site_url("ftp://jira.corp.test", "tickets.jira.site").is_err());
     }
 
     #[test]

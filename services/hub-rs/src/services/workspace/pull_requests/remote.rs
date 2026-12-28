@@ -6,6 +6,12 @@
 //! the `org@` user), the legacy `<org>.visualstudio.com` (with or without
 //! `DefaultCollection`), and both SSH forms (`ssh.dev.azure.com:v3/…` and
 //! `vs-ssh.visualstudio.com:v3/…`).
+//!
+//! GitLab and Gitea (Forgejo too) run anywhere. A remote is theirs on their
+//! public hosts, when the project says so or when its host is configured
+//! (`servers`); a pull request's address says so by itself
+//! (`…/-/merge_requests/5`, `…/pulls/5`).
+use crate::services::workspace::servers;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -13,15 +19,20 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Kind {
     Github,
     AzureDevops,
+    Gitlab,
+    /// Forgejo speaks the same API.
+    Gitea,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 2] = [Kind::Github, Kind::AzureDevops];
+    pub(crate) const ALL: [Kind; 4] = [Kind::Github, Kind::AzureDevops, Kind::Gitlab, Kind::Gitea];
 
     pub(crate) fn id(self) -> &'static str {
         match self {
             Kind::Github => "github",
             Kind::AzureDevops => "azure-devops",
+            Kind::Gitlab => "gitlab",
+            Kind::Gitea => "gitea",
         }
     }
 
@@ -33,16 +44,21 @@ impl Kind {
         match self {
             Kind::Github => "GitHub",
             Kind::AzureDevops => "Azure DevOps",
+            Kind::Gitlab => "GitLab",
+            Kind::Gitea => "Gitea",
         }
     }
 }
 
 /// A hosted repository. For GitHub `owner` is the user or organisation; for
-/// Azure DevOps it is the organisation and `project` holds the project.
+/// Azure DevOps it is the organisation and `project` holds the project; for
+/// GitLab it is the group with its subgroups (`group/sub`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Repo {
     pub kind: Kind,
+    /// `github.com`; with its port on GitLab and Gitea, and with `http://` in
+    /// front when it is reached that way on this machine ([`servers::base`]).
     pub host: String,
     pub owner: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,7 +88,20 @@ impl Repo {
                 encode(self.project.as_deref().unwrap_or_default()),
                 encode(&self.name)
             ),
+            Kind::Gitlab => format!("{}/-/merge_requests/{number}", self.page()),
+            Kind::Gitea => format!("{}/pulls/{number}", self.page()),
         }
+    }
+
+    /// The repository's own page on GitLab or Gitea.
+    pub(crate) fn page(&self) -> String {
+        let owner: Vec<String> = self.owner.split('/').map(encode).collect();
+        format!(
+            "{}/{}/{}",
+            servers::base(&self.host),
+            owner.join("/"),
+            encode(&self.name)
+        )
     }
 }
 
@@ -90,11 +119,12 @@ impl PrRef {
     }
 
     /// A comment's id among everything said on this pull request. GitHub's
-    /// ids are already unique; Azure DevOps numbers each thread's comments
-    /// from 1, so there the thread is part of the id.
+    /// ids are already unique, GitLab's and Gitea's on their server; Azure
+    /// DevOps numbers each thread's comments from 1, so there the thread is
+    /// part of the id.
     pub(crate) fn comment_key(&self, thread: &str, comment: &str) -> String {
         match self.repo.kind {
-            Kind::Github => comment.to_owned(),
+            Kind::Github | Kind::Gitlab | Kind::Gitea => comment.to_owned(),
             Kind::AzureDevops => format!("{thread}/{comment}"),
         }
     }
@@ -104,7 +134,9 @@ impl PrRef {
         let key = self.comment_key(thread, comment);
         match self.repo.kind {
             Kind::Github => key,
-            Kind::AzureDevops => format!("{} {key}", self.url().to_lowercase()),
+            Kind::AzureDevops | Kind::Gitlab | Kind::Gitea => {
+                format!("{} {key}", self.url().to_lowercase())
+            }
         }
     }
 }
@@ -112,11 +144,13 @@ impl PrRef {
 const AZURE_HOST: &str = "dev.azure.com";
 
 /// The repository a remote URL names. `hint` is the project's configured
-/// provider: it lets a GitHub Enterprise host count as GitHub.
+/// provider, or the kind of server configured at that host: it lets a GitHub
+/// Enterprise host count as GitHub, and any other as GitLab or Gitea.
 pub(crate) fn parse_remote(remote: &str, hint: Option<Kind>) -> Option<Repo> {
     let (host, segments) = split(remote)?;
     azure(&host, &segments, false)
         .or_else(|| github(&host, &segments, hint, false).map(|(repo, _)| repo))
+        .or_else(|| hosted(remote, &host, &segments, hint))
 }
 
 /// The pull request a web URL names.
@@ -128,6 +162,9 @@ pub(crate) fn parse_pull_request(url: &str, hint: Option<Kind>) -> Option<PrRef>
             .position(|s| s.eq_ignore_ascii_case("pullrequest"))?;
         let number = segments.get(at + 1)?.parse().ok()?;
         return Some(PrRef { repo, number });
+    }
+    if let Some(pr) = hosted_pull_request(url, &host, &segments) {
+        return Some(pr);
     }
     let (repo, rest) = github(&host, &segments, hint, true)?;
     match rest {
@@ -229,6 +266,78 @@ fn github<'a>(
         },
         rest,
     ))
+}
+
+/// The public servers of each kind.
+fn public(host: &str) -> Option<Kind> {
+    match host {
+        "gitlab.com" | "www.gitlab.com" | "altssh.gitlab.com" => Some(Kind::Gitlab),
+        "gitea.com" | "codeberg.org" => Some(Kind::Gitea),
+        _ => None,
+    }
+}
+
+/// Where the web pages of `url`'s server are: with the port of an http(s)
+/// address. An ssh address does not say; its host alone is the best guess.
+fn web_host(url: &str, host: &str) -> String {
+    let host = match host {
+        "www.gitlab.com" | "altssh.gitlab.com" => "gitlab.com",
+        host => host,
+    };
+    let Ok(url) = url::Url::parse(url.trim()) else {
+        return host.to_owned();
+    };
+    let port = match (url.scheme(), url.port()) {
+        ("http" | "https", Some(port)) => format!(":{port}"),
+        _ => String::new(),
+    };
+    if url.scheme() == "http" && servers::local(host) {
+        format!("http://{host}{port}")
+    } else {
+        format!("{host}{port}")
+    }
+}
+
+/// `segments` as the path of a repository on a GitLab or Gitea server.
+fn at_path(kind: Kind, host: String, segments: &[String]) -> Option<Repo> {
+    let (name, owner) = segments.split_last()?;
+    let deep = kind == Kind::Gitlab;
+    // A segment that is not one name would address something else.
+    let plain = |s: &String| !s.contains('/') && s != "." && s != "..";
+    if owner.is_empty() || (owner.len() > 1 && !deep) || !segments.iter().all(plain) {
+        return None;
+    }
+    Some(Repo {
+        kind,
+        host,
+        owner: owner.join("/"),
+        project: None,
+        name: name.trim_end_matches(".git").to_owned(),
+    })
+}
+
+/// A git remote on a GitLab or Gitea server.
+fn hosted(remote: &str, host: &str, segments: &[String], hint: Option<Kind>) -> Option<Repo> {
+    let kind = public(host).or(hint.filter(|kind| servers::KINDS.contains(kind)))?;
+    at_path(kind, web_host(remote, host), segments)
+}
+
+/// A pull request's page on a GitLab or Gitea server, known by its shape.
+fn hosted_pull_request(url: &str, host: &str, segments: &[String]) -> Option<PrRef> {
+    let at = |name: &str| segments.iter().position(|s| s == name);
+    let (kind, path, number) = match (at("merge_requests"), at("pulls")) {
+        (Some(at), _) if at >= 3 && segments[at - 1] == "-" => {
+            (Kind::Gitlab, &segments[..at - 1], segments.get(at + 1)?)
+        }
+        (_, Some(2)) if !host.ends_with("github.com") => {
+            (Kind::Gitea, &segments[..2], segments.get(3)?)
+        }
+        _ => return None,
+    };
+    Some(PrRef {
+        repo: at_path(kind, web_host(url, host), path)?,
+        number: number.parse().ok().filter(|n| *n > 0)?,
+    })
 }
 
 fn decode(segment: &str) -> String {
@@ -344,7 +453,7 @@ mod tests {
             "C:\\work\\repo",
             "/home/me/repo",
             "../repo",
-            "https://gitlab.com/group/project.git",
+            "https://bitbucket.org/group/project.git",
         ] {
             assert_eq!(parse_remote(remote, None), None, "{remote}");
         }
@@ -377,5 +486,67 @@ mod tests {
             parse_pull_request("https://github.com/DJTouchette/workspacer/issues/3", None),
             None
         );
+    }
+
+    #[test]
+    fn gitlab_and_gitea_are_recognised_by_host_setting_or_address() {
+        let named = |remote: &str, hint| {
+            parse_remote(remote, hint).map(|r| (r.kind, r.host.clone(), r.display()))
+        };
+        let is = |kind, host: &str, path: &str| Some((kind, host.to_owned(), path.to_owned()));
+        let app = is(Kind::Gitlab, "gitlab.com", "group/sub/app");
+        assert_eq!(named("https://gitlab.com/group/sub/app.git", None), app);
+        assert_eq!(named("git@gitlab.com:group/sub/app.git", None), app);
+        assert_eq!(
+            named("ssh://git@codeberg.org/dj/app.git", None),
+            is(Kind::Gitea, "codeberg.org", "dj/app")
+        );
+        let own = "https://git.acme.com:8443/dj/app.git";
+        assert_eq!(named(own, None), None);
+        for kind in servers::KINDS {
+            assert_eq!(
+                named(own, Some(kind)),
+                is(kind, "git.acme.com:8443", "dj/app")
+            );
+        }
+        // Gitea has no subgroups.
+        assert_eq!(named("https://git.acme.com/a/b/c", Some(Kind::Gitea)), None);
+        assert_eq!(
+            named("http://localhost:3000/dj/app.git", Some(Kind::Gitea)),
+            is(Kind::Gitea, "http://localhost:3000", "dj/app")
+        );
+        // A hint never renames a host that is known.
+        assert_eq!(
+            parse_remote("https://github.com/o/r", Some(Kind::Gitlab))
+                .unwrap()
+                .kind,
+            Kind::Github
+        );
+
+        for hint in [None, Some(Kind::Github)] {
+            let gitlab = parse_pull_request(
+                "https://git.acme.com/group/sub/app/-/merge_requests/5/diffs?x=1#note_3",
+                hint,
+            )
+            .unwrap();
+            assert_eq!((gitlab.repo.kind, gitlab.number), (Kind::Gitlab, 5));
+            assert_eq!(
+                gitlab.url(),
+                "https://git.acme.com/group/sub/app/-/merge_requests/5"
+            );
+            let gitea =
+                parse_pull_request("http://localhost:3000/dj/app/pulls/7/files", hint).unwrap();
+            assert_eq!((gitea.repo.kind, gitea.number), (Kind::Gitea, 7));
+            assert_eq!(gitea.url(), "http://localhost:3000/dj/app/pulls/7");
+        }
+        for other in [
+            "https://github.com/o/r/pulls/7",
+            "https://git.acme.com/o/r/pulls",
+            "https://git.acme.com/o/r/pulls/dj",
+            "https://git.acme.com/o%2F..%2Fx/r/pulls/7",
+            "https://git.acme.com/app/-/merge_requests/5",
+        ] {
+            assert_eq!(parse_pull_request(other, None), None, "{other}");
+        }
     }
 }

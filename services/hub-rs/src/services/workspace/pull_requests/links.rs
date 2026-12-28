@@ -269,18 +269,62 @@ impl Link {
 
 /// The pull request a stored link names. Its URL was accepted when it was
 /// linked, with the provider known, so a host nobody recognises is a GitHub
-/// Enterprise server's.
+/// Enterprise server's, unless the address has another provider's shape.
 pub(crate) fn linked(url: &str) -> Option<PrRef> {
     remote::parse_pull_request(url, Some(Kind::Github))
 }
 
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq)]
 struct File {
-    #[serde(default)]
     sessions: BTreeMap<String, Link>,
+    /// Entries this build cannot read, such as a link to a pull request on a
+    /// provider a newer one added: as they were, so that build still has them.
+    unread: BTreeMap<String, Value>,
     /// Comments this hub posted, by `PrRef::global_comment_key`.
+    posted: Vec<String>,
+}
+
+/// [`File`] as it is stored: one bad entry must not lose the others.
+#[derive(Default, Serialize, Deserialize)]
+struct Stored {
+    #[serde(default)]
+    sessions: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     posted: Vec<String>,
+}
+
+impl From<Stored> for File {
+    fn from(stored: Stored) -> Self {
+        let mut file = Self {
+            posted: stored.posted,
+            ..Self::default()
+        };
+        for (session, value) in stored.sessions {
+            match Link::deserialize(&value) {
+                Ok(link) => {
+                    file.sessions.insert(session, link);
+                }
+                Err(error) => {
+                    eprintln!("a pull request link was unreadable and is left alone: {error}");
+                    file.unread.insert(session, value);
+                }
+            }
+        }
+        file
+    }
+}
+
+impl File {
+    fn stored(&self) -> Result<Stored> {
+        let mut sessions = self.unread.clone();
+        for (session, link) in &self.sessions {
+            sessions.insert(session.clone(), serde_json::to_value(link)?);
+        }
+        Ok(Stored {
+            sessions,
+            posted: self.posted.clone(),
+        })
+    }
 }
 
 pub(crate) struct Links {
@@ -292,8 +336,8 @@ impl Links {
     pub(crate) fn open(path: PathBuf) -> Self {
         let state = std::fs::read(&path)
             .ok()
-            .and_then(|bytes| match serde_json::from_slice::<File>(&bytes) {
-                Ok(file) => Some(file),
+            .and_then(|bytes| match serde_json::from_slice::<Stored>(&bytes) {
+                Ok(stored) => Some(File::from(stored)),
                 Err(error) => {
                     eprintln!("pull request links were unreadable and start empty: {error}");
                     None
@@ -338,6 +382,7 @@ impl Links {
     pub(crate) fn set(&self, session: &str, link: Link) -> Result<()> {
         self.update(false, |state| {
             state.sessions.insert(session.to_owned(), link);
+            state.unread.remove(session);
         })
     }
 
@@ -356,18 +401,22 @@ impl Links {
     pub(crate) fn forget(&self, session: &str) -> Result<()> {
         self.update(false, |state| {
             state.sessions.remove(session);
+            state.unread.remove(session);
         })
     }
 
     /// `to` continues `from`: the link, or the user's unlink, and what its
     /// agent was told so far go along.
     pub(crate) fn hand_over(&self, from: &str, to: &str) -> Result<()> {
-        if self.get(from).is_none() {
+        if self.get(from).is_none() && !self.state().unread.contains_key(from) {
             return Ok(());
         }
         self.update(false, |state| {
             if let Some(link) = state.sessions.remove(from) {
                 state.sessions.insert(to.to_owned(), link);
+            }
+            if let Some(link) = state.unread.remove(from) {
+                state.unread.insert(to.to_owned(), link);
             }
         })
     }
@@ -417,7 +466,7 @@ impl Links {
             return Ok(());
         }
         let written = match &self.path {
-            Some(path) => serde_json::to_vec_pretty(&next)
+            Some(path) => serde_json::to_vec_pretty(&next.stored()?)
                 .map_err(Into::into)
                 .and_then(|bytes| crate::services::shell::config::atomic_bytes(path, &bytes)),
             None => Ok(()),
@@ -507,6 +556,27 @@ mod tests {
         assert_eq!(reopened.state().posted.len(), MAX_POSTED);
         assert!(reopened.posted("mine") && reopened.posted("c1"));
         assert!(!reopened.posted("c0"), "the oldest goes first");
+    }
+
+    #[test]
+    fn an_entry_of_an_unknown_provider_does_not_lose_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pr-links.json");
+        let strange = json!({"url": "https://forge.test/o/r/pulls/1", "source": "user",
+            "linkedAt": 1, "pullRequest": {"provider": "sourcehut"}});
+        let stored = json!({"posted": ["c1"], "sessions": {
+            "old": {"url": null, "source": "user", "linkedAt": 1}, "new": strange}});
+        std::fs::write(&path, stored.to_string()).unwrap();
+        let links = Links::open(path.clone());
+        assert!(links.get("old").is_some() && links.get("new").is_none());
+        assert!(links.posted("c1"));
+        // Writing keeps what could not be read, until it is replaced.
+        let read = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+        links.set("third", Link::unlinked()).unwrap();
+        assert_eq!(read()["sessions"]["new"], strange);
+        links.set("new", Link::unlinked()).unwrap();
+        assert!(links.forget("new").is_ok());
+        assert_eq!(read()["sessions"].get("new"), None);
     }
 
     #[test]

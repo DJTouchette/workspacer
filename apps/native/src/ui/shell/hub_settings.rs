@@ -1418,7 +1418,8 @@ impl Workspace {
                     )),
             );
         let providers = &self.view.workspace.ticket_providers;
-        let tracker = providers.value.as_ref().and_then(|t| t.0.first());
+        // Jira's: the others are set up in config.yaml.
+        let tracker = providers.value.as_ref().and_then(|t| t.of(""));
         let signed_in = tracker.is_some_and(|t| t.available && t.signed_in);
         let status = if let Some(hub_status) = self.hub_status(&["/tickets/jira"]) {
             Some(hub_status)

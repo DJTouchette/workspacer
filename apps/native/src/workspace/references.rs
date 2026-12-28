@@ -3,9 +3,9 @@
 //! inserts) and the ticket keys chat links (see
 //! [`crate::conversation::path_detect`]).
 //!
-//! A ticket key (`PROJ-123`) only links when its project is one the tracker
-//! named: configured in `tickets.jira.projects`, or a project of a ticket
-//! the hub has listed. That keeps `UTF-8`, `SHA-256` and `ISO-8601` plain
+//! A ticket key (`PROJ-123`, `owner/repo#12`) only links when its project is
+//! one the tracker named: configured in `tickets.<tracker>.projects`, or a
+//! Jira project of a ticket the hub has listed. That keeps `UTF-8`, `SHA-256` and `ISO-8601` plain
 //! text for everyone, and for users without Jira nothing links at all.
 use super::tickets::{Category, Summary, TicketList};
 use serde_json::Value;
@@ -333,6 +333,8 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 struct Known {
     /// `tickets.jira.projects`; when set, only these link.
     configured: BTreeSet<String>,
+    /// `tickets.gitlab.projects` and `tickets.gitea.projects`, lower-cased.
+    repositories: BTreeSet<String>,
     /// Projects of tickets the hub listed, while none are configured.
     seen: BTreeSet<String>,
 }
@@ -373,14 +375,18 @@ pub fn replace_projects<'a>(
     signed_in: bool,
     configured: impl IntoIterator<Item = &'a str>,
 ) -> bool {
-    let configured: BTreeSet<String> = configured
+    let (repositories, configured): (Vec<&str>, Vec<&str>) = configured
         .into_iter()
-        .filter(|p| signed_in && project_like(p))
-        .map(str::to_owned)
-        .collect();
+        .filter(|_| signed_in)
+        .partition(|p| p.contains('/'));
     change(|known| {
         *known = Known {
-            configured,
+            configured: configured
+                .into_iter()
+                .filter(|p| project_like(p))
+                .map(str::to_owned)
+                .collect(),
+            repositories: repositories.iter().map(|p| p.to_lowercase()).collect(),
             seen: BTreeSet::new(),
         }
     })
@@ -391,6 +397,8 @@ pub fn replace_projects<'a>(
 pub fn remember_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
     let fresh: Vec<String> = keys
         .into_iter()
+        // Repositories only link when they are configured.
+        .filter(|k| !k.contains('/'))
         .filter_map(|k| k.rsplit_once('-').map(|(p, _)| p))
         .filter(|p| project_like(p))
         .map(str::to_owned)
@@ -411,12 +419,14 @@ fn project_like(project: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Whether `token` is a key of a project the tracker named: `PROJ-123`.
+/// Whether `token` is a key of a project the tracker named: `PROJ-123`, or
+/// `owner/repo#12`.
 pub fn ticket_like(token: &str) -> bool {
-    let Some((project, number)) = token.rsplit_once('-') else {
+    let repository = token.contains('/');
+    let Some((project, number)) = token.rsplit_once(if repository { '#' } else { '-' }) else {
         return false;
     };
-    if !project_like(project)
+    if !(repository || project_like(project))
         || !(1..=10).contains(&number.len())
         || !number.bytes().all(|b| b.is_ascii_digit())
         || number.starts_with('0')
@@ -427,7 +437,10 @@ pub fn ticket_like(token: &str) -> bool {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|known| known.links(project))
+        .is_some_and(|known| match repository {
+            true => known.repositories.contains(&project.to_lowercase()),
+            false => known.links(project),
+        })
 }
 
 #[cfg(test)]
@@ -538,9 +551,19 @@ pub(crate) mod tests {
         assert!(!ticket_like("PROJ-012"));
         assert!(!ticket_like("PROJ-"));
         assert!(!ticket_like("proj-12"));
+        // A repository links as listed, and leaves Jira's keys as they were.
+        assert!(replace_projects(true, ["my-team/App"]));
+        assert!(ticket_like("My-Team/app#12"));
+        assert!(!ticket_like("my-team/app"));
+        assert!(!ticket_like("my-team/app#0"));
+        assert!(!ticket_like("other/app#12"));
+        assert!(!remember_keys(["OTHER-A/app#12"]), "never learned");
+        assert!(remember_keys(["OPS-3"]));
+        assert!(ticket_like("OPS-4"));
         // Signed out, nothing links.
-        assert!(replace_projects(false, ["PROJ"]));
+        assert!(replace_projects(false, ["PROJ", "my-team/app"]));
         assert!(!ticket_like("PROJ-12"));
+        assert!(!ticket_like("my-team/app#12"));
         forget_projects();
     }
 

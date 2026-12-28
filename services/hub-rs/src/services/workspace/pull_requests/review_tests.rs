@@ -10,7 +10,7 @@ const MOVED: &str = "2222222222222222222222222222222222222222";
 const GITHUB: &str = "https://github.com/o/r/pull/7";
 const AZURE: &str = "https://dev.azure.com/org/proj/_git/app/pullrequest/9";
 
-fn caller() -> Caller {
+pub(crate) fn caller() -> Caller {
     Caller {
         call_id: 1,
         activity_seq: 0,
