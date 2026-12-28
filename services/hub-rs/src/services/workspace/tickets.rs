@@ -66,6 +66,9 @@ use write::Write;
 
 /// Rows a list answers with when the caller does not say.
 const DEFAULT_LIMIT: usize = 50;
+/// How long reading the listed repositories may take in a test of a git server:
+/// the client waits 90 seconds for the whole answer.
+const REPOSITORIES_WITHIN: Duration = Duration::from_secs(40);
 
 pub(crate) struct Service {
     client: reqwest::Client,
@@ -299,7 +302,15 @@ impl Service {
                     && let Ok(Tracker::Forge(server)) = self.tracker(on).await
                     && let Some(problems) = entry["problems"].as_array_mut()
                 {
-                    problems.extend(server.unreadable().await.into_iter().map(Value::from));
+                    // One slow server must not cost the answer about the other.
+                    let read = tokio::time::timeout(REPOSITORIES_WITHIN, server.unreadable());
+                    let unreadable = read.await.unwrap_or_else(|_| {
+                        vec![format!(
+                            "{} took too long to say which repositories it can read",
+                            on.label()
+                        )]
+                    });
+                    problems.extend(unreadable.into_iter().map(Value::from));
                 }
                 entry
             });

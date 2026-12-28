@@ -84,7 +84,11 @@ impl Workspace {
             projects: parse_repositories(&text(&form.projects)),
         };
         // The placeholder says so, and blank with the token file is cleared.
-        if kind == GitServer::Gitlab && typed.site.is_empty() && typed != Default::default() {
+        if kind == GitServer::Gitlab
+            && typed.site.is_empty()
+            && typed != Default::default()
+            && form.applied.as_ref() != Some(&typed)
+        {
             typed.site = GITLAB_COM.into();
         }
         typed

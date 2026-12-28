@@ -208,6 +208,21 @@ fn a_git_server_is_filled_in_saved_and_tested(cx: &mut TestAppContext) {
     assert_eq!(page.tests_asked(), 1);
     assert_eq!(page.status(), ["Saved. Test it to see whether it answers."]);
 
+    // Repositories without a server: as the hub has it, not an edit.
+    page.answer(
+        ShellRequest::HubSettings { set: None },
+        20,
+        saved(json!(null), json!(["team/app"])),
+    );
+    effects(&mut page.commands);
+    tap(&mut page.visual, "gitlab-server-save");
+    assert_eq!(effects(&mut page.commands).len(), 0);
+    page.answer(
+        ShellRequest::HubSettings { set: None },
+        21,
+        saved(json!({"tokenFile": "~/other"}), json!([])),
+    );
+
     // Without a site it is gitlab.com, whose token may be in the environment.
     page.typed(|this| this.extras.git_servers[0].site.clone(), "");
     page.typed(|this| this.extras.git_servers[0].token_file.clone(), "");
