@@ -10,7 +10,7 @@ use crate::ui::conversation::work;
 use crate::ui::topology::hosts::pill as host_pill;
 use crate::ui::workspace::projects;
 use gpui_component::{scroll::ScrollableElement, select::SelectItem};
-use wks_native::kernel::Provider;
+use wks_native::kernel::{CodexAccess, Provider};
 use wks_native::launch::AcpAgentChoice;
 use wks_native::topology::hosts::{self, HostChoice};
 
@@ -1261,8 +1261,7 @@ impl Workspace {
         // Ladders differ per provider; a level chosen for one is not carried.
         self.effort.clear();
         self.permission = if self.reviews.start.is_some() {
-            // Somebody else's code: more access is asked for, never assumed.
-            Permission::Ask
+            self.settings.review_access(&self.provider)
         } else {
             self.settings.default_access(&self.provider)
         };
@@ -1485,8 +1484,60 @@ impl Workspace {
             .child(self.render_context_choice(busy, cx))
     }
 
+    /// The most a new Codex session may have: the level of the sandboxed
+    /// session it resumes or goes on from. `None` holds it to nothing.
+    fn access_ceiling(&self) -> Option<CodexAccess> {
+        if self.provider != Provider::Codex {
+            return None;
+        }
+        if self.new_session {
+            return self
+                .extras
+                .resume_access
+                .filter(|_| self.extras.resume.is_some());
+        }
+        (self.screen == Screen::Handoff)
+            .then(|| self.selected_session())
+            .flatten()
+            .and_then(wks_native::launch::handoff::sandboxed)
+    }
+
+    /// The access modes the new session is offered.
+    pub(in crate::ui) fn access_choices(&self) -> Vec<Permission> {
+        if let Some(most) = self.access_ceiling() {
+            return Permission::choices(&self.provider)
+                .iter()
+                .copied()
+                .filter(|choice| choice.sandboxed().is_some_and(|level| level <= most))
+                .collect();
+        }
+        let launch = &self.view.launch;
+        // Until the hub has said what it knows, the saved default stands.
+        let unheard = launch.installed.is_empty() && self.permission.sandboxed().is_some();
+        let mut offered = Permission::offered(&self.provider, &launch.codex_access);
+        if unheard
+            && Permission::choices(&self.provider).contains(&self.permission)
+            && !offered.contains(&self.permission)
+        {
+            offered.insert(0, self.permission);
+        }
+        offered
+    }
+
+    /// The access the new session starts with: the chosen one, or what is
+    /// left of it here.
+    pub(in crate::ui) fn launch_access(&self) -> Permission {
+        if self.access_choices().contains(&self.permission) {
+            self.permission
+        } else {
+            self.access_ceiling().map_or(Permission::Ask, Into::into)
+        }
+    }
+
     pub(super) fn render_access_options(&self, busy: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
+        let chosen = self.launch_access();
+        let withheld = chosen != self.permission && self.access_ceiling().is_none();
         div()
             .flex()
             .flex_col()
@@ -1514,55 +1565,59 @@ impl Workspace {
                         .bg(rgb(p.base))
                         .border_1()
                         .border_color(rgb(p.border))
-                        .children(Permission::choices(&self.provider).iter().copied().map(
-                            |permission| {
-                                let active = self.permission == permission;
-                                chrome::interactive_control(div().id(permission.label()), p, !busy)
-                                    .debug_selector(move || {
-                                        format!("access-{}", permission.label())
-                                    })
-                                    .h(px(28.))
-                                    .flex_1()
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .whitespace_nowrap()
-                                    .rounded_full()
-                                    .text_size(px(chrome::scale::META))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(match (active, busy) {
-                                        (_, true) => p.disabled,
-                                        (true, _) if permission == Permission::FullAccess => {
-                                            p.warning
-                                        }
-                                        (true, _) => p.text,
-                                        (false, false) => p.muted,
-                                    }))
-                                    .when(active, |d| d.bg(rgb(p.selected)))
-                                    .child(permission.label())
-                                    .when(!busy, |d| {
-                                        d.hover(move |s| s.text_color(rgb(p.text))).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.permission = permission;
-                                                cx.notify();
-                                            }),
-                                        )
-                                    })
-                            },
-                        )),
+                        .children(self.access_choices().into_iter().map(|permission| {
+                            let active = chosen == permission;
+                            chrome::interactive_control(div().id(permission.label()), p, !busy)
+                                .debug_selector(move || format!("access-{}", permission.label()))
+                                .h(px(28.))
+                                .flex_1()
+                                .px_3()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .whitespace_nowrap()
+                                .rounded_full()
+                                .text_size(px(chrome::scale::META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(match (active, busy) {
+                                    (_, true) => p.disabled,
+                                    (true, _) if permission == Permission::FullAccess => p.warning,
+                                    (true, _) => p.text,
+                                    (false, false) => p.muted,
+                                }))
+                                .when(active, |d| d.bg(rgb(p.selected)))
+                                .child(permission.label())
+                                .when(!busy, |d| {
+                                    d.hover(move |s| s.text_color(rgb(p.text))).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.permission = permission;
+                                            cx.notify();
+                                        }),
+                                    )
+                                })
+                        })),
                 ),
             )
             .child(
                 div()
                     .text_size(px(chrome::scale::META))
-                    .text_color(rgb(if self.permission == Permission::FullAccess {
+                    .text_color(rgb(if chosen == Permission::FullAccess {
                         p.warning
                     } else {
                         p.muted
                     }))
-                    .child(self.permission.description()),
+                    .child(chosen.description()),
             )
+            .when(withheld, |d| {
+                d.child(chrome::notice_line(
+                    format!(
+                        "This hub’s Workspacer is too old for {}, so this session will ask.",
+                        self.permission.label()
+                    ),
+                    chrome::Tone::Warning,
+                    p,
+                ))
+            })
     }
 
     pub(super) fn render_launch_options(&self, busy: bool, cx: &mut Context<Self>) -> Div {
@@ -2107,7 +2162,7 @@ impl Workspace {
             model,
             effort: self.effort.clone(),
             permission_mode: self
-                .permission
+                .launch_access()
                 .wire(&self.provider)
                 .map(str::to_owned)
                 .unwrap_or_default(),

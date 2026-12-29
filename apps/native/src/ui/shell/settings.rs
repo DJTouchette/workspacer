@@ -1578,13 +1578,7 @@ impl Workspace {
                         .collect(),
                     selected,
                     move |this, access, _, cx| {
-                        match provider {
-                            Provider::Claude => this.settings.default_claude_access = access,
-                            Provider::Antigravity => {
-                                this.settings.default_antigravity_access = access
-                            }
-                            _ => this.settings.default_codex_access = access,
-                        }
+                        this.settings.set_default_access(&provider, access);
                         this.save_settings(cx);
                     },
                     cx,
@@ -1819,7 +1813,7 @@ impl Workspace {
                 id,
                 title,
                 description,
-                "permission approval access bypass full yolo ask auto plan claude codex antigravity agy",
+                "permission approval access bypass full yolo ask auto plan read only own folder workspace sandbox claude codex antigravity agy",
                 Layout::Block,
                 self.render_access_control(provider, id, cx),
             ));
@@ -2200,7 +2194,7 @@ impl Workspace {
                                 access_id,
                                 "Default access mode",
                                 access_desc,
-                                "permission approval access bypass full yolo ask auto plan",
+                                "permission approval access bypass full yolo ask auto plan read only own folder workspace sandbox",
                                 Layout::Block,
                                 self.render_access_control(provider.clone(), access_id, cx),
                             ),

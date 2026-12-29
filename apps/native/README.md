@@ -394,8 +394,13 @@ The captures with hosts use `native-harness serve --catalog`, then
 Custom model accepts an exact ID or alias. **Start session** opens the real agent
 conversation. **Settings → Providers** saves separate default access modes for
 Claude, Codex and Antigravity, initially Ask to approve. Claude and Antigravity
-also offer Accept edits, Auto, Plan mode, and Full access; Codex offers Ask to
-approve and Full access. An ACP agent offers Claude's modes, mapped onto the
+also offer Accept edits, Auto, Plan mode, and Full access. Codex offers Read
+only (asks before it changes a file or goes online), Own folder only (never
+asks; changes elsewhere, git commits and going online are refused), Ask to
+approve and Full access. The first two are offered for a new session only when
+the hub lists them (`codexAccess` on `launch.providers`' Codex row); on an older
+hub the session asks and the form says so. A session at one of them keeps it
+through a resume, a fresh start and a handoff, and never gets more. An ACP agent offers Claude's modes, mapped onto the
 agent's own (see [docs/acp-agents.md](../../docs/acp-agents.md)); its command
 must exist on the hub, and it starts only on this hub, right away, never
 through the queue or on a peer.
@@ -1410,16 +1415,17 @@ be expanded, and attachment controls share the composer action row.
   title chip keeps the hub's recorded value (Claude stream sessions now refuse
   a live switch the CLI rejects). Drafts are untouched. The same page's **Access** row switches the
   running session's mode live, on one click (`sessions.setPermissionMode`;
-  Claude's four modes, Codex's Ask to approve / Full access). The daemon
+  Claude's four modes, Codex's Read only / Own folder only / Ask to approve /
+  Full access, from its next turn). The daemon
   drives and verifies it, and its refusal, such as Claude full access for a
   session launched with approvals on, appears as the notice. A mode other than
   Ask to approve also shows on the title bar's model chip. Both show the mode
   the CLI itself reports (`observedPermissionMode`), falling back to the live
   or requested one. A Codex session whose Codex offers plan mode
   (`collaborationMode` on its row) also gets **Plan mode** / **Leave plan
-  mode** under Access: plan mode rides beside Ask/Full access rather than
+  mode** under Access: plan mode rides beside the access level rather than
   replacing it (`sessions.setPermissionMode` with `plan`, and back with the
-  session's `ask`/`yolo`), a **Plan** chip shows on the title while it is on,
+  session's own level), a **Plan** chip shows on the title while it is on,
   and a refusal (Codex without the opt-in) is shown as the notice. A handoff
   from a Codex session in plan mode starts the Claude successor in Plan mode.
 - **Context and history.** Session details has a **Context and history**

@@ -710,7 +710,18 @@ impl Fixture {
             methods::GIT_COMMIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
-            methods::SESSIONS_SET_PERMISSION_MODE => json!({"ok": true, "mode": params["mode"]}),
+            methods::SESSIONS_SET_PERMISSION_MODE => {
+                let kept = self
+                    .switched
+                    .entry(id.to_owned())
+                    .or_insert_with(|| json!({}));
+                kept["livePermissionMode"] = params["mode"].clone();
+                let patch = json!({"sessionId": id, "livePermissionMode": params["mode"]});
+                if self.topics.contains(events::SESSIONS_SNAPSHOT) {
+                    send(socket, event(events::SESSIONS_SNAPSHOT, patch)).await?;
+                }
+                json!({"ok": true, "mode": params["mode"]})
+            }
             methods::GIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
@@ -740,6 +751,7 @@ impl Fixture {
                          saved => saved,
                      }},
                     {"provider": "codex", "found": false, "customBin": bin("codex"),
+                     "codexAccess": ["read-only", "workspace", "ask", "yolo"],
                      "install": {"command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
                                  "url": "https://developers.openai.com/codex/cli"}},
                 ])
@@ -2182,6 +2194,7 @@ fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {
             snapshot["label"] = json!("Session creation review");
             snapshot["provider"] = json!("codex");
             snapshot["model"] = json!("gpt-5.6-sol");
+            snapshot["livePermissionMode"] = json!("workspace");
             snapshot["mode"] = json!("responding");
             snapshot["ambientState"] = json!("streaming");
             snapshot["startedAt"] = json!(1790852400000i64);

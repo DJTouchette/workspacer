@@ -371,6 +371,26 @@ fn model_menu_picks_harness_model_and_access_in_place(cx: &mut TestAppContext) {
         )),
         "picking Codex loads its catalog"
     );
+    // A hub that lists no Codex access levels is offered the older two.
+    assert!(
+        visual
+            .debug_bounds("model-menu-access-Full access")
+            .is_some()
+    );
+    for newer in [
+        "model-menu-access-Read only",
+        "model-menu-access-Own folder only",
+    ] {
+        assert!(visual.debug_bounds(newer).is_none(), "{newer}");
+    }
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.launch.codex_access = codex_levels();
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
     // Codex's footer holds Codex's modes (it lists `Permission::choices`
     // for the draft's provider, now Codex's).
     for mode in Permission::choices(&wks_native::kernel::Provider::Codex) {
@@ -1800,6 +1820,83 @@ fn default_access_applies_on_new_launch_and_provider_switch(cx: &mut TestAppCont
     );
 }
 
+fn codex_levels() -> Vec<String> {
+    ["read-only", "workspace", "ask", "yolo"]
+        .map(String::from)
+        .into()
+}
+
+/// A sandboxed default reaches the launch where the hub knows it. An older
+/// hub would drop it, so the form says the session asks.
+#[gpui::test]
+fn a_sandboxed_codex_default_starts_only_where_the_hub_lists_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings.default_provider = Provider::Codex;
+            this.settings
+                .set_default_access(&Provider::Codex, Permission::Workspace);
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            assert_eq!(
+                this.launch_access(),
+                Permission::Workspace,
+                "the hub has not said yet"
+            );
+            let mut older = state("a");
+            older.launch.installed.insert("codex".into(), true);
+            this.update_view(Arc::new(older.clone()), window, cx);
+            assert_eq!(this.launch_access(), Permission::Ask);
+            assert_eq!(
+                this.access_choices(),
+                [Permission::Ask, Permission::FullAccess]
+            );
+            older.launch.codex_access = codex_levels();
+            this.update_view(Arc::new(older), window, cx);
+            assert_eq!(this.launch_access(), Permission::Workspace);
+            assert_eq!(this.access_choices().len(), 4);
+            this.choose_provider(Provider::Claude, window, cx);
+            assert_eq!(this.launch_access(), Permission::Ask);
+        });
+    });
+}
+
+/// The form that resumes a sandboxed Codex session keeps its level and
+/// offers nothing wider.
+#[gpui::test]
+fn resuming_a_sandboxed_codex_session_never_widens_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = state("a");
+            view.launch.codex_access = codex_levels();
+            this.update_view(Arc::new(view), window, cx);
+            let mut old = Session {
+                id: "old".into(),
+                provider: "codex".into(),
+                cwd: "/project".into(),
+                permission_mode: "workspace".into(),
+                ..Default::default()
+            };
+            this.resume_session(&old, window, cx);
+            assert_eq!(this.launch_access(), Permission::Workspace);
+            assert_eq!(
+                this.access_choices(),
+                [Permission::ReadOnly, Permission::Workspace]
+            );
+            this.permission = Permission::FullAccess;
+            assert_eq!(this.launch_access(), Permission::Workspace);
+            // One that asked is resumed as before.
+            old.permission_mode = "yolo".into();
+            this.resume_session(&old, window, cx);
+            assert_eq!(this.launch_access(), Permission::Ask);
+            assert_eq!(this.access_choices().len(), 4);
+        });
+    });
+}
+
 /// With a custom ID chosen, the menu still lists the harness's catalog, and
 /// a catalog row replaces the custom ID.
 #[gpui::test]
@@ -2613,6 +2710,22 @@ fn model_page_switches_a_running_sessions_access_live(cx: &mut TestAppContext) {
     click(&mut visual, "live-access-Full access");
     assert!(matches!(effects(&mut commands).as_slice(),
         [Command::Act { action: Action::SetPermission { mode, .. }, .. }] if mode == "yolo"));
+    // All four, whatever the hub lists: the engine refuses what it lacks.
+    click(&mut visual, "live-access-Own folder only");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetPermission { mode, label }, .. }]
+        if mode == "workspace" && label == "Own folder only"));
+    // A level from a newer release shows as Read only.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            Arc::make_mut(&mut view.sessions.roster)[0].permission_mode = "network".into();
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    click(&mut visual, "live-access-Read only");
+    assert!(effects(&mut commands).is_empty(), "already chosen");
     // Antigravity offers all five modes, including Auto.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

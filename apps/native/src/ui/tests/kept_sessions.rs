@@ -420,6 +420,26 @@ fn resuming_a_paused_claude_auto_session_keeps_auto_mode(cx: &mut TestAppContext
     assert_eq!(request.params().unwrap()["permissionMode"], "auto");
 }
 
+#[test]
+fn resuming_a_codex_session_keeps_its_access_level() {
+    use wks_native::launch::Permission;
+    for (mode, access) in [
+        ("read-only", Permission::ReadOnly),
+        ("workspace", Permission::Workspace),
+        ("network", Permission::ReadOnly),
+        ("ask", Permission::Ask),
+        ("", Permission::Ask),
+        ("yolo", Permission::FullAccess),
+    ] {
+        let mut paused = session("a", "stopped");
+        paused.provider = "codex".into();
+        paused.permission_mode = mode.into();
+        let request = crate::ui::sessions::kept::resume_request(&paused, "go on".into());
+        assert_eq!(request.permission, access, "{mode}");
+        assert_eq!(request.params().unwrap()["skipPermissions"], mode == "yolo");
+    }
+}
+
 /// The conversation of the selected session, read: `texts` as agent rows.
 pub(super) fn read_conversation(view: &mut View, texts: &[&str]) {
     let transcript = &mut view.conversation.transcript;

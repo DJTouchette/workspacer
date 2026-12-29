@@ -789,7 +789,10 @@ impl Workspace {
 pub(in crate::ui) fn resume_request(session: &Session, text: String) -> NewSession {
     let provider = wks_native::launch::handoff::resume_provider(session);
     let claude_modes = provider.claude_permissions();
+    let sandboxed = wks_native::launch::handoff::sandboxed(session);
     let permission = match session.access_mode() {
+        // A sandboxed Codex session comes back as it ran, never wider.
+        _ if sandboxed.is_some() => sandboxed.map(Into::into).unwrap_or_default(),
         "bypassPermissions" | "yolo" | "full" => wks_native::launch::Permission::FullAccess,
         "acceptEdits" | "accept-edits" if claude_modes => {
             wks_native::launch::Permission::AcceptEdits
