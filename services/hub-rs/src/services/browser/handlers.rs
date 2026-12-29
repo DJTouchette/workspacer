@@ -144,6 +144,17 @@ struct Inputs {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Pick {
+    session_id: String,
+    x: f64,
+    y: f64,
+    /// All that is told of the element, and a picture of it; else only what
+    /// the client needs to outline it.
+    #[serde(default)]
+    picture: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Decide {
     session_id: String,
     id: String,
@@ -241,6 +252,12 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Browsers>) {
             let sent = s.input(p.session_id.trim(), p.events);
             async move { sent }
         },
+    );
+    owned(
+        registrar,
+        methods::BROWSER_PICK,
+        service,
+        |s, _, p: Pick| async move { s.pick(p.session_id.trim(), (p.x, p.y), p.picture).await },
     );
     checked(
         registrar,

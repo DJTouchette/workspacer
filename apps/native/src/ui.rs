@@ -28,7 +28,7 @@ use kit::{
 };
 use tokens::{alpha, chat, control, icon_size, radius, scale};
 // The views this window composes.
-use conversation::{island, plan, tools, transcript};
+use conversation::{island, plan, side_chat, tools, transcript};
 use sessions::{
     async_questions, background_tasks, children, cleanup, kept, message_queue, session_tools,
     terminal, turn_changes,
@@ -156,6 +156,7 @@ bundled_icons!(
     "lucide/trash-2.svg",
     "lucide/mouse-pointer-2.svg",
     "lucide/ellipsis.svg",
+    "lucide/square-dashed-mouse-pointer.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -444,6 +445,7 @@ actions!(
         RefEnter,
         RefClose,
         ModelMenuClose,
+        PickCancel,
         QueueEditSave,
         QueueEditCancel,
         SubmitAsyncAnswers,
@@ -617,6 +619,9 @@ pub fn bind_keys(cx: &mut App) {
         // in it, ahead of the search field's own Escape.
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu > Input")),
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu")),
+        // The comment on a picked element, the same way.
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick > Input")),
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick")),
         // The queue panel's inline editor.
         KeyBinding::new("enter", QueueEditSave, Some("QueueEditor > Input")),
         KeyBinding::new("ctrl-enter", QueueEditSave, Some("QueueEditor > Input")),
@@ -738,6 +743,11 @@ impl ReceiptLog {
 type Groups = std::cell::RefCell<(std::sync::Weak<View>, Vec<Option<std::ops::Range<usize>>>)>;
 
 pub struct Workspace {
+    /// The window's own workspace, or a chat beside it.
+    role: side_chat::Role,
+    /// The side chats in this window. Read while this workspace updates, so
+    /// never update it from inside an update of one of them.
+    side_chats: Vec<gpui::WeakEntity<Workspace>>,
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
     tools: session_tools::ToolsUi,
@@ -756,6 +766,7 @@ pub struct Workspace {
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
+    shells: sessions::shells::Shells,
     browser: browser::BrowserUi,
     boards: shell::boards::BoardsUi,
     /// Everything but the docked terminal, as a view of its own; see
@@ -830,7 +841,7 @@ pub struct Workspace {
     away_timer: Option<gpui::Task<()>>,
     /// The app told the controller it is away; coming back says so once.
     away_sent: bool,
-    _focus_watch: Vec<gpui::Subscription>,
+    focus_watch: Vec<gpui::Subscription>,
     /// The built-in palette in use, or the one a custom theme derives from
     /// (syntax colors and light/dark mode follow it).
     appearance: Appearance,
@@ -1022,6 +1033,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(controller, demo, side_chat::Role::Window, window, cx)
+    }
+
+    fn build(
+        controller: Controller,
+        demo: bool,
+        role: side_chat::Role,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let owns_window = matches!(role, side_chat::Role::Window);
         let fonts = typography::FontControls::new(window, cx);
         let composer = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1171,23 +1193,25 @@ impl Workspace {
                 }
             },
         ));
-        // Quit is application-wide (including editor/terminal popouts), but
-        // shares the main window's unsaved-document guard. Defer to avoid
-        // borrowing a window already in the key-dispatch stack.
-        let quitting = cx.entity().downgrade();
-        let main = window.window_handle();
-        App::on_action(cx, move |_: &Quit, cx| {
-            let quitting = quitting.clone();
-            cx.defer(move |cx| {
-                if let Some(workspace) = quitting.upgrade() {
-                    let _ = main.update(cx, |_, window, cx| {
-                        if workspace.update(cx, |ws, cx| ws.confirm_window_close(window, cx)) {
-                            cx.quit();
-                        }
-                    });
-                }
+        if owns_window {
+            // Quit is application-wide (including editor/terminal popouts), but
+            // shares the main window's unsaved-document guard. Defer to avoid
+            // borrowing a window already in the key-dispatch stack.
+            let quitting = cx.entity().downgrade();
+            let main = window.window_handle();
+            App::on_action(cx, move |_: &Quit, cx| {
+                let quitting = quitting.clone();
+                cx.defer(move |cx| {
+                    if let Some(workspace) = quitting.upgrade() {
+                        let _ = main.update(cx, |_, window, cx| {
+                            if workspace.update(cx, |ws, cx| ws.confirm_window_close(window, cx)) {
+                                cx.quit();
+                            }
+                        });
+                    }
+                });
             });
-        });
+        }
         let mut incoming = controller.views.clone();
         let updates = cx.spawn_in(window, async move |this, cx| {
             while incoming.changed().await.is_ok() {
@@ -1200,7 +1224,10 @@ impl Workspace {
                 }
             }
         });
-        let timing_saves = timing::SaveQueue::default();
+        let timing_saves = match &role {
+            side_chat::Role::Window => timing::SaveQueue::default(),
+            side_chat::Role::SideChat { saves, .. } => saves.clone(),
+        };
         let (timing_wake, timing_woken) = async_channel::bounded::<()>(1);
         let timing_queue = timing_saves.clone();
         let timing_writer = cx.spawn(async move |this, cx| {
@@ -1261,9 +1288,11 @@ impl Workspace {
             this.watch_away(window, cx);
             cx.notify()
         }));
-        focus_watch.push(
-            cx.observe_window_appearance(window, |this, window, cx| this.follow_system(window, cx)),
-        );
+        if owns_window {
+            focus_watch.push(cx.observe_window_appearance(window, |this, window, cx| {
+                this.follow_system(window, cx)
+            }));
+        }
         // A key aimed at something the file viewer covers (focus pulled
         // behind it) is dropped before any binding or text input sees it.
         let (this, handle) = (cx.entity().downgrade(), window.window_handle());
@@ -1272,7 +1301,10 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                if this.viewer_modal(window) && !this.viewer_has_focus(window, cx) {
+                if this.owns_window()
+                    && this.viewer_modal(window)
+                    && !this.viewer_has_focus(window, cx)
+                {
                     this.hold_viewer_focus(window, cx);
                     cx.stop_propagation();
                 } else if this.terminal_keystroke(&event.keystroke, window, cx) {
@@ -1298,13 +1330,17 @@ impl Workspace {
             this.close_popout_window(cx);
             this.close_terminal_popout(cx);
             this.close_browser_popout(cx);
-            if let Some(path) = &this.settings_path
+            if this.owns_window()
+                && let Some(path) = &this.settings_path
                 && let Err(error) = this.settings.save(path)
             {
                 eprintln!("Could not save native settings: {error}");
             }
         }));
-        window.focus(&focus);
+        // A chat opened beside another never takes the keyboard by itself.
+        if owns_window {
+            window.focus(&focus);
+        }
         let model_menu = launch::model_menu::ModelMenuUi::new(window, cx);
         let queue = message_queue::QueueUi::new(window, cx);
         let omni = shell::palette::OmniUi::new(window, cx);
@@ -1317,6 +1353,8 @@ impl Workspace {
             let _ = redraw.update(cx, |_, cx| cx.notify());
         }));
         Self {
+            role,
+            side_chats: Vec::new(),
             main,
             extras,
             tools,
@@ -1333,6 +1371,7 @@ impl Workspace {
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
+            shells: Default::default(),
             browser: Default::default(),
             boards: Default::default(),
             remote: Default::default(),
@@ -1381,7 +1420,7 @@ impl Workspace {
             projects_scroll: gpui::UniformListScrollHandle::new(),
             away_timer: None,
             away_sent: false,
-            _focus_watch: focus_watch,
+            focus_watch,
             appearance: Appearance::default(),
             custom_themes: Default::default(),
             custom_themes_path: None,
@@ -1637,6 +1676,25 @@ impl Workspace {
         }
     }
 
+    /// Record a launch's folder as recently used. One connection writes the
+    /// registry for the whole window, so its writes stay in order.
+    fn touch_project(&mut self, path: String, window: &Window, cx: &mut Context<Self>) {
+        let asked = path.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.touch_project(asked, window, cx)
+        }) {
+            return;
+        }
+        let _ = self.controller.command(Command::Request(
+            wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::TouchProject {
+                    path,
+                    at: timing::now_ms(),
+                },
+            ),
+        ));
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
@@ -1756,7 +1814,9 @@ impl Workspace {
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);
         self.arm_cache_clock(&view, cx);
-        self.sync_cleanup(&view, cx);
+        if self.owns_window() {
+            self.sync_cleanup(&view, cx);
+        }
         if let Some(receipt) = &view.launch.spawn_receipt
             && receipt.number > self.last_spawn_receipt
         {
@@ -1868,14 +1928,7 @@ impl Workspace {
                     self.drop_review_start(window, cx);
                 }
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
-                    let _ = self.controller.command(Command::Request(
-                        wks_native::requests::ContextRequest::Workspace(
-                            wks_native::requests::WorkspaceRequest::TouchProject {
-                                path: launched,
-                                at: timing::now_ms(),
-                            },
-                        ),
-                    ));
+                    self.touch_project(launched, window, cx);
                 }
                 self.new_session = false;
                 self.screen = Screen::Conversation;
@@ -2173,6 +2226,8 @@ impl Workspace {
             self.load_turn_history(id.as_str(), cx);
         }
         for session in view.sessions.roster.iter() {
+            let keeps = self.turn_clocks.contains_key(session.id.as_str())
+                && self.keeps_turns_of(session.id.as_str(), &view, cx);
             if let Some(clock) = self.turn_clocks.get_mut(session.id.as_str()) {
                 let previous_end = clock.completed.back().map(|turn| turn.ended_ms);
                 // A viewed child's rows are not the parent's turns.
@@ -2181,7 +2236,8 @@ impl Workspace {
                     && view.is_selected(session.id.as_str()))
                 .then_some(&view.conversation.transcript);
                 clock.update(session, transcript, view.shell.connected, now);
-                if previous_end != clock.completed.back().map(|turn| turn.ended_ms)
+                if keeps
+                    && previous_end != clock.completed.back().map(|turn| turn.ended_ms)
                     && let Some(path) = &self.settings_path
                 {
                     // Written by the background writer; a failure comes
@@ -2214,7 +2270,9 @@ impl Workspace {
         if reconnected {
             self.seen_sent = None;
             self.seen_failed.1 = None;
-            self.sync_board_theme(cx);
+            if self.owns_window() {
+                self.sync_board_theme(cx);
+            }
         }
         self.retry_failed_seen();
         // First: a turn of the session looked at is seen before anything
@@ -2222,31 +2280,41 @@ impl Workspace {
         self.mark_viewed_seen(window, cx);
         self.note_conversation_read();
         self.settle_resumes(window, cx);
-        self.sync_shared_sidebar(reconnected, cx);
-        self.drop_shared_names(cx);
-        self.sync_triage(cx);
-        self.sync_lookout(cx);
-        self.sync_first_tidy(cx);
+        if self.owns_window() {
+            self.sync_shared_sidebar(reconnected, cx);
+            self.drop_shared_names(cx);
+            self.sync_triage(cx);
+            self.sync_lookout(cx);
+            self.sync_first_tidy(cx);
+        }
         self.open_pending_details(window, cx);
         self.sync_earlier(cx);
-        self.sync_linked(window, cx);
+        if self.owns_window() {
+            self.sync_linked(window, cx);
+        }
         // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
         self.resume_summary_handoff(window, cx);
-        self.lift_child_clears(cx);
+        if self.owns_window() {
+            self.lift_child_clears(cx);
+        }
         self.ensure_project_icons(cx);
         self.resume_explorer(cx);
         self.sync_terminals(window, cx);
         // A send that was taken, a session that is gone.
         self.keep_drafts_soon(cx);
-        self.sync_browser(window, cx);
+        if self.owns_window() {
+            self.sync_browser(window, cx);
+        }
         self.sync_review(window, cx);
         self.sync_worktree_start(cx);
         self.sync_worktrees(cx);
         self.sync_merged(window, cx);
         self.finish_pr_action(window, cx);
-        self.hand_off_update(window, cx);
-        self.show_asked_board(window, cx);
+        if self.owns_window() {
+            self.hand_off_update(window, cx);
+            self.show_asked_board(window, cx);
+        }
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
         self.sync_find(cx);
@@ -2430,6 +2498,10 @@ impl Workspace {
     /// away, which closes the connection to a hub that sleeps when idle
     /// (every reply on an open socket keeps that host awake).
     fn watch_away(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // The window tells its side chats' connections with its own.
+        if !self.owns_window() {
+            return;
+        }
         if window.is_window_active() {
             self.away_timer = None;
             // Only a return from away reconnects: every other activation
@@ -2748,6 +2820,11 @@ impl Workspace {
     }
 
     fn show_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_window(window, cx, |this, window, cx| {
+            this.show_new_session(window, cx)
+        }) {
+            return;
+        }
         let resumed = self.extras.resume.take().is_some();
         self.extras.return_launch = false;
         if self.demo {
@@ -3123,6 +3200,14 @@ impl Render for MainView {
 impl Workspace {
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let _timer = wks_native::shell::perf::RENDER.time();
+        if !self.owns_window() {
+            self.loop_ticker
+                .arm(window, cx, |this| &mut this.loop_ticker);
+            self.fit_composer_rows(window, cx);
+            self.sync_suggestion(window, cx);
+            self.settle_model_menu();
+            return self.render_side_chat(window, cx);
+        }
         motion::reduce_loops(self.settings.reduce_motion);
         self.loop_ticker
             .arm(window, cx, |this| &mut this.loop_ticker);
@@ -3206,7 +3291,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.follow_browser(window, cx);
+        if self.owns_window() {
+            self.follow_browser(window, cx);
+        }
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);
         let terminal = self.render_terminal_overlay(window, cx);

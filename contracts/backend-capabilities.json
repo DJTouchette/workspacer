@@ -72,6 +72,7 @@
     "browser.watch",
     "browser.unwatch",
     "browser.input",
+    "browser.pick",
     "browser.decideSite",
     "browser.forgetSite",
     "browser.end",
@@ -801,6 +802,10 @@
     "browser.input": {
       "authority": "sessions.terminalInput",
       "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; events are typed mouse, wheel, key and text input for the page, bounded in number and size, never host input."
+    },
+    "browser.pick": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust built-in browser: the server owner's alone (bus owner gate): sessionId selects a browser the hub holds in memory; x and y are finite numbers, picture a strict boolean; reads the element there with a script of the hub's own, in a world the page's scripts cannot reach, and answers bounded text without what password fields hold."
     },
     "browser.decideSite": {
       "authority": "fs.write",

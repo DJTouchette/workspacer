@@ -281,6 +281,7 @@
     "browser.watch",
     "browser.unwatch",
     "browser.input",
+    "browser.pick",
     "browser.decideSite",
     "browser.forgetSite",
     "browser.end",

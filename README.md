@@ -69,7 +69,7 @@ From the [latest release](https://github.com/DJTouchette/workspacer/releases/lat
 
 The app updates itself from Settings → About, and your agents keep running while
 it does. Quitting stops them. To close the window and leave them working, turn on
-"Keep running when closed" in Settings, or use the background hub below.
+"Keep running when closed" in Settings, or run the hub as a service (below).
 
 A fresh install imports your settings and sessions from the old Electron app,
 whose last release was v0.170.0.
@@ -104,6 +104,17 @@ workspacer wait search billing
 # in a script: the reply on stdout, an exit code to branch on
 git diff main | workspacer run --wait --timeout 10m "Review this diff" - > review.md
 ```
+
+Quitting the app stops its hub, and with it the agents, jobs and phone page. To
+keep all of it running, make that hub a service of your own, once:
+
+```bash
+workspacer service install      # `workspacer service remove` goes back
+```
+
+It is the same hub, with the same sessions and paired phones, and starts when you
+log in. It works on Linux (systemd) and macOS. More in
+[`docs/hub-service.md`](docs/hub-service.md).
 
 With no hub running, `run` starts one in the background, and `workspacer
 shutdown` stops it. While the desktop app is open, its hub is used instead, and

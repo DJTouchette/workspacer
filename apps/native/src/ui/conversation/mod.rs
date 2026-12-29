@@ -11,6 +11,7 @@ mod live_rail;
 pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
+pub(super) mod side_chat;
 pub(super) mod tools;
 pub(super) mod transcript;
 pub(super) mod turn_rail;

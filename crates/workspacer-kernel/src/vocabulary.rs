@@ -290,6 +290,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BROWSER_WATCH,
     methods::BROWSER_UNWATCH,
     methods::BROWSER_INPUT,
+    methods::BROWSER_PICK,
     methods::BROWSER_DECIDE_SITE,
     methods::BROWSER_FORGET_SITE,
     methods::BROWSER_END,
@@ -929,6 +930,8 @@ pub mod methods {
     pub const BROWSER_UNWATCH: &str = "browser.unwatch";
     /// `browser.input`
     pub const BROWSER_INPUT: &str = "browser.input";
+    /// `browser.pick`
+    pub const BROWSER_PICK: &str = "browser.pick";
     /// `browser.decideSite`
     pub const BROWSER_DECIDE_SITE: &str = "browser.decideSite";
     /// `browser.forgetSite`
