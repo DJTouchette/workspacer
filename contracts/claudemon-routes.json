@@ -82,6 +82,11 @@
     },
     {
       "method": "POST",
+      "pattern": "/sessions/:id/account",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
       "pattern": "/sessions/:id/answer",
       "server": "claudemon-api"
     },

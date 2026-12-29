@@ -201,6 +201,7 @@ async fn run_controlled(
     if let Err(err) = db.forget_stop_reasons() {
         tracing::warn!(?err, "forgetting the last run's stop reasons failed");
     }
+    crate::session::images::keep_uploads_beside(&cfg.db_path);
     // Usage folds beside the database, so a restart reads only what each
     // transcript gained instead of every transcript from its first line.
     crate::session::usage::persist_usage_under(cfg.db_path.with_file_name("usage-cache"));

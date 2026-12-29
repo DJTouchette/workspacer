@@ -541,6 +541,21 @@ impl Db {
         Ok(())
     }
 
+    /// The session goes on on another Claude account: the one time its
+    /// `config_root` changes (every other write keeps the first).
+    pub fn move_account(&self, id: &str, root: &str, transcript: &str) -> Result<()> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute(
+            "UPDATE sessions SET config_root = ?2, transcript_path = ?3 WHERE id = ?1",
+            params![
+                id,
+                crate::session::account_usage::root_to_store(root),
+                transcript
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Size-bounding for long-retained history. Session rows are never
     /// deleted. For sessions idle past the archive window and outside the
     /// newest `keep`, every event except `UserPromptSubmit` is deleted. For

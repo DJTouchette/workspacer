@@ -98,6 +98,7 @@ use wks_native::kernel::Provider;
 use wks_native::launch::LaunchProvider;
 use wks_native::launch::{CatalogKey, ModelChoice, Permission};
 use wks_native::sessions::display_state::{DisplayState, Overlays};
+use wks_native::sessions::kept_drafts::NEW_SESSION;
 use wks_native::sessions::session::Session;
 use wks_native::shell::appearance::{Appearance, Palette, preference_path};
 use wks_native::shell::navigation::Settings;
@@ -1610,6 +1611,8 @@ impl Workspace {
     /// What was typed in the conversation of a launch the hub refused goes
     /// back to the New Agent form, after the first message it still holds.
     fn return_launch_draft(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (typed, files) = self.launch_files(typed);
+        self.hold_files(NEW_SESSION, &files);
         let typed = typed.trim_end();
         if typed.trim().is_empty() {
             return;
@@ -1644,7 +1647,14 @@ impl Workspace {
             } else {
                 self.drafts.remove(id).unwrap_or_default()
             };
-            let mut words = late.unsent_message.clone().unwrap_or_default();
+            let words = late.unsent_message.clone().unwrap_or_default();
+            let (mut words, files) = self.launch_files(&words);
+            let back = if late.error.is_some() {
+                NEW_SESSION
+            } else {
+                id
+            };
+            self.hold_files(back, &files);
             if !typed.trim().is_empty() {
                 if !words.is_empty() {
                     words.push('\n');
@@ -1922,10 +1932,10 @@ impl Workspace {
                 && receipt.unsent_message.is_none()
                 && !self.extras.resumed.contains_key(&receipt.number)
             {
-                let message = self.prompt.read(cx).value().to_string();
+                let message = self.launch_message(cx);
                 if !message.trim().is_empty() {
-                    let sent = sessions::sent::SentDraft::new(message.clone(), message);
-                    let sent = sent.cleared();
+                    let prompt = self.prompt.read(cx).value().to_string();
+                    let sent = self.outgoing(NEW_SESSION, prompt, message).cleared();
                     self.extras.resumed.insert(receipt.number, sent);
                 }
             }
@@ -1943,11 +1953,13 @@ impl Workspace {
                 self.screen = Screen::Conversation;
                 if let Some(message) = receipt.unsent_message.as_ref().filter(|_| !resume_restored)
                 {
+                    let (message, files) = self.launch_files(message);
+                    self.hold_files(id.as_str(), &files);
                     // Ahead of anything typed since in the conversation the
                     // launch opened early, as a refused resume returns it.
                     let message = match self.drafts.get(id.as_str()).filter(|_| launch_landed) {
                         Some(typed) => format!("{message}\n{typed}"),
-                        None => message.clone(),
+                        None => message,
                     };
                     self.drafts.insert(id.to_string(), message.clone());
                     if self.view.is_selected(id.as_str()) {
@@ -1955,8 +1967,13 @@ impl Workspace {
                             .update(cx, |input, cx| input.set_value(message.clone(), window, cx));
                     }
                 }
-                self.prompt
-                    .update(cx, |input, cx| input.set_value("", window, cx));
+                // Another launch leaves what waits on the form.
+                if own_launch {
+                    self.prompt
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.extras.attachments.remove(NEW_SESSION);
+                    self.keep_drafts_soon(cx);
+                }
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
@@ -2901,6 +2918,8 @@ impl Workspace {
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.prompt
                     .update(cx, |input, cx| input.set_value("", window, cx));
+                self.extras.attachments.remove(NEW_SESSION);
+                self.move_uploads(NEW_SESSION, None);
             }
             // Start where the user is looking: the filtered project, else the
             // open conversation's project, else the last choice. A worktree
@@ -2939,6 +2958,7 @@ impl Workspace {
             || self.spawn_pending
             || self.view.launch.creating
             || self.extras.queue_sent
+            || self.uploading()
             || !self.view.shell.connected
         {
             return;
@@ -2973,7 +2993,7 @@ impl Workspace {
             context_window: self.context_window,
             permission: self.permission,
             effort: self.effort.clone(),
-            message: self.prompt.read(cx).value().to_string(),
+            message: self.launch_message(cx),
             resume_session_id: self.extras.resume.clone(),
             acp_agent: self.acp_agent.clone(),
             worktree: self.worktree_requested(),
@@ -2994,8 +3014,8 @@ impl Workspace {
         // A resume from here is settled like the composer's, its prompt the
         // draft it took (`settle_resumes`).
         let resume = request.resume_session_id.clone().map(|id| {
-            let message = request.message.clone();
-            let sent = sessions::sent::SentDraft::new(message.clone(), message);
+            let prompt = self.prompt.read(cx).value().to_string();
+            let sent = self.outgoing(NEW_SESSION, prompt, request.message.clone());
             (id, sent.cleared())
         });
         match request

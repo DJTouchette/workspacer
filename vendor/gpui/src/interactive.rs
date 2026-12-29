@@ -503,6 +503,12 @@ impl ExternalPaths {
     }
 }
 
+impl From<Vec<PathBuf>> for ExternalPaths {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        Self(paths.into())
+    }
+}
+
 impl Render for ExternalPaths {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         // the platform will render icons for the dragged files

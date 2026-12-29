@@ -42,6 +42,7 @@ pub(crate) mod sidebar;
 pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
+pub(crate) mod user_request;
 
 use crate::{
     Handle, Registrar,
