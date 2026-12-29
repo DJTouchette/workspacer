@@ -269,7 +269,11 @@ impl Proposal {
                 format!("Create a ticket in {project}")
             }
             Change::Create { project, .. } => {
-                format!("Create a {} in {project}", plain(&self.issue_type))
+                let a = match self.issue_type.chars().next() {
+                    Some('A' | 'E' | 'I' | 'O' | 'a' | 'e' | 'i' | 'o') => "an",
+                    _ => "a",
+                };
+                format!("Create {a} {} in {project}", plain(&self.issue_type))
             }
         }
     }
@@ -416,6 +420,18 @@ mod tests {
         assert_eq!(list.waiting(), 1);
         assert_eq!(list.0[1].headline(), "Comment on PROJ-7");
         assert!(Proposals::parse(&json!({"ok": true})).is_none());
+    }
+
+    #[test]
+    fn a_new_issue_names_its_tracker_and_repository() {
+        let mut asked = row(
+            json!({"op": "create", "project": "acme/web", "issueType": "1",
+            "title": "T", "description": "D", "fields": {}}),
+        );
+        asked["shown"] = json!({"tracker": "GitHub", "issueType": "Issue"});
+        let proposal = Proposal::parse(&asked).unwrap();
+        assert_eq!(proposal.tracker, "GitHub");
+        assert_eq!(proposal.headline(), "Create an Issue in acme/web");
     }
 
     #[test]

@@ -138,7 +138,11 @@ impl Workspace {
         };
         let site = field("Site URL", "site", &form.site);
         let projects = field(
-            "Projects whose issues are tickets",
+            match kind {
+                // "Projects" are something else there.
+                GitServer::Github => "Repositories whose issues are tickets",
+                _ => "Projects whose issues are tickets",
+            },
             "projects",
             &form.projects,
         );
@@ -238,6 +242,10 @@ impl Workspace {
             return vec![("Save to test these changes.".into(), Tone::Info)];
         }
         if !set_up {
+            if kind == GitServer::Github {
+                let text = "Not set up. List a repository to show its issues.";
+                return vec![(text.into(), Tone::Info)];
+            }
             return vec![("Not set up.".into(), Tone::Info)];
         }
         if !self.view.may_call(methods::TICKETS_PROVIDERS) {

@@ -690,6 +690,11 @@ mod tests {
         assert_eq!(project_of("my-team/app#1"), "my-team/app");
         assert_eq!(project_of("A_B-12"), "A_B");
         assert_eq!(trackers.of("me/app").unwrap().id, "gitea");
+        for tracker in &trackers.0 {
+            let label = tracker_label(&tracker.id);
+            assert_eq!(open_label(label), format!("Open in {label}"));
+            assert_eq!(label.to_lowercase(), tracker.id);
+        }
     }
 
     #[test]

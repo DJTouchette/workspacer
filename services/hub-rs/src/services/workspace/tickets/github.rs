@@ -79,6 +79,8 @@ struct Found {
     tickets: Vec<Summary>,
     more: bool,
     problems: Vec<String>,
+    /// Projects listed by a name they no longer have, with the one they do.
+    renamed: Vec<(String, String)>,
 }
 
 /// One issue as it was read.
@@ -100,6 +102,13 @@ enum Read {
 
 fn problem(error: &Value) -> &str {
     error["message"].as_str().unwrap_or("request failed")
+}
+
+/// Whether GitHub refuses for its limits. Its GraphQL errors have been called
+/// `RATE_LIMITED` and `RATE_LIMIT`, and the secondary limits have no type.
+fn limited(error: &Value) -> bool {
+    let kind = error["type"].as_str().unwrap_or_default();
+    kind.starts_with("RATE_LIMIT") || problem(error).to_lowercase().contains("rate limit")
 }
 
 fn login(user: &Value) -> String {
@@ -180,7 +189,7 @@ impl Github {
             Value::Array(errors) => errors,
             _ => Vec::new(),
         };
-        if errors.iter().any(|error| error["type"] == "RATE_LIMITED") {
+        if errors.iter().any(limited) {
             return Err(anyhow!(Throttled {
                 by: TrackerId::Github,
                 wait: answer.retry_after,
@@ -249,6 +258,10 @@ impl Github {
         for (project, repository) in self.repositories(&self.projects, &fields).await? {
             match repository {
                 Ok(repository) => {
+                    let name = text(&repository, "nameWithOwner");
+                    if !name.eq_ignore_ascii_case(&project) {
+                        found.renamed.push((project.clone(), name));
+                    }
                     let issues = &repository["issues"];
                     found.more |= issues["pageInfo"]["hasNextPage"] == true;
                     let rows = nodes(issues).filter_map(|issue| self.summary(&project, issue));
@@ -263,14 +276,15 @@ impl Github {
         Ok(found)
     }
 
-    /// Issues whose title has `words`, as GitHub's search finds them.
-    async fn titled(&self, words: &str) -> Result<Found> {
+    /// Issues whose title has `words`, as GitHub's search finds them, in
+    /// `projects`: each as it is listed, and its name on GitHub.
+    async fn titled(&self, words: &str, projects: &[(String, String)]) -> Result<Found> {
         // Nothing in them can widen the search past the repository.
         let PrQuery::Text(words) = PrQuery::parse(words) else {
             return Ok(Found::default());
         };
         let query = together(
-            self.projects.len(),
+            projects.len(),
             |n| format!("$q{n}:String!"),
             // One search each: several `repo:` mean any of them on some
             // servers and all of them on others.
@@ -281,14 +295,14 @@ impl Github {
             },
         );
         let mut variables = json!({});
-        for (n, project) in self.projects.iter().enumerate() {
+        for (n, (_, name)) in projects.iter().enumerate() {
             variables[format!("q{n}")] = json!(format!(
-                "repo:{project} is:issue sort:updated-desc in:title {words}"
+                "repo:{name} is:issue sort:updated-desc in:title {words}"
             ));
         }
         let reply = self.ask(&query, variables).await?;
         let mut found = Found::default();
-        for (n, project) in self.projects.iter().enumerate() {
+        for (n, (project, name)) in projects.iter().enumerate() {
             let alias = format!("s{n}");
             if let Some(error) = reply.error(&alias) {
                 found
@@ -303,7 +317,7 @@ impl Github {
                     .filter(|issue| {
                         issue["repository"]["nameWithOwner"]
                             .as_str()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(project))
+                            .is_some_and(|its| its.eq_ignore_ascii_case(name))
                     })
                     .filter_map(|issue| self.summary(project, issue)),
             );
@@ -458,6 +472,10 @@ impl Github {
 
     /// Which of the listed repositories cannot be read, and why.
     pub(super) async fn unreadable(&self) -> Vec<String> {
+        // None of what the settings list may be a repository.
+        if self.projects.is_empty() {
+            return Vec::new();
+        }
         let fields = "hasIssuesEnabled isArchived issues(first:1){totalCount}";
         match self.repositories(&self.projects, fields).await {
             Ok(repositories) => repositories
@@ -570,8 +588,36 @@ impl TicketProvider for Github {
             Query::Text(words) => {
                 // GitHub finds whole words; a title is found as it is typed
                 // among the recent ones.
-                let (titled, recent) = tokio::join!(self.titled(words), self.newest(None));
+                let listed: Vec<_> = self
+                    .projects
+                    .iter()
+                    .map(|project| (project.clone(), project.clone()))
+                    .collect();
+                let (mut titled, recent) =
+                    tokio::join!(self.titled(words, &listed), self.newest(None));
                 let mut found = recent?;
+                // The search knows a repository only by the name it has now.
+                if !found.renamed.is_empty() {
+                    let again = self.titled(words, &found.renamed).await;
+                    if let Ok(titled) = &mut titled {
+                        // What the first search said of them was about names
+                        // they do not have.
+                        titled.problems.retain(|problem| {
+                            !found
+                                .renamed
+                                .iter()
+                                .any(|(project, _)| problem.starts_with(&format!("{project}: ")))
+                        });
+                        match again {
+                            Ok(again) => {
+                                titled.more |= again.more;
+                                titled.tickets.extend(again.tickets);
+                                titled.problems.extend(again.problems);
+                            }
+                            Err(error) => titled.problems.push(format!("{error:#}")),
+                        }
+                    }
+                }
                 let typed = words.to_lowercase();
                 found.tickets.retain(|ticket| {
                     let title = ticket.title.to_lowercase();
