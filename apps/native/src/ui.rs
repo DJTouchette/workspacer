@@ -156,6 +156,7 @@ bundled_icons!(
     "lucide/trash-2.svg",
     "lucide/mouse-pointer-2.svg",
     "lucide/ellipsis.svg",
+    "lucide/square-dashed-mouse-pointer.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -444,6 +445,7 @@ actions!(
         RefEnter,
         RefClose,
         ModelMenuClose,
+        PickCancel,
         QueueEditSave,
         QueueEditCancel,
         SubmitAsyncAnswers,
@@ -617,6 +619,9 @@ pub fn bind_keys(cx: &mut App) {
         // in it, ahead of the search field's own Escape.
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu > Input")),
         KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu")),
+        // The comment on a picked element, the same way.
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick > Input")),
+        KeyBinding::new("escape", PickCancel, Some("BrowserPick")),
         // The queue panel's inline editor.
         KeyBinding::new("enter", QueueEditSave, Some("QueueEditor > Input")),
         KeyBinding::new("ctrl-enter", QueueEditSave, Some("QueueEditor > Input")),
@@ -740,7 +745,8 @@ type Groups = std::cell::RefCell<(std::sync::Weak<View>, Vec<Option<std::ops::Ra
 pub struct Workspace {
     /// The window's own workspace, or a chat beside it.
     role: side_chat::Role,
-    /// The side chats in this window.
+    /// The side chats in this window. Read while this workspace updates, so
+    /// never update it from inside an update of one of them.
     side_chats: Vec<gpui::WeakEntity<Workspace>>,
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
@@ -759,6 +765,7 @@ pub struct Workspace {
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
+    shells: sessions::shells::Shells,
     browser: browser::BrowserUi,
     boards: shell::boards::BoardsUi,
     /// Everything but the docked terminal, as a view of its own; see
@@ -1361,6 +1368,7 @@ impl Workspace {
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
+            shells: Default::default(),
             browser: Default::default(),
             boards: Default::default(),
             remote: Default::default(),
@@ -1665,6 +1673,25 @@ impl Workspace {
         }
     }
 
+    /// Record a launch's folder as recently used. One connection writes the
+    /// registry for the whole window, so its writes stay in order.
+    fn touch_project(&mut self, path: String, window: &Window, cx: &mut Context<Self>) {
+        let asked = path.clone();
+        if self.ask_window(window, cx, move |this, window, cx| {
+            this.touch_project(asked, window, cx)
+        }) {
+            return;
+        }
+        let _ = self.controller.command(Command::Request(
+            wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::TouchProject {
+                    path,
+                    at: timing::now_ms(),
+                },
+            ),
+        ));
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
@@ -1898,14 +1925,7 @@ impl Workspace {
                     self.drop_review_start(window, cx);
                 }
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
-                    let _ = self.controller.command(Command::Request(
-                        wks_native::requests::ContextRequest::Workspace(
-                            wks_native::requests::WorkspaceRequest::TouchProject {
-                                path: launched,
-                                at: timing::now_ms(),
-                            },
-                        ),
-                    ));
+                    self.touch_project(launched, window, cx);
                 }
                 self.new_session = false;
                 self.screen = Screen::Conversation;
