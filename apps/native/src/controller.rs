@@ -1527,7 +1527,8 @@ impl ControllerLoop {
                         if topic == events::HUB_PEER_CONNECTED
                             && let Some(host) = data["peer"].as_str()
                         {
-                            self.reattach_terminals_on(host).await;
+                            let resync = data["resync"] == true;
+                            self.reattach_terminals_on(host, resync).await;
                         }
                     }
                     return;

@@ -334,8 +334,6 @@ impl Workspace {
         }
     }
 
-    /// Type `request` in the terminal of this chat's session, which is
-    /// `target`. Why it was not run, when it was only typed.
     /// An agent here may ask for a terminal: it gets none on another machine.
     fn refuse_offered_terminal(&mut self, cx: &mut Context<Self>) -> bool {
         let remote = self.selected_remote();
@@ -346,6 +344,8 @@ impl Workspace {
         remote
     }
 
+    /// Type `request` in the terminal of this chat's session, which is
+    /// `target`. Why it was not run, when it was only typed.
     fn run_in_terminal(
         &mut self,
         target: String,

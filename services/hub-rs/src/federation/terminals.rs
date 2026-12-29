@@ -28,6 +28,8 @@ pub(super) struct Watched {
     turn: tokio::sync::Mutex<()>,
 }
 
+const GOODBYE: Duration = Duration::from_secs(5);
+
 impl Watched {
     /// An error when too many are shown.
     fn add(&self, terminal: &str, viewer: u64) -> Result<()> {
@@ -126,9 +128,9 @@ impl Watched {
         if !self.remove(terminal, viewer) {
             return Ok(json!({"ok": true}));
         }
-        let detached = call(client, methods::SESSIONS_DETACH_TERMINAL, terminal).await;
+        // First, so that nothing more comes over while the peer answers.
         self.ask(client).await?;
-        detached
+        goodbye(client, terminal).await
     }
     /// An event about a terminal, as it is published here: only of one that
     /// is shown, and under the key it has here.
@@ -173,6 +175,12 @@ async fn call(client: &Client, method: &str, terminal: &str) -> Result<Value> {
         .await
 }
 
+/// Not waited for long: others wait their turn, and its lease there ends too.
+async fn goodbye(client: &Client, terminal: &str) -> Result<Value> {
+    let ended = call(client, methods::SESSIONS_DETACH_TERMINAL, terminal);
+    tokio::time::timeout(GOODBYE, ended).await?
+}
+
 /// End what no viewer holds any more. The peer's own lease ends it as well,
 /// so an unanswered call is let go.
 pub(super) fn sweep(link: &Link, client: &Client) {
@@ -182,11 +190,15 @@ pub(super) fn sweep(link: &Link, client: &Client) {
     let watched = link.watched.clone();
     let client = client.clone();
     tokio::spawn(async move {
-        let _turn = watched.turn.lock().await;
-        for terminal in watched.lapse(Instant::now()) {
-            let _ = call(&client, methods::SESSIONS_DETACH_TERMINAL, &terminal).await;
-        }
+        // Someone else's turn: this is looked at again in a second.
+        let Ok(_turn) = watched.turn.try_lock() else {
+            return;
+        };
+        let over = watched.lapse(Instant::now());
         let _ = watched.ask(&client).await;
+        for terminal in over {
+            let _ = goodbye(&client, &terminal).await;
+        }
     });
 }
 
