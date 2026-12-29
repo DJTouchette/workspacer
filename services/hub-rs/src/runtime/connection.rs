@@ -11,6 +11,9 @@ pub struct Connection {
     pub(super) events: mpsc::Receiver<Arc<SharedEvent>>,
     pub(super) desynced: Arc<Mutex<BTreeSet<String>>>,
     pub(super) desync_frames: VecDeque<Outgoing>,
+    /// A linked hub: it hears that a terminal must start over only once its
+    /// queue is empty, so the screen sent anew has room.
+    pub(super) link: bool,
     pub(super) closed: watch::Receiver<bool>,
     pub(super) release: mpsc::UnboundedSender<u64>,
 }
@@ -125,6 +128,10 @@ impl Connection {
                 // under this lock too, so a mark never lands behind it.
                 let desynced = self.desynced.clone();
                 let mut marks = desynced.lock().unwrap();
+                if self.link && !self.events.is_empty()
+                    && marks.iter().all(|topic|topic.starts_with("pty.bytes.")) {
+                    return frame;
+                }
                 let mut desynced = std::mem::take(&mut *marks);
                 let missed = desynced.remove(MISSED) && tell_missed;
                 if frame.is_none() {None} else if desynced.is_empty() && !missed {frame} else if !missed && !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {

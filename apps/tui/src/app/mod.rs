@@ -1006,7 +1006,8 @@ impl App {
     /// Route a delivered bus event into the agent view.
     pub fn apply_bus_event(&mut self, ev: crate::bus::BusEvent) {
         // Live terminal bytes: pty.bytes.<sessionId>, base64 in the event data.
-        // Never federated (pty.* isn't a forwarded topic), so always local.
+        // A linked machine's comes as pty.bytes.hub:<peer>/<id>, which is no
+        // terminal shown here.
         if let Some(sid) = ev.topic.strip_prefix(events::PTY_BYTES_PREFIX) {
             if let Some(b64) = ev.data.as_str() {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {

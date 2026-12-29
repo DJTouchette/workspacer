@@ -90,6 +90,11 @@ async fn a_linked_machines_sessions_are_listed_driven_through_it_and_kept_when_i
         ),
         ("fs.read", json!({"contents": "there\n", "size": 6})),
         ("fs.compareWrite", json!({"saved": true})),
+        ("config.get", json!({"terminal": {"shell": "/bin/there"}})),
+        ("terminals.create", json!({"sessionId": "t1"})),
+        ("sessions.attachTerminal", json!({"ok": true})),
+        ("sessions.terminalInput", json!({"ok": true})),
+        ("sessions.terminalResize", json!({"ok": true})),
         ("git.stage", json!({"ok": true})),
     ] {
         let record = read_there.clone();
@@ -267,6 +272,53 @@ async fn a_linked_machines_sessions_are_listed_driven_through_it_and_kept_when_i
     let mixed = run(&controller, preview("a-session-here", file)).await;
     assert!(mixed.workspace.file_preview.failure().is_some());
     assert_eq!(*read_there.lock().unwrap(), Vec::<Value>::new());
+
+    // Its terminal is a shell there, in the session's folder, and what it
+    // shows comes here.
+    use wks_native::sessions::terminal::{Command as Shell, Status};
+    controller
+        .command(Command::Terminal(Shell::Open {
+            agent: key.to_string(),
+            cwd: folder.clone(),
+            cols: 80,
+            rows: 24,
+        }))
+        .unwrap();
+    until(&controller, "the shell there is attached", |view| {
+        (view.sessions.terminals.get(key.as_str())).is_some_and(|t| t.status == Status::Live)
+    })
+    .await;
+    let asked = std::mem::take(&mut *read_there.lock().unwrap());
+    assert!(
+        asked.contains(&json!(["terminals.create",
+            {"cwd": "/studio/repo", "cols": 80, "rows": 24, "shell": "/bin/there"}])),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&json!(["sessions.attachTerminal", {"sessionId": "t1"}])));
+    let shell = federation::qualify("studio", "t1");
+    let feed = controller.views.borrow().sessions.terminal_feed.clone();
+    while feed.next(shell.as_str()).is_some() {}
+    studio
+        .handle()
+        .publish(workspacer_hub::protocol::Event::new(
+            "pty.bytes.t1",
+            "brain",
+            json!("aGk="),
+        ))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while feed.next(shell.as_str()).is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("its output");
+    controller
+        .command(Command::Terminal(Shell::Hide {
+            agent: key.to_string(),
+        }))
+        .unwrap();
+    read_there.lock().unwrap().clear();
 
     // Linked with less than full control, that machine refuses the read, and
     // the reason says what to change.
