@@ -647,6 +647,23 @@ impl Fixture {
                     .insert(shell.clone(), (cwd, String::new(), banner));
                 json!({"sessionId": shell})
             }
+            methods::TERMINALS_RUN => {
+                // One terminal per saved command and folder, as the hub keeps.
+                let name = params["name"].as_str().unwrap_or_default();
+                let cwd = params["cwd"].as_str().unwrap_or_default().to_owned();
+                let shell = format!("fixture-run-{cwd}-{name}");
+                let state = if self.shells.contains_key(&shell) && params["restart"] != true {
+                    "running"
+                } else {
+                    let banner = format!(
+                        "\x1b[2mFixture command “{name}” (nothing runs) in\x1b[0m {cwd}\r\n\x1b[32m$\x1b[0m "
+                    );
+                    self.shells
+                        .insert(shell.clone(), (cwd, String::new(), banner.into_bytes()));
+                    "started"
+                };
+                json!({"sessionId": shell, "state": state})
+            }
             methods::SESSIONS_ATTACH_TERMINAL => match self.shells.get(id) {
                 Some((_, _, replay)) => {
                     let topic = format!("{}{id}", events::PTY_BYTES_PREFIX);

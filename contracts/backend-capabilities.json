@@ -300,6 +300,7 @@
     "sessions.transcript",
     "terminals.create",
     "terminals.open",
+    "terminals.run",
     "ui.asset",
     "sessions.checkpoints",
     "sessions.turnDiff",

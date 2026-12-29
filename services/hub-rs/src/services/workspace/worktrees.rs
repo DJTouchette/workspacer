@@ -898,6 +898,12 @@ fn lookup<'a>(map: &'a Value, dir: &Path) -> Option<&'a Value> {
         })
         .map(|(_, value)| value)
 }
+/// The project's saved commands (`scripts.<path>`), `[{name, command}]`.
+pub(crate) fn project_scripts<'a>(config: &'a Value, dir: &Path) -> &'a [Value] {
+    lookup(&config["scripts"], dir)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
 pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
     for dir in dirs {
         let Some(commands) = lookup(&config["projects"], dir)
@@ -906,7 +912,7 @@ pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
         else {
             continue;
         };
-        let scripts = lookup(&config["scripts"], dir).and_then(Value::as_array);
+        let scripts = project_scripts(config, dir);
         return commands
             .iter()
             .filter_map(Value::as_str)
@@ -915,7 +921,8 @@ pub fn resolve_setup(config: &Value, dirs: &[&Path]) -> Vec<Setup> {
             .map(|raw| {
                 if let Some(reference) = raw.strip_prefix("script:").filter(|r| !r.is_empty()) {
                     let command = scripts
-                        .and_then(|scripts| scripts.iter().find(|s| s["name"] == reference.trim()))
+                        .iter()
+                        .find(|s| s["name"] == reference.trim())
                         .and_then(|s| s["command"].as_str())
                         .map(str::to_owned);
                     Setup {

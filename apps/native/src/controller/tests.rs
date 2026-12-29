@@ -3826,6 +3826,91 @@ mod federation_tests {
         assert_eq!(ctl.shells[&key].id, None);
     }
 
+    /// A saved command keeps its terminal: asked for again it stays there or
+    /// moves to the hub's new one, and only asking runs it.
+    #[tokio::test]
+    async fn a_saved_command_runs_only_when_asked_and_keeps_its_terminal() {
+        use crate::sessions::terminal::{Command as T, SavedRun, Status};
+        use crate::sessions::terminal_controller::ShellStep;
+        let mut ctl = controller_loop();
+        let run = SavedRun {
+            cwd: "/work/app-wt".into(),
+            project: "/work/app".into(),
+            name: "dev: web".into(),
+        };
+        let key = run.key();
+        assert_eq!(SavedRun::of(&key), Some(run.clone()));
+        assert_eq!(SavedRun::of("agent-1"), None);
+        assert_eq!(
+            run.params((80, 24), "", true),
+            json!({"cwd":"/work/app-wt","project":"/work/app","name":"dev: web",
+                "cols":80,"rows":24,"restart":true})
+        );
+        let ask = || T::Run {
+            agent: key.clone(),
+            cols: 80,
+            rows: 24,
+        };
+        let show = || T::Open {
+            agent: key.clone(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+        };
+        ctl.view.shell.connected = false;
+        ctl.terminal(ask()).await;
+        let state = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(state.status, Status::Failed);
+        assert_eq!(ctl.shells[&key].generation, 0, "nothing was asked");
+
+        ctl.view.shell.connected = true;
+        ctl.terminal(show()).await;
+        assert_eq!(ctl.shells[&key].generation, 0, "looking runs nothing");
+        ctl.terminal(ask()).await;
+        let first = ctl.shells[&key].generation;
+        assert_ne!(first, 0);
+        ctl.terminal(ask()).await;
+        assert_eq!(ctl.shells[&key].generation, first, "it is starting");
+        let done = |id: &str, state: &str| Ok(json!({"sessionId": id, "state": state}));
+        ctl.terminal_done(
+            key.clone(),
+            first,
+            ShellStep::Created(done("s1", "started")),
+        )
+        .await;
+        assert_eq!(ctl.shells[&key].id.as_deref(), Some("s1"));
+        assert!(ctl.is_shell("s1"), "kept out of the session list");
+
+        ctl.terminal(ask()).await;
+        ctl.terminal_done(key.clone(), first, ShellStep::Again(done("s1", "running")))
+            .await;
+        assert_eq!(ctl.shells[&key].generation, first);
+        ctl.terminal_done(
+            key.clone(),
+            first,
+            ShellStep::Again(Err(anyhow::anyhow!("no saved command"))),
+        )
+        .await;
+        let state = &ctl.view.sessions.terminals[key.as_str()];
+        assert!(state.error.as_deref().unwrap().contains("no saved command"));
+        assert_eq!(state.shell.as_deref(), Some("s1"), "still shown");
+
+        ctl.terminal_done(key.clone(), first, ShellStep::Again(done("s2", "started")))
+            .await;
+        let state = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(state.shell.as_deref(), Some("s2"));
+        assert_eq!(state.error, None);
+        assert!(ctl.view.sessions.ended_shells.contains("s1"));
+
+        // Its shell ended: showing it leaves it ended, asking runs it.
+        ctl.shell_ended(&key, "s2").await;
+        let ended = ctl.shells[&key].generation;
+        ctl.terminal(show()).await;
+        assert_eq!(ctl.shells[&key].generation, ended);
+        ctl.terminal(ask()).await;
+        assert_ne!(ctl.shells[&key].generation, ended);
+    }
+
     /// A linked machine's Lookout refuses every control from here (its hub
     /// cannot tell the user from that machine's agents): nothing is sent,
     /// and the receipt says why. A peer's other sessions, and reads, go.

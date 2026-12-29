@@ -18,6 +18,8 @@ use std::{
 };
 use tokio::sync::{Mutex, broadcast, watch};
 use workspacer_kernel::{SessionId, methods};
+mod runs;
+pub use runs::RunCommand;
 const LEASE: Duration = Duration::from_secs(20);
 /// How long a sign-in terminal may go without a viewer before the hub ends
 /// it. A sign-in is for a person at a window: a client that crashed, lost the
@@ -101,6 +103,7 @@ pub struct Terminals {
     sign_in: std::sync::OnceLock<SignIn>,
     /// Sign-in terminals still running, and when each last had a viewer.
     sign_ins: std::sync::Mutex<BTreeMap<String, Instant>>,
+    runs: runs::Runs,
 }
 /// The sign-in terminals to end: those no viewer has held for `grace`.
 /// Watched ones are marked seen `now`.
@@ -430,6 +433,7 @@ impl Terminals {
             sweeper: Mutex::new(None),
             sign_in: std::sync::OnceLock::new(),
             sign_ins: std::sync::Mutex::new(BTreeMap::new()),
+            runs: Default::default(),
         });
         let weak = Arc::downgrade(&service);
         let task = tokio::spawn(async move {
@@ -590,6 +594,7 @@ impl Terminals {
             methods::TERMINALS_OPEN => self.open(parse(params)?).await,
             methods::TERMINALS_SHELLS => Ok(available_shells()),
             methods::TERMINALS_CREATE => self.create(parse(params)?).await,
+            methods::TERMINALS_RUN => self.run(parse(params)?).await,
             methods::SESSIONS_ATTACH_TERMINAL => self.attach_viewer(caller, parse(params)?).await,
             methods::SESSIONS_TERMINAL_KEEPALIVE => self.keepalive(caller, parse(params)?).await,
             methods::SESSIONS_DETACH_TERMINAL => self.detach(caller, parse(params)?).await,
@@ -643,6 +648,32 @@ impl Terminals {
         let cwd = normalize_cwd(typed(&params.cwd, "cwd")?, &self.home);
         let cols = dimension(&params.cols, "cols", Some(120))?;
         let rows = dimension(&params.rows, "rows", Some(32))?;
+        let session = self.spawn(argv, env, &cwd, (cols, rows), sign_in).await?;
+        if sign_in {
+            self.sign_ins
+                .lock()
+                .unwrap()
+                .insert(session.clone(), Instant::now());
+            // Echoed so a client can tell this hub ran the sign-in rather than
+            // an older one that ignored profileId and opened a shell.
+            return Ok(if setup.is_empty() {
+                json!({"sessionId":session,"profileId":profile_id})
+            } else {
+                json!({"sessionId":session,"setup":setup,"provider":provider})
+            });
+        }
+        Ok(json!({"sessionId":session}))
+    }
+    /// Start `argv` in a terminal of the engine; its session id. `plain` for
+    /// one command rather than a person's shell.
+    async fn spawn(
+        &self,
+        argv: Vec<String>,
+        env: BTreeMap<String, String>,
+        cwd: &str,
+        (cols, rows): (u16, u16),
+        plain: bool,
+    ) -> Result<String> {
         let session = uuid::Uuid::new_v4().to_string();
         // Attribute before engine admission: losing an acknowledgement
         // cannot make a running shell invisible to quiescence checks.
@@ -657,7 +688,7 @@ impl Terminals {
                 method: "POST".into(),
                 path: "/sessions/spawn".into(),
                 payload: Some(
-                    json!({"session_id":session,"argv":argv,"cwd":cwd,"cols":cols,"rows":rows,"env":env,"plain":sign_in}),
+                    json!({"session_id":session,"argv":argv,"cwd":cwd,"cols":cols,"rows":rows,"env":env,"plain":plain}),
                 ),
             })
             .await;
@@ -680,20 +711,7 @@ impl Terminals {
             );
         }
         self.uncertain_shells.lock().unwrap().remove(&session);
-        if sign_in {
-            self.sign_ins
-                .lock()
-                .unwrap()
-                .insert(session.clone(), Instant::now());
-            // Echoed so a client can tell this hub ran the sign-in rather than
-            // an older one that ignored profileId and opened a shell.
-            return Ok(if setup.is_empty() {
-                json!({"sessionId":session,"profileId":profile_id})
-            } else {
-                json!({"sessionId":session,"setup":setup,"provider":provider})
-            });
-        }
-        Ok(json!({"sessionId":session}))
+        Ok(session)
     }
     /// `sessions.attachTerminal`: lease the session's output to this caller.
     pub async fn attach_viewer(&self, caller: Caller, params: TerminalTarget) -> Result<Value> {
@@ -905,6 +923,12 @@ pub(crate) fn install(registrar: &mut crate::Registrar, service: Arc<Terminals>)
         methods::TERMINALS_CREATE,
         &service,
         |s, _, p| async move { s.create(p).await },
+    );
+    route(
+        registrar,
+        methods::TERMINALS_RUN,
+        &service,
+        |s, _, p| async move { s.run(p).await },
     );
     route(
         registrar,

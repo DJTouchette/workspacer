@@ -11,6 +11,8 @@ use crate::kernel::{SessionId, methods};
 
 pub(crate) enum ShellStep {
     Created(Result<Value>),
+    /// A saved command was asked for again in the terminal it ran in.
+    Again(Result<Value>),
     Attached(Result<Value>),
     Input(Result<Value>),
     Resized,
@@ -37,6 +39,25 @@ pub(crate) struct Shell {
     /// side by side, so an attach sent meanwhile could be served first and
     /// then undone: attaches wait for none.
     pub(crate) detaching: tokio::sync::watch::Sender<usize>,
+}
+
+impl Shell {
+    fn new(cwd: String, size: (u16, u16)) -> Self {
+        Self {
+            id: None,
+            cwd,
+            wanted: false,
+            attached: false,
+            generation: 0,
+            input: Vec::new(),
+            input_busy: false,
+            size,
+            resize_pending: false,
+            resize_busy: false,
+            last_keepalive: Instant::now(),
+            detaching: Default::default(),
+        }
+    }
 }
 
 /// Keyboard input is batched per call; this much may queue behind a slow hub.
@@ -82,17 +103,8 @@ impl ControllerLoop {
             agent.clone(),
             Shell {
                 id: Some(id.clone()),
-                cwd: String::new(),
-                wanted: false,
-                attached: false,
                 generation: self.shell_generation,
-                input: Vec::new(),
-                input_busy: false,
-                size: (DEFAULT_COLS, DEFAULT_ROWS),
-                resize_pending: false,
-                resize_busy: false,
-                last_keepalive: Instant::now(),
-                detaching: Default::default(),
+                ..Shell::new(String::new(), (DEFAULT_COLS, DEFAULT_ROWS))
             },
         );
         self.set_terminal(&agent, |t| {
@@ -219,20 +231,10 @@ impl ControllerLoop {
                     });
                     return;
                 }
-                let shell = self.shells.entry(agent.clone()).or_insert_with(|| Shell {
-                    id: None,
-                    cwd: cwd.clone(),
-                    wanted: false,
-                    attached: false,
-                    generation: 0,
-                    input: Vec::new(),
-                    input_busy: false,
-                    size: (cols, rows),
-                    resize_pending: false,
-                    resize_busy: false,
-                    last_keepalive: Instant::now(),
-                    detaching: Default::default(),
-                });
+                let shell = self
+                    .shells
+                    .entry(agent.clone())
+                    .or_insert_with(|| Shell::new(cwd.clone(), (cols, rows)));
                 shell.wanted = true;
                 if shell.cwd.is_empty() {
                     shell.cwd = cwd;
@@ -252,9 +254,47 @@ impl ControllerLoop {
                 match (&shell.id, shell.attached) {
                     (Some(_), true) => {}
                     (Some(_), false) => self.attach_shell(&agent).await,
+                    // Looking at a command that ended does not run it.
+                    (None, _) if crate::sessions::terminal::SavedRun::of(&agent).is_some() => {}
                     (None, _) => self.create_shell(&agent),
                 }
                 self.flush_resize(&agent);
+            }
+            T::Run { agent, cols, rows } => {
+                let Some(run) = crate::sessions::terminal::SavedRun::of(&agent) else {
+                    return;
+                };
+                let shell = self
+                    .shells
+                    .entry(agent.clone())
+                    .or_insert_with(|| Shell::new(run.cwd.clone(), (cols, rows)));
+                shell.wanted = true;
+                shell.cwd = run.cwd.clone();
+                let (id, generation) = (shell.id.clone(), shell.generation);
+                let starting = id.is_none()
+                    && self
+                        .view
+                        .sessions
+                        .terminals
+                        .get(agent.as_str())
+                        .is_some_and(|t| t.status == Status::Starting);
+                if !self.view.shell.connected {
+                    self.set_terminal(&agent, |t| {
+                        t.status = Status::Failed;
+                        t.error = Some("Reconnect to the hub to run this command.".into());
+                    });
+                } else if id.is_none() && !starting {
+                    self.create_shell(&agent);
+                } else if id.is_some() {
+                    if !self.shells[&agent].attached {
+                        self.attach_shell(&agent).await;
+                    }
+                    let (backend, epoch) = (self.backend.clone(), self.epoch);
+                    self.push_in_flight(Box::pin(async move {
+                        let result = run_saved(backend, &run, (cols, rows), false).await;
+                        Completion::Terminal(epoch, agent, generation, ShellStep::Again(result))
+                    }));
+                }
             }
             T::Hide { agent } => {
                 let Some(shell) = self.shells.get_mut(&agent) else {
@@ -335,7 +375,13 @@ impl ControllerLoop {
                     return;
                 }
                 if let Some(id) = self.shells.get_mut(&agent).and_then(|s| s.id.take()) {
-                    self.kill_shell(id);
+                    if crate::sessions::terminal::SavedRun::of(&agent).is_some() {
+                        // The hub ends it before it runs the command again.
+                        self.view.sessions.terminal_feed.forget(&id);
+                        self.shell_is_over(id);
+                    } else {
+                        self.kill_shell(id);
+                    }
                 }
                 if let Some(shell) = self.shells.get_mut(&agent) {
                     shell.cwd = cwd;
@@ -353,7 +399,7 @@ impl ControllerLoop {
                     .await;
                 }
                 if self.view.shell.connected {
-                    self.create_shell(&agent);
+                    self.start_shell(&agent, true);
                 }
                 self.subscribe().await;
             }
@@ -377,6 +423,11 @@ impl ControllerLoop {
     }
 
     pub(crate) fn create_shell(&mut self, agent: &str) {
+        self.start_shell(agent, false);
+    }
+
+    /// `restart`: a saved command's terminal is ended first.
+    fn start_shell(&mut self, agent: &str, restart: bool) {
         use crate::sessions::terminal::Status;
         self.shell_generation += 1;
         let generation = self.shell_generation;
@@ -399,6 +450,13 @@ impl ControllerLoop {
         self.set_terminal(agent, |t| t.cwd = shown);
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
+        if let Some(run) = crate::sessions::terminal::SavedRun::of(&agent) {
+            self.push_in_flight(Box::pin(async move {
+                let result = run_saved(backend, &run, (cols, rows), restart).await;
+                Completion::Terminal(epoch, agent, generation, ShellStep::Created(result))
+            }));
+            return;
+        }
         if let Some((params, _)) = crate::sessions::terminal::one_off_params(&agent, cols, rows) {
             self.push_in_flight(Box::pin(async move {
                 let result = backend.call(methods::TERMINALS_CREATE, params).await;
@@ -420,6 +478,35 @@ impl ControllerLoop {
             };
             Completion::Terminal(epoch, agent, generation, ShellStep::Created(result))
         }));
+    }
+
+    /// A saved command moved to the new shell `id`.
+    async fn take_run_shell(&mut self, agent: &str, id: String) {
+        self.shell_generation += 1;
+        let generation = self.shell_generation;
+        let Some(shell) = self.shells.get_mut(agent) else {
+            return;
+        };
+        shell.generation = generation;
+        shell.attached = false;
+        shell.input.clear();
+        shell.input_busy = false;
+        shell.resize_busy = false;
+        shell.resize_pending = true;
+        let wanted = shell.wanted;
+        if let Some(old) = shell.id.replace(id.clone()) {
+            self.view.sessions.terminal_feed.forget(&old);
+            self.shell_is_over(old);
+        }
+        self.forget_shell_row(&id);
+        self.set_terminal(agent, |t| {
+            t.shell = Some(id);
+            t.status = crate::sessions::terminal::Status::Detached;
+            t.error = None;
+        });
+        if wanted {
+            self.attach_shell(agent).await;
+        }
     }
 
     pub(crate) async fn attach_shell(&mut self, agent: &str) {
@@ -674,6 +761,19 @@ impl ControllerLoop {
                     }),
                 }
             }
+            ShellStep::Again(Ok(value)) => {
+                let Some(id) = crate::wire::dto::session::named_session(&value)
+                    .map(SessionId::into_string)
+                    .filter(|id| self.shells[&agent].id.as_ref() != Some(id))
+                else {
+                    return;
+                };
+                // The one it ran in had ended; this is a new one.
+                self.take_run_shell(&agent, id).await;
+            }
+            ShellStep::Again(Err(error)) => self.set_terminal(&agent, |t| {
+                t.error = Some(format!("Couldn’t run the command: {error}"));
+            }),
             ShellStep::Attached(Ok(_)) => {
                 self.set_terminal(&agent, |t| {
                     if t.status == Status::Attaching {
@@ -690,7 +790,9 @@ impl ControllerLoop {
                     // A remembered shell that no longer exists: start over.
                     self.shell_is_over(id.clone());
                     self.view.sessions.terminal_feed.forget(&id);
-                    if self.shells[&agent].wanted {
+                    if self.shells[&agent].wanted
+                        && crate::sessions::terminal::SavedRun::of(&agent).is_none()
+                    {
                         self.create_shell(&agent);
                     } else {
                         self.shell_ended(&agent, &id).await;
@@ -750,6 +852,16 @@ impl ControllerLoop {
         for (agent, exists) in agents {
             if exists {
                 self.attach_shell(&agent).await;
+            } else if crate::sessions::terminal::SavedRun::of(&agent).is_some() {
+                self.set_terminal(&agent, |t| {
+                    if t.status == crate::sessions::terminal::Status::Attaching {
+                        t.status = crate::sessions::terminal::Status::Failed;
+                        t.error = Some(
+                            "The connection was lost while this command started. Run it again."
+                                .into(),
+                        );
+                    }
+                });
             } else if self
                 .view
                 .sessions
@@ -785,4 +897,18 @@ impl ControllerLoop {
             });
         }
     }
+}
+
+/// `terminals.run`, in the shell new terminals start with.
+async fn run_saved(
+    backend: crate::wire::backend::Backend,
+    run: &crate::sessions::terminal::SavedRun,
+    size: (u16, u16),
+    restart: bool,
+) -> Result<Value> {
+    let config = backend.call(methods::CONFIG_GET, json!({})).await?;
+    let shell = crate::sessions::terminal::configured_shell(&config);
+    backend
+        .call(methods::TERMINALS_RUN, run.params(size, &shell, restart))
+        .await
 }
