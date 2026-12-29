@@ -202,6 +202,7 @@ fn checked(mut pr: PullRequest, commit: &str, outcomes: &[Outcome]) -> PullReque
             name: "build".into(),
             url: None,
             id: None,
+            run: None,
         };
         (check, *outcome)
     });
