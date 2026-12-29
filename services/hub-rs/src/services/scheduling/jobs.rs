@@ -14,6 +14,7 @@ mod reference_tests;
 mod restart_tests;
 use crate::retired::{self, Retired};
 use crate::runtime::params::{lenient, parse};
+use crate::services::launch::codex_access;
 use crate::{Caller, Handle, client::Client, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, Offset, TimeZone, Timelike, Utc};
@@ -70,8 +71,16 @@ pub const BY_ASSISTANT: &str = "lookout";
 /// The most jobs the assistant may have written, proposals included.
 pub const MAX_ASSISTANT_JOBS: usize = 20;
 /// The permission modes an assistant's job may ask for: none that skips
-/// the Provider's own approvals.
-const ASSISTANT_MODES: &[&str] = &["", "default", "plan", "acceptEdits"];
+/// the Provider's own approvals. Codex's `workspace` never asks, but what it
+/// would have asked about is refused.
+const ASSISTANT_MODES: &[&str] = &[
+    "",
+    "default",
+    "plan",
+    "acceptEdits",
+    "read-only",
+    "workspace",
+];
 const TRIGGER_FIELDS: &[&str] = &["kind", "everyMinutes", "at", "days", "once", "event"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -274,6 +283,10 @@ pub fn validate(job: &Job) -> Result<()> {
             if string(spawn, "cwd").trim().is_empty() || string(spawn, "prompt").trim().is_empty() {
                 bail!("spawn action needs cwd and prompt");
             }
+            codex_access::named(
+                string(spawn, "provider").trim(),
+                string(spawn, "permissionMode").trim(),
+            )?;
             if let Some(steps) = spawn.get("context").filter(|v| !v.is_null()) {
                 let steps = steps
                     .as_array()
@@ -326,7 +339,9 @@ fn validate_assistant(job: &Job) -> Result<()> {
         bail!("an assistant's job runs on this hub (no host)");
     }
     if !ASSISTANT_MODES.contains(&string(spawn, "permissionMode")) {
-        bail!("an assistant's job may use permissionMode default, plan or acceptEdits only");
+        bail!(
+            "an assistant's job may use permissionMode default, plan or acceptEdits, or read-only or workspace for codex, only"
+        );
     }
     Ok(())
 }
@@ -1942,8 +1957,11 @@ async fn perform_for(
             // read at fire time so a toggle applies to the next run.
             // Never for a job the assistant wrote: it launches as the
             // assistant's own launches do.
-            let full_access =
-                !job.by_assistant() && !job.on_event() && job_full_access(client).await?;
+            // Nor over a sandboxed Codex level the job names.
+            let full_access = !job.by_assistant()
+                && !job.on_event()
+                && codex_access::named_in(spawn).is_none()
+                && job_full_access(client).await?;
             if full_access {
                 params["skipPermissions"] = json!(true);
             }
@@ -2005,6 +2023,9 @@ fn access(job: &Job, config: &Value) -> Option<Value> {
         return None;
     }
     let spawn = &job.action["spawn"];
+    if let Some(level) = codex_access::named_in(spawn) {
+        return Some(json!({"mode":level.as_str(),"source":"job"}));
+    }
     let everyone = config["claude"]["skipPermissionsDefault"] == true
         || matches!(
             string(&config["claude"], "defaultPermissionMode"),
@@ -2016,7 +2037,8 @@ fn access(job: &Job, config: &Value) -> Option<Value> {
     {
         return Some(json!({"mode":"bypassPermissions","source":"setting"}));
     }
-    // Only these take a permission mode; the others start asking.
+    // Only these take a permission mode; the others start asking (Codex, unless
+    // it names a sandboxed level).
     let modes = matches!(
         string(spawn, "provider"),
         "" | "claude" | "antigravity" | "acp"
@@ -2082,7 +2104,10 @@ async fn perform_queued(
             });
             // Same mapping as an inline spawn job, so a queued spawn launches
             // identically: full access replaces the permission mode.
-            let full_access = !job.by_assistant() && job_full_access(client).await?;
+            // Nor over a sandboxed Codex level the job names.
+            let full_access = !job.by_assistant()
+                && codex_access::named_in(spawn).is_none()
+                && job_full_access(client).await?;
             if full_access {
                 item["fullAccess"] = json!(true);
             }
@@ -2429,6 +2454,19 @@ mod tests {
         assert_eq!(own(&job("claude", "plan"))["mode"], "plan");
         // Codex takes no mode from the job: it starts asking.
         assert_eq!(own(&job("codex", "bypassPermissions"))["mode"], "default");
+        // Unless it is a sandboxed one, which no setting widens.
+        for level in ["read-only", "workspace"] {
+            for config in [
+                json!({}),
+                json!({"agents":{"jobFullAccess":true}}),
+                json!({"claude":{"skipPermissionsDefault":true}}),
+            ] {
+                assert_eq!(
+                    access(&job("codex", level), &config),
+                    Some(json!({"mode":level,"source":"job"}))
+                );
+            }
+        }
 
         let full = json!({"mode":"bypassPermissions","source":"setting"});
         let jobs_full = json!({"agents":{"jobFullAccess":true}});
@@ -2462,6 +2500,20 @@ mod tests {
             .unwrap();
         assert!(spawn.1.get("skipPermissions").is_none(), "{}", spawn.1);
         assert_eq!(spawn.1["permissionMode"], "plan");
+    }
+    #[test]
+    fn a_codex_level_needs_codex_named_with_it() {
+        let job = |provider: &str| -> Job {
+            serde_json::from_value(json!({"name":"x","trigger":{"kind":"manual"},
+                "action":{"kind":"spawn","spawn":{"cwd":"/p","prompt":"go",
+                    "provider":provider,"permissionMode":"workspace"}}}))
+            .unwrap()
+        };
+        assert!(validate(&job("codex")).is_ok());
+        for provider in ["", "claude"] {
+            let refused = validate(&job(provider)).unwrap_err().to_string();
+            assert!(refused.contains("only Codex"), "{refused}");
+        }
     }
     /// What an assistant's job may be is checked wherever it is stored,
     /// so a hand edit cannot widen it either.

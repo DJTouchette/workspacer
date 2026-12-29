@@ -16,6 +16,9 @@ pub struct LaunchState {
     /// Whether each provider's CLI is installed on the hub's host, from
     /// `launch.providers`. A provider missing here is unknown.
     pub installed: BTreeMap<String, bool>,
+    /// The Codex access levels the hub starts sessions at, from the same
+    /// answer. Empty from an older hub, which knows only Ask and Full access.
+    pub codex_access: Vec<String>,
     /// The ACP agents configured on the hub (`acp.agents`), from the same
     /// answer; empty until it arrives or when none are configured.
     pub acp_agents: Vec<crate::launch::AcpAgentChoice>,

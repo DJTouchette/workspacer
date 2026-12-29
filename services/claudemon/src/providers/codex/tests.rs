@@ -2,6 +2,7 @@ use super::*;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use workspacer_kernel::CodexAccess;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -476,7 +477,7 @@ async fn codex_turn_steers_answers_questions_and_delivers_now() {
             None,
             None,
             &bin,
-            false,
+            CodexAccess::Ask,
             true,
             Some("fixture-thread".into()),
             None,
@@ -595,7 +596,7 @@ async fn interrupt_stops_the_running_codex_turn() {
                 None,
                 None,
                 &bin,
-                false,
+                CodexAccess::Ask,
                 true,
                 Some("fixture-thread".into()),
                 None,
@@ -690,7 +691,7 @@ async fn fake_driver_case(mode: &str, expected: DriverExit) {
             None,
             None,
             &fake.bin,
-            false,
+            CodexAccess::Ask,
             true,
             Some("fixture-thread".into()),
             None,
@@ -864,7 +865,7 @@ async fn superseded_startup_cleans_its_child_before_registering_channels() {
         None,
         None,
         &fake.bin,
-        false,
+        CodexAccess::Ask,
         true,
         Some("fixture-thread".into()),
         None,
@@ -962,7 +963,7 @@ async fn generation_registration_race_preserves_successor() {
             } else {
                 &fake.bin
             },
-            false,
+            CodexAccess::Ask,
             headless,
             Some("fixture-thread".into()),
             None,
@@ -1053,7 +1054,7 @@ async fn generation_owned_fallback_still_registers_and_ends_once() {
         None,
         None,
         "/bin/true",
-        false,
+        CodexAccess::Ask,
         &Facade::default(),
         &SpawnExtras::default(),
         None,

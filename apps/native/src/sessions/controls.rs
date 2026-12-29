@@ -75,7 +75,7 @@ pub enum Action {
     /// the conversation is re-read from the cut.
     Revert(String),
     /// Codex plan (collaboration) mode on, or off back to `posture` (the
-    /// session's `ask` / `yolo`), through `sessions.setPermissionMode`.
+    /// session's own access level), through `sessions.setPermissionMode`.
     SetPlanMode {
         plan: bool,
         posture: String,

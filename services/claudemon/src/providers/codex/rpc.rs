@@ -1,54 +1,114 @@
 //! JSON-RPC request builders: `thread/start|resume|fork` and
 //! `turn/start|steer|interrupt`, with the sandbox/approval policy they carry.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use workspacer_kernel::CodexAccess;
 
-/// Codex's own sandbox vocabulary. `thread/start` and `thread/resume` take a
-/// bare [`SandboxMode`] string under `sandbox`; `turn/start` takes a tagged
-/// [`SandboxPolicy`] object under `sandboxPolicy`. Same concept, two shapes —
-/// both read off codex 0.149's generated JSON schema (`codex app-server
-/// generate-json-schema --out …`, `v2/ThreadStartParams.json` /
-/// `v2/TurnStartParams.json`).
-pub(super) const SANDBOX_MODE_FULL: &str = "danger-full-access";
-/// `AskForApproval`. `never` is codex's "don't ask me anything"; `on-request`
-/// is its ordinary ask-when-needed posture.
-pub(super) const APPROVAL_NEVER: &str = "never";
-pub(super) const APPROVAL_ON_REQUEST: &str = "on-request";
+use crate::session::codex_access::LiveCodexAccess;
 
-/// Whether a *headless* thread should be created (`thread/start`) or rejoined
-/// (`thread/resume`) with the bypass overrides, and which ones.
+/// Codex's own words for one access level: the sandbox a thread or a turn
+/// runs in, and whether Codex asks to go past it.
 ///
-/// `None` means "send neither param", which is the whole point of the split: a
-/// session spawned WITHOUT the bypass grant must keep whatever codex's own
-/// config resolves for its cwd — untouched, exactly as before this existed.
-///
-/// Hybrid always answers `None`: there the native TUI creates the thread and
-/// already carries `--dangerously-bypass-approvals-and-sandbox` itself, so the
-/// bypass is real at the source and ours would be redundant.
-pub(super) fn thread_bypass_params(
-    headless: bool,
-    yolo: bool,
-) -> Option<(&'static str, &'static str)> {
-    (headless && yolo).then_some((SANDBOX_MODE_FULL, APPROVAL_NEVER))
+/// `thread/start` and its siblings take a bare `SandboxMode` string under
+/// `sandbox`; `turn/start` and `thread/settings/update` take a tagged
+/// `SandboxPolicy` object under `sandboxPolicy`. Same concept, two shapes, both
+/// read off the generated JSON schema (`codex app-server generate-json-schema
+/// --out …`; levels checked against 0.180).
+pub(super) struct Posture {
+    pub(super) sandbox_mode: &'static str,
+    /// The `SandboxPolicy` tag. Every field beside it keeps Codex's default,
+    /// which for `workspaceWrite` is the thread's folder and the temp folder,
+    /// without network.
+    sandbox_policy: &'static str,
+    pub(super) approval: &'static str,
+    /// Approvals go to the user. Codex may otherwise hand them to a reviewing
+    /// model (`auto_review`), which would let a read-only session change files
+    /// that nobody was asked about.
+    pub(super) user_reviews: bool,
 }
 
-/// Apply [`thread_bypass_params`] to a `thread/start` / `thread/resume` params
-/// object in place.
-pub(super) fn apply_thread_bypass(params: &mut Value, headless: bool, yolo: bool) {
-    if let Some((sandbox, approval)) = thread_bypass_params(headless, yolo) {
-        params["sandbox"] = json!(sandbox);
-        params["approvalPolicy"] = json!(approval);
+/// The posture that spells `access`.
+pub(super) fn posture(access: CodexAccess) -> Posture {
+    let (sandbox_mode, sandbox_policy, approval) = match access {
+        CodexAccess::ReadOnly => ("read-only", "readOnly", "on-request"),
+        CodexAccess::Workspace => ("workspace-write", "workspaceWrite", "never"),
+        // Only stated once a session has left another level: the default it
+        // started with is unknown, so this is Codex's ordinary posture.
+        CodexAccess::Ask => ("workspace-write", "workspaceWrite", "on-request"),
+        CodexAccess::Full => ("danger-full-access", "dangerFullAccess", "never"),
+    };
+    Posture {
+        sandbox_mode,
+        sandbox_policy,
+        approval,
+        user_reviews: access == CodexAccess::ReadOnly,
     }
 }
 
+impl Posture {
+    /// State this posture on a `turn/start` or `thread/settings/update`.
+    fn stamp(&self, params: &mut Value) {
+        params["sandboxPolicy"] = json!({ "type": self.sandbox_policy });
+        params["approvalPolicy"] = json!(self.approval);
+        if self.user_reviews {
+            params["approvalsReviewer"] = json!("user");
+        }
+    }
+}
+
+/// State a *headless* thread's access as it is created (`thread/start`,
+/// `thread/fork`) or rejoined (`thread/resume`).
+///
+/// `ask` states nothing, which is the whole point of the split: such a session
+/// must keep whatever codex's own config resolves for its cwd, untouched. Only
+/// where its thread was once at another level (`stated`) is it named: codex
+/// gives a thread it resumes or forks that sandbox again, and may go on with
+/// its goal before any `turn/start` could say otherwise.
+///
+/// Hybrid never states anything: there the native TUI creates the thread and
+/// carries the level in its own argv ([`access_args`]), so it is real at the
+/// source and ours would be redundant.
+fn state_thread_access(params: &mut Value, headless: bool, access: CodexAccess, stated: bool) {
+    if !headless || (access == CodexAccess::Ask && !stated) {
+        return;
+    }
+    let posture = posture(access);
+    params["sandbox"] = json!(posture.sandbox_mode);
+    params["approvalPolicy"] = json!(posture.approval);
+    if posture.user_reviews {
+        params["approvalsReviewer"] = json!("user");
+    }
+    if access == CodexAccess::Workspace {
+        own_folder_only(params);
+    }
+}
+
+/// The user's own `[sandbox_workspace_write]` may open more. Codex reads it as
+/// the thread is created; no later request takes it back.
+fn own_folder_only(params: &mut Value) {
+    params["config"] = json!({
+        "sandbox_workspace_write.network_access": false,
+        "sandbox_workspace_write.writable_roots": [],
+    });
+}
+
 /// The headless bootstrap `thread/start` (id 101) — this client creates the
-/// thread, so the bypass has to be stated here.
-pub(super) fn thread_start_request(cwd: &str, headless: bool, yolo: bool) -> Value {
+/// thread, so the access has to be stated here.
+///
+/// `workspace` starts read only and its first `turn/start` opens the folder:
+/// codex records a folder as trusted in the user's configuration when a thread
+/// starts there able to write, which gives every later session in it more.
+pub(super) fn thread_start_request(cwd: &str, headless: bool, access: CodexAccess) -> Value {
     let mut params = json!({ "cwd": cwd });
-    apply_thread_bypass(&mut params, headless, yolo);
+    if headless && access == CodexAccess::Workspace {
+        params["sandbox"] = json!("read-only");
+        params["approvalPolicy"] = json!("never");
+        own_folder_only(&mut params);
+    } else {
+        state_thread_access(&mut params, headless, access, false);
+    }
     json!({ "jsonrpc": "2.0", "id": 101, "method": "thread/start", "params": params })
 }
 
@@ -68,60 +128,59 @@ pub(super) fn thread_fork_request(
     fork: &CodexFork,
     cwd: &str,
     headless: bool,
-    yolo: bool,
+    access: CodexAccess,
+    stated: bool,
 ) -> Value {
     let mut params = json!({ "threadId": fork.thread, "cwd": cwd });
     if let Some(turn) = &fork.last_turn_id {
         params["lastTurnId"] = json!(turn);
     }
-    apply_thread_bypass(&mut params, headless, yolo);
+    state_thread_access(&mut params, headless, access, stated);
     json!({ "jsonrpc": "2.0", "id": 101, "method": "thread/fork", "params": params })
 }
 
 /// The headless `thread/resume` (id 2) — the resume path skips `thread/start`
-/// entirely, so it needs the same overrides or a resumed bypassed worker comes
-/// back sandboxed.
-pub(super) fn thread_resume_request(thread_id: &str, headless: bool, yolo: bool) -> Value {
+/// entirely, so it needs the same overrides or a resumed worker comes back at
+/// another level than it had.
+pub(super) fn thread_resume_request(
+    thread_id: &str,
+    headless: bool,
+    access: CodexAccess,
+    stated: bool,
+) -> Value {
     let mut params = json!({ "threadId": thread_id });
-    apply_thread_bypass(&mut params, headless, yolo);
+    state_thread_access(&mut params, headless, access, stated);
     json!({ "jsonrpc": "2.0", "id": 2, "method": "thread/resume", "params": params })
 }
 
 /// The sandbox/approval posture this session stamps on every `turn/start`.
 ///
-/// Two flags, not one, because the directions are asymmetric. `yolo` is the
-/// live `/permission-mode` state (the same `AtomicBool` the store flips).
-/// `engaged` latches the first moment the session was ever bypassed — at spawn,
-/// or later via a live `ask → yolo` flip.
-///
-/// Before the latch flips we send NO sandbox or approval params at all, so an
-/// un-bypassed session keeps codex's own resolved defaults and is never widened
-/// by us. After it flips we own the posture and must state it explicitly in
-/// *both* directions: a `yolo → ask` flip that only cleared the adapter's
-/// auto-accept would leave the thread sitting at `danger-full-access` while the
-/// UI reported `ask` — the two halves diverging, which is worse than either.
+/// The level is the live `/permission-mode` state (the same cell the store
+/// switches). Until a session has been at any level but `ask` we send NO
+/// sandbox or approval params at all, so it keeps codex's own resolved defaults
+/// and is never widened by us. From then on we own the posture and must state
+/// it explicitly in *every* direction: a `yolo → ask` switch that only cleared
+/// the adapter's auto-accept would leave the thread sitting at
+/// `danger-full-access` while the UI reported `ask`.
 ///
 /// Turn-scoped rather than live because a sandbox only governs what a turn
 /// *executes*, and codex applies `turn/start`'s override "for this turn and
-/// subsequent turns". A flip lands on the next turn; nothing runs between turns.
+/// subsequent turns". A switch lands on the next turn.
 ///
-/// Hybrid stamps nothing, ever — see [`thread_bypass_params`].
+/// Hybrid stamps nothing, ever — see [`state_thread_access`].
 pub(super) struct TurnPolicy {
     pub(super) headless: bool,
-    pub(super) yolo: Arc<AtomicBool>,
-    pub(super) engaged: Arc<AtomicBool>,
+    pub(super) access: Arc<LiveCodexAccess>,
     /// Plan-mode state (`collaborationMode`, experimental opt-in) — see
     /// `extras::stamp_turn`. Rides on hybrid turns too.
     pub(super) collaboration: Option<Arc<crate::session::codex_controls::CollaborationShared>>,
 }
 
 impl TurnPolicy {
-    pub(super) fn new(headless: bool, yolo: Arc<AtomicBool>) -> Self {
-        let engaged = Arc::new(AtomicBool::new(yolo.load(Ordering::Relaxed)));
+    pub(super) fn new(headless: bool, access: Arc<LiveCodexAccess>) -> Self {
         Self {
             headless,
-            yolo,
-            engaged,
+            access,
             collaboration: None,
         }
     }
@@ -136,32 +195,124 @@ impl TurnPolicy {
 
     /// Is the adapter currently auto-accepting approval requests?
     pub(super) fn bypassing(&self) -> bool {
-        self.yolo.load(Ordering::Relaxed)
+        self.access.get() == CodexAccess::Full
     }
 
-    /// `(sandboxPolicy, approvalPolicy)` for a `turn/start`, or `None` to send
-    /// neither. Reads the live flag (and latches it), so it reflects a
-    /// `/permission-mode` switch made since the last turn.
-    pub(super) fn turn_params(&self) -> Option<(Value, &'static str)> {
-        if !self.headless {
-            return None;
-        }
-        let yolo = self.bypassing();
-        if yolo {
-            self.engaged.store(true, Ordering::Relaxed);
-        } else if !self.engaged.load(Ordering::Relaxed) {
-            // Never bypassed — leave codex's defaults alone.
-            return None;
-        }
-        Some(if yolo {
-            (json!({ "type": "dangerFullAccess" }), APPROVAL_NEVER)
-        } else {
-            // Re-tightened after a bypass. We can't restore the unknown
-            // pre-bypass default, so state codex's ordinary posture explicitly
-            // — a narrowing from full access, and honest about what it is.
-            (json!({ "type": "workspaceWrite" }), APPROVAL_ON_REQUEST)
-        })
+    /// What a `turn/start` states, or `None` to state nothing. Reads the live
+    /// level, so it reflects a switch made since the last turn.
+    pub(super) fn turn_posture(&self) -> Option<Posture> {
+        (self.headless && self.access.stated()).then(|| posture(self.access.get()))
     }
+}
+
+/// The `thread/settings/update` that states the live level at once, for turns
+/// codex starts by itself (goals, reviews). `None` when there is nothing to
+/// state.
+pub(super) fn access_update_request(
+    id: u64,
+    thread_id: &str,
+    policy: &TurnPolicy,
+) -> Option<Value> {
+    let mut params = json!({ "threadId": thread_id });
+    policy.turn_posture()?.stamp(&mut params);
+    Some(json!({
+        "jsonrpc": "2.0", "id": id, "method": "thread/settings/update", "params": params
+    }))
+}
+
+/// The argv that starts a Codex terminal at `access`.
+pub(super) fn access_args(access: CodexAccess) -> Vec<String> {
+    let owned = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    match access {
+        CodexAccess::Ask => Vec::new(),
+        CodexAccess::Full => owned(&["--dangerously-bypass-approvals-and-sandbox"]),
+        CodexAccess::ReadOnly | CodexAccess::Workspace => {
+            let posture = posture(access);
+            let mut args = owned(&[
+                "--sandbox",
+                posture.sandbox_mode,
+                "--ask-for-approval",
+                posture.approval,
+            ]);
+            if posture.user_reviews {
+                args.extend(owned(&["-c", "approvals_reviewer=\"user\""]));
+            }
+            if access == CodexAccess::Workspace {
+                // The user's own `[sandbox_workspace_write]` may open more.
+                args.extend(owned(&[
+                    "-c",
+                    "sandbox_workspace_write.network_access=false",
+                    "-c",
+                    "sandbox_workspace_write.writable_roots=[]",
+                ]));
+            }
+            args
+        }
+    }
+}
+
+/// A profile's extra argv, without what would contradict a sandboxed level.
+/// Codex also refuses `--sandbox` twice, so leaving one in would not start.
+pub(super) fn args_within(access: CodexAccess, args: &[String]) -> Vec<String> {
+    if !access.is_sandboxed() {
+        return args.to_vec();
+    }
+    const FLAGS: [&str; 3] = [
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--yolo",
+        "--full-auto",
+    ];
+    const WITH_VALUE: [&str; 5] = ["--sandbox", "-s", "--ask-for-approval", "-a", "--add-dir"];
+    const KEYS: [&str; 6] = [
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "approval_policy",
+        "approvals_reviewer",
+        "default_permissions",
+        "permissions",
+    ];
+    let contradicts = |setting: &str| {
+        let key = setting.split('=').next().unwrap_or("").trim();
+        let root = key.split('.').next().unwrap_or("").trim_matches('"');
+        KEYS.contains(&root)
+    };
+    let mut kept = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let name = arg.split('=').next().unwrap_or(arg);
+        if FLAGS.contains(&name) {
+            continue;
+        }
+        if WITH_VALUE.contains(&name) {
+            if name == arg {
+                rest.next();
+            }
+            continue;
+        }
+        // `-sread-only`, `-anever`: clap takes a short flag's value glued on.
+        if !arg.starts_with("--")
+            && (arg.starts_with("-s") || arg.starts_with("-a"))
+            && arg.len() > 2
+        {
+            continue;
+        }
+        if arg == "-c" || arg == "--config" {
+            match rest.next() {
+                Some(setting) if contradicts(setting) => {}
+                Some(setting) => kept.extend([arg.clone(), setting.clone()]),
+                None => kept.push(arg.clone()),
+            }
+            continue;
+        }
+        let glued = arg
+            .strip_prefix("--config=")
+            .or_else(|| arg.strip_prefix("-c").filter(|_| !arg.starts_with("--")));
+        if glued.is_some_and(contradicts) {
+            continue;
+        }
+        kept.push(arg.clone());
+    }
+    kept
 }
 
 /// Build a `turn/start` request. Headless sessions carry the sandbox/approval
@@ -176,10 +327,16 @@ pub(super) fn turn_start_request(
     turn_start_request_with(id, thread_id, text, &[], policy)
 }
 
+/// The two levels there were before the sandboxed ones, for tests.
+#[cfg(test)]
+pub(super) fn full_if(yolo: bool) -> CodexAccess {
+    CodexAccess::requested(None, yolo)
+}
+
 /// A turn policy for tests (shared by the rpc and driver suites).
 #[cfg(test)]
 pub(super) fn policy_for(headless: bool, yolo: bool) -> TurnPolicy {
-    TurnPolicy::new(headless, Arc::new(AtomicBool::new(yolo)))
+    TurnPolicy::new(headless, LiveCodexAccess::new(full_if(yolo)))
 }
 
 /// [`turn_start_request`] with attached uploads as `localImage` items.
@@ -194,9 +351,8 @@ pub(super) fn turn_start_request_with(
         "threadId": thread_id,
         "input": crate::session::images::codex_input(text, images)
     });
-    if let Some((sandbox, approval)) = policy.turn_params() {
-        params["sandboxPolicy"] = sandbox;
-        params["approvalPolicy"] = json!(approval);
+    if let Some(posture) = policy.turn_posture() {
+        posture.stamp(&mut params);
     }
     super::extras::stamp_turn(&mut params, policy.collaboration.as_deref());
     json!({ "jsonrpc": "2.0", "id": id, "method": "turn/start", "params": params })
@@ -251,7 +407,7 @@ mod tests {
             thread: "src".into(),
             last_turn_id: Some("t1".into()),
         };
-        let req = thread_fork_request(&fork, "/w", true, true);
+        let req = thread_fork_request(&fork, "/w", true, CodexAccess::Full, false);
         assert_eq!(req["method"], "thread/fork");
         assert_eq!(req["id"], 101, "the id-101 handler captures the new thread");
         assert_eq!(req["params"]["threadId"], "src");
@@ -259,7 +415,7 @@ mod tests {
         assert_eq!(req["params"]["cwd"], "/w");
         assert_eq!(
             req["params"]["sandbox"],
-            thread_start_request("/w", true, true)["params"]["sandbox"]
+            thread_start_request("/w", true, CodexAccess::Full)["params"]["sandbox"]
         );
         let whole = thread_fork_request(
             &CodexFork {
@@ -268,6 +424,7 @@ mod tests {
             },
             "/w",
             true,
+            CodexAccess::Ask,
             false,
         );
         assert!(whole["params"].get("lastTurnId").is_none());
@@ -329,7 +486,7 @@ mod tests {
         )
         .await?;
         let cwd = dir.to_string_lossy().to_string();
-        send(&mut w, thread_start_request(&cwd, true, yolo)).await?;
+        send(&mut w, thread_start_request(&cwd, true, full_if(yolo))).await?;
 
         let mut thread: Option<String> = None;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
@@ -424,7 +581,7 @@ mod tests {
 
     #[test]
     fn headless_bypassed_thread_start_carries_the_sandbox_and_approval_override() {
-        let req = thread_start_request("/tmp/wt", true, true);
+        let req = thread_start_request("/tmp/wt", true, CodexAccess::Full);
         assert_eq!(req["method"], "thread/start");
         assert_eq!(req["params"]["cwd"], "/tmp/wt");
         assert_eq!(req["params"]["sandbox"], "danger-full-access");
@@ -433,7 +590,7 @@ mod tests {
 
     #[test]
     fn headless_unbypassed_thread_start_sends_neither_param() {
-        let req = thread_start_request("/tmp/wt", true, false);
+        let req = thread_start_request("/tmp/wt", true, CodexAccess::Ask);
         // Byte-for-byte what we sent before the bypass existed: codex keeps
         // whatever its own config resolves for this cwd.
         assert_eq!(req["params"], json!({ "cwd": "/tmp/wt" }));
@@ -444,7 +601,7 @@ mod tests {
         // Hybrid's bypass is real at the source (the thread-owning TUI carries
         // `--dangerously-bypass-approvals-and-sandbox`); ours must not intrude.
         assert_eq!(
-            thread_start_request("/tmp/wt", false, true)["params"],
+            thread_start_request("/tmp/wt", false, CodexAccess::Full)["params"],
             json!({ "cwd": "/tmp/wt" })
         );
     }
@@ -453,7 +610,7 @@ mod tests {
     /// bypassed worker silently comes back sandboxed.
     #[test]
     fn headless_bypassed_thread_resume_carries_the_same_override() {
-        let req = thread_resume_request("th_1", true, true);
+        let req = thread_resume_request("th_1", true, CodexAccess::Full, false);
         assert_eq!(req["method"], "thread/resume");
         assert_eq!(req["params"]["threadId"], "th_1");
         assert_eq!(req["params"]["sandbox"], "danger-full-access");
@@ -463,7 +620,7 @@ mod tests {
     #[test]
     fn headless_unbypassed_thread_resume_sends_neither_param() {
         assert_eq!(
-            thread_resume_request("th_1", true, false)["params"],
+            thread_resume_request("th_1", true, CodexAccess::Ask, false)["params"],
             json!({ "threadId": "th_1" })
         );
     }
@@ -498,7 +655,7 @@ mod tests {
     /// session can do.
     #[test]
     fn live_permission_mode_flip_moves_the_sandbox_too() {
-        let live = Arc::new(AtomicBool::new(true));
+        let live = LiveCodexAccess::new(full_if(true));
         let p = TurnPolicy::new(true, live.clone());
         assert_eq!(
             turn_start_request(1, "th", "a", &p)["params"]["sandboxPolicy"],
@@ -507,7 +664,7 @@ mod tests {
 
         // yolo → ask: re-tighten explicitly, rather than leaving the thread at
         // danger-full-access while the UI reports "ask".
-        live.store(false, Ordering::SeqCst);
+        live.set(full_if(false));
         let req = turn_start_request(2, "th", "b", &p);
         assert_eq!(
             req["params"]["sandboxPolicy"],
@@ -516,7 +673,7 @@ mod tests {
         assert_eq!(req["params"]["approvalPolicy"], "on-request");
 
         // …and back again.
-        live.store(true, Ordering::SeqCst);
+        live.set(full_if(true));
         assert_eq!(
             turn_start_request(3, "th", "c", &p)["params"]["approvalPolicy"],
             "never"
@@ -528,7 +685,7 @@ mod tests {
     /// tighten it either (which would be a behaviour change of its own).
     #[test]
     fn a_never_bypassed_session_is_never_stamped() {
-        let live = Arc::new(AtomicBool::new(false));
+        let live = LiveCodexAccess::new(full_if(false));
         let p = TurnPolicy::new(true, live.clone());
         assert_eq!(
             turn_start_request(1, "th", "a", &p)["params"],
@@ -537,15 +694,169 @@ mod tests {
 
         // Granted live: now — and only now — we own the posture, in both
         // directions, because we can no longer restore the unknown default.
-        live.store(true, Ordering::SeqCst);
+        live.set(full_if(true));
         assert_eq!(
             turn_start_request(2, "th", "b", &p)["params"]["sandboxPolicy"],
             json!({ "type": "dangerFullAccess" })
         );
-        live.store(false, Ordering::SeqCst);
+        live.set(full_if(false));
         assert_eq!(
             turn_start_request(3, "th", "c", &p)["params"]["sandboxPolicy"],
             json!({ "type": "workspaceWrite" })
         );
+    }
+
+    // ── The sandboxed levels ───────────────────────────────────────────────
+
+    /// Start, resume, fork, turn and settings update of a headless session all
+    /// say the same thing, whichever level it is at.
+    #[test]
+    fn a_sandboxed_level_is_stated_everywhere_a_headless_session_can_say_it() {
+        let fork = CodexFork {
+            thread: "src".into(),
+            last_turn_id: None,
+        };
+        for (access, mode, policy, approval, reviewer) in [
+            (
+                CodexAccess::ReadOnly,
+                "read-only",
+                "readOnly",
+                "on-request",
+                json!("user"),
+            ),
+            (
+                CodexAccess::Workspace,
+                "workspace-write",
+                "workspaceWrite",
+                "never",
+                Value::Null,
+            ),
+        ] {
+            for req in [
+                thread_resume_request("th", true, access, true),
+                thread_fork_request(&fork, "/w", true, access, true),
+            ] {
+                assert_eq!(req["params"]["sandbox"], mode);
+                assert_eq!(req["params"]["approvalPolicy"], approval);
+                assert_eq!(req["params"]["approvalsReviewer"], reviewer);
+            }
+            let live = TurnPolicy::new(true, LiveCodexAccess::new(access));
+            for req in [
+                turn_start_request(1, "th", "a", &live),
+                access_update_request(2, "th", &live).unwrap(),
+            ] {
+                // Nothing beside the tag: extra roots and network stay off
+                // whatever the user's own Codex configuration opens.
+                assert_eq!(req["params"]["sandboxPolicy"], json!({ "type": policy }));
+                assert_eq!(req["params"]["approvalPolicy"], approval);
+                assert_eq!(req["params"]["approvalsReviewer"], reviewer);
+            }
+            assert!(!live.bypassing(), "its approvals are not auto-accepted");
+        }
+    }
+
+    #[test]
+    fn a_new_thread_never_starts_able_to_write_at_a_sandboxed_level() {
+        for (access, approval) in [
+            (CodexAccess::ReadOnly, "on-request"),
+            (CodexAccess::Workspace, "never"),
+        ] {
+            let params = &thread_start_request("/w", true, access)["params"];
+            assert_eq!(params["sandbox"], "read-only");
+            assert_eq!(params["approvalPolicy"], approval);
+        }
+        let own = CodexAccess::Workspace;
+        for request in [
+            thread_start_request("/w", true, own),
+            thread_resume_request("th", true, own, true),
+        ] {
+            assert_eq!(
+                request["params"]["config"],
+                json!({"sandbox_workspace_write.network_access": false,
+                    "sandbox_workspace_write.writable_roots": []})
+            );
+        }
+    }
+
+    #[test]
+    fn ask_is_stated_on_a_thread_that_was_at_another_level() {
+        let params = &thread_resume_request("th", true, CodexAccess::Ask, true)["params"];
+        assert_eq!(params["sandbox"], "workspace-write");
+        assert_eq!(params["approvalPolicy"], "on-request");
+    }
+
+    #[test]
+    fn a_switch_to_a_sandboxed_level_reaches_the_next_turn() {
+        let live = LiveCodexAccess::new(CodexAccess::Full);
+        let policy = TurnPolicy::new(true, live.clone());
+        live.set(CodexAccess::ReadOnly);
+        let req = turn_start_request(1, "th", "a", &policy);
+        assert_eq!(
+            req["params"]["sandboxPolicy"],
+            json!({ "type": "readOnly" })
+        );
+        assert_eq!(req["params"]["approvalPolicy"], "on-request");
+    }
+
+    #[test]
+    fn a_terminal_carries_the_level_in_its_argv() {
+        assert!(access_args(CodexAccess::Ask).is_empty());
+        assert_eq!(
+            access_args(CodexAccess::Full),
+            ["--dangerously-bypass-approvals-and-sandbox"]
+        );
+        assert_eq!(
+            access_args(CodexAccess::ReadOnly),
+            [
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "on-request",
+                "-c",
+                "approvals_reviewer=\"user\""
+            ]
+        );
+        assert_eq!(
+            access_args(CodexAccess::Workspace),
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never",
+                "-c",
+                "sandbox_workspace_write.network_access=false",
+                "-c",
+                "sandbox_workspace_write.writable_roots=[]"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_profile_cannot_argue_with_a_sandboxed_level() {
+        let args: Vec<String> = [
+            "-p",
+            "work",
+            "--sandbox",
+            "danger-full-access",
+            "-anever",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--add-dir=/etc",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+            "--config=approval_policy=\"never\"",
+            "-capprovals_reviewer=\"auto_review\"",
+            "-c",
+            "model=\"gpt-5.5\"",
+            "--search",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            args_within(CodexAccess::Workspace, &args),
+            ["-p", "work", "-c", "model=\"gpt-5.5\"", "--search"]
+        );
+        for untouched in [CodexAccess::Ask, CodexAccess::Full] {
+            assert_eq!(args_within(untouched, &args), args);
+        }
     }
 }

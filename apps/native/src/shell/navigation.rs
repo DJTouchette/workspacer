@@ -1,6 +1,6 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
 use crate::{
-    kernel::{ProjectPath, Provider},
+    kernel::{CodexAccess, ProjectPath, Provider},
     launch::LaunchProvider,
     sessions::session::Session,
     shell::appearance::preference_path,
@@ -162,7 +162,15 @@ pub struct Settings {
     /// [`Self::provider_for_new`]).
     pub default_provider_chosen: bool,
     pub default_claude_access: crate::launch::Permission,
+    /// Read it with [`Self::default_access`], set it with
+    /// [`Self::set_default_access`]: a sandboxed level is saved beside it.
     pub default_codex_access: crate::launch::Permission,
+    /// The sandboxed level new Codex sessions start at (`read-only`,
+    /// `workspace`), while [`Self::default_codex_access`] says `ask`. A build
+    /// without these levels skips a setting it does not know, so it starts
+    /// Codex asking. A level this build does not know reads as Read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_codex_sandbox: Option<CodexAccess>,
     pub default_antigravity_access: crate::launch::Permission,
     /// Bookmarks are scoped to the hub endpoint so remote paths do not cross hosts.
     pub projects: BTreeMap<String, Vec<String>>,
@@ -229,6 +237,7 @@ impl Default for Settings {
             default_provider_chosen: false,
             default_claude_access: crate::launch::Permission::Ask,
             default_codex_access: crate::launch::Permission::Ask,
+            default_codex_sandbox: None,
             default_antigravity_access: crate::launch::Permission::Ask,
             projects: BTreeMap::new(),
             isolated_worktrees: BTreeMap::new(),
@@ -337,6 +346,10 @@ impl Settings {
             // A configured ACP agent is whatever program the owner listed:
             // it starts asking, whatever another harness defaults to.
             Provider::Acp => Permission::Ask,
+            Provider::Codex => match self.default_codex_sandbox {
+                Some(level) if level.is_sandboxed() => level.into(),
+                _ => self.default_codex_access,
+            },
             _ => self.default_codex_access,
         };
         if Permission::choices(provider).contains(&access) {
@@ -345,6 +358,33 @@ impl Settings {
             Permission::Ask
         }
     }
+
+    /// Save the access new `provider` sessions start with.
+    pub fn set_default_access(&mut self, provider: &Provider, access: crate::launch::Permission) {
+        use crate::launch::Permission;
+        match provider {
+            Provider::Claude => self.default_claude_access = access,
+            Provider::Antigravity => self.default_antigravity_access = access,
+            _ => {
+                self.default_codex_sandbox = access.sandboxed();
+                self.default_codex_access = match self.default_codex_sandbox {
+                    Some(_) => Permission::Ask,
+                    None => access,
+                };
+            }
+        }
+    }
+
+    /// The access a review of somebody else's code starts with. More than
+    /// asking is asked for, never assumed; a default of less stays.
+    pub fn review_access(&self, provider: &Provider) -> crate::launch::Permission {
+        let default = self.default_access(provider);
+        match default.sandboxed() {
+            Some(_) => default,
+            None => crate::launch::Permission::Ask,
+        }
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         Self::load_with_problem(path).map(|(settings, _)| settings)
     }
@@ -757,6 +797,52 @@ mod tests {
                 .default_access(&Provider::Codex),
             crate::launch::Permission::Ask
         );
+        // A sandboxed Codex default is saved where an older build does not
+        // look: it reads the file, and asks.
+        use crate::launch::Permission;
+        for level in [Permission::ReadOnly, Permission::Workspace] {
+            let mut sandboxed = Settings {
+                default_codex_access: Permission::FullAccess,
+                ..Default::default()
+            };
+            sandboxed.set_default_access(&Provider::Codex, level);
+            assert_eq!(sandboxed.review_access(&Provider::Codex), level);
+            sandboxed.save(&path).unwrap();
+            let (read, problem) = Settings::load_with_problem(&path).unwrap();
+            assert_eq!(problem, None);
+            assert_eq!(read.default_access(&Provider::Codex), level);
+            assert_eq!(read.default_access(&Provider::Claude), Permission::Ask);
+            assert_eq!(
+                read.default_access(&Provider::Copilot),
+                Permission::Ask,
+                "the levels are Codex's"
+            );
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["default_codex_access"], "ask");
+            sandboxed.set_default_access(&Provider::Codex, Permission::FullAccess);
+            assert_eq!(
+                sandboxed.default_access(&Provider::Codex),
+                Permission::FullAccess
+            );
+            assert_eq!(sandboxed.review_access(&Provider::Codex), Permission::Ask);
+            assert!(
+                serde_json::to_value(&sandboxed)
+                    .unwrap()
+                    .get("default_codex_sandbox")
+                    .is_none()
+            );
+        }
+        // A newer build's level is the least one here, and costs no other
+        // setting.
+        std::fs::write(
+            &path,
+            br#"{"default_codex_sandbox":"network","text_size":17}"#,
+        )
+        .unwrap();
+        let (read, problem) = Settings::load_with_problem(&path).unwrap();
+        assert_eq!((read.text_size, problem), (17, None));
+        assert_eq!(read.default_access(&Provider::Codex), Permission::ReadOnly);
         std::fs::write(&path, br#"{"default_codex_access":"plan"}"#).unwrap();
         assert_eq!(
             Settings::load(&path)
