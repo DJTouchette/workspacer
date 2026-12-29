@@ -304,7 +304,7 @@ fn an_element_of_a_board_names_the_board(cx: &mut TestAppContext) {
         let quote = pane.visual.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
                 ws.hold_picked(session.into(), picked, "Shorter", false, window, cx);
-                ws.extras.quotes[session][0].clone()
+                ws.unsent().quotes[session][0].clone()
             })
         });
         assert!(quote.starts_with("About an element on a board: Shorter"));
