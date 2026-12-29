@@ -138,6 +138,16 @@ fn commits(count: u64) -> String {
     }
 }
 
+/// What a comment made in this view is made on.
+pub(super) fn made_on(answer: &BranchChanges) -> Option<MadeOn> {
+    let base = answer.base.as_ref()?;
+    Some(MadeOn::Branch {
+        head: answer.branch.clone(),
+        base: base.name.clone(),
+        commit: base.commit.clone(),
+    })
+}
+
 /// What the branch is compared with, as the button names it.
 fn base_label(base: Option<&BranchBase>) -> String {
     match base {
@@ -169,6 +179,7 @@ impl Workspace {
     pub(in crate::ui) fn open_review(&mut self, cwd: &str, cx: &mut Context<Self>) {
         self.review.branch.menu = None;
         self.review.branch.opening = None;
+        self.open_comments(cwd);
         if self.branch_supported() {
             match self.review.branch.folders.get(cwd).and_then(|f| f.mode) {
                 Some(mode) => {
@@ -394,6 +405,9 @@ impl Workspace {
                 failed = asked == cwd;
             }
         }
+        if fresh {
+            self.check_branch_comments();
+        }
         // A pull request was found, opened or closed since the last read.
         if self
             .review
@@ -500,6 +514,10 @@ impl Workspace {
             parsed,
             "Open the file to see all of it.",
             target,
+            answer
+                .as_deref()
+                .and_then(made_on)
+                .map(|made_on| (made_on, Some(file.path.as_str()))),
             cx,
         )
     }

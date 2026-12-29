@@ -5,11 +5,17 @@
 //!
 //! A pick holds the parsed diff it was made on and counts only while that
 //! very diff is shown, so a reload never moves it onto other lines.
+//!
+//! Where lines take comments, a drag begun on the gutter's **+** picks the
+//! lines of one, on one side of the diff; letting go opens its editor
+//! (`review/comments.rs`).
 use super::*;
+use crate::ui::workspace::review;
 use gpui::{AnyElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, WeakEntity};
 use gpui_component::{Icon, IconName};
 use std::ops::RangeInclusive;
 use wks_native::conversation::{diff, quotes};
+use wks_native::workspace::line_comments::{Side, View as MadeOn, lines};
 
 /// The diff on screen, for its rows to pick from.
 #[derive(Clone)]
@@ -19,6 +25,18 @@ pub(in crate::ui) struct DiffSource {
     pub path: Option<String>,
     /// The file as it is on disk, to open it.
     pub open: Option<String>,
+    /// What a comment on its lines is made on, where they take comments.
+    pub comments: Option<MadeOn>,
+}
+
+impl DiffSource {
+    /// The file that row `ix` is a line of.
+    pub fn path_at(&self, ix: usize) -> Option<String> {
+        match &self.path {
+            Some(path) => Some(path.clone()),
+            None => diff::path_at(&self.diff.rows, ix),
+        }
+    }
 }
 
 pub(in crate::ui) struct DiffPick {
@@ -30,6 +48,8 @@ pub(in crate::ui) struct DiffPick {
     anchor: usize,
     head: usize,
     dragging: bool,
+    /// The lines are for a comment, which stays on this side.
+    comment: Option<Side>,
     /// Where the pointer let go, while the actions are beside it.
     at: Option<Point<Pixels>>,
 }
@@ -41,17 +61,17 @@ impl DiffPick {
 
     /// Reach for row `ix`, as far as the hunk goes.
     fn reach(&mut self, ix: usize) {
-        if let Some(hunk) = diff::hunk_around(&self.from.diff.rows, self.anchor) {
+        let rows = &self.from.diff.rows;
+        if let Some(side) = self.comment {
+            self.head = lines::reach(rows, self.anchor, ix, side);
+        } else if let Some(hunk) = diff::hunk_around(rows, self.anchor) {
             self.head = ix.clamp(hunk.start, hunk.end - 1);
         }
     }
 
     fn lines(&self) -> Option<diff::Picked> {
         let rows = &self.from.diff.rows;
-        let path = match &self.from.path {
-            Some(path) => path.clone(),
-            None => diff::path_at(rows, self.anchor)?,
-        };
+        let path = self.from.path_at(self.anchor)?;
         diff::pick(rows, self.rows(), &path)
     }
 }
@@ -99,8 +119,10 @@ pub(in crate::ui) fn pickable(
                 }
             });
         })
-        .on_mouse_up(MouseButton::Left, move |event, _, cx| {
-            let _ = released.update(cx, |this, cx| this.release_diff_line(event.position, cx));
+        .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+            let _ = released.update(cx, |this, cx| {
+                this.release_diff_line(event.position, window, cx)
+            });
         })
 }
 
@@ -113,6 +135,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let owner = self.view.sessions.selected.clone();
+        self.review.comments.look_away();
         match &mut self.extras.diff_pick {
             Some(pick) if extend && Arc::ptr_eq(&pick.from.diff, &from.diff) => {
                 pick.reach(ix);
@@ -127,6 +150,7 @@ impl Workspace {
                     anchor: ix,
                     head: ix,
                     dragging: true,
+                    comment: None,
                     at: None,
                 })
             }
@@ -134,11 +158,68 @@ impl Workspace {
         cx.notify();
     }
 
-    fn release_diff_line(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(pick) = self.extras.diff_pick.as_mut().filter(|pick| pick.dragging) {
-            pick.dragging = false;
-            pick.at = Some(at);
-            cx.notify();
+    /// The gutter's **+** on line `ix`: pick the lines of a comment, from
+    /// `anchor` on when a range is being extended.
+    pub(in crate::ui) fn press_comment_line(
+        &mut self,
+        from: &DiffSource,
+        ix: usize,
+        anchor: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = anchor.unwrap_or(ix);
+        let Some(side) = from.diff.rows.get(anchor).and_then(lines::side_of) else {
+            return;
+        };
+        let mut pick = DiffPick {
+            from: from.clone(),
+            screen: self.screen,
+            owner: self.view.sessions.selected.clone(),
+            anchor,
+            head: anchor,
+            dragging: true,
+            comment: Some(side),
+            at: None,
+        };
+        pick.reach(ix);
+        self.extras.diff_pick = Some(pick);
+        cx.notify();
+    }
+
+    /// The row lines were first picked at in `diff`: where Shift extends from.
+    pub(in crate::ui) fn picked_from(&self, diff: &Arc<diff::Diff>) -> Option<usize> {
+        let pick = self.extras.diff_pick.as_ref()?;
+        Arc::ptr_eq(&pick.from.diff, diff).then_some(pick.anchor)
+    }
+
+    fn release_diff_line(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pick) = self.extras.diff_pick.as_mut().filter(|pick| pick.dragging) else {
+            return;
+        };
+        pick.dragging = false;
+        pick.at = Some(at);
+        if pick.comment.is_some() {
+            self.comment_on_pick(at, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Write a comment on the picked lines.
+    fn comment_on_pick(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pick) = self.extras.diff_pick.take() else {
+            return;
+        };
+        let rows = pick.rows();
+        let side = pick
+            .comment
+            .or_else(|| lines::side_of_all(pick.from.diff.rows.get(rows.clone())?));
+        if let Some(side) = side {
+            self.write_comment(&pick.from, pick.anchor, rows, side, at, window, cx);
         }
     }
 
@@ -148,7 +229,17 @@ impl Workspace {
         diff: &Arc<diff::Diff>,
     ) -> Option<RangeInclusive<usize>> {
         let pick = self.extras.diff_pick.as_ref()?;
-        Arc::ptr_eq(&pick.from.diff, diff).then(|| pick.rows())
+        (pick.comment.is_none() && Arc::ptr_eq(&pick.from.diff, diff)).then(|| pick.rows())
+    }
+
+    /// The rows being picked for a comment, and the side it is on.
+    pub(in crate::ui) fn picked_for_comment(
+        &self,
+        diff: &Arc<diff::Diff>,
+    ) -> Option<(RangeInclusive<usize>, Side)> {
+        let pick = self.extras.diff_pick.as_ref()?;
+        let side = pick.comment?;
+        Arc::ptr_eq(&pick.from.diff, diff).then(|| (pick.rows(), side))
     }
 
     /// The pick, when what it was made on is still on screen.
@@ -162,7 +253,7 @@ impl Workspace {
     }
 
     /// Whether the open session has a composer for a quote to land in.
-    fn takes_quotes(&self) -> bool {
+    pub(in crate::ui) fn takes_quotes(&self) -> bool {
         self.view.sessions.child.is_none()
             && self
                 .selected_session()
@@ -198,10 +289,11 @@ impl Workspace {
             let watch = canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
-                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase.capture() {
-                            let _ = workspace
-                                .update(cx, |this, cx| this.release_diff_line(event.position, cx));
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.release_diff_line(event.position, window, cx)
+                            });
                         }
                     });
                 },
@@ -228,6 +320,22 @@ impl Workspace {
             .border_color(rgb(p.border))
             .bg(rgb(p.surface))
             .shadow(chrome::floating_shadow(p))
+            .when(pick.from.comments.is_some(), |d| {
+                d.child(
+                    self.quiet_button(
+                        "diff-pick-comment",
+                        "Comment",
+                        Icon::empty().path(review::COMMENT_ICON),
+                        true,
+                    )
+                    .debug_selector(|| "diff-pick-comment".into())
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.comment_on_pick(at, window, cx)
+                        }),
+                    ),
+                )
+            })
             .when(self.takes_quotes(), |d| {
                 d.child(
                     self.quiet_button(

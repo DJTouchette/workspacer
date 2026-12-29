@@ -86,6 +86,7 @@ impl Workspace {
         self.fonts.sync(&self.settings, window, cx);
         self.apply_typography(cx);
         self.load_kept_drafts(window, cx);
+        self.load_review_comments();
     }
 
     /// Say in the window what happened to a settings file that did not load.
@@ -779,6 +780,7 @@ impl Workspace {
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
+            .children(self.render_comment_editor(cx))
             .key_context(if viewer {
                 "FileViewer"
             } else {

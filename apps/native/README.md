@@ -1195,6 +1195,14 @@ be expanded, and attachment controls share the composer action row.
   Click a line of a diff, or drag (Shift+click) for a range in its hunk, for
   **Quote in message** (its place and text, above the session's draft),
   **Copy** and **Open in editor** at that line.
+  **+** beside a line (drag or Shift+click for more) writes a **comment** on it:
+  Ctrl/Cmd+Enter saves, Esc closes and asks before losing words. Comments are
+  listed by file under the files, belong to the session under review, and are
+  kept on this device (`native-review-comments/` beside the settings). **Add to
+  message** puts all that wait above the session's draft as one card; once sent
+  they stay in the list, dimmed, until **Clear sent**. When a diff changes, a
+  comment follows its lines, or reads **Outdated** when they are gone. Without
+  a session that can take a message the button is **Copy**.
 - **Background tasks.** When the agent runs work beside the conversation
   (a `run_in_background` shell such as a dev server, an async subagent, a
   teammate, a cloud agent or a workflow), a chip with the number still running

@@ -263,6 +263,7 @@ impl Workspace {
             kept.retain(|item| !picked.iter().any(|p| p.id() == item.id()));
             kept.extend(picked);
         }
+        self.carry_comments(from, to.as_str());
         self.keep_drafts_soon(cx);
     }
 

@@ -470,4 +470,31 @@ mod tests {
             assert_eq!(split_notes(text), (text, vec![]));
         }
     }
+
+    /// Review comments go before a message's words and these lines after:
+    /// each comes off without the other.
+    #[test]
+    fn they_go_with_review_comments() {
+        use crate::workspace::line_comments::{LineComment, Side, View, message};
+        let comment = LineComment {
+            id: "c".into(),
+            path: "src/a.rs".into(),
+            side: Side::New,
+            lines: (1, 1),
+            code: vec!["let a = 1;".into()],
+            view: View::Changed { staged: false },
+            body: "Why?".into(),
+            sent_at: None,
+            outdated: false,
+            repeated: false,
+        };
+        let roster = [session("me", "", 2), session("x", "One", 1)];
+        let offer = offers(&roster, "me", "", |s| s.title().into(), |_| true).remove(0);
+        let words = with_notes("As in session \"One\"", [offer.note.as_str()]);
+        let sent = message::write(&[comment]) + &words;
+        let (own, notes) = split_notes(&sent);
+        assert_eq!(notes, [("One", offer.note.as_str())]);
+        let (comments, own) = message::split(own);
+        assert_eq!((comments.len(), own), (1, "As in session \"One\""));
+    }
 }
