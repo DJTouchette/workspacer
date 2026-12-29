@@ -146,7 +146,8 @@ hubs may not subscribe to that topic (`Identity::may_consume`): consent is for
 this machine, and federation is one hop. A link's queue at the peer takes
 terminal output only while it is less than half full, so noise ends in
 `pty.desync` and a fresh attach, not in lost session events. A new link starts
-with no viewers; clients attach again when a keepalive answers `ok: false`.
+with no viewers; clients attach again on `hub.peer.connected` (not on its
+`resync`), or when a keepalive answers `ok: false`.
 
 ## What a link carries
 

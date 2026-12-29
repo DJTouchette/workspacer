@@ -278,8 +278,13 @@ impl ControllerLoop {
                 let Some(shell) = self.shells.get_mut(&agent) else {
                     return;
                 };
-                // Its screen stands still: nothing is typed unseen.
-                if shell.wanted && shell.id.is_some() && !shell.attached {
+                // Its machine is out of reach and its screen stands still:
+                // nothing is typed there unseen.
+                if federation::host_of(&agent).is_some()
+                    && shell.wanted
+                    && shell.id.is_some()
+                    && !shell.attached
+                {
                     return;
                 }
                 if shell.input.len() + bytes.len() > MAX_TERMINAL_INPUT {
@@ -771,14 +776,15 @@ impl ControllerLoop {
         }
     }
 
-    /// A linked machine is back: what is shown of it and could not be
-    /// attached is tried again.
-    pub(crate) async fn reattach_terminals_on(&mut self, host: &str) {
+    /// A linked machine is back: what is shown of it is attached again, since
+    /// the new link shows nothing yet. A `resync` of the same link still
+    /// shows what was attached.
+    pub(crate) async fn reattach_terminals_on(&mut self, host: &str, resync: bool) {
         let shown: Vec<_> = self
             .shells
             .iter()
             .filter(|(agent, s)| {
-                s.wanted && !s.attached && federation::host_of(agent) == Some(host)
+                s.wanted && !(resync && s.attached) && federation::host_of(agent) == Some(host)
             })
             .map(|(agent, _)| agent.clone())
             .collect();
