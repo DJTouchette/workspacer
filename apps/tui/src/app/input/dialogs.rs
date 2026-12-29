@@ -422,7 +422,7 @@ impl App {
                         session_id: sid.clone(),
                         provider: provider.clone(),
                     });
-                    let _ = tx.send(AppMsg::Toast(told));
+                    let _ = tx.send(told);
                     // The roster first, so the confirmation finds the
                     // daemon's own row (and its transport) already listed.
                     roster.read().await;
@@ -453,6 +453,7 @@ impl App {
                         proposed,
                         error: e.to_string(),
                         timed_out: outcome_unknown(&e),
+                        stopped: e.is::<crate::bus::Stopped>(),
                     });
                 }
             }
@@ -514,7 +515,7 @@ impl App {
             let sid = match launched {
                 Ok(launch) => {
                     let verb = if resume { "Resumed" } else { "Spawned" };
-                    let _ = tx.send(AppMsg::Toast(launch.told(format!("{verb} agent"))));
+                    let _ = tx.send(launch.told(format!("{verb} agent")));
                     let sid = launch.session_id;
                     roster.read().await;
                     if let Some(proposed) = proposed {
@@ -532,6 +533,7 @@ impl App {
                             proposed,
                             error: e.to_string(),
                             timed_out: outcome_unknown(&e),
+                            stopped: e.is::<crate::bus::Stopped>(),
                         },
                         None => AppMsg::Toast(format!("Spawn failed: {e}")),
                     });

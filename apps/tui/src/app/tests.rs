@@ -2506,6 +2506,7 @@ async fn a_refused_launch_keeps_its_row_marked() {
         proposed: proposed.clone(),
         error: "no such provider".into(),
         timed_out: false,
+        stopped: false,
     });
     assert!(
         matches!(app.view, View::List),
@@ -2815,6 +2816,7 @@ async fn an_unanswered_launch_is_taken_back_at_its_deadline() {
         failed,
         AppMsg::SpawnFailed {
             timed_out: true,
+            stopped: false,
             ..
         }
     ));
@@ -3130,6 +3132,7 @@ fn refuse(app: &mut App, proposed: &str, timed_out: bool) {
             "no such provider".into()
         },
         timed_out,
+        stopped: false,
     });
 }
 
@@ -3204,9 +3207,6 @@ async fn a_failed_launch_clears_a_pending_chord() {
     assert!(app.pending_keys.is_empty() && app.count.is_none());
 }
 
-/// Relaunching is `S` on the row: the form opens then, prefilled and holding
-/// the text, and replaces the row only when submitted. Dismissing is `X`
-/// (twice while it holds text). "New agent" is always a blank form.
 /// The choice needs a hub, starts off, and outlives a launch that failed.
 #[tokio::test]
 async fn the_spawn_form_offers_a_worktree_where_there_is_a_hub() {
@@ -3232,6 +3232,7 @@ async fn the_spawn_form_offers_a_worktree_where_there_is_a_hub() {
         proposed: proposed.clone(),
         error: "not a git repository".into(),
         timed_out: false,
+        stopped: false,
     });
     app.relaunch(&proposed);
     assert!(app.spawn_form.as_ref().unwrap().worktree);
@@ -3240,6 +3241,49 @@ async fn the_spawn_form_offers_a_worktree_where_there_is_a_hub() {
     assert!(!app.spawn_form.as_ref().unwrap().worktree);
 }
 
+/// An older hub starts the agent without the worktree: stopped again, its
+/// row in the roster is not the launch come true, whenever it is listed.
+#[tokio::test]
+async fn an_agent_stopped_for_want_of_a_worktree_is_not_taken_for_its_launch() {
+    for listed_first in [false, true] {
+        let mut app = test_app();
+        app.spawn_managed_agent_in(Provider::Codex, "/w".into(), true, Some("go".into()));
+        let p = starting_id(&app);
+        if listed_first {
+            app.set_agents(vec![agent_cwd(&p, "/w", "responding")]);
+        }
+        app.apply_msg(AppMsg::SpawnFailed {
+            proposed: p.clone(),
+            error: "no worktree".into(),
+            timed_out: false,
+            stopped: true,
+        });
+        app.set_agents(vec![agent_cwd(&p, "/w", "stopped")]);
+        app.upsert_local(agent_cwd(&p, "/w", "stopped"));
+        assert_eq!(app.all_agents.len(), 1);
+        assert_eq!(app.all_agents[0].display_state(), "launch failed");
+        assert!(app.failed_launch(&p).is_some() && app.input == "go");
+        press(&mut app, 'S');
+        assert!(app.spawn_form.as_ref().unwrap().worktree);
+    }
+}
+
+/// Found only later, an agent that works in the folder itself says so.
+#[tokio::test]
+async fn a_late_agent_without_its_worktree_says_so() {
+    for (cwd, said) in [("/w", true), ("/worktrees/w/agent", false)] {
+        let mut app = test_app();
+        app.spawn_managed_agent_in(Provider::Codex, "/w".into(), true, None);
+        let p = starting_id(&app);
+        refuse(&mut app, &p, true);
+        app.set_agents(vec![agent_cwd(&p, cwd, "input")]);
+        assert_eq!(app.toast().unwrap().contains("WITHOUT a worktree"), said);
+    }
+}
+
+/// Relaunching is `S` on the row: the form opens then, prefilled and holding
+/// the text, and replaces the row only when submitted. Dismissing is `X`
+/// (twice while it holds text). "New agent" is always a blank form.
 #[tokio::test]
 async fn relaunch_and_dismiss_are_explicit_and_a_new_agent_is_blank() {
     let mut app = test_app();

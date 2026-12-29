@@ -33,6 +33,8 @@ pub enum AppMsg {
     /// One `conversation.delta` frame from claudemon's SSE feed.
     ConvDelta(Box<crate::claudemon::ConvDelta>),
     Toast(String),
+    /// Said for longer than a toast, and under one.
+    Notice(String),
     /// A chat send failed after its optimistic echo was drawn: drop the echo,
     /// hand the text back to that session's composer (never another's), and
     /// toast the error.
@@ -87,6 +89,8 @@ pub enum AppMsg {
         /// deadline, or the request went out and its answer never came (the
         /// bus dropped). The daemon may have launched it all the same.
         timed_out: bool,
+        /// It did start, without its worktree, and was stopped again here.
+        stopped: bool,
     },
     /// A launch's first message is not known to have been delivered (the hub
     /// said so, or the send after the launch failed). It is not sent again on

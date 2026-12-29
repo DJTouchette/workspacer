@@ -964,9 +964,6 @@ fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
     }
 }
 
-/// A failed launch's chat says what happened to it, in which directory, and
-/// (when its first message rode the request) that the message may have been
-/// delivered, above the composer that holds the rest.
 #[tokio::test]
 async fn the_spawn_form_says_whether_the_agent_gets_a_worktree() {
     let mut app = test_app();
@@ -974,11 +971,14 @@ async fn the_spawn_form_says_whether_the_agent_gets_a_worktree() {
     assert!(!joined(&mut app).contains("worktree"), "no hub to make one");
     let (client, _events) = crate::bus::BusClient::connect("ws://127.0.0.1:9/bus".into(), None);
     app.set_bus(Some(client));
-    assert!(joined(&mut app).contains("worktree no  works in the folder itself · ctrl-t"));
+    assert!(joined(&mut app).contains("worktree no  ctrl-t · works in the folder itself"));
     app.spawn_form.as_mut().unwrap().worktree = true;
-    assert!(joined(&mut app).contains("worktree yes  a branch and a folder of its own · ctrl-t"));
+    assert!(joined(&mut app).contains("worktree yes  ctrl-t · a branch and a folder of its own"));
 }
 
+/// A failed launch's chat says what happened to it, in which directory, and
+/// (when its first message rode the request) that the message may have been
+/// delivered, above the composer that holds the rest.
 #[test]
 fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
     let mut app = test_app();
@@ -1042,6 +1042,11 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
     ] {
         assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
     }
+    let failure = app.launches.get_mut("p").unwrap().failure.as_mut().unwrap();
+    failure.reason = format!("Preparing\n{}fatal: the cause", "chatter\n".repeat(9));
+    let drawn = joined(&mut app);
+    assert!(drawn.contains("Preparing") && drawn.contains("…"));
+    assert!(drawn.contains("fatal: the cause"), "{drawn}");
 }
 
 /// An agent that started after all keeps the first message that may have

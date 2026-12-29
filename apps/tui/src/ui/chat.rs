@@ -175,8 +175,13 @@ pub(super) fn failed_launch_lines(
         crate::types::truncate(&format!("{head} in {}", launch.cwd), w),
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     ))];
-    // The cause is often at its end, behind a path.
-    for line in wrap(&failure.reason, w).into_iter().take(6) {
+    // The cause is often at its end, behind a path or git's own chatter.
+    let mut reason: Vec<String> = failure.reason.lines().flat_map(|l| wrap(l, w)).collect();
+    if reason.len() > 6 {
+        let cut = reason.len() - 4;
+        reason.splice(1..cut, ["…".to_string()]);
+    }
+    for line in reason {
         lines.push(Line::from(Span::styled(line, Style::default().fg(t.dim))));
     }
     lines.push(Line::raw(""));

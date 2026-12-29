@@ -631,10 +631,10 @@ impl Driver {
         }
     }
 
-    /// What `receipt` says of the worktree that was asked for, in words. An
+    /// What `receipt` says of the worktree that was asked for. An
     /// older hub does not know that it was required and starts the agent in
     /// the project's folder: that one is stopped.
-    async fn got_worktree(&self, receipt: &Value) -> Result<Option<String>> {
+    async fn got_worktree(&self, receipt: &Value) -> Result<Option<Worktree>> {
         if !self.worktree {
             return Ok(None);
         }
@@ -645,22 +645,24 @@ impl Driver {
                 Some(sid) => self.signal(sid, "SIGTERM").await.is_ok(),
                 None => false,
             };
-            return Err(anyhow!(
-                "no worktree could be made ({why}), {}",
-                if stopped {
-                    "so the agent was stopped"
-                } else {
-                    "and the agent could not be stopped: it may be running in the project's own folder"
-                }
-            ));
+            return Err(if stopped {
+                Stopped(why.to_string()).into()
+            } else {
+                anyhow!(
+                    "no worktree could be made ({why}), and the agent could not be stopped: \
+                     it may be running in the project's own folder"
+                )
+            });
         }
-        let branch = got["branch"].as_str().unwrap_or("its own");
         let failed = &got["setup"]["failed"];
-        Ok(Some(if failed.is_object() {
-            let error = failed["error"].as_str().unwrap_or("see the hub's log");
-            format!("on branch {branch}, but the worktree's setup failed: {error}")
-        } else {
-            format!("on branch {branch}")
+        Ok(Some(Worktree {
+            branch: got["branch"].as_str().unwrap_or("its own").to_string(),
+            setup_failed: failed.is_object().then(|| {
+                failed["error"]
+                    .as_str()
+                    .unwrap_or("see the hub's log")
+                    .into()
+            }),
         }))
     }
 
@@ -929,17 +931,52 @@ pub struct Launched {
     /// caller must not send it again on its own; it hands the text back to
     /// the user instead.
     pub message_error: Option<String>,
-    /// The worktree it was given, to say after "Spawned agent": its branch,
-    /// and what of its setup went wrong.
-    pub worktree: Option<String>,
+    /// The worktree it was given.
+    pub worktree: Option<Worktree>,
 }
 
+/// The git worktree a launch was given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Worktree {
+    pub branch: String,
+    /// Why the project's setup commands did not all run in it.
+    pub setup_failed: Option<String>,
+}
+
+/// The hub started the agent without the worktree that was asked for, and
+/// this client stopped it.
+#[derive(Debug)]
+pub struct Stopped(String);
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no worktree could be made ({}), so the agent was stopped",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Stopped {}
+
 impl Launched {
-    /// `said`, and the worktree if it was given one.
-    pub fn told(&self, said: String) -> String {
+    /// `said`, and the worktree if it was given one. What went wrong in it
+    /// comes first and stays longer: the end of a line is what gets cut.
+    pub fn told(&self, said: String) -> crate::app::AppMsg {
+        use crate::app::AppMsg;
         match &self.worktree {
-            Some(worktree) => format!("{said} {worktree}"),
-            None => said,
+            None => AppMsg::Toast(said),
+            Some(Worktree {
+                branch,
+                setup_failed: None,
+            }) => AppMsg::Toast(format!("{said} on branch {branch}")),
+            Some(Worktree {
+                branch,
+                setup_failed: Some(error),
+            }) => AppMsg::Notice(format!(
+                "Worktree setup failed: {error} · {said} on branch {branch}"
+            )),
         }
     }
 }
@@ -1690,9 +1727,14 @@ mod tests {
             .spawn_as("/w".into(), &profile, None, None)
             .await
             .unwrap();
+        let said = |launch: &Launched| match launch.told("Spawned agent".into()) {
+            crate::app::AppMsg::Toast(text) => ("toast", text),
+            crate::app::AppMsg::Notice(text) => ("notice", text),
+            _ => unreachable!(),
+        };
         assert_eq!(
-            launch.told("Spawned agent".into()),
-            "Spawned agent on branch wks/fix"
+            said(&launch),
+            ("toast", "Spawned agent on branch wks/fix".into())
         );
         let (_, params) = next_call(&mut rx).await;
         assert_eq!(params["worktree"], json!(true));
@@ -1700,16 +1742,20 @@ mod tests {
 
         let managed = || drv.spawn_managed_as("codex", "/w", None, None, false, None, None, None);
         assert_eq!(
-            managed().await.unwrap().worktree.as_deref(),
-            Some("on branch wks/fix, but the worktree's setup failed: npm ci: exit 1")
+            said(&managed().await.unwrap()),
+            (
+                "notice",
+                "Worktree setup failed: npm ci: exit 1 · Spawned agent on branch wks/fix".into()
+            )
         );
         let (_, params) = next_call(&mut rx).await;
         assert_eq!(params["requireWorktree"], json!(true));
 
         // A hub from before `requireWorktree`.
-        let err = managed().await.unwrap_err().to_string();
+        let err = managed().await.unwrap_err();
+        assert!(err.is::<Stopped>());
         assert_eq!(
-            err,
+            err.to_string(),
             "no worktree could be made (not a repository), so the agent was stopped"
         );
         next_call(&mut rx).await;

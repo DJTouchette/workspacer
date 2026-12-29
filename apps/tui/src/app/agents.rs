@@ -9,6 +9,7 @@ impl App {
         for agent in &mut list {
             self.seed_status_line(agent);
         }
+        list.retain(|agent| !self.disowned.contains(&agent.session_id));
         self.local_agents = list;
         // A launch that failed or timed out may be in it after all.
         self.resolve_late_launches();
@@ -17,6 +18,9 @@ impl App {
 
     /// Adopt one row the hub published: the whole row, so nothing is read.
     pub(in crate::app) fn upsert_local(&mut self, mut agent: Agent) {
+        if self.disowned.contains(&agent.session_id) {
+            return;
+        }
         self.seed_status_line(&mut agent);
         let held = self
             .local_agents

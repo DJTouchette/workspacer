@@ -197,7 +197,7 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(vec![
             Span::styled("  worktree ", Style::default().fg(t.dim)),
             Span::styled(chosen, Style::default().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {what} · ctrl-t"), Style::default().fg(t.dim)),
+            Span::styled(format!("  ctrl-t · {what}"), Style::default().fg(t.dim)),
         ]));
     }
 
