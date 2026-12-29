@@ -399,7 +399,7 @@ fn tokens_without_a_known_price_are_counted_as_unpriced() {
          UPDATE session_model_usage SET cost_usd=0.4 WHERE model='gpt-5.6';
          INSERT INTO session_history(session_id,provider,model,started_at,input_tokens,output_tokens,cost_usd,updated_at)
              VALUES('unsplit','codex','gpt-5.6','2026-12-02',40,2,0.3,''),
-                   ('native','opencode','glm-9','2026-12-02',40,2,0.3,'');",
+                   ('native','opencode','kimi-k9','2026-12-02',40,2,0.3,'');",
     )
     .unwrap();
     drop(db);
@@ -407,7 +407,9 @@ fn tokens_without_a_known_price_are_counted_as_unpriced() {
     let summary = service.read("analytics.summary", &json!({})).unwrap();
     assert_eq!(of(&summary, "byProvider", "claude"), (4., json!(1_000_000)));
     assert_eq!(of(&summary, "byModel", "glm-9"), (0., json!(1_000_000)));
-    assert_eq!(of(&summary, "byProvider", "codex"), (0.5, json!(642)));
+    // The whole guess for `gpt-5.6` comes off, so all 1,100 of its tokens
+    // count: such a store never knew that a price once covered 500 of them.
+    assert_eq!(of(&summary, "byProvider", "codex"), (0.5, json!(1_142)));
     assert_eq!(of(&summary, "byProvider", "opencode"), (0.3, json!(0)));
 }
 #[test]
