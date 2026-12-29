@@ -45,6 +45,11 @@ fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: Vie
     visual.run_until_parked();
 }
 
+fn refresh(visual: &mut VisualTestContext) {
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+}
+
 fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     effects(commands)
         .into_iter()
@@ -195,12 +200,7 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     show(&workspace, &mut visual, linked(REMOTE, true));
     reveal_title(&workspace, &mut visual);
-    for selector in [
-        "open-changes",
-        "open-editor",
-        "open-terminal",
-        "attach-file",
-    ] {
+    for selector in ["open-browser", "attach-file"] {
         if let Some(bounds) = visual.debug_bounds(selector) {
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
             visual.run_until_parked();
@@ -217,12 +217,12 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
     // Shortcuts and features refuse with a reason.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_terminal(window, cx);
-            assert!(!this.terminal.open);
-            this.open_selected_editor(window, cx);
-            this.open_feature(Screen::Changes, window, cx);
-            assert_eq!(this.screen, Screen::Conversation);
-            assert_eq!(this.extras.notice, fed::REMOTE_ONLY_THERE);
+            for screen in [Screen::Handoff, Screen::PullRequest] {
+                this.extras.notice.clear();
+                this.open_feature(screen, window, cx);
+                assert_eq!(this.screen, Screen::Conversation);
+                assert_eq!(this.extras.notice, fed::REMOTE_ONLY_THERE);
+            }
         })
     });
     assert!(requests(&mut commands).is_empty());
@@ -237,6 +237,223 @@ fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
         r,
         ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) if cwd == "/home/u/repo"
     )));
+}
+
+/// Put a settled answer in `view`, as the backend hands it over.
+fn answer(
+    view: &mut View,
+    number: u64,
+    request: WorkspaceRequest,
+    value: std::result::Result<serde_json::Value, &str>,
+) {
+    view.put_request(RequestState {
+        number,
+        request: request.into(),
+        loading: false,
+        error: value.as_ref().err().map(|e| (*e).to_owned()),
+        value: Arc::new(value.unwrap_or_default()),
+    });
+}
+
+/// Every path a request from Review, the editor or the search names.
+fn named_paths(requests: &[ContextRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            ContextRequest::Workspace(request) => Some(match request {
+                WorkspaceRequest::Changes { cwd }
+                | WorkspaceRequest::BranchChanges { cwd, .. }
+                | WorkspaceRequest::BranchDiff { cwd, .. }
+                | WorkspaceRequest::Diff { cwd, .. }
+                | WorkspaceRequest::CommitDiff { cwd, .. }
+                | WorkspaceRequest::Log { cwd } => cwd.clone(),
+                WorkspaceRequest::ListDir { path, .. } => path.clone(),
+                WorkspaceRequest::FilePreview { target, .. } => target.path.clone(),
+                WorkspaceRequest::SearchProject(query) => query.cwd.clone(),
+                other => panic!("not a read of the folder: {other:?}"),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_linked_machines_changes_are_read_there_and_only_read(cx: &mut TestAppContext) {
+    const THERE: &str = "hub:studio//studio/repo";
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    requests(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Changes, window, cx);
+            assert_eq!(this.screen, Screen::Changes);
+        })
+    });
+    visual.run_until_parked();
+    // Status and the branch, on that machine. No fetch and no pull request
+    // lookup: `named_paths` would have refused them.
+    let asked = requests(&mut commands);
+    assert_eq!(named_paths(&asked), [THERE, THERE], "{asked:?}");
+    let mut view = linked(REMOTE, true);
+    answer(
+        &mut view,
+        1,
+        WorkspaceRequest::Changes { cwd: THERE.into() },
+        Ok(serde_json::json!({
+            "root": THERE, "branch": "main", "upstream": "origin/main", "ahead": 2, "behind": 1,
+            "files": [{"path": "src/a.rs", "staged": " ", "unstaged": "M"},
+                      {"path": "b.rs", "staged": "A", "unstaged": " "}]
+        })),
+    );
+    answer(
+        &mut view,
+        2,
+        WorkspaceRequest::BranchChanges {
+            cwd: THERE.into(),
+            base: None,
+        },
+        Ok(serde_json::json!({"root": THERE, "branch": "main", "files": []})),
+    );
+    show(&workspace, &mut visual, view.clone());
+    let asked = requests(&mut commands);
+    assert!(named_paths(&asked).iter().all(|path| path == THERE));
+    assert!(asked.iter().any(|r| matches!(
+        r,
+        ContextRequest::Workspace(WorkspaceRequest::Diff { cwd, path, .. })
+            if cwd == THERE && path == "src/a.rs"
+    )));
+    answer(
+        &mut view,
+        3,
+        WorkspaceRequest::Diff {
+            cwd: THERE.into(),
+            path: "src/a.rs".into(),
+            old_path: None,
+            staged: false,
+            untracked: false,
+        },
+        Ok(serde_json::json!({
+            "diff": "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n"
+        })),
+    );
+    show(&workspace, &mut visual, view.clone());
+    for shown in [
+        "review-diff",
+        "review-changes",
+        "review-read-only",
+        "review-change-src/a.rs",
+    ] {
+        assert!(visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+    for write in [
+        "review-stage-all",
+        "review-unstage-all",
+        "review-stage-src/a.rs",
+        "review-stage-b.rs",
+        "review-commit",
+        "review-commit-message",
+        "review-push",
+        "review-pull",
+        "review-discard",
+        "review-create-pr",
+        "review-git-init",
+    ] {
+        assert!(visual.debug_bounds(write).is_none(), "{write} is offered");
+    }
+    // Opening the file reads it there, for that session.
+    requests(&mut commands);
+    click(&mut visual, "review-open-file");
+    let asked = requests(&mut commands);
+    assert!(
+        asked.iter().any(|r| matches!(
+            r,
+            ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target })
+                if session == REMOTE && target.path == "hub:studio//studio/repo/src/a.rs"
+        )),
+        "{asked:?}"
+    );
+    // The same folder on this machine is another one.
+    show(&workspace, &mut visual, linked("s1", true));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Changes, window, cx)
+        })
+    });
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) if cwd == "/home/u/repo"
+    )));
+}
+
+#[gpui::test]
+fn a_linked_machines_files_open_read_only(cx: &mut TestAppContext) {
+    const FILE: &str = "hub:studio//studio/repo/notes.txt";
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let mut view = linked(REMOTE, true);
+    show(&workspace, &mut visual, view.clone());
+    requests(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_selected_editor(window, cx))
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        named_paths(&requests(&mut commands)),
+        ["hub:studio//studio/repo"]
+    );
+    // A link in the chat is relative to the session's folder there.
+    let target = workspace.update(&mut visual, |this, cx| {
+        let link = wks_native::conversation::links::classify("/studio/repo", "notes.txt");
+        this.open_link(REMOTE, link, cx);
+        wks_native::conversation::links::FileTarget {
+            path: FILE.into(),
+            line: None,
+            column: None,
+            kind: wks_native::conversation::links::FileKind::Text,
+        }
+    });
+    let preview = WorkspaceRequest::FilePreview {
+        session: REMOTE.into(),
+        target,
+    };
+    assert!(requests(&mut commands).iter().any(|r| matches!(r,
+                ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target })
+                    if session == REMOTE && target.path == FILE)));
+    answer(
+        &mut view,
+        1,
+        preview,
+        Ok(serde_json::json!({"contents": "one\n", "size": 4})),
+    );
+    show(&workspace, &mut visual, view);
+    assert!(visual.debug_bounds("file-viewer-text").is_some());
+    assert!(
+        visual.debug_bounds("file-viewer-save").is_none(),
+        "no Save for a file on another machine"
+    );
+    let editor = visual.debug_bounds("file-viewer-text").unwrap();
+    visual.simulate_click(editor.center(), gpui::Modifiers::default());
+    visual.simulate_input("edited");
+    visual.simulate_keystrokes("ctrl-s");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, cx| {
+        let pane = this.showing_pane().expect("the file is shown");
+        assert!(
+            !pane.read(cx).dirty(),
+            "typing changed a file that is only read"
+        );
+    });
+    assert!(requests(&mut commands).is_empty());
+    // Nor does a session here read a file by another machine's key.
+    show(&workspace, &mut visual, linked("s1", true));
+    requests(&mut commands);
+    workspace.update(&mut visual, |this, cx| {
+        let link = wks_native::conversation::links::tool_file("/home/u/repo", FILE, None);
+        this.open_link("s1", link, cx);
+        assert!(this.extras.notice.contains("another machine"));
+    });
+    assert!(requests(&mut commands).is_empty());
 }
 
 #[gpui::test]
@@ -466,4 +683,303 @@ fn a_linked_machines_paused_session_is_resumed_on_that_machine(cx: &mut TestAppC
     assert_eq!(routed.params["resumeSessionId"], "s1");
     assert_eq!(routed.params["cwd"], "/studio/repo");
     assert_eq!(routed.params["message"], "carry on");
+}
+
+/// A bus request may be an agent's: it starts no shell on another machine.
+#[gpui::test]
+fn a_bus_request_opens_no_terminal_on_a_linked_machine(cx: &mut TestAppContext) {
+    use wks_native::shell::ui_requests::{Request, parse};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    let asked = [
+        (
+            "command.open_pane",
+            serde_json::json!({"paneType":"terminal"}),
+        ),
+        (
+            "command.run_action",
+            serde_json::json!({"action":"toggle-terminal"}),
+        ),
+        (
+            "command.run_action",
+            serde_json::json!({"action":"new-terminal"}),
+        ),
+    ];
+    for (number, (topic, data)) in asked.into_iter().enumerate() {
+        let (intent, payload) = parse(topic, &data).unwrap().unwrap();
+        let mut view = linked(REMOTE, true);
+        view.shell.ui_requests.push(Request {
+            number: number as u64 + 1,
+            intent,
+            payload,
+        });
+        show(&workspace, &mut visual, view);
+        workspace.read_with(&visual, |this, _| {
+            assert!(!this.terminal.open, "{topic} {data}");
+            assert!(this.extras.notice.contains("another machine"));
+        });
+        let sent = effects(&mut commands);
+        assert!(!sent.iter().any(|c| matches!(c, Command::Terminal(_))));
+    }
+}
+
+#[gpui::test]
+fn a_linked_machines_terminal_opens_in_the_sessions_folder_there(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as T;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    reveal_title(&workspace, &mut visual);
+    let button = visual.debug_bounds("open-terminal").expect("the button");
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let opened = effects(&mut commands).into_iter().find_map(|c| match c {
+        Command::Terminal(T::Open { agent, cwd, .. }) => Some((agent, cwd)),
+        _ => None,
+    });
+    let folder = fed::place(REMOTE, "/studio/repo");
+    assert_eq!(opened, Some((REMOTE.to_owned(), folder)));
+    assert!(visual.debug_bounds("terminal-machine").is_some());
+}
+
+/// Both machines have the repository at the same path: neither's status,
+/// files or pull requests pass for the other's.
+#[gpui::test]
+fn the_same_path_on_two_machines_is_two_folders(cx: &mut TestAppContext) {
+    const PATH: &str = "/home/u/repo";
+    const THERE: &str = "hub:studio//home/u/repo";
+    let both = |selected: &str| {
+        let mut view = linked(selected, true);
+        Arc::make_mut(&mut view.sessions.roster)[1].cwd = PATH.into();
+        view
+    };
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    show(&workspace, &mut visual, both(REMOTE));
+    // What was found in the folder here is not said of the one there, and a
+    // new session does not start in it.
+    let mut found = both(REMOTE);
+    answer(
+        &mut found,
+        9,
+        WorkspaceRequest::PrDetect { cwd: PATH.into() },
+        Ok(serde_json::json!({"provider": "github", "repo": "acme/shop"})),
+    );
+    show(&workspace, &mut visual, found.clone());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.reference_url(12), None);
+        assert_eq!(this.selected_project(), None);
+        let known = this.known_projects();
+        assert_eq!((known.len(), known[0].sessions), (1, 1));
+    });
+    found.sessions.selected = Some("s1".into());
+    show(&workspace, &mut visual, found);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.reference_url(12).is_some());
+        assert_eq!(this.selected_project().as_deref(), Some(PATH));
+    });
+    // Its folder filters the list to that machine, and starts nothing here.
+    workspace.update(&mut visual, |this, _| {
+        this.project_filter = Some(this.view.sessions.roster[1].folder());
+        assert_eq!(this.filter_folder(), None);
+        let groups = this.project_groups();
+        assert!(this.filter_holds(&groups, 1) && !this.filter_holds(&groups, 0));
+        this.project_filter = Some(PATH.into());
+        assert_eq!(this.filter_folder().as_deref(), Some(PATH));
+        assert!(this.filter_holds(&groups, 0) && !this.filter_holds(&groups, 1));
+        this.project_filter = None;
+    });
+    show(&workspace, &mut visual, both(REMOTE));
+    requests(&mut commands);
+    let changes = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.open_feature(Screen::Changes, window, cx)
+            })
+        })
+    };
+    changes(&mut visual);
+    visual.run_until_parked();
+    let status = |cwd: &str, file: &str| {
+        let answer = serde_json::json!({"root": cwd, "branch": "main",
+            "files": [{"path": file, "staged": " ", "unstaged": "M"}]});
+        (WorkspaceRequest::Changes { cwd: cwd.into() }, answer)
+    };
+    let mut view = both(REMOTE);
+    let (request, value) = status(THERE, "there.rs");
+    answer(&mut view, 1, request, Ok(value));
+    let branch = WorkspaceRequest::BranchChanges {
+        cwd: THERE.into(),
+        base: None,
+    };
+    let value = serde_json::json!({"root": THERE, "branch": "main", "files": []});
+    answer(&mut view, 2, branch, Ok(value));
+    show(&workspace, &mut visual, view.clone());
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("review-change-there.rs").is_some());
+    // The answer about the folder there is still held when the session here
+    // is chosen, and says nothing about the folder here.
+    view.sessions.selected = Some("s1".into());
+    show(&workspace, &mut visual, view.clone());
+    requests(&mut commands);
+    changes(&mut visual);
+    visual.run_until_parked();
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) if cwd == PATH
+    )));
+    let (request, value) = status(PATH, "here.rs");
+    answer(&mut view, 3, request, Ok(value));
+    let branch = WorkspaceRequest::BranchChanges {
+        cwd: PATH.into(),
+        base: None,
+    };
+    let value = serde_json::json!({"root": PATH, "branch": "main", "files": []});
+    answer(&mut view, 4, branch, Ok(value));
+    show(&workspace, &mut visual, view);
+    visual.update(|window, _| window.clear_debug_bounds());
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("review-change-here.rs").is_some());
+    assert!(visual.debug_bounds("review-change-there.rs").is_none());
+}
+
+/// A viewer in its own window stays when another session is chosen: the tree
+/// it then shows is that session's, and so are the files opened from it.
+#[gpui::test]
+fn a_tree_of_this_machine_beside_a_linked_machines_file_opens_files_here(cx: &mut TestAppContext) {
+    use wks_native::conversation::links::classify;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let mut view = linked(REMOTE, true);
+    show(&workspace, &mut visual, view.clone());
+    workspace.update(&mut visual, |this, cx| {
+        this.open_link(REMOTE, classify("/studio/repo", "notes.txt"), cx)
+    });
+    let preview = requests(&mut commands)
+        .into_iter()
+        .find_map(|r| match r {
+            ContextRequest::Workspace(asked @ WorkspaceRequest::FilePreview { .. }) => Some(asked),
+            _ => None,
+        })
+        .unwrap();
+    let text = serde_json::json!({"contents": "one\n", "size": 4});
+    answer(&mut view, 1, preview, Ok(text));
+    show(&workspace, &mut visual, view.clone());
+    refresh(&mut visual);
+    click(&mut visual, "file-viewer-popout");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(this.viewer_popout().is_some()));
+    view.sessions.selected = Some("s1".into());
+    show(&workspace, &mut visual, view);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_selected_editor(window, cx))
+    });
+    visual.run_until_parked();
+    requests(&mut commands);
+    let (handle, pane) = workspace.read_with(&visual, |this, _| this.viewer_popout().unwrap());
+    let mut open = |path: &str| {
+        let target = wks_native::conversation::links::FileTarget {
+            path: path.into(),
+            line: None,
+            column: None,
+            kind: wks_native::conversation::links::FileKind::Text,
+        };
+        handle
+            .update(&mut visual, |_, _, cx| {
+                pane.update(cx, |pane, cx| pane.open_from_tree(target, cx))
+            })
+            .unwrap();
+        visual.run_until_parked();
+        requests(&mut commands)
+            .into_iter()
+            .find_map(|r| match r {
+                ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
+                    Some((session, target.path))
+                }
+                _ => None,
+            })
+            .expect("the file is asked for")
+    };
+    assert_eq!(
+        open("/home/u/repo/main.rs"),
+        ("s1".to_owned(), "/home/u/repo/main.rs".to_owned())
+    );
+    // The file shown before is still its own session's.
+    assert_eq!(
+        open("hub:studio//studio/repo/b.rs"),
+        (REMOTE.to_owned(), "hub:studio//studio/repo/b.rs".to_owned())
+    );
+}
+
+/// The other way round: the tree is there, the file beside it here.
+#[gpui::test]
+fn a_linked_machines_tree_beside_a_file_here_still_opens_its_files(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let mut view = linked(REMOTE, true);
+    show(&workspace, &mut visual, view.clone());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_selected_editor(window, cx))
+    });
+    visual.run_until_parked();
+    refresh(&mut visual);
+    click(&mut visual, "file-viewer-popout");
+    visual.run_until_parked();
+    let file = |path: &str| wks_native::conversation::links::FileTarget {
+        path: path.into(),
+        line: None,
+        column: None,
+        kind: wks_native::conversation::links::FileKind::Text,
+    };
+    let preview = WorkspaceRequest::FilePreview {
+        session: "s1".into(),
+        target: file("/home/u/repo/a.rs"),
+    };
+    let text = serde_json::json!({"contents": "one\n", "size": 4});
+    view.sessions.selected = Some("s1".into());
+    answer(&mut view, 1, preview, Ok(text));
+    show(&workspace, &mut visual, view);
+    requests(&mut commands);
+    let (handle, pane) = workspace.read_with(&visual, |this, _| this.viewer_popout().unwrap());
+    handle
+        .update(&mut visual, |_, _, cx| {
+            pane.update(cx, |pane, cx| {
+                assert_eq!(pane.explorer_root(), "hub:studio//studio/repo");
+                pane.open_from_tree(file("hub:studio//studio/repo/b.rs"), cx)
+            })
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, .. })
+            if session == REMOTE
+    )));
+}
+
+/// Review opened by path is of this machine, whatever session is chosen.
+#[gpui::test]
+fn a_file_here_is_never_read_on_the_chosen_sessions_machine(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    requests(&mut commands);
+    let refused = workspace.update(&mut visual, |this, cx| {
+        let target = wks_native::conversation::links::FileTarget {
+            path: "/home/u/repo/main.rs".into(),
+            line: None,
+            column: None,
+            kind: wks_native::conversation::links::FileKind::Text,
+        };
+        this.request_preview(REMOTE, target, cx)
+    });
+    assert!(refused.unwrap_err().contains("another machine"));
+    assert!(requests(&mut commands).is_empty());
+    // Review of a folder here still opens its files, for no session.
+    workspace.update(&mut visual, |this, cx| {
+        this.review_open_file("/home/u/repo/main.rs", None, cx)
+    });
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target })
+            if session.is_empty() && target.path == "/home/u/repo/main.rs"
+    )));
 }

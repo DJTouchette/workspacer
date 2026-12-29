@@ -161,17 +161,25 @@ fn base_label(base: Option<&BranchBase>) -> String {
 }
 
 impl Workspace {
-    /// The hub can compare branches. An owner may call everything, and the
-    /// app's own hub lists nothing, so an older hub is only found by asking.
+    /// The reviewed folder's hub can compare branches.
     pub(super) fn branch_supported(&self) -> bool {
+        let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
+        self.branch_supported_for(&cwd)
+    }
+
+    /// The hub of the machine `cwd` is on can compare branches. An owner may
+    /// call everything, and the app's own hub lists nothing, so an older hub
+    /// is only found by asking: what one machine's answered says nothing of
+    /// another's.
+    fn branch_supported_for(&self, cwd: &str) -> bool {
+        let slot = &self.view.workspace.branch_changes;
+        let asked = match &slot.request {
+            Some(WorkspaceRequest::BranchChanges { cwd, .. }) => fed::machine_of(cwd),
+            _ => None,
+        };
         self.view.may_call(methods::GIT_BRANCH_CHANGES)
             && self.view.may_call(methods::GIT_BRANCH_DIFF)
-            && !self
-                .view
-                .workspace
-                .branch_changes
-                .failure()
-                .is_some_and(hosts::unsupported)
+            && !(asked == fed::machine_of(cwd) && slot.failure().is_some_and(hosts::unsupported))
     }
 
     /// Show `cwd` in Changes, which just became the screen: on the view the
@@ -180,7 +188,7 @@ impl Workspace {
         self.review.branch.menu = None;
         self.review.branch.opening = None;
         self.open_comments(cwd);
-        if self.branch_supported() {
+        if self.branch_supported_for(cwd) {
             match self.review.branch.folders.get(cwd).and_then(|f| f.mode) {
                 Some(mode) => {
                     self.review.mode = mode;
@@ -205,9 +213,14 @@ impl Workspace {
 
     /// Learn what the remote has, in the background: what is read again once
     /// it answers counts against that. The hub asks the remote only when it
-    /// has not for a while, sooner when the user said `refresh`.
+    /// has not for a while, sooner when the user said `refresh`. A linked
+    /// machine's repository is only read, so its counts are as last fetched
+    /// there.
     pub(super) fn fetch_review(&mut self, cwd: &str, refresh: bool, cx: &mut Context<Self>) {
-        if !self.view.shell.connected || !self.view.may_call(methods::GIT_FETCH) {
+        if !self.view.shell.connected
+            || !self.view.may_call(methods::GIT_FETCH)
+            || fed::machine_of(cwd).is_some()
+        {
             return;
         }
         self.command(
@@ -265,7 +278,7 @@ impl Workspace {
             },
             cx,
         );
-        if self.branch_supported() {
+        if self.branch_supported_for(cwd) {
             self.read_branch(cwd, cx);
         }
     }

@@ -86,9 +86,10 @@ impl Workspace {
             && self.view.may_call(methods::PR_FOR_BRANCH)
     }
 
-    /// The reviewed folder and branch.
+    /// The reviewed folder and branch. Not a linked machine's: its pull
+    /// requests are found and opened there.
     fn reviewed_branch(&self) -> Option<(String, String)> {
-        let status = self.review_status()?;
+        let status = (self.review_status()).filter(|s| fed::machine_of(&s.cwd).is_none())?;
         Some((status.cwd.clone(), status.branch.clone()?))
     }
 
@@ -98,7 +99,9 @@ impl Workspace {
         let Some(status) = self.review.status.as_ref() else {
             return;
         };
-        let current = status.branch.clone().map(|b| (status.cwd.clone(), b));
+        let current = (status.branch.clone())
+            .filter(|_| fed::machine_of(&status.cwd).is_none())
+            .map(|b| (status.cwd.clone(), b));
         if self.review.pr.open.is_some() && self.review.pr.open != current {
             self.review.pr.open = None;
         }

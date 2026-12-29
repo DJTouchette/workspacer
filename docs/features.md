@@ -107,12 +107,12 @@ had is listed under [What is not here](#what-is-not-here).
 
 | Feature | What it does | State |
 |---|---|---|
-| Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs, and stage, commit, push and pull. No terminal, and nothing is discarded or restored from it | Working |
+| Phone page (`/m-next/`) | Served by your own hub. Read, reply, approve and deny. With Full control: answer questions, start Claude or Codex, read diffs, stage, commit, push and pull, and open pull requests, read their checks and comments, and reply. No terminal, and nothing is discarded or restored from it | Working |
 | Notifications | Web Push with the page closed: needs you, finished, ended, ticket changes. On the new page (`/m-next`), also sound, quiet hours and muting a session, for that phone only. An iPhone needs the page on its Home Screen | Partial (recent fixes not yet checked on a real device) |
 | Sharing | Off by default. Settings → Remote shares the hub over Tailscale HTTPS. See [remote-sharing-security.md](remote-sharing-security.md) | Working |
 | Pairing | A link or QR code that works once, within ten minutes. Each device is listed and can be revoked | Working |
 | Access levels | Read-only, Triage (the default) and Full control, enforced by the hub. A Triage device cannot message an agent that never asks for permission unless you allow it when pairing | Solid |
-| Linked machines | Another machine's sessions join your list: read, reply, approve, interrupt, stop. Its files, terminal and Changes stay there. One hop only. See [hub-federation.md](hub-federation.md) | Working |
+| Linked machines | Another machine's sessions join your list: read, reply, approve, interrupt, stop. Its changes and files open here read-only, when both sides have Full control, and its terminal runs there; its browser stays there. One hop only. See [hub-federation.md](hub-federation.md) | Working |
 | Nodes | A machine that lends its agents to a central hub. See [node-relay.md](node-relay.md) | Working |
 
 ## Without a window
