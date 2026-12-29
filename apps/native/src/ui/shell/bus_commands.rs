@@ -33,6 +33,10 @@ impl UiState {
 }
 impl Workspace {
     pub(in crate::ui) fn apply_ui_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The hub asks the app, not each chat in it.
+        if !self.owns_window() {
+            return;
+        }
         if self.ui_bus.warning != self.view.shell.ui_request_warning {
             self.ui_bus.warning = self.view.shell.ui_request_warning.clone();
             if !self.ui_bus.warning.is_empty() {
