@@ -415,7 +415,12 @@ impl Browsers {
                 .unwrap_or_default();
             // The address of the user's own list of boards is their key to it.
             let mut hidden = typed();
-            hidden.extend(self.boards.get().and_then(|boards| boards.key_in(&url)));
+            if let Some(boards) = self.boards.get() {
+                hidden.extend(boards.key_in(&url));
+                if let Some((id, title)) = boards.board_at(&url) {
+                    picked["board"] = json!({"id": id, "title": title});
+                }
+            }
             picked["url"] = json!(cut(&address(&url, &hidden), ADDRESS));
         }
         Ok(picked)

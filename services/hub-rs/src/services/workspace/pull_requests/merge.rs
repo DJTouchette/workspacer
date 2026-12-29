@@ -272,7 +272,8 @@ async fn finish(
         if after.merged {
             return Ok(json!({"status": "merged"}));
         }
-        if is_done(after) && after.state != MergeState::Ended {
+        let settled = is_done(after) && after.state != MergeState::Ended;
+        if settled && !super::http::is_doubtful(&error) {
             return Ok(json!({"status": done}));
         }
     }
