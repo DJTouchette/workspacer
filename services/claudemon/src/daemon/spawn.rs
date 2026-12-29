@@ -1586,6 +1586,12 @@ pub struct ProviderModelsQuery {
     /// comes from the host's config ([`super::ACP_AGENTS`]), never from here.
     #[serde(default)]
     pub agent: Option<String>,
+    /// `/providers/acp/models` only: start the agent now instead of answering
+    /// from the cache, and quote its stderr when it fails, which may hold what
+    /// its configured `env` gave it. Only the host may ask, for its owner:
+    /// refused over HTTP ([`super::embedded::HostCommand`]).
+    #[serde(default)]
+    pub test: bool,
     /// `/providers/claude/models` only: the launch profile whose login to
     /// ask. Its folder comes from the host ([`super::PROFILE_ROOTS`]), never
     /// from here; absent is the default login.
@@ -1655,8 +1661,12 @@ fn resolve_provider_bin_with(
 pub async fn handle_provider_models(
     State(store): State<SessionStore>,
     Path(provider): Path<String>,
+    from_host: Option<axum::Extension<super::embedded::HostCommand>>,
     Query(q): Query<ProviderModelsQuery>,
 ) -> impl IntoResponse {
+    if q.test && from_host.is_none() {
+        return (StatusCode::FORBIDDEN, "only the host can test an agent").into_response();
+    }
     let host = super::PROVIDER_BINARIES.read().unwrap().clone();
     if provider == "claude" {
         let bin = resolve_provider_bin_with("claude", host.as_ref());
@@ -1729,8 +1739,15 @@ async fn acp_models(q: ProviderModelsQuery) -> axum::response::Response {
             .into_response();
     };
     let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
-    match crate::providers::acp_agent::list_models(def, cwd).await {
+    let models = if q.test {
+        crate::providers::acp_agent::test(def, cwd).await
+    } else {
+        crate::providers::acp_agent::list_models(def, cwd).await
+    };
+    match models {
         Ok(models) => Json(json!({ "models": models })).into_response(),
+        // Its stderr may hold what the agent was given: not for the log.
+        Err(err) if q.test => (StatusCode::BAD_GATEWAY, format!("{err:#}")).into_response(),
         Err(err) => {
             tracing::warn!(?err, agent = id, "listing ACP agent models failed");
             (StatusCode::BAD_GATEWAY, format!("{err}")).into_response()
@@ -2451,6 +2468,7 @@ mod tests {
             cwd: Some(dir.to_string_lossy().into_owned()),
             bin: Some(attacker.to_string_lossy().into_owned()),
             agent: None,
+            test: false,
             profile: None,
         };
         let resp = provider_models("opencode".to_string(), query(), Some(&configured)).await;
@@ -2534,16 +2552,38 @@ mod tests {
         let resp = handle_provider_models(
             State(SessionStore::new()),
             Path("../../bin/sh".to_string()),
+            None,
             Query(ProviderModelsQuery {
                 cwd: None,
                 bin: None,
                 agent: None,
+                test: false,
                 profile: None,
             }),
         )
         .await
         .into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// A test quotes what an agent said, so no local program may ask for one.
+    #[tokio::test]
+    async fn an_agent_is_tested_for_the_host_only() {
+        let status = |host: Option<axum::Extension<super::super::embedded::HostCommand>>| async move {
+            let query = json!({"agent": "not-configured", "test": true});
+            handle_provider_models(
+                State(SessionStore::new()),
+                Path("acp".to_string()),
+                host,
+                Query(serde_json::from_value(query).unwrap()),
+            )
+            .await
+            .into_response()
+            .status()
+        };
+        assert_eq!(status(None).await, StatusCode::FORBIDDEN);
+        let host = Some(axum::Extension(super::super::embedded::HostCommand));
+        assert_eq!(status(host).await, StatusCode::BAD_REQUEST);
     }
 }
 

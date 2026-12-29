@@ -1012,6 +1012,7 @@ impl Fixture {
             ("gitServers", "gitlab"),
             ("gitServers", "gitea"),
             ("sessions", "idleShutdownMinutes"),
+            ("acp", "agents"),
             ("browser", "record"),
             ("browser", "keepRecordingsDays"),
             ("browser", "path"),
