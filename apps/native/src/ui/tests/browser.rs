@@ -128,13 +128,14 @@ impl Pane {
     }
 
     /// Everything drawn anew: a view reused from the frame before does not
-    /// say where its parts are.
+    /// say where its parts are. So nothing runs after it that could draw
+    /// again, as a spinner's next frame would.
     fn redraw(&mut self) {
+        self.visual.run_until_parked();
         self.visual.update(|window, _| {
             window.clear_debug_bounds();
             window.refresh();
         });
-        self.visual.run_until_parked();
     }
 
     fn click(&mut self, selector: &'static str) {
