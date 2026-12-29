@@ -619,7 +619,17 @@ async fn github_search_stays_in_the_repository_and_finds_numbers_exactly() {
         [1, 12, 120],
         "#1 itself is looked up and comes first"
     );
+    let newest = super::PrQuery::Newest;
+    let found = with_provider!(&service, Kind::Github, |p| {
+        super::GitProvider::search(p, &repo, &newest, 50).await
+    })
+    .unwrap();
+    assert_eq!(found.len(), 2);
     let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.last().unwrap().body["variables"]["q"],
+        "repo:o/r is:pr is:open sort:created-desc"
+    );
     assert_eq!(
         seen[0].body["variables"]["q"],
         "repo:o/r is:pr sort:updated-desc in:title login repo x y"

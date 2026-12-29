@@ -385,12 +385,16 @@ impl GitProvider for Azure {
     async fn search(&self, repo: &Repo, query: &PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
         // Azure DevOps has no title search: filter the most recent ones
         // (newest first), and look a number up exactly.
+        let status = match query {
+            PrQuery::Newest => "active",
+            _ => "all",
+        };
         let value = self
             .send(
                 repo,
                 reqwest::Method::GET,
                 "/pullrequests",
-                &[("searchCriteria.status", "all"), ("$top", "100")],
+                &[("searchCriteria.status", status), ("$top", "100")],
                 None,
             )
             .await?;

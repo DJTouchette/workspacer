@@ -352,6 +352,9 @@ impl GitProvider for GitHub {
         // (PrQuery keeps no `:` or quotes).
         let own = format!("{}/{}", repo.owner, repo.name);
         let mut terms = format!("repo:{own} is:pr sort:updated-desc");
+        if matches!(query, PrQuery::Newest) {
+            terms = format!("repo:{own} is:pr is:open sort:created-desc");
+        }
         if let PrQuery::Text(words) = query {
             terms.push_str(" in:title ");
             terms.push_str(words);

@@ -288,6 +288,10 @@ impl GitProvider for Gitlab {
             ("order_by", "updated_at"),
             ("per_page", "100"),
         ];
+        if matches!(query, PrQuery::Newest) {
+            params[0].1 = "opened";
+            params[1].1 = "created_at";
+        }
         if let PrQuery::Text(words) = query {
             params.extend([("search", words.as_str()), ("in", "title")]);
         }

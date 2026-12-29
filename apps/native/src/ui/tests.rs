@@ -23,6 +23,7 @@ mod browser;
 mod bus_requests;
 mod chat;
 mod chat_lines;
+mod chat_room;
 mod child_agents;
 mod cli_releases;
 mod cold_cache;
