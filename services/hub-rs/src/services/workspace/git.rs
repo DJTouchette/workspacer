@@ -858,7 +858,8 @@ fn admit(method: &str, params: &Value) -> Result<()> {
         "git.applyLines" => &["cwd", "path", "oldPath", "action", "diff"],
         "git.undoDiscard" => &["cwd", "path", "undo"],
         "git.commitDiff" => &["cwd", "hash", "path"],
-        "git.commit" => &["cwd", "message"],
+        "git.commit" => &["cwd", "message", "branch", "head"],
+        "git.push" => &["cwd", "branch", "head"],
         "git.branchChanges" => &["cwd", "base"],
         "git.branchDiff" => &["cwd", "commit", "path", "oldPath"],
         "worktrees.bases" => &["cwd", "base"],
@@ -954,8 +955,7 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
     }
 }
 
-/// `{ cwd }`: `git.status`, `git.push`, `git.pull`, `git.init`,
-/// `git.updateDefault`.
+/// `{ cwd }`: `git.status`, `git.pull`, `git.init`, `git.updateDefault`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Repo {
@@ -1017,7 +1017,19 @@ struct FileTarget {
     #[serde(deserialize_with = "lenient")]
     path: Option<String>,
 }
-/// `git.commit { cwd, message, allowMarkers? }`.
+/// `git.push { cwd, branch?, head? }`: see [`as_shown`].
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Push {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<ProjectPath>,
+    #[serde(deserialize_with = "lenient")]
+    branch: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    head: Option<String>,
+}
+/// `git.commit { cwd, message, allowMarkers?, branch?, head? }`: see
+/// [`as_shown`].
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Commit {
@@ -1028,6 +1040,32 @@ struct Commit {
     /// The conflict markers in what is staged are meant to be there.
     #[serde(deserialize_with = "lenient")]
     allow_markers: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    branch: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    head: Option<String>,
+}
+
+/// Refuses when the checkout is no longer on the `branch` and `head` that
+/// `git.status` gave and the user decided on: an agent may have committed or
+/// switched since. Without them nothing is checked.
+async fn as_shown(root: &Path, branch: Option<&str>, head: Option<&str>, not: &str) -> Result<()> {
+    if let Some(expected) = branch {
+        let now = freshness::checked_out(root).await?;
+        if now.as_deref() != Some(expected) {
+            let now = now.unwrap_or_else(|| "No branch".into());
+            bail!("{now} is checked out now, not {expected}. {not} Look again, then retry.");
+        }
+    }
+    if let Some(expected) = head {
+        let now = read(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .await?
+            .unwrap_or_default();
+        if now != expected {
+            bail!("The branch has moved since you looked. {not} Look again, then retry.");
+        }
+    }
+    Ok(())
 }
 
 /// The requested directory, canonical, and the root of its repository.
@@ -1383,6 +1421,13 @@ async fn commit(params: Commit) -> Result<Value> {
     if message.trim().is_empty() {
         bail!("empty commit message");
     }
+    as_shown(
+        &root,
+        params.branch.as_deref(),
+        params.head.as_deref(),
+        "Nothing was committed.",
+    )
+    .await?;
     if !params.allow_markers.unwrap_or(false) {
         conflicts::refuse_staged(&root).await?;
     }
@@ -1432,20 +1477,27 @@ async fn pull(params: Repo) -> Result<Value> {
 /// upstream already names this branch, so after the push it tracks
 /// `<remote>/<b>` (an agent's new worktree branch, or one made from
 /// `origin/main`); the reply then names it as `tracking`. The remote is [`push_remote`]'s; a detached
-/// HEAD is refused.
-async fn push(params: Repo) -> Result<Value> {
+/// HEAD is refused. With `head`, that very commit is pushed, whatever is
+/// committed meanwhile.
+async fn push(params: Push) -> Result<Value> {
     use crate::services::workspace::pull_requests::create::check_name;
     let (_, root) = repository(&params.cwd).await?;
-    let branch = read(&root, &["symbolic-ref", "--quiet", "HEAD"])
+    let branch = freshness::checked_out(&root)
         .await?
-        .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned))
-        .filter(|b| !b.is_empty())
         .ok_or_else(|| anyhow!("HEAD is detached. Check out a branch, then push."))?;
     check_name(&branch, "the checked-out branch")?;
+    as_shown(
+        &root,
+        params.branch.as_deref(),
+        params.head.as_deref(),
+        "Nothing was pushed.",
+    )
+    .await?;
     let remote = push_remote(&root, &branch).await?;
     if check_name(&remote, "remote").is_err() {
         bail!("refusing to push to the remote {remote:?}: not a usable remote name");
     }
+    let merge = format!("refs/heads/{branch}");
     // Track `<remote>/<b>` unless the upstream already names this branch
     // (on any remote, so a `pushRemote` fork workflow keeps pulling from
     // its upstream): an upstream on `main` (a branch made from
@@ -1454,10 +1506,30 @@ async fn push(params: Repo) -> Result<Value> {
     let tracked = config_value(&root, &format!("branch.{branch}.remote"))
         .await?
         .is_some_and(|r| r != ".")
-        && config_value(&root, &format!("branch.{branch}.merge")).await?
-            == Some(format!("refs/heads/{branch}"));
-    let mut reply = publish_branch(&root, &remote, &branch, !tracked).await?;
-    if !tracked {
+        && config_value(&root, &format!("branch.{branch}.merge"))
+            .await?
+            .as_ref()
+            == Some(&merge);
+    let mut tracks = !tracked;
+    let mut reply = match params.head {
+        None => publish_branch(&root, &remote, &branch, !tracked).await?,
+        // `-u` takes a branch and not a commit, so the upstream is set after.
+        Some(head) => {
+            refuse_option_names(&remote, &branch)?;
+            let argv = publish_commit_args(&remote, &head, &branch);
+            let reply = act_remote(&root, argv).await?;
+            if !tracked {
+                // Pushed already: what fails here is no reason to say it was not.
+                for (key, value) in [("remote", &remote), ("merge", &merge)] {
+                    let key = format!("branch.{branch}.{key}");
+                    let argv = args(&["config", "--replace-all", &key, value]);
+                    tracks &= act(&root, argv).await.is_ok();
+                }
+            }
+            reply
+        }
+    };
+    if tracks {
         reply["tracking"] = json!(format!("{remote}/{branch}"));
     }
     Ok(reply)
@@ -1510,6 +1582,21 @@ async fn push_remote(root: &Path, branch: &str) -> Result<String> {
 /// be checked (`pull_requests::create::check_name`): neither may start with
 /// `-`, and the refspec is built here, never taken from a caller.
 pub(crate) fn publish_args(remote: &str, branch: &str, set_upstream: bool) -> Vec<String> {
+    push_args(
+        remote,
+        &format!("refs/heads/{branch}"),
+        branch,
+        set_upstream,
+    )
+}
+
+/// [`publish_args`] for one commit of the branch. `head` is what
+/// [`as_shown`] found equal to HEAD, so never an option or another ref.
+fn publish_commit_args(remote: &str, head: &str, branch: &str) -> Vec<String> {
+    push_args(remote, head, branch, false)
+}
+
+fn push_args(remote: &str, source: &str, branch: &str, set_upstream: bool) -> Vec<String> {
     // `--receive-pack`: never a `remote.<name>.receivepack` command from
     // the repository's config. `--recurse-submodules=no`: never a
     // submodule's push, which would read the submodule's own config
@@ -1524,7 +1611,7 @@ pub(crate) fn publish_args(remote: &str, branch: &str, set_upstream: bool) -> Ve
         argv.push("-u".into());
     }
     argv.push(remote.to_owned());
-    argv.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
+    argv.push(format!("{source}:refs/heads/{branch}"));
     argv
 }
 

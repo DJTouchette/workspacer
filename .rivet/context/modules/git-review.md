@@ -89,6 +89,15 @@ takes `allowMarkers` for a file that has such lines rightfully.
 Stage all names the files one by one while something is skipped: git 2.56 ignores
 `:(exclude)` for unmerged files in `add -A`.
 
+## Committing what was shown
+
+`git.commit` and `git.push` take an optional `branch` and `head` (as `git.status`
+gives them) and refuse when the checkout is on another one; a push then sends that
+commit (`<head>:refs/heads/<branch>`), so one made meanwhile stays out. `-u` does not
+work with a commit as the source, so the upstream is written with `git config` after.
+`/m-next` always sends them and reads the status once more first, because an older
+linked hub ignores the fields and no hub knows which files the phone listed.
+
 ## Branch review (Rust hub and native app)
 
 `git.branchChanges` and `git.branchDiff`
