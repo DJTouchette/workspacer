@@ -25,7 +25,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::{
+    sync::{Semaphore, watch},
+    time::timeout_at,
+};
 use workspacer_kernel::methods;
 
 /// Files kept per folder, and how long one walk may take: longer in a
@@ -34,7 +37,10 @@ use workspacer_kernel::methods;
 const MAX_FILES: usize = 400_000;
 const REPOSITORY_TIME: Duration = Duration::from_secs(8);
 const FOLDER_TIME: Duration = Duration::from_secs(4);
-/// How long a first answer may take: a walk, after one for another folder.
+/// A walk that has not ended by then is stuck on a disk that does not
+/// answer (a dead network mount): others go on without it.
+const LIST_TIME: Duration = Duration::from_secs(10);
+/// How long an answer may take: a walk, after one for another folder.
 const PATIENCE: Duration = Duration::from_secs(9);
 /// A list this young is used as it is; one that took long to make is used
 /// longer, so typing in a huge folder never keeps it walking.
@@ -42,9 +48,11 @@ const FRESH: Duration = Duration::from_secs(2);
 const FRESH_WALKS: u32 = 10;
 /// How long an answer waits for a newer list before using the one at hand.
 const GRACE: Duration = Duration::from_millis(300);
-/// Lists unused for this long are dropped.
+/// Lists unused for this long are dropped, and the longest unused ones beyond
+/// this many folders or files in all.
 const KEEP: Duration = Duration::from_secs(5 * 60);
 const MAX_ROOTS: usize = 16;
+const MAX_HELD: usize = 1_000_000;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
 const MAX_QUERY: usize = 200;
@@ -82,12 +90,26 @@ struct Root {
     listing: watch::Sender<Option<Arc<Listing>>>,
     walking: AtomicBool,
     used: Mutex<Instant>,
+    /// Held by the walk's own thread, which can outlive `walking` when the
+    /// disk does not answer: no other is started until it ends.
+    thread: Arc<()>,
+}
+
+impl Root {
+    fn stuck(&self) -> bool {
+        !self.walking.load(Ordering::Acquire) && Arc::strong_count(&self.thread) > 1
+    }
+    fn files(&self) -> usize {
+        self.listing.borrow().as_ref().map_or(0, |l| l.files.len())
+    }
 }
 
 struct Shared {
     roots: Mutex<HashMap<PathBuf, Arc<Root>>>,
     /// Two folders walk at a time.
     walks: Semaphore,
+    /// Folders being looked up, by the path asked for, since when.
+    lookups: Mutex<HashMap<PathBuf, Instant>>,
 }
 
 pub struct Finder {
@@ -102,6 +124,7 @@ impl Default for Finder {
             shared: Arc::new(Shared {
                 roots: Default::default(),
                 walks: Semaphore::new(2),
+                lookups: Default::default(),
             }),
             stop: Default::default(),
         }
@@ -137,31 +160,55 @@ impl Finder {
             .take(MAX_QUERY)
             .collect::<String>()
             .into();
-        let cwd = PathBuf::from(text("cwd")?);
-        let folder = tokio::task::spawn_blocking(move || {
-            let folder = paths::canonicalize(&cwd)?;
-            if !folder.is_dir() {
-                bail!("{} is not a folder", folder.display());
-            }
-            Ok(folder)
-        })
-        .await??;
-
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let slow = |_| anyhow!("the folder does not answer; try again later");
+        let folder = timeout_at(deadline, self.folder(PathBuf::from(text("cwd")?)))
+            .await
+            .map_err(slow)??;
         let root = self.root(&folder);
-        let listing = self.listing(&folder, &root).await?;
-        let mut reply = answer(&folder, listing.clone(), query.clone(), limit).await?;
+        let listing = timeout_at(deadline, self.listing(&folder, &root))
+            .await
+            .map_err(slow)??;
+        let first = answer(&folder, listing.clone(), query.clone(), limit);
+        let mut reply = timeout_at(deadline, first).await.map_err(slow)??;
         // Maybe the file is newer than the list.
         if reply["files"].as_array().is_some_and(Vec::is_empty)
             && !query.trim().is_empty()
             && listing.stale(2)
         {
             self.walk(&folder, &root);
-            let newer = self.wait(&root, Some(&listing), PATIENCE).await;
-            if let Some(newer) = newer {
-                reply = answer(&folder, newer, query, limit).await?;
+            let again = async {
+                let newer = self.wait(&root, Some(&listing)).await?;
+                answer(&folder, newer, query, limit).await.ok()
+            };
+            if let Ok(Some(newer)) = timeout_at(deadline, again).await {
+                reply = newer;
             }
         }
         Ok(reply)
+    }
+
+    /// The folder `cwd` names. A disk that does not answer holds the thread
+    /// asking it, so one that has not for a while is not asked again.
+    async fn folder(&self, cwd: PathBuf) -> Result<PathBuf> {
+        {
+            let mut lookups = self.shared.lookups.lock().unwrap();
+            let since = lookups.entry(cwd.clone()).or_insert_with(Instant::now);
+            if since.elapsed() > PATIENCE {
+                bail!("{} does not answer", cwd.display());
+            }
+        }
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || {
+            let folder = paths::canonicalize(&cwd).map(|folder| (folder.is_dir(), folder));
+            shared.lookups.lock().unwrap().remove(&cwd);
+            let (is_dir, folder) = folder?;
+            if !is_dir {
+                bail!("{} is not a folder", folder.display());
+            }
+            Ok(folder)
+        })
+        .await?
     }
 
     fn root(&self, folder: &Path) -> Arc<Root> {
@@ -179,6 +226,7 @@ impl Finder {
                 listing: watch::Sender::new(None),
                 walking: AtomicBool::new(false),
                 used: Mutex::new(Instant::now()),
+                thread: Default::default(),
             })
         });
         *root.used.lock().unwrap() = Instant::now();
@@ -193,47 +241,56 @@ impl Finder {
             Some(held) if !held.stale(FRESH_WALKS) => Ok(held),
             Some(held) => {
                 self.walk(folder, root);
-                Ok(self.wait(root, Some(&held), GRACE).await.unwrap_or(held))
+                let newer = tokio::time::timeout(GRACE, self.wait(root, Some(&held))).await;
+                Ok(newer.ok().flatten().unwrap_or(held))
             }
+            None if root.stuck() => bail!("{} does not answer", folder.display()),
             None => {
                 self.walk(folder, root);
-                self.wait(root, None, PATIENCE)
+                self.wait(root, None)
                     .await
-                    .ok_or_else(|| anyhow!("listing the files took too long; try again"))
+                    .ok_or_else(|| anyhow!("the files could not be listed"))
             }
         }
     }
 
-    /// A list other than `held`, within `time`.
-    async fn wait(
-        &self,
-        root: &Root,
-        held: Option<&Arc<Listing>>,
-        time: Duration,
-    ) -> Option<Arc<Listing>> {
+    /// A list other than `held`, once there is one.
+    async fn wait(&self, root: &Root, held: Option<&Arc<Listing>>) -> Option<Arc<Listing>> {
         let mut listing = root.listing.subscribe();
         let newer = listing.wait_for(|now| match (now, held) {
             (Some(now), Some(held)) => !Arc::ptr_eq(now, held),
             (now, _) => now.is_some(),
         });
-        tokio::time::timeout(time, newer).await.ok()?.ok()?.clone()
+        newer.await.ok()?.clone()
     }
 
     /// Walk `folder` unless a walk is on its way. It outlives the request:
     /// the next one uses what it found.
     fn walk(&self, folder: &Path, root: &Arc<Root>) {
-        if root.walking.swap(true, Ordering::AcqRel) {
+        if root.stuck() || root.walking.swap(true, Ordering::AcqRel) {
             return;
         }
-        let (folder, root) = (folder.to_owned(), root.clone());
-        let (shared, stop) = (self.shared.clone(), self.stop.clone());
+        let list = list(folder.to_owned(), self.stop.clone(), root.thread.clone());
+        self.keep(folder, root, list, LIST_TIME);
+    }
+
+    /// Take what `list` finds for `folder`, if it ends within `time`.
+    fn keep(
+        &self,
+        folder: &Path,
+        root: &Arc<Root>,
+        list: impl Future<Output = Option<Listing>> + Send + 'static,
+        time: Duration,
+    ) {
+        let (folder, root, shared) = (folder.to_owned(), root.clone(), self.shared.clone());
         tokio::spawn(async move {
             let listing = match shared.walks.acquire().await {
-                Ok(_permit) => list(folder, stop).await,
+                Ok(_permit) => tokio::time::timeout(time, list).await.ok().flatten(),
                 Err(_) => None,
             };
             if let Some(listing) = listing {
                 root.listing.send_replace(Some(Arc::new(listing)));
+                forget_beyond(&mut shared.roots.lock().unwrap(), &folder, MAX_HELD);
             }
             root.walking.store(false, Ordering::Release);
             drop(root);
@@ -245,6 +302,23 @@ impl Finder {
 
 fn forget_unused(roots: &mut HashMap<PathBuf, Arc<Root>>) {
     roots.retain(|_, root| root.used.lock().unwrap().elapsed() < KEEP);
+}
+
+/// Drop the folders longest unused, never `keep`, until the rest hold at most
+/// `most` files.
+fn forget_beyond(roots: &mut HashMap<PathBuf, Arc<Root>>, keep: &Path, most: usize) {
+    let mut held: usize = roots.values().map(|root| root.files()).sum();
+    while held > most {
+        let oldest = roots
+            .iter()
+            .filter(|(path, root)| *path != keep && root.files() > 0)
+            .min_by_key(|(_, root)| *root.used.lock().unwrap())
+            .map(|(path, _)| path.clone());
+        let Some(root) = oldest.and_then(|path| roots.remove(&path)) else {
+            return;
+        };
+        held -= root.files();
+    }
 }
 
 async fn answer(
@@ -273,17 +347,22 @@ async fn answer(
     .await?)
 }
 
-async fn list(folder: PathBuf, stop: Arc<AtomicBool>) -> Option<Listing> {
+/// `thread` is held by whichever thread reads the disk.
+async fn list(folder: PathBuf, stop: Arc<AtomicBool>, thread: Arc<()>) -> Option<Listing> {
     let started = Instant::now();
     let in_repository = {
-        let folder = folder.clone();
-        tokio::task::spawn_blocking(move || folder.ancestors().any(|dir| dir.join(".git").exists()))
-            .await
-            .ok()?
+        let (folder, thread) = (folder.clone(), thread.clone());
+        tokio::task::spawn_blocking(move || {
+            let _thread = thread;
+            folder.ancestors().any(|dir| dir.join(".git").exists())
+        })
+        .await
+        .ok()?
     };
     let walk = {
         let folder = folder.clone();
         tokio::task::spawn_blocking(move || {
+            let _thread = thread;
             let time = if in_repository {
                 REPOSITORY_TIME
             } else {
@@ -293,7 +372,8 @@ async fn list(folder: PathBuf, stop: Arc<AtomicBool>) -> Option<Listing> {
             // A folder its own repository ignores (dotfiles kept in the home
             // directory, say) is still what was asked about.
             if in_repository && walked.0.is_empty() {
-                self::walked(&folder, false, MAX_FILES, FOLDER_TIME, &stop)
+                let time = FOLDER_TIME.min(REPOSITORY_TIME.saturating_sub(started.elapsed()));
+                self::walked(&folder, false, MAX_FILES, time, &stop)
             } else {
                 walked
             }
@@ -559,6 +639,92 @@ mod tests {
             }));
         });
         assert_eq!(ask("new").await, ["new.txt"]);
+    }
+
+    /// A walk whose disk never answers gives back its turn and its folder,
+    /// and starts no second thread there; other folders are still found.
+    #[tokio::test]
+    async fn a_stuck_walk_does_not_hold_up_other_folders() {
+        let finder = Finder::default();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let mut stuck = Vec::new();
+        for path in ["/dead/a", "/dead/b"] {
+            let root = finder.root(Path::new(path));
+            let (thread, wait) = (root.thread.clone(), wait.clone());
+            root.walking.store(true, Ordering::Release);
+            let list = async move {
+                let blocked = tokio::task::spawn_blocking(move || {
+                    let _thread = thread;
+                    let _ = wait.lock().unwrap().recv();
+                });
+                blocked.await.ok()?;
+                None
+            };
+            finder.keep(Path::new(path), &root, list, Duration::from_millis(50));
+            stuck.push(root);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        write(folder.path(), "a.txt", "");
+        let reply = finder.find(json!({"cwd": folder.path()})).await.unwrap();
+        assert_eq!(reply["files"][0]["path"], "a.txt");
+        assert_eq!(finder.shared.walks.available_permits(), 2);
+        for root in &stuck {
+            assert!(!root.walking.load(Ordering::Acquire));
+            assert!(root.stuck());
+            let error = finder.listing(Path::new("/dead"), root).await.err();
+            assert!(error.unwrap().to_string().contains("does not answer"));
+            assert!(!root.walking.load(Ordering::Acquire), "not walked again");
+        }
+        drop(release);
+        for root in &stuck {
+            while root.stuck() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    /// A path whose lookup has hung is refused at once instead of taking a
+    /// thread for every key typed.
+    #[tokio::test]
+    async fn a_folder_that_does_not_answer_is_not_asked_again() {
+        let finder = Finder::default();
+        let folder = tempfile::tempdir().unwrap();
+        let lookups = &finder.shared.lookups;
+        let hung = Instant::now() - PATIENCE - Duration::from_secs(1);
+        lookups.lock().unwrap().insert(folder.path().into(), hung);
+        let ask = || finder.find(json!({"cwd": folder.path()}));
+        assert!(ask().await.unwrap_err().to_string().contains("not answer"));
+        lookups.lock().unwrap().clear();
+        assert!(ask().await.is_ok());
+        assert!(lookups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_folders_longest_unused_make_room() {
+        let mut roots = HashMap::new();
+        for (path, files, ago) in [("/a", 40, 3), ("/b", 40, 2), ("/c", 40, 1), ("/new", 90, 9)] {
+            let files = (0..files).map(|n| File::new(n.to_string(), 0)).collect();
+            let listing = Listing {
+                files,
+                truncated: false,
+                made: Instant::now(),
+                took: Duration::ZERO,
+            };
+            let root = Root {
+                listing: watch::Sender::new(Some(Arc::new(listing))),
+                walking: AtomicBool::new(false),
+                used: Mutex::new(Instant::now() - Duration::from_secs(ago)),
+                thread: Default::default(),
+            };
+            roots.insert(PathBuf::from(path), Arc::new(root));
+        }
+        forget_beyond(&mut roots, Path::new("/new"), 130);
+        let mut left: Vec<_> = roots.keys().map(|p| p.to_str().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["/c", "/new"]);
+        forget_beyond(&mut roots, Path::new("/new"), 10);
+        assert_eq!(roots.len(), 1, "the folder asked about stays");
     }
 
     /// How long a large repository takes; run with `--ignored --nocapture`

@@ -318,39 +318,169 @@ fn ctrl_k_opens_a_project_file_by_name(cx: &mut TestAppContext) {
     visual.simulate_input("#12");
     pause(&mut visual);
     assert!(asked(&mut commands).is_empty());
+    // Without its `#` it may be in a file's name.
+    visual.simulate_keystrokes("home delete");
+    pause(&mut visual);
+    assert_eq!(
+        asked(&mut commands),
+        [(None, "/repo".into(), "12".into(), true)]
+    );
 }
 
-/// Old rows stay up while a longer name is looked for; Enter waits for the
-/// answer instead of sending the half-typed name.
+/// The commands files travel in are not messages.
+fn sent(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> usize {
+    effects(commands)
+        .into_iter()
+        .filter(|c| !matches!(c, Command::Request(_)))
+        .count()
+}
+
+/// Enter rewrites only what was spelled: a name that is part of no path is a
+/// word, and the message goes as typed. Tab may take the row all the same.
+#[gpui::test]
+fn enter_sends_a_word_and_leaves_loose_matches_to_tab(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    workspace.update(&mut visual, |this, _| this.settings.enter_sends = true);
+    let loose = files(&["src/data_name.rs"]);
+    let mut number = 20;
+    for text in ["ask @dana", "look in @src/"] {
+        visual.simulate_input(text);
+        pause(&mut visual);
+        let query = text.split('@').nth(1).unwrap();
+        request_state(
+            &workspace,
+            &mut visual,
+            search(query, false),
+            number,
+            loose.clone(),
+        );
+        number += 1;
+        refresh(&mut visual);
+        assert!(open(&workspace, &visual));
+        effects(&mut commands);
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert_eq!(draft(&workspace, &visual), text, "not rewritten");
+        assert_eq!(sent(&mut commands), 1, "{text} is sent");
+        show(&workspace, &mut visual, {
+            let mut view = state("a");
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
+            view
+        });
+    }
+    visual.simulate_input("ask @dana");
+    pause(&mut visual);
+    request_state(
+        &workspace,
+        &mut visual,
+        search("dana", false),
+        number,
+        loose,
+    );
+    refresh(&mut visual);
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    assert_eq!(draft(&workspace, &visual), "ask @src/data_name.rs ");
+}
+
+/// Enter before the answer waits for it, with older rows on screen or none.
 #[gpui::test]
 fn enter_waits_for_the_name_just_typed(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     ready(&workspace, &mut visual, &mut commands, Provider::Claude);
-    visual.simulate_input("@m");
+    workspace.update(&mut visual, |this, _| this.settings.enter_sends = true);
+    for (n, text) in ["@ma", "@mai"].into_iter().enumerate() {
+        visual.simulate_input(text);
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert_eq!(draft(&workspace, &visual), text);
+        assert_eq!(asked(&mut commands).len(), 1, "asked at once");
+        let number = 20 + n as u64;
+        request_state(
+            &workspace,
+            &mut visual,
+            search(&text[1..], false),
+            number,
+            files(&["main.rs"]),
+        );
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(30));
+        visual.run_until_parked();
+        assert_eq!(draft(&workspace, &visual), "@main.rs ");
+        assert_eq!(sent(&mut commands), 0);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx))
+            })
+        });
+    }
+}
+
+/// No answer in time: Enter does its ordinary job, once.
+#[gpui::test]
+fn enter_goes_ahead_when_the_answer_is_late(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("@ma");
+    visual.simulate_keystrokes("enter");
+    pause(&mut visual);
+    assert_eq!(draft(&workspace, &visual), "@ma\n", "a new line by default");
+    workspace.update(&mut visual, |this, _| this.settings.enter_sends = true);
+    visual.simulate_input("@mo");
+    effects(&mut commands);
+    visual.simulate_keystrokes("enter enter");
+    visual.run_until_parked();
+    assert_eq!(sent(&mut commands), 0, "not before");
+    pause(&mut visual);
+    assert_eq!(sent(&mut commands), 1);
+}
+
+/// A pick with the cursor inside a name takes the rest of it along.
+#[gpui::test]
+fn a_pick_inside_a_name_replaces_all_of_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_input("see @src/main.rs");
+    visual.simulate_keystrokes("left left left left left");
+    pause(&mut visual);
+    refresh(&mut visual);
     pause(&mut visual);
     request_state(
         &workspace,
         &mut visual,
-        search("m", false),
+        search("src/ma", false),
         20,
-        files(&["mod.rs", "main.rs"]),
+        files(&["src/map.rs"]),
     );
-    visual.simulate_input("a");
     refresh(&mut visual);
-    assert!(visual.debug_bounds("mention-item-mod.rs").is_some());
-    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("tab");
     visual.run_until_parked();
-    assert_eq!(draft(&workspace, &visual), "@ma");
+    assert_eq!(draft(&workspace, &visual), "see @src/map.rs ");
+}
+
+/// Files come after the commands, however late: Enter still opens the page.
+#[gpui::test]
+fn files_never_take_a_commands_place(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    ready(&workspace, &mut visual, &mut commands, Provider::Claude);
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    visual.simulate_input("jobs");
     pause(&mut visual);
     request_state(
         &workspace,
         &mut visual,
-        search("ma", false),
-        21,
-        files(&["main.rs"]),
+        search("jobs", true),
+        20,
+        files(&["src/jobs.rs"]),
     );
     refresh(&mut visual);
+    assert!(visual.debug_bounds("omni-item-file-src/jobs.rs").is_some());
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
-    assert_eq!(draft(&workspace, &visual), "@main.rs ");
+    let page = workspace.read_with(&visual, |this, _| this.screen);
+    assert!(page == Screen::Jobs, "the Jobs page opens");
 }

@@ -66,6 +66,32 @@ pub fn token_at(draft: &str, cursor: usize) -> Option<Token> {
     token(start, query)
 }
 
+/// Where the token the cursor is in ends: past the rest of its word when the
+/// cursor stands inside it, or past the closing quote of `@"…"`.
+pub fn token_end(draft: &str, token: &Token, cursor: usize) -> usize {
+    let Some(rest) = draft.get(cursor..) else {
+        return draft.len();
+    };
+    if draft[token.start..].starts_with("@\"") {
+        let line = rest.split('\n').next().unwrap_or_default();
+        // A quote after a space opens another; it does not close this one.
+        if let Some(at) = line.find('"')
+            && !draft[..cursor + at].ends_with(char::is_whitespace)
+        {
+            return cursor + at + 1;
+        }
+    }
+    cursor + rest.find(char::is_whitespace).unwrap_or(rest.len())
+}
+
+/// Whether Enter alone may turn `query` into `path`: the path has it in one
+/// piece. Anything looser may be an ordinary word (`@dana`), and so may a
+/// folder (`@src/`) that was all that was meant.
+pub fn meant(query: &str, path: &str) -> bool {
+    let query = query.to_lowercase().replace('\\', "/");
+    !query.trim().is_empty() && !query.ends_with('/') && path.to_lowercase().contains(&query)
+}
+
 /// How `path` (relative to the session's folder) is written in a message to
 /// `provider`. Claude Code reads `@path` and attaches the file; it needs
 /// quotes around a space, and around an end that is no plain letter or
@@ -151,6 +177,34 @@ mod tests {
             Some("one".into())
         );
         assert_eq!(token_at("é@", 1), None, "not a character boundary");
+    }
+
+    #[test]
+    fn a_pick_replaces_the_whole_token() {
+        let replaced = |draft: &str| {
+            let cursor = draft.find('|').unwrap();
+            let draft = draft.replacen('|', "", 1);
+            let token = token_at(&draft, cursor).unwrap();
+            draft[token.start..token_end(&draft, &token, cursor)].to_owned()
+        };
+        assert_eq!(replaced("see @src/ma|in.rs now"), "@src/main.rs");
+        assert_eq!(replaced("see @src/main.rs|"), "@src/main.rs");
+        assert_eq!(replaced("@ma| in.rs"), "@ma");
+        assert_eq!(
+            replaced("@\"my do|cs/a b.txt\" now"),
+            "@\"my docs/a b.txt\""
+        );
+        assert_eq!(replaced("@\"my do|cs and \"that\""), "@\"my docs");
+        assert_eq!(replaced("@\"my é|té\nx\""), "@\"my été");
+    }
+
+    #[test]
+    fn enter_takes_only_what_was_spelled() {
+        assert!(meant("pal", "src/ui/palette.rs"));
+        assert!(meant("UI\\Pal", "src/ui/palette.rs"));
+        assert!(!meant("dana", "src/database_name.rs"));
+        assert!(!meant("src/", "src/main.rs"));
+        assert!(!meant("", "src/main.rs"));
     }
 
     /// The forms Claude Code 2.1 attached when tried: `@src/日本` and

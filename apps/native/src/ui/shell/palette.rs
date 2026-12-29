@@ -42,13 +42,14 @@ impl OmniSection {
     const ALL: [Self; 9] = [
         Self::Actions,
         Self::Sessions,
-        Self::Files,
         Self::Messages,
         Self::Tickets,
         Self::PullRequests,
         Self::Projects,
         Self::GoTo,
         Self::Settings,
+        // Last: found late, so they never move a command under the cursor.
+        Self::Files,
     ];
 
     fn heading(self) -> &'static str {
@@ -299,7 +300,8 @@ impl Workspace {
             self.omni.pending = None;
             return;
         }
-        let key = (cwd.clone().unwrap_or_default(), search_q.clone());
+        // As typed: files and messages are searched for `12`, not for `#12`.
+        let key = (cwd.clone().unwrap_or_default(), raw.clone());
         if self.omni.searched.as_ref() == Some(&key) {
             return;
         }
@@ -324,8 +326,8 @@ impl Workspace {
                 }
                 let cwd = this.omni_pr_cwd();
                 let tickets = this.omni_tickets_ready();
-                this.omni.searched = Some((cwd.clone().unwrap_or_default(), current.clone()));
                 let said = this.omni.query.read(cx).value().trim().to_owned();
+                this.omni.searched = Some((cwd.clone().unwrap_or_default(), said.clone()));
                 this.search_omni_files(&said, cx);
                 if this.omni_messages_ready(&said) {
                     this.request(SessionsRequest::Search { query: said }, cx);

@@ -18,6 +18,10 @@ use wks_native::{
 /// How long typing must pause before the hub is asked: short, as it answers
 /// from memory.
 const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(80);
+/// How long Enter waits for the answer on its way before it does its ordinary
+/// job, looking every so often.
+const ENTER_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+const ENTER_LOOK: std::time::Duration = std::time::Duration::from_millis(20);
 const ROW_HEIGHT: f32 = 26.;
 
 /// The folder files are found in: on this hub's machine, or a linked one.
@@ -40,6 +44,8 @@ pub(in crate::ui) struct MentionsUi {
     searched: Option<(Source, String)>,
     /// The search waiting for typing to pause.
     pending: Option<Task<()>>,
+    /// An Enter waiting for the answer to the name just typed.
+    enter: Option<Task<()>>,
     /// The list's scroll, from the top for each (session, query).
     scroll: gpui::ScrollHandle,
     scrolled_for: Option<(String, String)>,
@@ -62,12 +68,22 @@ impl Row {
         }
     }
 
-    /// `query` spells it out already: there is nothing left to pick.
-    fn typed_out(&self, query: &str) -> bool {
+    /// Whether Enter may put it in place of `query` without an arrow pick:
+    /// `query` means it, and does not spell it out already.
+    fn meant(&self, query: &str) -> bool {
         match self {
-            Self::File(path) => path == query,
+            Self::File(path) => path != query && file_mentions::meant(query, path),
         }
     }
+}
+
+/// What Enter does in the open menu.
+enum EnterKey {
+    Insert(Token, Row),
+    /// Its ordinary job: send, or a new line.
+    Ordinary,
+    /// The answer that decides is on its way.
+    Wait,
 }
 
 /// What the open menu shows.
@@ -314,16 +330,6 @@ impl Workspace {
         self.mention_move(1, window, cx);
     }
 
-    /// Whether a key must wait for the answer on its way: the rows on screen
-    /// are of the name typed just before.
-    fn mention_waits(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.mention_menu(cx).is_some_and(|m| {
-            !m.settled
-                && !m.rows.is_empty()
-                && !m.rows.iter().any(|row| row.typed_out(&m.token.query))
-        }) && !self.ref_composing(window, cx)
-    }
-
     /// Tab: put the highlighted row in the draft. While the menu is open
     /// with nothing to pick, Tab does nothing rather than leave the composer.
     pub(in crate::ui) fn mention_accept(
@@ -342,30 +348,104 @@ impl Workspace {
         self.insert_mention(&menu.token, &row, window, cx);
     }
 
-    /// Enter inserts like Tab, but keeps its ordinary job (send, or a new
-    /// line) when the file is already written out, or nothing was typed after
-    /// the `@` and no row was picked with the arrows.
+    /// What Enter does now: it inserts a row picked with the arrows, or the
+    /// first one when what was typed is part of its path, so that `ask @dana`
+    /// is sent as it is.
+    fn mention_enter_key(&self, cx: &App) -> EnterKey {
+        let Some(mut menu) = self.mention_menu(cx) else {
+            return EnterKey::Ordinary;
+        };
+        let query = &menu.token.query;
+        if !menu.settled {
+            return if query.trim().is_empty() || query.ends_with('/') {
+                EnterKey::Ordinary
+            } else {
+                EnterKey::Wait
+            };
+        }
+        let picked = self.mention_picked(&menu);
+        match menu.rows.get(picked.unwrap_or(0)) {
+            Some(row) if picked.is_some() || row.meant(query) => {
+                let row = menu.rows.swap_remove(picked.unwrap_or(0));
+                EnterKey::Insert(menu.token, row)
+            }
+            _ => EnterKey::Ordinary,
+        }
+    }
+
     pub(in crate::ui) fn mention_enter(
         &mut self,
         _: &RefEnter,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = self.mention_for_keys(window, cx) else {
-            // Not sent with half a name in it for being typed fast.
-            if !self.mention_waits(window, cx) {
-                cx.propagate();
-            }
-            return;
-        };
-        let picked = self.mention_picked(&menu);
-        let row = menu.rows[picked.unwrap_or(0)].clone();
-        let query = &menu.token.query;
-        if row.typed_out(query) || (query.is_empty() && picked.is_none()) {
+        if self.ref_composing(window, cx) {
             cx.propagate();
             return;
         }
-        self.insert_mention(&menu.token, &row, window, cx);
+        match self.mention_enter_key(cx) {
+            EnterKey::Insert(token, row) => self.insert_mention(&token, &row, window, cx),
+            EnterKey::Ordinary => {
+                self.mentions.enter = None;
+                cx.propagate();
+            }
+            EnterKey::Wait => self.hold_mention_enter(window, cx),
+        }
+    }
+
+    /// Enter came before the answer: do what it decides, or Enter's ordinary
+    /// job once that takes too long. Typing on, or another session, drops it:
+    /// the message is no longer the one it was pressed for.
+    fn hold_mention_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mentions.enter.is_some() {
+            return;
+        }
+        // Not a moment lost to the pause in typing.
+        if self.mentions.pending.take().is_some() {
+            self.search_mention(cx);
+        }
+        let pressed = (self.mention_session(), self.composer.read(cx).value());
+        self.mentions.enter = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut waited = std::time::Duration::ZERO;
+            loop {
+                cx.background_executor().timer(ENTER_LOOK).await;
+                waited += ENTER_LOOK;
+                let done = this.update_in(cx, |this, window, cx| {
+                    let now = (this.mention_session(), this.composer.read(cx).value());
+                    let done = now != pressed || {
+                        match this.mention_enter_key(cx) {
+                            EnterKey::Insert(token, row) => {
+                                this.insert_mention(&token, &row, window, cx);
+                                true
+                            }
+                            EnterKey::Wait if waited < ENTER_WAIT => false,
+                            _ => {
+                                this.plain_enter(window, cx);
+                                true
+                            }
+                        }
+                    };
+                    if done {
+                        this.mentions.enter = None;
+                    }
+                    done
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// The composer's Enter without its key press.
+    fn plain_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.enter_sends {
+            self.send(&SendMessage, window, cx);
+        } else {
+            self.composer.update(cx, |input, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(input, None, "\n", window, cx)
+            });
+        }
     }
 
     /// Esc: close the menu for this draft (an IME composition keeps Esc).
@@ -387,8 +467,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Replace the `@…` token with what the row writes and a space, leaving
-    /// the cursor after it and the rest of the draft as it was.
+    /// Replace the whole `@…` token, past the cursor too, with what the row
+    /// writes and a space; the cursor goes after it.
     fn insert_mention(
         &mut self,
         token: &Token,
@@ -403,8 +483,9 @@ impl Workspace {
         self.composer.update(cx, |input, cx| {
             let draft = input.value().to_string();
             let cursor = input.cursor().min(draft.len());
+            let end = file_mentions::token_end(&draft, token, cursor);
             let (Some(before), Some(typed)) =
-                (draft.get(..token.start), draft.get(token.start..cursor))
+                (draft.get(..token.start), draft.get(token.start..end))
             else {
                 return;
             };
@@ -415,6 +496,7 @@ impl Workspace {
         });
         self.mentions.highlight = None;
         self.mentions.pending = None;
+        self.mentions.enter = None;
         self.composer.read(cx).focus_handle(cx).focus(window);
         cx.notify();
     }

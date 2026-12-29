@@ -97,6 +97,9 @@ crate, with no `rg` or Git needed: Git's own rules in a repository, `.gitignore`
 plus a short list of generated folders elsewhere. It stops at a file count and a
 time and then answers `truncated`. A query with no hit on an old list walks again
 before it says so.
+A disk that never answers (a dead network mount) keeps the
+thread that asked it, so each such folder gets one thread, not one per key typed,
+and gives its walk's turn back.
 
 What the composer inserts was tried against Claude Code 2.1: `@path` is attached
 only when it starts a word, and needs `@"…"` when the path has a space or does

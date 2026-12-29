@@ -39,7 +39,7 @@ mod tier {
     pub const FOLDER: u32 = 5;
     pub const FOLDER_START: u32 = 6;
     pub const FOLDER_PART: u32 = 7;
-    /// The letters in order, anywhere in the name.
+    /// The letters in order and close together in the name: a slip or two.
     pub const SCATTERED: u32 = 8;
 }
 
@@ -96,12 +96,10 @@ fn score(file: &File, word: &str) -> Option<u32> {
     }
     let start = lower.rfind('/').map_or(0, |slash| slash + 1);
     let name = &lower[start..];
-    // Capitals start words too, wherever lower-casing kept the length.
-    let original = if file.path.len() == lower.len() {
-        &file.path[start..]
-    } else {
-        name
-    };
+    // Capitals start words too, wherever lower-casing kept the length. The
+    // name's own: a folder's letters can change length and shift it.
+    let own = file.path.rsplit('/').next().unwrap_or_default();
+    let original = if own.len() == name.len() { own } else { name };
     if let Some(at) = name.find(word) {
         return Some(if at == 0 {
             let rest = &name[word.len()..];
@@ -120,8 +118,7 @@ fn score(file: &File, word: &str) -> Option<u32> {
             tier::NAME
         });
     }
-    let scattered = in_order(name, word);
-    if scattered && initials(name, original, word) {
+    if initials(name, original, word) {
         return Some(tier::NAME_INITIALS);
     }
     let folder = lower[..start]
@@ -133,7 +130,7 @@ fn score(file: &File, word: &str) -> Option<u32> {
             _ => Some(tier::FOLDER_PART),
         })
         .min();
-    folder.or(scattered.then_some(tier::SCATTERED))
+    folder.or_else(|| scattered(name, word).then_some(tier::SCATTERED))
 }
 
 /// `ui/pal`: each part inside a part of the path, in that order. As typed in
@@ -195,9 +192,17 @@ fn starts_word(name: &str, at: usize) -> bool {
         || (now.is_ascii_digit() && !before.is_ascii_digit())
 }
 
-fn in_order(name: &str, word: &str) -> bool {
-    let mut name = name.chars();
-    word.chars().all(|c| name.any(|n| n == c))
+/// Whether the letters of `word`, three at least, are in `name` in order
+/// with no more than half as many others between them: `pltte` for
+/// `palette`, not `dana` for `diagonal`.
+fn scattered(name: &str, word: &str) -> bool {
+    let wanted = word.chars().count();
+    let room = wanted + wanted / 2;
+    wanted >= 3
+        && name.char_indices().any(|(at, _)| {
+            let mut near = name[at..].chars().take(room);
+            word.chars().all(|c| near.any(|n| n == c))
+        })
 }
 
 /// Whether `word` splits into pieces that each start a word of `name`, in
@@ -321,14 +326,28 @@ mod tests {
     }
 
     #[test]
-    fn initials_find_names_ahead_of_loose_letters() {
+    fn initials_and_near_misses_find_names_and_loose_letters_do_not() {
         assert_eq!(
             found(&["five.rs", "file_viewer.rs", "FileViewer.tsx"], "fv"),
-            ["FileViewer.tsx", "file_viewer.rs", "five.rs"]
+            ["FileViewer.tsx", "file_viewer.rs"]
         );
+        assert_eq!(found(&["src/palette.rs"], "pltte").len(), 1);
+        assert!(found(&["diagonal.rs", "d/a/n/a.rs"], "dana").is_empty());
         assert_eq!(found(&["file_viewer.rs"], "fiview").len(), 1);
         let long = format!("{}_viewer.rs", "f".repeat(130));
-        assert_eq!(found(&[&long], "fv"), [long.as_str()]);
+        assert!(found(&[&long], "fv").is_empty(), "too long for initials");
+        assert_eq!(found(&[&long], "viewer").len(), 1);
+    }
+
+    /// Lower-casing makes `Ⱥ` longer and `ẞ` shorter: the path keeps its
+    /// length, but its name starts at another byte.
+    #[test]
+    fn letters_that_change_length_in_lower_case_are_searched() {
+        let paths = ["Ⱥ/ẞ.txt", "İ/FileViewer.rs"];
+        assert_eq!(found(&paths, "x"), ["Ⱥ/ẞ.txt"]);
+        assert_eq!(found(&paths, "ß"), ["Ⱥ/ẞ.txt"]);
+        assert_eq!(found(&paths, "fv"), ["İ/FileViewer.rs"]);
+        assert_eq!(found(&paths, "ⱥ/"), ["Ⱥ/ẞ.txt"]);
     }
 
     #[test]
