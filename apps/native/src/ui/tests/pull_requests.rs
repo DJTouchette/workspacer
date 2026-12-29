@@ -660,11 +660,36 @@ fn the_page_shows_what_the_pull_request_changes(cx: &mut TestAppContext) {
     let same = json!({"head": "def", "files": [
         {"path": "src/lib.rs", "status": "M", "patch": "@@ -4 +4 @@\n-old\n+newer\n"},
         {"path": "b", "status": "A", "missing": "noText"}]});
+    // While it is read again the old changes are drawn, and must not be taken
+    // for the new ones after.
+    let ContextRequest::Workspace(request) = &read else {
+        unreachable!()
+    };
+    let loading = request.clone();
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.workspace.pr_diff.number = 53;
+            view.workspace.pr_diff.request = Some(loading);
+            view.workspace.pr_diff.loading = true;
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
     // Bounds outlive their frame.
     visual.update(|window, _| window.clear_debug_bounds());
     request_state(&workspace, &mut visual, read, 53, same);
     assert!(visual.debug_bounds("pr-diff-moved").is_none());
     assert!(visual.debug_bounds("pr-diff-rows-0").is_some());
+    tap(&mut visual, "diff-line-4");
+    tap(&mut visual, "diff-pick-copy");
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("newer")
+    );
 }
 
 #[gpui::test]

@@ -80,9 +80,67 @@ enum About {
         rows: RangeInclusive<usize>,
         path: String,
         lines: Lines,
+        /// The same text is elsewhere in the file too.
+        repeated: bool,
         made_on: MadeOn,
     },
-    Saved(String),
+    /// A saved one, as it was when it was opened: it may be deleted in
+    /// another window meanwhile.
+    Saved(Box<LineComment>),
+}
+
+impl About {
+    /// The row to extend the lines from in `from`, when row `row` of it is
+    /// of the same file. A diff read again since is another one, in which
+    /// that line has to be found.
+    fn anchor_in(&self, from: &DiffSource, row: usize) -> Option<usize> {
+        let Self::New {
+            diff,
+            anchor,
+            path,
+            lines,
+            made_on,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if Arc::ptr_eq(diff, &from.diff) {
+            return Some(*anchor);
+        }
+        if from.path_at(row).as_ref() != Some(path) || !same_view(made_on, from.comments.as_ref()?)
+        {
+            return None;
+        }
+        let only = from.path.as_deref();
+        let line = lines::take(&diff.rows, *anchor..=*anchor, lines.side)?;
+        let repeated = is_repeated(diff, only, path, &line);
+        match Places::new(&from.diff, only).find(path, line.side, line.lines, &line.code, repeated)
+        {
+            Found::At { rows, .. } => rows.first().copied(),
+            Found::Gone | Found::Unknown => None,
+        }
+    }
+}
+
+fn is_repeated(diff: &diff::Diff, only: Option<&str>, path: &str, lines: &Lines) -> bool {
+    let found = Places::new(diff, only).find(path, lines.side, lines.lines, &lines.code, false);
+    matches!(found, Found::At { repeated: true, .. })
+}
+
+/// One commit, however much of its hash each says.
+fn same_commit(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
+}
+
+/// Whether both are of the same view of the changes, whatever it was
+/// compared with.
+fn same_view(a: &MadeOn, b: &MadeOn) -> bool {
+    match (a, b) {
+        (MadeOn::Branch { .. }, MadeOn::Branch { .. }) => true,
+        (MadeOn::Commit { hash: a }, MadeOn::Commit { hash: b }) => same_commit(a, b),
+        _ => a == b,
+    }
 }
 
 /// A diff on screen, as the marks were made for it.
@@ -232,7 +290,14 @@ impl Workspace {
             return;
         };
         match store::save(path, &ui.saved, &ui.all, now_ms()) {
-            Ok(()) => ui.saved = ui.all.clone(),
+            Ok(kept) => {
+                // With what another window did since.
+                if kept != ui.all {
+                    ui.revision += 1;
+                    ui.all = kept.clone();
+                }
+                ui.saved = kept;
+            }
             Err(error) => self.extras.notice = format!("Your comments could not be saved: {error}"),
         }
     }
@@ -243,6 +308,27 @@ impl Workspace {
         self.review.comments.writing.remove(session);
         if self.review.comments.all.contains_key(session) {
             self.change_comments(session, Vec::clear);
+        }
+    }
+
+    /// The work of `from` goes on in session `to`: with its comments, those
+    /// attached to its next message, and the one being written.
+    pub(in crate::ui) fn carry_comments(&mut self, from: &str, to: &str) {
+        let ui = &mut self.review.comments;
+        if let Some(ids) = ui.attached.remove(from) {
+            ui.attached.entry(to.to_owned()).or_default().extend(ids);
+        }
+        if !ui.writing.contains_key(to)
+            && let Some(writing) = ui.writing.remove(from)
+        {
+            ui.writing.insert(to.to_owned(), writing);
+        }
+        if ui.opened.as_ref().is_some_and(|id| id.as_str() == from) {
+            ui.opened = Some(to.into());
+        }
+        if let Some(comments) = ui.all.remove(from) {
+            // Saved once, so they are never in neither place.
+            self.change_comments(to, |all| all.extend(comments));
         }
     }
 
@@ -272,7 +358,17 @@ impl Workspace {
                 marks.clone()
             }
             _ => {
-                let marks = Arc::new(self.find_comments(&place, diff, made_on, file));
+                // Saving what was found can bring in another window's
+                // comments, which are to be found too.
+                let mut marks = Marks::default();
+                for _ in 0..3 {
+                    let revision = self.review.comments.revision;
+                    marks = self.find_comments(&place, diff, made_on, file);
+                    if self.review.comments.revision == revision {
+                        break;
+                    }
+                }
+                let marks = Arc::new(marks);
                 let shown = Shown {
                     diff: diff.clone(),
                     made_on: made_on.clone(),
@@ -318,22 +414,35 @@ impl Workspace {
                     }
             })
         };
-        let mut places = Places::new(diff);
+        let mut places = Places::new(diff, file);
         for comment in &mut comments {
             let here = file.is_none_or(|file| file == comment.path)
                 && match (&comment.view, made_on) {
                     (MadeOn::Changed { staged }, MadeOn::Changed { staged: shown }) => {
                         staged == shown || other_side_left(&comment.path, *staged)
                     }
-                    (MadeOn::Commit { hash }, MadeOn::Commit { hash: shown }) => hash == shown,
+                    (MadeOn::Commit { hash }, MadeOn::Commit { hash: shown }) => {
+                        same_commit(hash, shown)
+                    }
                     (MadeOn::Pull { .. }, MadeOn::Pull { .. }) => true,
                     (made, shown) => same_base(made, shown, comment.side),
                 };
             if !here {
                 continue;
             }
-            match places.find(&comment.path, comment.side, comment.lines, &comment.code) {
-                Found::At { lines, rows } => {
+            match places.find(
+                &comment.path,
+                comment.side,
+                comment.lines,
+                &comment.code,
+                comment.repeated,
+            ) {
+                Found::At {
+                    lines,
+                    rows,
+                    repeated,
+                } => {
+                    comment.repeated = repeated;
                     comment.lines = lines;
                     comment.view = made_on.clone();
                     comment.outdated = false;
@@ -424,13 +533,16 @@ impl Workspace {
         Rc::new(move |touch, at, window, cx| {
             let _ = workspace.update(cx, |this, cx| match touch {
                 Touch::Begin { row, extend } => {
-                    let anchor = match this.writing().map(|w| &w.about) {
+                    let about = this.writing().map(|w| &w.about);
+                    let writing = about.is_some();
+                    let anchor = match about {
                         _ if !extend => None,
-                        Some(About::New { diff, anchor, .. }) if Arc::ptr_eq(diff, &from.diff) => {
-                            Some(*anchor)
-                        }
-                        _ => this.picked_from(&from.diff),
+                        Some(about) => about.anchor_in(&from, row),
+                        None => this.picked_from(&from.diff),
                     };
+                    if writing && anchor.is_none() && this.keep_writing(window, cx) {
+                        return;
+                    }
                     this.review.comments.looked_at = None;
                     this.press_comment_line(&from, row, anchor, cx);
                 }
@@ -473,6 +585,17 @@ impl Workspace {
         self.writing_mut().map(|writing| &mut writing.form)
     }
 
+    /// Something else is to be written where the open editor is. When that
+    /// would lose words it asks instead, and the answer is true.
+    fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = self.comment_form_mut().filter(|form| form.unsaved(cx)) else {
+            return false;
+        };
+        form.ask(window, cx);
+        cx.notify();
+        true
+    }
+
     /// Write a comment on `rows` of `from` on `side`, or make the one being
     /// written be about them.
     #[allow(clippy::too_many_arguments)]
@@ -494,7 +617,17 @@ impl Workspace {
         };
         let place = notes::place(&path, side, lines.lines);
         let code = lines.code.clone();
+        // The one being written keeps its words when the lines are of the
+        // same file, also after that was read again.
+        let extends = self.writing().is_some_and(|writing| {
+            matches!(&writing.about, About::New { path: p, made_on: m, .. }
+                if *p == path && same_view(m, &made_on))
+        });
+        if !extends && self.keep_writing(window, cx) {
+            return;
+        }
         let about = About::New {
+            repeated: is_repeated(&from.diff, from.path.as_deref(), &path, &lines),
             diff: from.diff.clone(),
             anchor,
             rows,
@@ -502,9 +635,7 @@ impl Workspace {
             lines,
             made_on,
         };
-        if let Some(writing) = self.review.comments.writing.get_mut(&key)
-            && matches!(&writing.about, About::New { diff, .. } if Arc::ptr_eq(diff, &from.diff))
-        {
+        if extends && let Some(writing) = self.review.comments.writing.get_mut(&key) {
             writing.about = about;
             (writing.form.place, writing.form.code) = (place, code);
             writing.form.focus(window, cx);
@@ -532,16 +663,26 @@ impl Workspace {
         let (Some(comment), Some(place)) = (found, self.comment_place()) else {
             return;
         };
+        let already = self
+            .writing()
+            .is_some_and(|w| matches!(&w.about, About::Saved(open) if open.id == id));
+        if self.keep_writing(window, cx) {
+            // It is this one that is being changed: just go on.
+            if already && let Some(form) = self.comment_form_mut() {
+                form.go_on(window, cx);
+            }
+            return;
+        }
         let form = CommentForm::open(
             at,
             comment.place(),
-            comment.code,
-            Some(comment.body),
+            comment.code.clone(),
+            Some(comment.body.clone()),
             window,
             cx,
         );
         self.review.comments.looked_at = Some(comment.id.clone());
-        let about = About::Saved(comment.id);
+        let about = About::Saved(Box::new(comment));
         self.review
             .comments
             .writing
@@ -566,6 +707,7 @@ impl Workspace {
                 About::New {
                     path,
                     lines,
+                    repeated,
                     made_on,
                     ..
                 },
@@ -581,18 +723,29 @@ impl Workspace {
                     body,
                     sent_at: None,
                     outdated: false,
+                    repeated,
                 };
                 self.change_comments(&place, |all| all.push(comment));
             }
-            (FormDone::Saved(body), About::Saved(id)) => self.change_comments(&place, |all| {
-                if let Some(comment) = all.iter_mut().find(|c| c.id == id && c.body != body) {
+            (FormDone::Saved(body), About::Saved(was)) => self.change_comments(&place, |all| {
+                let at = all.iter().position(|c| c.id == was.id);
+                if at.is_none() && was.body == body {
+                    return;
+                }
+                // Rewritten here, deleted in another window: words win.
+                let at = at.unwrap_or_else(|| {
+                    all.push(*was);
+                    all.len() - 1
+                });
+                let comment = &mut all[at];
+                if comment.body != body {
                     // Rewritten, it has not been sent as it now reads.
                     comment.sent_at = None;
                     comment.body = body;
                 }
             }),
-            (FormDone::Deleted, About::Saved(id)) => {
-                self.change_comments(&place, |all| all.retain(|c| c.id != id));
+            (FormDone::Deleted, About::Saved(was)) => {
+                self.change_comments(&place, |all| all.retain(|c| c.id != was.id));
             }
             (FormDone::Deleted | FormDone::Closed, _) => {}
         }
@@ -811,11 +964,13 @@ impl Workspace {
         self.change_comments(session, |all| notes::mark_sent(all, sent, now_ms()));
     }
 
-    /// The message that carried `sent` did not go: attach them again.
+    /// The message that carried `sent` did not go, or was never read: they
+    /// wait again, attached to the next one.
     pub(in crate::ui) fn comments_back(&mut self, session: &str, sent: &[LineComment]) {
         if sent.is_empty() {
             return;
         }
+        self.change_comments(session, |all| notes::mark_unsent(all, sent));
         let ids = self
             .review
             .comments
@@ -827,6 +982,26 @@ impl Workspace {
                 ids.push(comment.id.clone());
             }
         }
+    }
+
+    /// Queued messages that read `texts` were taken back before they were
+    /// sent: the comments they carried wait again.
+    pub(in crate::ui) fn comments_unqueued(&mut self, session: &str, texts: &[String]) {
+        let mut carried: Vec<_> = texts
+            .iter()
+            .flat_map(|text| message::split(text).0)
+            .collect();
+        if carried.is_empty() {
+            return;
+        }
+        self.change_comments(session, |all| {
+            for comment in all.iter_mut().filter(|c| c.sent_at.is_some()) {
+                if let Some(at) = carried.iter().position(|sent| message::is(sent, comment)) {
+                    carried.swap_remove(at);
+                    comment.sent_at = None;
+                }
+            }
+        });
     }
 
     /// Take comments off `session`'s next message: one, or all of them. They

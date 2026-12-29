@@ -1,5 +1,6 @@
 //! What a pull request changes, as `pr.diff` answers.
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// The most of its files kept from one answer.
 const MAX_FILES: usize = 3000;
@@ -60,6 +61,16 @@ impl PrDiff {
         })
     }
 
+    /// Paths with more than one entry: a file that became a link.
+    pub fn listed_twice(&self) -> HashSet<&str> {
+        let mut seen = HashSet::new();
+        self.files
+            .iter()
+            .map(|file| file.path.as_str())
+            .filter(|path| !seen.insert(*path))
+            .collect()
+    }
+
     /// Lines added and deleted, as far as they are known.
     pub fn lines(&self) -> (u64, u64) {
         let sum = |of: fn(&PrFile) -> Option<u64>| self.files.iter().filter_map(of).sum();
@@ -93,6 +104,12 @@ fn file(value: &Value) -> Option<PrFile> {
 }
 
 impl PrFile {
+    /// Which row it is. A file that became a link is listed twice, deleted
+    /// and added, under one path.
+    pub fn key(&self) -> String {
+        format!("{} {}", self.letter, self.path)
+    }
+
     /// Its patch as git writes it, with the names the hunks belong to.
     pub fn as_git(&self) -> Option<String> {
         let patch = self.patch.as_ref().ok()?;

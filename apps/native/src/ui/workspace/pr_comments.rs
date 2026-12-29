@@ -13,7 +13,10 @@ use wks_native::workspace::{
     pr_review::PostedComment,
     pull_requests::Link,
 };
-use wks_native::{kernel::methods, workspace::pull_request_diff::PrDiff};
+use wks_native::{
+    kernel::methods,
+    workspace::pull_request_diff::{PrDiff, PrFile},
+};
 
 /// What a review sent, to take out of the list once it is there.
 pub(super) type SentComments = Vec<(String, String)>;
@@ -44,21 +47,21 @@ impl Workspace {
     }
 
     /// The rows of one file's diff that are commented on.
-    pub(super) fn pr_file_marks(&mut self, file: &str, made_on: &MadeOn) -> Arc<Marks> {
+    pub(super) fn pr_file_marks(&mut self, file: &PrFile, made_on: &MadeOn) -> Arc<Marks> {
         let Some(place) = self.pull_request_comment_place() else {
             return Arc::default();
         };
         let revision = self.review.comments.revision();
-        let Some(patch) = self.pr_diff.patches.get(file) else {
+        let Some(patch) = self.pr_diff.patches.get(&file.key()) else {
             return Arc::default();
         };
         if let Some((_, marks)) = patch.marks.as_ref().filter(|(at, _)| *at == revision) {
             return marks.clone();
         }
         let diff = patch.diff.clone();
-        let marks = Arc::new(self.find_comments(&place, &diff, made_on, Some(file)));
+        let marks = Arc::new(self.find_comments(&place, &diff, made_on, Some(&file.path)));
         let revision = self.review.comments.revision();
-        if let Some(patch) = self.pr_diff.patches.get_mut(file) {
+        if let Some(patch) = self.pr_diff.patches.get_mut(&file.key()) {
             patch.marks = Some((revision, marks.clone()));
         }
         marks
@@ -67,7 +70,7 @@ impl Workspace {
     /// The diff was read: look for every comment's lines in it, also in files
     /// that are closed.
     pub(super) fn check_pr_comments(&mut self, diff: &PrDiff, cx: &mut Context<Self>) {
-        let number = self.view.workspace.pr_diff.number;
+        let number = self.view.workspace.pr_diff.answered;
         if std::mem::replace(&mut self.pr_diff.checked, number) == number {
             return;
         }
@@ -83,10 +86,12 @@ impl Workspace {
             .collect();
         paths.dedup();
         let made_on = made_on(diff);
+        let twice = diff.listed_twice();
         for path in paths {
-            if let Some(file) = diff.files.iter().find(|file| file.path == path) {
+            let file = diff.files.iter().find(|file| file.path == path);
+            if let Some(file) = file.filter(|_| !twice.contains(path.as_str())) {
                 self.parse_pr_file(file, cx);
-                self.pr_file_marks(&path, &made_on);
+                self.pr_file_marks(file, &made_on);
             }
         }
     }
@@ -123,19 +128,20 @@ impl Workspace {
         let mut posted = Vec::new();
         for comment in &waiting {
             let file = diff.files.iter().find(|file| file.path == comment.path);
-            let patch = self.pr_diff.patches.get(&comment.path);
+            let patch = file.and_then(|file| self.pr_diff.patches.get(&file.key()));
             let (Some(file), Some(patch)) = (file, patch) else {
                 return Err(
                     "The file of a line comment has no diff here. Delete the comment, or post it in the browser.",
                 );
             };
-            let found = Places::new(&patch.diff).find(
+            let found = Places::new(&patch.diff, Some(&comment.path)).find(
                 &comment.path,
                 comment.side,
                 comment.lines,
                 &comment.code,
+                comment.repeated,
             );
-            let Found::At { lines, rows } = found else {
+            let Found::At { lines, rows, .. } = found else {
                 return Err(
                     "A line comment is no longer in the diff. Look at your comments again.",
                 );
