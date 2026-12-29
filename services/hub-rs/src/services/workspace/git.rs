@@ -14,6 +14,8 @@ pub(crate) mod branch_review;
 pub(in crate::services::workspace) mod checkouts;
 mod conflicts;
 mod freshness;
+mod lines;
+mod undo;
 pub(crate) use freshness::start;
 
 /// Register one git method: the raw-parameter checks ([`admit`]), then the
@@ -58,6 +60,8 @@ pub(crate) fn install(registrar: &mut Registrar) {
         checkouts::update_default,
     );
     route(registrar, methods::GIT_DISCARD, discard);
+    route(registrar, methods::GIT_APPLY_LINES, lines::apply);
+    route(registrar, methods::GIT_UNDO_DISCARD, undo::undo_discard);
     route(registrar, methods::GIT_INIT, init);
 }
 struct Output {
@@ -192,8 +196,40 @@ fn subcommand(argv: &[String]) -> usize {
 /// In a review's worktree every command, a status poll included, runs under
 /// [`foreign_code_guard`].
 async fn run_within(cwd: &Path, argv: &[String], timeout: Duration) -> Result<Output> {
+    run_plain(cwd, &guarded(cwd, argv).await?, timeout).await
+}
+
+/// [`run`] for a command that is given or answers a file's exact bytes: the
+/// answer is stdout as git wrote it, and a failure is an error.
+async fn run_bytes(cwd: &Path, argv: &[String], input: &[u8]) -> Result<Vec<u8>> {
+    let mut command = command(cwd, &guarded(cwd, argv).await?);
+    let output = crate::services::platform::owned_process::capture_input(
+        &mut command,
+        input,
+        256 * 1024 * 1024,
+        1024 * 1024,
+        COMMAND_TIMEOUT,
+    )
+    .await?;
+    // A `diff --no-index` that found a difference exits with 1.
+    let differs = output.status.code() == Some(1) && argv.iter().any(|arg| arg == "--no-index");
+    if !output.status.success() && !(differs && !output.stdout.is_empty()) {
+        let name = &argv[subcommand(argv)];
+        bail!(
+            "{}",
+            format_action_error(
+                &String::from_utf8_lossy(&output.stderr),
+                &format!("git {name} failed")
+            )
+        );
+    }
+    Ok(output.stdout)
+}
+
+/// `argv` as it may run in `cwd`.
+async fn guarded(cwd: &Path, argv: &[String]) -> Result<Vec<String>> {
     if !super::worktrees::review_worktree(cwd) {
-        return run_plain(cwd, argv, timeout).await;
+        return Ok(argv.to_vec());
     }
     let mut guarded = Vec::new();
     for pair in foreign_code_guard(cwd).await? {
@@ -208,7 +244,7 @@ async fn run_within(cwd: &Path, argv: &[String], timeout: Duration) -> Result<Ou
     {
         guarded.insert(guarded.len() - argv.len() + at + 1, "--no-textconv".into());
     }
-    run_plain(cwd, &guarded, timeout).await
+    Ok(guarded)
 }
 
 async fn run_plain(cwd: &Path, args: &[String], timeout: Duration) -> Result<Output> {
@@ -657,6 +693,15 @@ async fn root(cwd: &Path) -> Result<PathBuf> {
     }
     Ok(root)
 }
+/// One at a time in a work tree: a file being discarded is out of its place for
+/// a moment, and must not be read as deleted then. Work trees share a fixed
+/// number of locks, so nothing is kept for each one ever seen.
+async fn exclusive(root: &Path) -> tokio::sync::MutexGuard<'static, ()> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(root);
+    LOCKS[hash as usize % LOCKS.len()].lock().await
+}
 /// `path` relative to `root`, contained in it. The folders on the way are
 /// resolved, but a link in the last place is itself what git tracks: a
 /// command on it must never reach the file it points to.
@@ -677,6 +722,11 @@ fn operand(root: &Path, path: &str) -> Result<String> {
     } else {
         relative.to_string_lossy().into()
     })
+}
+/// `path` (an [`operand`]) as a pathspec for that one name. Plain, git reads
+/// `a[1].txt` as a pattern that `a1.txt` fits too.
+fn literal(path: &str) -> String {
+    format!(":(literal){path}")
 }
 /// [`operand`] for `git diff --no-index`, which shows a link to a file as the
 /// link, but looks inside a link to a folder, wherever that is.
@@ -805,6 +855,8 @@ fn admit(method: &str, params: &Value) -> Result<()> {
     let strings: &[&str] = match method {
         "git.diff" => &["cwd", "path", "oldPath"],
         "git.stage" | "git.unstage" | "git.discard" => &["cwd", "path"],
+        "git.applyLines" => &["cwd", "path", "oldPath", "action", "diff"],
+        "git.undoDiscard" => &["cwd", "path", "undo"],
         "git.commitDiff" => &["cwd", "hash", "path"],
         "git.commit" => &["cwd", "message"],
         "git.branchChanges" => &["cwd", "base"],
@@ -840,6 +892,7 @@ fn admit(method: &str, params: &Value) -> Result<()> {
             .chain(booleans)
             .copied()
             .chain((method == "git.log").then_some("limit"))
+            .chain((method == "git.applyLines").then_some("lines"))
             .any(|canonical| key != canonical && folded == canonical.to_ascii_lowercase())
         {
             bail!("non-canonical {method} field {key:?}");
@@ -884,6 +937,8 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
         methods::GIT_BRANCH_CHANGES => branch_review::changes(parse(params)?).await,
         methods::GIT_BRANCH_DIFF => branch_review::diff(parse(params)?).await,
         methods::GIT_DISCARD => discard(parse(params)?).await,
+        methods::GIT_APPLY_LINES => lines::apply(parse(params)?).await,
+        methods::GIT_UNDO_DISCARD => undo::undo_discard(parse(params)?).await,
         methods::GIT_INIT => init(parse(params)?).await,
         methods::GIT_STAGE => stage(parse(params)?, true).await,
         methods::GIT_UNSTAGE => stage(parse(params)?, false).await,
@@ -1066,9 +1121,34 @@ async fn log(params: Log) -> Result<Value> {
 /// whole tree, or an untracked file's whole content.
 async fn diff(params: Diff) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
-    let path = params.path.as_deref().unwrap_or("");
     let untracked = params.untracked.unwrap_or(false);
-    let mut argv = args(&["-c", "core.quotepath=false", "diff"]);
+    let argv = diff_args(
+        &root,
+        params.path.as_deref().unwrap_or(""),
+        params.old_path.as_deref(),
+        params.staged.unwrap_or(false),
+        untracked,
+        &[],
+    )?;
+    let result = run(&root, &argv).await?;
+    if !result.ok && !(untracked && !result.stdout.is_empty()) {
+        return Err(read_error(&result, "git diff failed"));
+    }
+    Ok(patch(result.stdout))
+}
+
+/// The command behind `git.diff`, with `extra` options. [`lines::apply`] runs
+/// the same one to know what the user was looking at.
+fn diff_args(
+    root: &Path,
+    path: &str,
+    old: Option<&str>,
+    staged: bool,
+    untracked: bool,
+    extra: &[&str],
+) -> Result<Vec<String>> {
+    let mut argv = args(&["-c", "core.quotepath=false", "diff", "--no-color"]);
+    argv.extend(args(extra));
     if untracked {
         if path.is_empty() {
             bail!("untracked diff requires a path");
@@ -1077,27 +1157,23 @@ async fn diff(params: Diff) -> Result<Value> {
             bail!("untracked diff path is a directory");
         }
         argv.extend(args(&["--no-index", "--", "/dev/null"]));
-        argv.push(new_file(&root, path)?);
-    } else {
-        if params.staged.unwrap_or(false) {
-            argv.push("--staged".into());
+        argv.push(new_file(root, path)?);
+        return Ok(argv);
+    }
+    if staged {
+        argv.push("--staged".into());
+    }
+    if !path.is_empty() {
+        let old = old.filter(|old| !old.is_empty());
+        if old.is_some() {
+            argv.push("-M".into());
         }
-        if !path.is_empty() {
-            let old = params.old_path.as_deref().filter(|old| !old.is_empty());
-            if old.is_some() {
-                argv.push("-M".into());
-            }
-            argv.push("--".into());
-            for name in old.into_iter().chain([path]) {
-                argv.push(operand(&root, name)?);
-            }
+        argv.push("--".into());
+        for name in old.into_iter().chain([path]) {
+            argv.push(literal(&operand(root, name)?));
         }
     }
-    let result = run(&root, &argv).await?;
-    if !result.ok && !(untracked && !result.stdout.is_empty()) {
-        return Err(read_error(&result, "git diff failed"));
-    }
-    Ok(patch(result.stdout))
+    Ok(argv)
 }
 
 /// `git.numstat`: added and removed lines per file.
@@ -1125,7 +1201,7 @@ async fn commit_diff(params: CommitDiff) -> Result<Value> {
     let mut argv = args(&["show", "--format=", "--patch", hash]);
     if !path.is_empty() {
         argv.push("--".into());
-        argv.push(operand(&root, path)?);
+        argv.push(literal(&operand(&root, path)?));
     }
     let result = run(&root, &argv).await?;
     if !result.ok {
@@ -1136,9 +1212,12 @@ async fn commit_diff(params: CommitDiff) -> Result<Value> {
 
 /// `git.discard`: one file's unstaged changes, never a folder or the whole
 /// tree: a tracked file returns to what the index holds (staged work is
-/// kept), and an untracked file is deleted. Nothing else is touched.
+/// kept), and an untracked file is deleted. Nothing else is touched. The
+/// answer's `undo` is for `git.undoDiscard`; only a file too large to keep has
+/// none. One that cannot be kept for any other reason is not discarded.
 async fn discard(params: FileTarget) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
+    let _alone = exclusive(&root).await;
     let path = params.path.as_deref().unwrap_or("");
     if path.is_empty() {
         bail!("discard requires a file path");
@@ -1148,37 +1227,80 @@ async fn discard(params: FileTarget) -> Result<Value> {
     if file.is_dir() && !is_link(&file) {
         bail!("discard takes one file, not a folder");
     }
-    let status = run(
-        &root,
-        &args(&[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            &target,
-        ]),
-    )
-    .await?;
+    let Some(change) = unstaged(&root, &target).await? else {
+        bail!("nothing to discard in {target}");
+    };
+    // Out of the way before anything replaces it: what is kept is then the
+    // very file that went, whoever wrote to it last. Dropped early (an error,
+    // a call given up) it goes back.
+    let aside = undo::Aside::take(&file)?;
+    let kept = match &aside {
+        Some(aside) if undo::too_large(aside.path()) => Ok(None),
+        Some(aside) => undo::keep(&root, aside.path()).await.map(Some),
+        None => Ok(Some(undo::Before::Absent)),
+    };
+    let before = match kept {
+        Ok(before) => before,
+        Err(error) => {
+            if let Some(aside) = aside {
+                aside.put_back()?;
+            }
+            bail!("{target} was not discarded, because it could not be kept for an undo: {error}");
+        }
+    };
+    let mut output = String::new();
+    if change != '?' {
+        let restore = args(&["restore", "--worktree", "--", &literal(&target)]);
+        match act(&root, restore).await {
+            Ok(done) => output = done["output"].as_str().unwrap_or("").into(),
+            Err(error) => {
+                if let Some(aside) = aside {
+                    aside.put_back()?;
+                }
+                return Err(error);
+            }
+        }
+    }
+    let undo = match before {
+        Some(before) if !undo::too_large(&file) => match undo::State::read(&file) {
+            Ok(after) => Some(undo::remember(&root, &target, before, &after)),
+            Err(error) => {
+                // Says where the discarded file is when its place is taken.
+                if let Some(aside) = aside {
+                    aside.put_back()?;
+                }
+                return Err(error);
+            }
+        },
+        _ => None,
+    };
+    if let Some(aside) = aside {
+        aside.release();
+    }
+    let mut answer = json!({"ok":true,"output":output});
+    if let Some(undo) = undo {
+        answer["undo"] = json!(undo);
+    }
+    Ok(answer)
+}
+
+/// How the work tree's `target` differs from the index, as `git status` marks
+/// it (`?` for a new file); None when it does not, or git ignores it.
+async fn unstaged(root: &Path, target: &str) -> Result<Option<char>> {
+    let mut argv = args(&["status", "--porcelain", "-z", "--untracked-files=all", "--"]);
+    argv.push(literal(target));
+    let status = run(root, &argv).await?;
     if !status.ok {
         return Err(read_error(&status, "git status failed"));
     }
-    let argv = match status.stdout.split('\0').next().unwrap_or("") {
-        "" => bail!("nothing to discard in {target}"),
-        entry if entry.starts_with("??") => args(&["clean", "-f", "-q", "--", &target]),
-        _ => args(&["restore", "--worktree", "--", &target]),
-    };
-    let result = run(&root, &argv).await?;
-    if !result.ok {
-        bail!(
-            "{}",
-            format_action_error(
-                &format!("{}\n{}", result.stderr, result.stdout),
-                "git discard failed"
-            )
-        );
-    }
-    Ok(json!({"ok":true,"output":result.stdout}))
+    // Git names a file with `/` everywhere.
+    let name = target.replace(std::path::MAIN_SEPARATOR, "/");
+    Ok(porcelain(&status.stdout)
+        .iter()
+        .filter(|row| row["path"] == name.as_str())
+        .filter_map(|row| row["unstaged"].as_str()?.chars().next())
+        // Deleted in the index and written again, a file has a row for each.
+        .find(|mark| *mark != ' '))
 }
 
 /// `git.stage` (`add`) or `git.unstage` (`unstage`): one path, or else the
@@ -1205,10 +1327,11 @@ async fn stage(params: FileTarget, add: bool) -> Result<Value> {
     } else {
         args(&["reset", "-q", "HEAD", "--"])
     };
-    argv.push(target.clone());
+    argv.push(literal(&target));
     if !add {
         return act(&root, argv).await;
     }
+    let _alone = exclusive(&root).await;
     let mut skipped = conflicts::open(&root).await?;
     skipped.retain(|path| *path != target);
     if skipped.is_empty() {
@@ -1225,7 +1348,7 @@ async fn stage_others(root: &Path, target: &str, skipped: &[String]) -> Result<(
     /// Well inside what Windows takes as one command line.
     const COMMAND_BYTES: usize = 16 * 1024;
     let mut argv = args(&["status", "--porcelain", "-z", "--untracked-files=all"]);
-    argv.extend(["--no-renames".into(), "--".into(), target.to_owned()]);
+    argv.extend(["--no-renames".into(), "--".into(), literal(target)]);
     let status = run(root, &argv).await?;
     if !status.ok {
         return Err(read_error(&status, "git status failed"));

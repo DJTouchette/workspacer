@@ -122,6 +122,48 @@ so uncommitted work shows too. `base...HEAD` would leave it out.
   never fetched that branch the hub answers a `problem`, and Review asks again
   without it (`unusable`), once.
 
+## Staging and discarding part of a file (Rust hub and native app)
+
+`git.applyLines {cwd, path, oldPath?, action, diff, lines}` (`git/lines.rs`) and
+`git.undoDiscard {cwd, path, undo}` (`git/undo.rs`).
+
+- `diff` is the text `git.diff` answered and is only compared with a fresh one.
+  `lines` are line numbers of that text (`split('\n')`, from 0), which are also
+  native's `Diff::rows` indexes. The client never sends what to write.
+- New contents are put together from the file's own bytes, each shown line
+  checked at its place. `git apply` is not used for that: it looks for a hunk
+  elsewhere when it does not fit. It only writes the index, from a patch with the
+  whole file and no context, so it fits the exact entry that was read or fails
+  under git's own lock.
+- A picked added line takes the place of the removed line picked with it, so one
+  pair out of a changed block keeps the order.
+- Refused: `filter` and `working-tree-encoding` attributes, a text converter,
+  `ident` (discard), mixed endings under `core.autocrlf` (discard), lines that
+  are not UTF-8, links, submodules, binaries, conflicts, discarding from a
+  deleted file, a diff cut at `PATCH_LIMIT`. Only lines change: a new mode stays
+  unstaged. A line picked after a last line without a newline needs that line's
+  change too.
+- A discard moves the file into a `.workspacer-discard-*` folder beside it, looks
+  at it there and puts the new one in place without replacing anything. A write
+  that came in between is noticed. `Aside` puts the file back when dropped; if
+  its name was taken, the folder stays and the error says so.
+- What was thrown away is a blob in the object store. What an `undo` stands for
+  is only in the hub's memory (the last 200): a restart ends it, and a client
+  cannot forge one. The whole-file `git.discard` answers `undo` too, but none for
+  a file over 64 MB, so ask first there. A copy that fails for another reason
+  stops the discard. An undo makes missing folders again, never through a link.
+- Discards, undos, line changes and staging take turns per work tree
+  (`exclusive`): a file being discarded is out of its place for a moment, and
+  another call read that as a deletion.
+- Native: `review/stage_lines.rs`. `line_edits` offers this only while the rows
+  on screen are those of the diff slot's own text, which goes back unchanged. A
+  hunk's lines are read from that text (`diff::changes_under`), because the rows
+  stop at `MAX_ROWS`. Discards are kept as a stack: two in one file only undo in
+  that order. One that cannot be undone leaves room for another file's last one.
+  They are not in `extras.notice`, which the next read clears.
+- A path from a caller is a pattern to git unless it goes through `literal`:
+  `git clean -- 'a[1].txt'` deleted `a1.txt` as well.
+
 ## Line comments (native app)
 
 Design: `docs/branch-review.md`, Part 2. Model, message, storage and finding

@@ -13,6 +13,7 @@ use wks_native::{
     requests::WorkspaceRequest,
     shell::hub_settings::HubChange,
     workspace::projects::{self, Inspection, Patch, Registry, RegistryEntry},
+    workspace::requests::{GitAction, LinesAction},
 };
 
 /// A registry request as it settled: why it failed, and the snapshot it
@@ -881,8 +882,9 @@ async fn title_settings_round_trip_through_the_hub() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Changes' Branch view against the hub's own git handlers: the base it
-/// picks, every kind of file, and each file's diff as the view asks for it.
+/// Changes against the hub's own git handlers: the Branch view's base, every
+/// kind of file and each file's diff as it asks for it, then lines of a diff
+/// staged, discarded and put back.
 #[tokio::test]
 async fn a_branch_is_reviewed_against_its_base_through_the_hub() {
     let root = std::env::temp_dir().join(format!(
@@ -989,6 +991,57 @@ async fn a_branch_is_reviewed_against_its_base_through_the_hub() {
     let view = run_view(&controller, changes(Some("gone"))).await;
     let gone = view.workspace.branch_changes.ready().unwrap();
     assert!(gone.base.is_none() && gone.problem.is_some());
+
+    // Two lines not committed yet: stage the first, discard the second.
+    let now = format!("{old}committed\r\nnot yet\nnor this\n");
+    std::fs::write(repo.join("new.txt"), &now).unwrap();
+    let read = |staged| WorkspaceRequest::Diff {
+        cwd: cwd.clone(),
+        path: "new.txt".into(),
+        old_path: None,
+        staged,
+        untracked: false,
+    };
+    let change = |view: &View, action, line: &str| {
+        let diff = view.workspace.diff.value.clone().unwrap();
+        let at = diff.text.split('\n').position(|l| l == line).unwrap();
+        WorkspaceRequest::Git(GitAction::Lines {
+            cwd: cwd.clone(),
+            path: "new.txt".into(),
+            old_path: None,
+            action,
+            diff,
+            lines: vec![at],
+        })
+    };
+    let view = run_view(&controller, read(false)).await;
+    let stale = change(&view, LinesAction::Discard, "+nor this");
+    let stage = change(&view, LinesAction::Stage, "+not yet");
+    let view = run_view(&controller, stage).await;
+    assert_eq!(view.workspace.git_action.error, None);
+    let view = run_view(&controller, read(true)).await;
+    let staged = view.workspace.diff.ready().unwrap().text.clone();
+    assert!(staged.contains("\n+not yet\n") && !staged.contains("nor this"));
+    // The diff read before that is no longer the file's.
+    let view = run_view(&controller, stale).await;
+    let refused = view.workspace.git_action.error.clone().unwrap();
+    assert!(refused.contains("changed since"), "{refused}");
+
+    let view = run_view(&controller, read(false)).await;
+    let discard = change(&view, LinesAction::Discard, "+nor this");
+    let view = run_view(&controller, discard).await;
+    assert_eq!(view.workspace.git_action.error, None);
+    let undo = view.workspace.git_action.ready().unwrap().undo.clone();
+    let left = std::fs::read_to_string(repo.join("new.txt")).unwrap();
+    assert_eq!(left, now.replace("nor this\n", ""));
+    let back = WorkspaceRequest::Git(GitAction::UndoDiscard {
+        cwd: cwd.clone(),
+        path: "new.txt".into(),
+        undo: undo.unwrap(),
+    });
+    let view = run_view(&controller, back).await;
+    assert_eq!(view.workspace.git_action.error, None);
+    assert_eq!(std::fs::read_to_string(repo.join("new.txt")).unwrap(), now);
     drop(views);
     drop(controller);
     host.shutdown().await.unwrap();
