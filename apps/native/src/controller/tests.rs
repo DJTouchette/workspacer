@@ -4135,6 +4135,48 @@ mod session_move_tests {
     }
 
     #[tokio::test]
+    async fn a_failed_read_keeps_the_last_list_and_is_made_again() {
+        let mut ctl = connected().await;
+        answer(&mut ctl, "moves", Ok(list("stopped", 30))).await;
+        ctl.event(changed(None)).await;
+        answer(&mut ctl, "moves", Err(anyhow!("too slow"))).await;
+        let known = Some((State::Stopped, 30));
+        assert_eq!(shown(&ctl), known);
+        assert_eq!(ctl.view.topology.moves_failure(), Some("too slow"));
+        // Not at once, and later each time.
+        ctl.maintain();
+        assert!(!ctl.view.topology.moves.is_loading());
+        let waited = |ctl: &mut ControllerLoop, seconds: u64| {
+            let (since, _) = ctl.moves_failed.as_mut().unwrap();
+            *since = Instant::now() - Duration::from_secs(seconds);
+        };
+        waited(&mut ctl, 6);
+        ctl.maintain();
+        assert!(ctl.view.topology.moves.is_loading());
+        assert_eq!(shown(&ctl), known, "while it is read again");
+        answer(&mut ctl, "moves", Ok(json!("nonsense"))).await;
+        assert_eq!(shown(&ctl), known);
+        assert!(ctl.view.topology.moves_failure().is_some());
+        waited(&mut ctl, 6);
+        ctl.maintain();
+        assert!(!ctl.view.topology.moves.is_loading());
+        waited(&mut ctl, 11);
+        ctl.maintain();
+        answer(&mut ctl, "moves", Ok(json!({"moves": []}))).await;
+        assert_eq!(shown(&ctl), None, "an empty list is an answer");
+        assert_eq!(ctl.view.topology.moves_failure(), None);
+        assert!(ctl.moves_failed.is_none());
+
+        // Another connection shows nothing of this one's.
+        ctl.event(changed(None)).await;
+        answer(&mut ctl, "moves", Ok(list("stopped", 30))).await;
+        ctl.event(Event::Disconnected("gone".into())).await;
+        ctl.event(Event::Connected).await;
+        answer(&mut ctl, "moves", Err(anyhow!("too slow"))).await;
+        assert!(ctl.view.topology.moves().is_none());
+    }
+
+    #[tokio::test]
     async fn a_hub_without_moves_is_not_asked() {
         let mut ctl = connected().await;
         answer(&mut ctl, "moves", Ok(list("sending", 10))).await;

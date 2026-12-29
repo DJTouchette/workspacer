@@ -28,6 +28,18 @@ pub(in crate::ui) enum Screen {
     Tickets,
 }
 
+/// All the keyboard does while a session's move is on top.
+fn move_dialog_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
+    shell
+        .on_action(cx.listener(|this, _: &NormalMode, window, cx| this.normal_mode(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &DialogTab, window, cx| this.move_dialog_tab(true, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &DialogTabBack, window, cx| {
+            this.move_dialog_tab(false, window, cx)
+        }))
+}
+
 /// From one chat of a split to the next.
 fn step_keys(shell: Div, cx: &mut Context<Workspace>) -> Div {
     shell
@@ -807,7 +819,10 @@ impl Workspace {
 
     pub(in crate::ui) fn shell(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let viewer = self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx);
+        // Its keys are its own: no letter reaches the chat it covers.
+        let moving = self.moving_open();
+        let viewer = !moving
+            && (self.viewer_owns_keys(window, cx) || self.side_viewer_owns_keys(window, cx));
         let owns = self.owns_window();
         div()
             .relative()
@@ -836,7 +851,9 @@ impl Workspace {
             .children(self.render_quote_pick(cx))
             .children(self.render_diff_pick(cx))
             .children(self.render_comment_editor(cx))
-            .key_context(if viewer {
+            .key_context(if moving {
+                "MoveDialog"
+            } else if viewer {
                 "FileViewer"
             } else {
                 let normal = self.settings.vim_navigation && self.focus.is_focused(window);
@@ -883,7 +900,9 @@ impl Workspace {
             // workspace's actions exist: no binding matches the composer,
             // sidebar or conversation, and only the viewer's own keys work.
             .map(|shell| {
-                if viewer {
+                if moving {
+                    move_dialog_keys(shell, cx)
+                } else if viewer {
                     // But the way out of a file over one of several chats.
                     shell.when(owns, |shell| step_keys(shell, cx))
                 } else {

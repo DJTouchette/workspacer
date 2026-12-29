@@ -625,3 +625,217 @@ fn nothing_runs_out_of_a_narrow_window(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// A permission request waits in the chat behind the dialog.
+#[gpui::test]
+fn no_key_reaches_the_chat_behind_the_dialog(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(900.)));
+    let mut now = view("s1", json!([]));
+    {
+        let session = &mut Arc::make_mut(&mut now.sessions.roster)[0];
+        session.provider = "claude".into();
+        session.approval = Some(wks_native::wire::dto::session::approval(
+            &json!({"toolName": "Bash", "toolInput": {"command": "ls"}}),
+        ));
+        session.pending_request_id = Some("r1".into());
+    }
+    show(&workspace, &mut visual, now.clone());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings.vim_navigation = true;
+            window.focus(&this.focus);
+            cx.notify()
+        })
+    });
+    redraw(&mut visual);
+    assert!(on_screen(&mut visual, "decision-keys"), "they work now");
+    std::thread::sleep(crate::ui::conversation::decisions::KEY_GUARD);
+
+    let keys = "y x i n j k t v a g s / ctrl-enter ctrl-k ctrl-n ctrl-l g c y x i";
+    let nothing = |visual: &mut VisualTestContext,
+                   commands: &mut tokio::sync::mpsc::Receiver<Command>,
+                   at: &str| {
+        let before = workspace.read_with(visual, |this, _| (this.screen, this.settings.clone()));
+        let _ = effects(commands);
+        visual.simulate_keystrokes(keys);
+        visual.simulate_input("typed");
+        visual.simulate_keystrokes("ctrl-enter");
+        redraw(visual);
+        let did = effects(commands);
+        assert!(did.is_empty(), "{at}: {} commands", did.len());
+        assert!(on_screen(visual, "move-dialog"), "{at}");
+        assert!(!on_screen(visual, "decision-keys"), "{at}");
+        workspace.read_with(visual, |this, cx| {
+            assert!(before.0 == this.screen && before.1 == this.settings, "{at}");
+            assert!(!this.new_session, "{at}");
+            assert_eq!(this.composer.read(cx).value(), "", "{at}");
+        });
+    };
+    open_dialog(&workspace, &mut visual, "s1");
+    nothing(&mut visual, &mut commands, "being checked");
+    put(
+        &mut now,
+        2,
+        TopologyRequest::MoveCheck(to_studio()),
+        Ok(checked(json!({}))),
+    );
+    show(&workspace, &mut visual, now.clone());
+    nothing(&mut visual, &mut commands, "checked");
+    // Something behind it takes the focus: it does not keep it.
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.focus_editor(window, cx)));
+    redraw(&mut visual);
+    nothing(&mut visual, &mut commands, "after a focus behind it");
+
+    // Tab goes round the dialog's own controls, and Enter presses one.
+    let inside = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            let focus = workspace.read(cx).linked.moving.focus_handle().unwrap();
+            assert!(focus.contains_focused(window, cx) && !focus.is_focused(window));
+            window.focused(cx).unwrap()
+        })
+    };
+    visual.simulate_keystrokes("tab");
+    let first = inside(&mut visual);
+    let mut stops = 1;
+    loop {
+        visual.simulate_keystrokes("tab");
+        if inside(&mut visual) == first {
+            break;
+        }
+        stops += 1;
+        assert!(stops < 50);
+    }
+    assert!(stops >= 5, "machine, three briefs, two buttons: {stops}");
+    visual.simulate_keystrokes("shift-tab");
+    inside(&mut visual);
+    let _ = effects(&mut commands);
+    press(&mut visual, "enter");
+    assert!(started(&mut commands).is_some(), "the last is Continue");
+    redraw(&mut visual);
+    // What was pressed is off now, and the keys still go nowhere else.
+    nothing(&mut visual, &mut commands, "sent");
+    assert!(on_screen(&mut visual, "move-dialog"));
+
+    // The one that follows a move is the same.
+    put(
+        &mut now,
+        3,
+        TopologyRequest::Moves,
+        Ok(moves(json!([row(json!({"state": "stopped"}))]))),
+    );
+    show(&workspace, &mut visual, now);
+    assert!(on_screen(&mut visual, "move-status"));
+    nothing(&mut visual, &mut commands, "followed");
+    press(&mut visual, "escape");
+    redraw(&mut visual);
+    assert!(!on_screen(&mut visual, "move-dialog"));
+    assert!(on_screen(&mut visual, "decision-keys"), "and back again");
+}
+
+/// Two starts at once: the slot holds one, and drops the other.
+#[gpui::test]
+fn a_second_start_waits_for_the_answer_of_the_first(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut now = view("s1", json!([]));
+    let other = || TopologyRequest::MoveStart(Ask::new(THERE.into(), None));
+    let out = |number| RequestState {
+        number,
+        request: other().into(),
+        loading: true,
+        error: None,
+        value: Arc::default(),
+    };
+    now.put_request(out(5));
+    show(&workspace, &mut visual, now.clone());
+    open_dialog(&workspace, &mut visual, "s1");
+    put(
+        &mut now,
+        6,
+        TopologyRequest::MoveCheck(to_studio()),
+        Ok(checked(json!({"fullAccessNow": true}))),
+    );
+    show(&workspace, &mut visual, now.clone());
+    assert!(on_screen(&mut visual, "move-start-busy"));
+    let _ = effects(&mut commands);
+    click(&mut visual, "move-start");
+    assert_eq!(started(&mut commands), None);
+
+    put(&mut now, 5, other(), Err("no"));
+    show(&workspace, &mut visual, now.clone());
+    assert!(!on_screen(&mut visual, "move-start-busy"));
+    assert!(
+        !on_screen(&mut visual, "move-start-error"),
+        "not its answer"
+    );
+    click(&mut visual, "move-start");
+    assert_eq!(started(&mut commands), Some(to_studio()));
+    // What was sent is what counts from here on.
+    redraw(&mut visual);
+    let access = visual.debug_bounds("move-full-access").unwrap();
+    let switch = gpui::point(access.right() - px(12.), access.top() + px(10.));
+    visual.simulate_click(switch, Default::default());
+    let on = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| this.linked.moving.full_access())
+    };
+    assert_eq!(on(&visual), Some(false));
+
+    // Another start got there first, so this one was dropped.
+    now.put_request(out(7));
+    show(&workspace, &mut visual, now.clone());
+    assert!(!on_screen(&mut visual, "move-start-error"));
+    put(&mut now, 7, other(), Ok(json!({"moveId": "m9"})));
+    show(&workspace, &mut visual, now);
+    assert!(
+        on_screen(&mut visual, "move-start"),
+        "the other is not followed"
+    );
+    assert!(on_screen(&mut visual, "move-start-error"));
+    visual.simulate_click(switch, Default::default());
+    assert_eq!(on(&visual), Some(true), "live again");
+}
+
+/// A list that could not be read says nothing of any move.
+#[gpui::test]
+fn a_move_is_not_gone_because_the_list_was_not_read(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let stopped = json!({"state": "stopped", "why": "studio does not answer."});
+    let mut now = view("s1", json!([row(stopped)]));
+    now.topology.last_moves = now.topology.moves.value.clone();
+    show(&workspace, &mut visual, now.clone());
+    put(&mut now, 2, TopologyRequest::Moves, Err("too slow"));
+    show(&workspace, &mut visual, now.clone());
+    for part in [
+        "move-card",
+        "move-why",
+        "move-card-resume",
+        "move-card-cancel",
+        "move-list-error",
+    ] {
+        assert!(on_screen(&mut visual, part), "{part}");
+    }
+    click(&mut visual, "move-details");
+    now.topology.last_moves = None;
+    show(&workspace, &mut visual, now.clone());
+    assert!(on_screen(&mut visual, "move-unread"));
+    assert!(!on_screen(&mut visual, "move-gone"));
+    put(&mut now, 3, TopologyRequest::Moves, Ok(moves(json!([]))));
+    show(&workspace, &mut visual, now);
+    assert!(on_screen(&mut visual, "move-gone"));
+}
+
+#[gpui::test]
+fn a_move_that_ended_by_itself_says_why(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let why = "Nobody continued this move for 7 days.";
+    for state in ["cancelled", "done"] {
+        let over = json!([row(json!({"state": state, "why": why}))]);
+        show(&workspace, &mut visual, view("s1", over));
+        assert!(on_screen(&mut visual, "move-card"), "{state}");
+        assert!(on_screen(&mut visual, "move-why"), "{state}");
+    }
+    // One the user cancelled has nothing to tell.
+    let plain = json!([row(json!({"state": "cancelled"}))]);
+    show(&workspace, &mut visual, view("s1", plain));
+    assert!(!on_screen(&mut visual, "move-card"));
+}

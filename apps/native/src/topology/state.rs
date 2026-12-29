@@ -6,6 +6,7 @@ use crate::topology::hosts::{Item, Live, Snapshot, Targets};
 use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
 use crate::topology::session_move::{Begun, Checked, Moves};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub struct TopologyState {
@@ -41,6 +42,8 @@ pub struct TopologyState {
     pub move_start: Slot<Begun, TopologyRequest>,
     /// The hub's moves; read through [`TopologyState::moves`].
     pub moves: Slot<Moves, TopologyRequest>,
+    /// The last list of this connection, for when a later read fails.
+    pub last_moves: Option<Arc<Moves>>,
     /// A move gone on with or cancelled.
     pub move_act: Slot<Begun, TopologyRequest>,
 }
@@ -78,10 +81,27 @@ impl TopologyState {
         newest([&self.remote, &self.remote_action])
     }
 
-    /// The moves this hub last listed, also while they are read again.
-    /// `None` until it answered: a hub that has none answers with none.
+    /// The moves this hub last listed, also while they are read again or
+    /// after that failed. `None` until it answered: a hub that has none
+    /// answers with none.
     pub fn moves(&self) -> Option<&Moves> {
-        self.moves.value.as_deref()
+        self.moves.value.as_deref().or(self.last_moves.as_deref())
+    }
+
+    /// Why the last read of them failed. It is made again after a while.
+    pub fn moves_failure(&self) -> Option<&str> {
+        let slot = &self.moves;
+        let settled = slot.request.is_some() && !slot.loading;
+        (settled && slot.value.is_none()).then(|| {
+            slot.failure()
+                .unwrap_or("the hub's answer was not understood.")
+        })
+    }
+
+    /// Another hub's moves are never shown as this one's.
+    pub fn forget_moves(&mut self) {
+        self.moves = Default::default();
+        self.last_moves = None;
     }
 
     /// The newest list of phone-notification devices, from a read or a test.

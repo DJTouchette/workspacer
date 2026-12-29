@@ -319,6 +319,30 @@ fn left_behind(row: &Value) -> Vec<Left> {
     left
 }
 
+/// Whether something of a kind [`left_behind`] does not know stays.
+fn unknown_left(row: &Value) -> bool {
+    const KNOWN: [&str; 12] = [
+        "ignored",
+        "submodulesUnproven",
+        "submodules",
+        "branches",
+        "tags",
+        "stashes",
+        "lfsFiles",
+        "lfsContents",
+        "lfsUnchecked",
+        "emptyFolders",
+        "unmarkedFiles",
+        "lineEndings",
+    ];
+    let none =
+        |value: &Value| value.is_null() || *value == false || *value == 0 || value["count"] == 0;
+    row.as_object().is_some_and(|row| {
+        row.iter()
+            .any(|(key, value)| !KNOWN.contains(&key.as_str()) && !none(value))
+    })
+}
+
 /// What a move would do (`sessions.moveCheck`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Checked {
@@ -341,9 +365,11 @@ impl Reply for Checked {
         reply["sessionId"].as_str()?;
         let left = left_behind(&reply["staysBehind"]);
         let mut notes = lines(reply, "notes");
-        // Shown as a list, and as the switch.
+        // Shown as a list, and as the switch. What a newer hub leaves behind
+        // is only in its sentence.
+        let listed = !left.is_empty() && !unknown_left(&reply["staysBehind"]);
         notes.retain(|note| {
-            !(!left.is_empty() && note.starts_with("These do not come along")
+            !(listed && note.starts_with("These do not come along")
                 || note.starts_with("This session runs without asking"))
         });
         let candidates = reply["candidates"].as_array().into_iter().flatten();
@@ -408,6 +434,8 @@ impl Act {
 /// How far a move is, in the hub's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
+    /// One a newer hub added.
+    Other,
     Checking,
     Sending,
     Unpacked,
@@ -418,16 +446,17 @@ pub enum State {
 }
 
 impl State {
-    /// A state a newer hub added is one of a move that goes on.
+    /// One this client does not know is taken for a move that goes on.
     fn parse(value: &Value) -> Self {
         match value.as_str().unwrap_or_default() {
+            "checking" => Self::Checking,
             "packed" | "sending" => Self::Sending,
             "unpacked" => Self::Unpacked,
             "started" => Self::Started,
             "done" => Self::Done,
             "stopped" => Self::Stopped,
             "cancelled" => Self::Cancelled,
-            _ => Self::Checking,
+            _ => Self::Other,
         }
     }
 }
@@ -556,6 +585,7 @@ impl Move {
                 "The agent writes notes for the new one".to_owned()
             }
             State::Checking => "Getting the work ready".to_owned(),
+            State::Other => format!("Moving to {to}"),
             State::Sending if self.total > 0 && self.sent >= self.total => {
                 format!("Unpacking on {to}")
             }
@@ -839,7 +869,7 @@ mod tests {
             (left, checked.notes.len())
         };
         let names: Vec<_> = (0..9).map(|n| format!("f{n}")).collect();
-        let (shown, notes) = left(json!({
+        let mut stays = json!({
             "ignored": {"count": 12, "names": names, "bytes": 2048, "bytesComplete": false},
             "stashes": 2, "lfsFiles": 1, "unmarkedFiles": 1, "lineEndings": 3,
             "branches": {"count": 1, "names": ["old"]}, "tags": {"count": 1, "names": ["v1"]},
@@ -847,8 +877,9 @@ mod tests {
             "submodules": {"count": 2, "names": ["a", "b"]},
             "submodulesUnproven": {"count": 1, "names": ["b"]},
             "emptyFolders": {"count": 1, "names": ["tmp"]},
-            "somethingNew": 9,
-        }));
+            "somethingNew": {"count": 0, "names": []},
+        });
+        let (shown, notes) = left(stays.clone());
         assert_eq!(notes, 1, "what is listed is not said twice");
         assert_eq!(shown.len(), 12);
         assert_eq!(shown[0].0, "Files that git ignores (over 2.0 KB)");
@@ -858,6 +889,9 @@ mod tests {
         assert_eq!(shown[2].1, "a and b");
         let empty = json!({"tags": {"count": 0, "names": []}, "lfsUnchecked": false});
         assert_eq!(left(empty), (Vec::new(), 2));
+        // Of a kind this client cannot list: the hub's sentence has it.
+        stays["somethingNew"] = json!({"count": 1, "names": ["x"]});
+        assert_eq!(left(stays), (shown, 2));
         // Nothing this client can list: the hub's sentence stays.
         assert_eq!(left(json!({"somethingNew": 9})), (Vec::new(), 2));
         assert!(Checked::parse(&json!({"error": "no"})).is_none());
@@ -934,7 +968,9 @@ mod tests {
         let cancelling = moved(json!({"cancelling": true}));
         assert!(!cancelling.cancellable() && cancelling.progress().is_none());
         // A state from a newer hub is one that goes on.
-        assert!(!moved(json!({"state": "polishing"})).over());
+        let new = moved(json!({"state": "polishing"}));
+        assert!(!new.over() && new.cancellable());
+        assert_eq!(new.headline(), "Moving to studio");
 
         let old = moved(json!({"moveId": "m0", "state": "cancelled"}));
         let moves = Moves(vec![done.clone(), old]);

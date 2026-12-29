@@ -39,20 +39,6 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// The same, once the engine has put its own checkpoint of the last turn
-/// away: it settles a moment after the turn, and is not part of a move.
-async fn at_rest(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut last = everything(root);
-    loop {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let now = everything(root);
-        if now == last {
-            return now;
-        }
-        last = now;
-    }
-}
-
 /// The second machine's app, in a process of its own: this test again, with
 /// [`STUDIO`] set. It answers each line it is sent with one line.
 struct Studio {
@@ -135,21 +121,54 @@ impl Studio {
     }
 }
 
-/// Every file under `root`, git's own included.
+/// Every file under `root`, git's own included, except what comes and goes
+/// there with the engine's checkpoint of a turn, at a time of its own: its
+/// refs, a temporary index, and objects while git writes them.
 fn everything(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let refs = root.join(".git/refs/workspacer");
+    let passing = |path: &Path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        path == refs
+            || ["workspacer-checkpoint-", "tmp_"]
+                .iter()
+                .any(|p| name.starts_with(p))
+    };
     let (mut all, mut open) = (BTreeMap::new(), vec![root.to_owned()]);
     while let Some(folder) = open.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
+            if passing(&path) {
+                continue;
+            }
             if entry.file_type().unwrap().is_dir() {
                 open.push(path);
-            } else {
-                all.insert(path.clone(), std::fs::read(path).unwrap());
+                continue;
+            }
+            match std::fs::read(&path) {
+                Ok(bytes) => drop(all.insert(path, bytes)),
+                // Gone since it was listed; one that should be there is
+                // missed in the comparison.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{path:?}: {error}"),
             }
         }
     }
     all
+}
+
+/// Every file is there as it was, and only git objects, which a checkpoint
+/// makes, are new.
+fn assert_untouched(before: &BTreeMap<PathBuf, Vec<u8>>, project: &Path) {
+    let after = everything(project);
+    for (path, was) in before {
+        assert!(after.get(path) == Some(was), "{path:?} was changed");
+    }
+    let objects = project.join(".git/objects");
+    let added = after
+        .keys()
+        .find(|path| !before.contains_key(*path) && !path.starts_with(&objects));
+    assert_eq!(added, None);
 }
 
 /// One machine: the app, and the project it has.
@@ -447,12 +466,9 @@ async fn a_session_goes_on_there_and_another_comes_here() {
     let left: Vec<_> = checked.left.iter().map(|l| l.names.as_str()).collect();
     assert_eq!(left, ["secret.env", "main"], "{checked:#?}");
 
-    let before = at_rest(&desk.project).await;
+    let before = everything(&desk.project);
     let done = desk.go(&ask).await;
-    assert!(
-        everything(&desk.project) == before,
-        "the original's folder is as it was, git's own files included"
-    );
+    assert_untouched(&before, &desk.project);
     let new = done.new_session.unwrap().to_string();
     assert_eq!(federation::host_of(&new), Some("studio"));
     let arrived = desk.idle(&new).await;
@@ -488,18 +504,9 @@ async fn a_session_goes_on_there_and_another_comes_here() {
     let mut ask = Ask::new(far.as_str().into(), None);
     let checked = desk.check(&ask).await;
     pick(&mut ask, &checked, &desk.project);
-    let before = at_rest(&studio.project).await;
+    let before = everything(&studio.project);
     let done = desk.go(&ask).await;
-    let after = everything(&studio.project);
-    // The agent's turn for the notes adds a checkpoint to git's folder.
-    let ours = studio.project.join(".git");
-    for (path, was) in &before {
-        assert!(after.get(path) == Some(was), "{path:?} was changed");
-    }
-    let added = after
-        .keys()
-        .find(|p| !before.contains_key(*p) && !p.starts_with(&ours));
-    assert_eq!(added, None);
+    assert_untouched(&before, &studio.project);
     let new = done.new_session.unwrap().to_string();
     assert_eq!(federation::host_of(&new), None);
     let here = desk.idle(&new).await;

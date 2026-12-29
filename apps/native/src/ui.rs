@@ -491,6 +491,8 @@ actions!(
         ZoomOut,
         ZoomReset,
         ViewerTab,
+        DialogTab,
+        DialogTabBack,
         ViewerToggleSource,
         ViewerFind,
         FindInChat,
@@ -685,6 +687,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-r", Refresh, Some("Workspace")),
         // The file viewer is modal: Tab must not walk focus out to the
         // covered composer or sidebar.
+        // "Continue on another machine": Escape, Tab between its controls, and
+        // nothing of the chat behind it.
+        KeyBinding::new("escape", NormalMode, Some("MoveDialog")),
+        KeyBinding::new("tab", DialogTab, Some("MoveDialog")),
+        KeyBinding::new("shift-tab", DialogTabBack, Some("MoveDialog")),
         KeyBinding::new("tab", ViewerTab, Some("FileViewer")),
         KeyBinding::new("shift-tab", ViewerTab, Some("FileViewer")),
         // Markdown documents: rendered preview ⇄ source, and Ctrl+F from
@@ -2409,7 +2416,7 @@ impl Workspace {
         self.sync_earlier(cx);
         if self.owns_window() {
             self.sync_linked(window, cx);
-            self.sync_moving(window, cx);
+            self.sync_moving(cx);
         }
         // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
@@ -3498,6 +3505,7 @@ impl Render for Workspace {
             self.settle_split(window, cx);
         }
         self.settle_own_window(window);
+        self.hold_move_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);

@@ -5,7 +5,7 @@
 //! asks for it and reads how it stands, so closing any of it loses nothing.
 use super::*;
 use gpui::{AnyElement, FontWeight, deferred, relative};
-use gpui_component::switch::Switch;
+use gpui_component::{Disableable as _, switch::Switch};
 use wks_native::kernel::{SessionId, methods};
 use wks_native::requests::TopologyRequest;
 use wks_native::topology::federation as fed;
@@ -20,8 +20,23 @@ const TOLD_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 #[derive(Default)]
 pub(in crate::ui) struct MoveUi {
     dialog: Option<Dialog>,
+    /// What has the keyboard while the dialog is open.
+    focus: Option<gpui::FocusHandle>,
     /// Finished moves whose card was put away in this chat.
     dismissed: std::collections::BTreeSet<String>,
+}
+
+#[cfg(test)]
+impl MoveUi {
+    pub(in crate::ui) fn focus_handle(&self) -> Option<gpui::FocusHandle> {
+        self.focus.clone()
+    }
+    pub(in crate::ui) fn full_access(&self) -> Option<bool> {
+        match self.dialog.as_ref()? {
+            Dialog::Choose(choice) => Some(choice.ask.full_access),
+            Dialog::Follow(_) => None,
+        }
+    }
 }
 
 enum Dialog {
@@ -41,8 +56,8 @@ struct Choice {
     checked_after: Option<u64>,
     /// The connection it was made on.
     connection: u64,
-    /// The start sent, likewise.
-    started_after: Option<u64>,
+    /// The start sent: past which number its answer is, and what it asks.
+    started: Option<(u64, Ask)>,
     /// Why the hub did not start it.
     refused: String,
 }
@@ -124,7 +139,7 @@ impl Workspace {
             before: None,
             checked_after: None,
             connection: 0,
-            started_after: None,
+            started: None,
             refused: String::new(),
         }));
         // Which machines take work from here may have changed since.
@@ -132,8 +147,7 @@ impl Workspace {
             self.command(Command::Request(TopologyRequest::PeerConfig.into()), cx);
         }
         self.check_move(cx);
-        // Escape closes it, wherever the focus was.
-        window.focus(&self.focus);
+        self.hold_move_focus(window, cx);
         cx.notify();
     }
 
@@ -145,7 +159,7 @@ impl Workspace {
             return;
         }
         self.linked.moving.dialog = Some(Dialog::Follow(id));
-        window.focus(&self.focus);
+        self.hold_move_focus(window, cx);
         cx.notify();
     }
 
@@ -158,11 +172,55 @@ impl Workspace {
         open
     }
 
-    /// Escape reaches the window again: what was pressed may be gone from the
-    /// dialog in the next frame, and a key goes nowhere from there.
-    fn refocus_moving(&self, window: &mut Window) {
-        if self.linked.moving.dialog.is_some() {
-            window.focus(&self.focus);
+    pub(in crate::ui) fn moving_open(&self) -> bool {
+        self.linked.moving.dialog.is_some()
+    }
+
+    /// The keyboard stays in the dialog while it is open, also when what had
+    /// it is gone from the dialog, and goes back to the window afterwards.
+    pub(in crate::ui) fn hold_move_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What asks before the window closes is above it.
+        let above = self.extras.closing.asking.is_some();
+        let moving = &mut self.linked.moving;
+        if moving.dialog.is_none() {
+            if let Some(focus) = moving.focus.take()
+                && focus.contains_focused(window, cx)
+            {
+                window.focus(&self.focus);
+            }
+            return;
+        }
+        let focus = moving.focus.get_or_insert_with(|| cx.focus_handle());
+        if !above && !focus.is_focused(window) && !focus.contains_focused(window, cx) {
+            window.focus(focus);
+        }
+    }
+
+    /// To the next control of the dialog, and round.
+    pub(in crate::ui) fn move_dialog_tab(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.linked.moving.focus.clone() else {
+            return;
+        };
+        let mut first = None;
+        loop {
+            match forward {
+                true => window.focus_next(),
+                false => window.focus_prev(),
+            }
+            let now = window.focused(cx);
+            if now.is_none() || now == first {
+                window.focus(&focus);
+                return;
+            }
+            if !focus.is_focused(window) && focus.contains_focused(window, cx) {
+                return;
+            }
+            first = first.or(now);
         }
     }
 
@@ -213,7 +271,8 @@ impl Workspace {
         let Check::Ready(checked) = self.move_checked(choice) else {
             return;
         };
-        if choice.started_after.is_some()
+        if choice.started.is_some()
+            || self.view.topology.move_start.is_loading()
             || (checked.project.is_none() && choice.ask.project.is_none())
         {
             return;
@@ -222,18 +281,18 @@ impl Workspace {
         ask.full_access &= checked.full_access_now;
         let after = self.view.topology.move_start.number;
         if let Some(Dialog::Choose(choice)) = &mut self.linked.moving.dialog {
-            choice.started_after = Some(after);
+            choice.started = Some((after, ask.clone()));
             choice.refused.clear();
         }
         self.command(Command::Request(TopologyRequest::MoveStart(ask).into()), cx);
         cx.notify();
     }
 
-    fn pick_brief(&mut self, brief: Brief, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_brief(&mut self, brief: Brief, cx: &mut Context<Self>) {
         let Some(Dialog::Choose(choice)) = &self.linked.moving.dialog else {
             return;
         };
-        if choice.started_after.is_some() || choice.ask.brief == brief {
+        if choice.started.is_some() || choice.ask.brief == brief {
             return;
         }
         let before = match self.move_checked(choice) {
@@ -245,7 +304,6 @@ impl Workspace {
             choice.before = before.or(choice.before.take());
         }
         self.check_move(cx);
-        self.refocus_moving(window);
     }
 
     fn act_on_move(&mut self, id: String, act: Act, cx: &mut Context<Self>) {
@@ -257,7 +315,7 @@ impl Workspace {
 
     /// A new view: a start that settled, a move that is now listed, a
     /// connection the check on screen was not made on.
-    pub(in crate::ui) fn sync_moving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn sync_moving(&mut self, cx: &mut Context<Self>) {
         let Some(Dialog::Choose(choice)) = &self.linked.moving.dialog else {
             return;
         };
@@ -271,27 +329,35 @@ impl Workspace {
         // so was lost.
         let open = topology.moves().and_then(|moves| moves.open(session));
         let start = &topology.move_start;
-        let settled = choice
-            .started_after
-            .is_some_and(|after| start.number > after && !start.is_loading());
-        let begun = start.ready().filter(|_| settled).map(|begun| &begun.id);
+        let sent = choice.started.as_ref();
+        let ours = sent.is_some_and(|(after, ask)| {
+            start.number > *after
+                && matches!(&start.request, Some(TopologyRequest::MoveStart(of)) if of == ask)
+        });
+        let begun = start.ready().filter(|_| ours).map(|begun| &begun.id);
         if let Some(id) = open.map(|m| &m.id).or(begun) {
             self.linked.moving.dialog = Some(Dialog::Follow(id.clone()));
-            self.refocus_moving(window);
             return;
         }
-        let why = settled.then(|| {
-            start
-                .failure()
-                .unwrap_or("The move did not start.")
-                .to_owned()
-        });
+        let lost = choice.connection != self.view.shell.connection;
+        let why = match sent {
+            None => None,
+            Some(_) if start.is_loading() => None,
+            Some(_) if ours => Some(start.failure().unwrap_or("The move did not start.")),
+            // Another start was still out when it was sent, or the connection
+            // was gone: it never left this client.
+            Some((after, _)) if start.number > *after || lost => {
+                Some("The move was not sent. Try again.")
+            }
+            Some(_) => None,
+        };
+        let why = why.map(str::to_owned);
         let again = choice.complete()
-            && choice.started_after.is_none()
+            && choice.started.is_none()
             && self.view.shell.connected
             && (choice.checked_after.is_none() || choice.connection != self.view.shell.connection);
         if let (Some(why), Some(Dialog::Choose(choice))) = (why, &mut self.linked.moving.dialog) {
-            choice.started_after = None;
+            choice.started = None;
             choice.refused = why;
         } else if again {
             if let Some(Dialog::Choose(choice)) = &mut self.linked.moving.dialog {
@@ -376,7 +442,7 @@ impl Workspace {
                     )
                     .child(div().flex_shrink_0().child(label))
             }))
-            .when(m.stopped() && !m.why.is_empty(), |d| {
+            .when(!m.why.is_empty() && (m.stopped() || m.over()), |d| {
                 d.child(
                     div()
                         .debug_selector(|| "move-why".into())
@@ -389,6 +455,20 @@ impl Workspace {
                 chrome::notice_line(why, chrome::Tone::Error, p)
                     .debug_selector(|| "move-act-error".into())
             }))
+            .children(self.moves_unread().filter(|_| !m.over()).map(|why| {
+                chrome::notice_line(
+                    format!("This may be out of date. {why}"),
+                    chrome::Tone::Warning,
+                    p,
+                )
+                .debug_selector(|| "move-list-error".into())
+            }))
+    }
+
+    /// Why the hub's list could not be read just now; it is asked again.
+    fn moves_unread(&self) -> Option<String> {
+        let why = self.view.topology.moves_failure()?;
+        Some(format!("How the move stands could not be read: {why}"))
     }
 
     /// Why this move could not be gone on with or cancelled just now.
@@ -419,9 +499,8 @@ impl Workspace {
                 self.button(cancel, "Cancel the move", can)
                     .debug_selector(move || cancel.into())
                     .when(can, |d| {
-                        d.on_click(cx.listener(move |this, _, window, cx| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
                             this.act_on_move(id.clone(), Act::Cancel, cx);
-                            this.refocus_moving(window);
                         }))
                     }),
             );
@@ -433,9 +512,8 @@ impl Workspace {
                 self.primary_button(resume, "Continue", can)
                     .debug_selector(move || resume.into())
                     .when(can, |d| {
-                        d.on_click(cx.listener(move |this, _, window, cx| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
                             this.act_on_move(id.clone(), Act::Resume, cx);
-                            this.refocus_moving(window);
                         }))
                     }),
             );
@@ -485,7 +563,7 @@ impl Workspace {
             // A mark says where it went; without one the move itself has to.
             let told = m.over()
                 && (went.is_some()
-                    || m.state == State::Cancelled && m.notes.is_empty()
+                    || m.state == State::Cancelled && m.notes.is_empty() && m.why.is_empty()
                     || self.linked.moving.dismissed.contains(&m.id)
                     || wks_native::conversation::timing::now_ms() - m.updated_at > TOLD_FOR_MS);
             if !told {
@@ -530,7 +608,9 @@ impl Workspace {
         }
         let went = went?;
         let with_notes = latest.filter(|m| {
-            m.state == State::Done && m.new_session == went.session && !m.notes.is_empty()
+            m.state == State::Done
+                && m.new_session == went.session
+                && !(m.notes.is_empty() && m.why.is_empty())
         });
         Some(
             card("continued-on").child(
@@ -597,6 +677,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn render_moving(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let focus = self.linked.moving.focus.as_ref()?;
         let p = self.palette();
         let (title, about, body, footer) = match self.linked.moving.dialog.as_ref()? {
             Dialog::Choose(choice) => {
@@ -630,23 +711,7 @@ impl Workspace {
                     None => (
                         title,
                         String::new(),
-                        div().child(match self.view.topology.moves.is_loading() {
-                            _ if !self.view.shell.connected => chrome::notice_line(
-                                "Not connected. The move is shown again once the hub answers.",
-                                chrome::Tone::Warning,
-                                p,
-                            ),
-                            true => chrome::notice_line(
-                                "Reading how the move stands…",
-                                chrome::Tone::Loading,
-                                p,
-                            ),
-                            false => chrome::notice_line(
-                                "The hub does not list this move any more.",
-                                chrome::Tone::Info,
-                                p,
-                            ),
-                        }),
+                        div().child(self.render_move_unlisted()),
                         self.move_footer()
                             .child(self.move_close_button("Close", cx)),
                     ),
@@ -656,6 +721,7 @@ impl Workspace {
         let card = div()
             .id("move-dialog")
             .debug_selector(|| "move-dialog".into())
+            .track_focus(focus)
             .occlude()
             .w_full()
             .max_w(px(560.))
@@ -725,6 +791,33 @@ impl Workspace {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+
+    /// The move that is followed is not in the last list, or there is none.
+    fn render_move_unlisted(&self) -> Div {
+        let topology = &self.view.topology;
+        let (text, tone) = if !self.view.shell.connected {
+            (
+                "Not connected. The move is shown again once the hub answers.".to_owned(),
+                chrome::Tone::Warning,
+            )
+        } else if let Some(why) = self.moves_unread() {
+            (why, chrome::Tone::Warning)
+        } else if topology.moves.is_loading() || topology.moves().is_none() {
+            (
+                "Reading how the move stands…".to_owned(),
+                chrome::Tone::Loading,
+            )
+        } else {
+            (
+                "The hub does not list this move any more.".to_owned(),
+                chrome::Tone::Info,
+            )
+        };
+        chrome::notice_line(text, tone, self.palette()).debug_selector(move || match tone {
+            chrome::Tone::Info => "move-gone".into(),
+            _ => "move-unread".into(),
+        })
     }
 
     fn move_footer(&self) -> Div {
@@ -809,12 +902,9 @@ impl Workspace {
                                 true,
                             )
                             .debug_selector(|| "move-check-again".into())
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.check_move(cx);
-                                    this.refocus_moving(window);
-                                },
-                            )),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_move(cx);
+                            })),
                         ),
                 );
             }
@@ -866,7 +956,7 @@ impl Workspace {
                         .map(|brief| (brief, brief.label().to_owned()))
                         .collect(),
                     choice.ask.brief,
-                    |this, brief, window, cx| this.pick_brief(brief, window, cx),
+                    |this, brief, _, cx| this.pick_brief(brief, cx),
                     cx,
                 )))
                 .children(choice.ask.brief.detail().map(|said| quiet(said.to_owned()))),
@@ -915,9 +1005,11 @@ impl Workspace {
                     .child(
                         Switch::new("move-full-access-switch")
                             .checked(choice.ask.full_access)
+                            .disabled(choice.started.is_some())
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 if let Some(Dialog::Choose(choice)) =
                                     &mut this.linked.moving.dialog
+                                    && choice.started.is_none()
                                 {
                                     choice.ask.full_access = *on;
                                 }
@@ -926,6 +1018,19 @@ impl Workspace {
                     ),
             )
         })
+        .when(
+            choice.started.is_none() && self.view.topology.move_start.is_loading(),
+            |d| {
+                d.child(
+                    chrome::notice_line(
+                        "Another move is being started. You can continue once the hub has answered.",
+                        chrome::Tone::Loading,
+                        p,
+                    )
+                    .debug_selector(|| "move-start-busy".into()),
+                )
+            },
+        )
         .when(!choice.refused.is_empty(), |d| {
             d.child(
                 chrome::notice_line(choice.refused.clone(), chrome::Tone::Error, p)
@@ -936,7 +1041,7 @@ impl Workspace {
 
     fn render_move_machines(&self, choice: &Choice, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let idle = choice.started_after.is_none();
+        let idle = choice.started.is_none();
         let machines = moving::machines(&self.view.topology);
         self.move_part("Machine")
             .children(machines.into_iter().enumerate().map(|(ix, m)| {
@@ -955,7 +1060,7 @@ impl Workspace {
                             .child(why)
                     }))
                     .when(can && !picked, |d| {
-                        d.on_click(cx.listener(move |this, _, window, cx| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Dialog::Choose(choice)) = &mut this.linked.moving.dialog {
                                 // The project and the access were for the other.
                                 choice.ask = Ask {
@@ -965,7 +1070,6 @@ impl Workspace {
                                 choice.before = None;
                             }
                             this.check_move(cx);
-                            this.refocus_moving(window);
                         }))
                     })
             }))
@@ -1009,7 +1113,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let idle = choice.started_after.is_none();
+        let idle = choice.started.is_none();
         self.move_part("Project")
             .debug_selector(|| "move-projects".into())
             .child(div().text_size(px(scale::META)).child(format!(
@@ -1088,10 +1192,11 @@ impl Workspace {
     }
 
     fn render_move_choice_footer(&self, choice: &Choice, cx: &mut Context<Self>) -> Div {
-        let sent = choice.started_after.is_some();
+        let sent = choice.started.is_some();
         let ready = matches!(self.move_checked(choice), Check::Ready(checked)
             if checked.project.is_some() || choice.ask.project.is_some());
-        let can = ready && !sent && self.view.shell.connected;
+        let busy = self.view.topology.move_start.is_loading();
+        let can = ready && !sent && !busy && self.view.shell.connected;
         let label = if sent { "Starting…" } else { "Continue" };
         self.move_footer()
             .child(self.move_close_button(if sent { "Close" } else { "Cancel" }, cx))
@@ -1099,9 +1204,8 @@ impl Workspace {
                 self.primary_button("move-start", label, can)
                     .debug_selector(|| "move-start".into())
                     .when(can, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
                             this.begin_move(cx);
-                            this.refocus_moving(window);
                         }))
                     }),
             )

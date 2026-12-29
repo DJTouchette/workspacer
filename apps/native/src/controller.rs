@@ -394,6 +394,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) groups_watch: bool,
     /// The moves changed after the read in flight was asked for.
     pub(crate) moves_again: bool,
+    /// Since when their reads fail, and how many did: made again after a
+    /// growing while.
+    pub(crate) moves_failed: Option<(Instant, u32)>,
     /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
     pub(crate) hosts_watch: bool,
     pub(crate) catalog_number: u64,
@@ -553,6 +556,7 @@ impl ControllerLoop {
             send_notice: None,
             groups_watch: false,
             moves_again: false,
+            moves_failed: None,
             hosts_watch: false,
             catalog_number: 0,
             catalog_abort: None,
@@ -966,7 +970,7 @@ impl ControllerLoop {
     /// every second: a read in flight is let finish, and made again after.
     fn read_moves(&mut self) {
         if !self.view.may_call(methods::SESSIONS_MOVES) {
-            self.view.topology.moves = Default::default();
+            self.view.topology.forget_moves();
             return;
         }
         self.moves_again = self.view.topology.moves.is_loading();
@@ -1031,6 +1035,12 @@ impl ControllerLoop {
         // Installs change rarely; this catches one made while the app runs.
         if own && self.last_installed.elapsed() >= Duration::from_secs(10 * 60) {
             self.fetch_installed();
+        }
+        if let Some((since, tries)) = self.moves_failed
+            && !self.view.topology.moves.is_loading()
+            && since.elapsed() >= Duration::from_secs(5 << tries.saturating_sub(1).min(4))
+        {
+            self.read_moves();
         }
         self.keep_terminals_alive();
         self.keep_browsers();
@@ -1456,8 +1466,8 @@ impl ControllerLoop {
                 self.peer_seeds.clear();
                 self.resume_reads_lost();
                 self.view.topology.peers = Default::default();
-                // Another hub's moves are never shown as this one's.
-                self.view.topology.moves = Default::default();
+                self.view.topology.forget_moves();
+                self.moves_failed = None;
                 self.fetch_fleet();
                 if own {
                     self.fetch_usage(false);
@@ -1752,8 +1762,13 @@ impl ControllerLoop {
                 {
                     self.request(read);
                 }
-                if key == "moves" && self.moves_again {
-                    self.read_moves();
+                if key == "moves" {
+                    let failed = self.view.topology.moves_failure().is_some();
+                    let tries = self.moves_failed.map_or(0, |(_, tries)| tries);
+                    self.moves_failed = failed.then(|| (Instant::now(), tries + 1));
+                    if self.moves_again {
+                        self.read_moves();
+                    }
                 }
                 if let Some(follow_up) = follow_up {
                     self.follow_up(follow_up).await;

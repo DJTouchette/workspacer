@@ -211,6 +211,11 @@ pub fn apply(
     if matches!(request, Request::PeerAction(_)) && settled.ok() {
         return Some(FollowUp::PeersChanged);
     }
+    if matches!(request, Request::Moves)
+        && let Some(shown) = &state.moves.value
+    {
+        state.last_moves = Some(shown.clone());
+    }
     // Refused too: "is already being moved" is about one not listed yet.
     if matches!(request, Request::MoveStart(_) | Request::MoveAct { .. }) {
         return Some(FollowUp::MovesChanged);

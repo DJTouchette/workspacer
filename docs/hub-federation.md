@@ -236,10 +236,16 @@ the old agent writes in one more turn, a summary, or a digest made without a
 model. Full access is off for the new session unless you turn it on.
 
 A new session then starts in a new worktree and branch there. The original
-session stays, with its files and its branch, and both chats link to each other. You can close the dialog, and the app: progress shows beside the
-original's chat. If the move stops, for example because a machine went to sleep,
-the chat says why, and you can continue or cancel it there. A move that was
-under way when the hub restarted waits for you in the same way.
+session stays, with its files and its branch, and both chats link to each other.
+You can close the dialog: progress shows beside the original's chat.
+
+The hub you are at does the move. If that is the app's own hub, quitting the app
+stops the move. It goes on when you close only the window with "Keep running
+when closed" on, or when the hub runs separately, for example as
+[a service](hub-service.md).
+
+If the move stops, because the app was quit or a machine went to sleep, the chat
+says why, and you can continue or cancel it there.
 
 Sending work to a machine needs "Let this hub send dispatched work to it" on its
 link (`dispatch`), under Settings → Remote → Linked machines. Bringing a session
