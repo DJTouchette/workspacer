@@ -210,6 +210,35 @@ async fn fanout_shares_one_event_and_serializes_it_once() {
 }
 
 #[tokio::test]
+async fn a_noisy_terminal_leaves_a_links_other_events_their_room() {
+    let mut core = core();
+    let mut link = Identity::host("link");
+    link.federated = true;
+    let mut linked = peer(&mut core, 1, link, 8);
+    let mut window = peer(&mut core, 2, Identity::host("window"), 8);
+    for (id, mail) in [(1, &mut linked), (2, &mut window)] {
+        topics(&mut core, id, "subscribe", &["*"]);
+        take(mail);
+    }
+    for _ in 0..6 {
+        core.publish(Event::new("pty.bytes.t1", "fixture", Value::Null));
+    }
+    core.publish(Event::new("agent.spawned", "fixture", Value::Null));
+    let sent = |mail: &mut Mailbox| {
+        std::iter::from_fn(|| mail.events.try_recv().ok())
+            .map(|event| event.event.topic.clone())
+            .collect::<Vec<_>>()
+    };
+    let over = sent(&mut linked);
+    assert_eq!(over.iter().filter(|t| *t == "pty.bytes.t1").count(), 4);
+    assert_eq!(over.last().unwrap(), "agent.spawned");
+    // It is told to attach again, and that it missed nothing else.
+    let marks = core.peers[&1].desynced.lock().unwrap().clone();
+    assert_eq!(marks.into_iter().collect::<Vec<_>>(), ["pty.bytes.t1"]);
+    assert_eq!(sent(&mut window).len(), 7);
+}
+
+#[tokio::test]
 async fn slow_consumer_drops_are_nonblocking_bounded_and_stream_specific() {
     let mut core = core();
     let mut slow = peer(&mut core, 1, Identity::host("slow"), 1);

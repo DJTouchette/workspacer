@@ -1265,6 +1265,12 @@ impl Identity {
         if topic.starts_with("agent.dispatch.") && topic != "agent.dispatch.update" {
             return self.authenticated_host();
         }
+        // A linked machine's terminal, shown here: for this hub's own users.
+        // Another hub asks that machine itself (one hop), and a plugin's
+        // consent is for this machine.
+        if topic.starts_with("pty.bytes.hub:") && (self.federated || !self.plugin_id().is_empty()) {
+            return false;
+        }
         if self.trusted() {
             return true;
         }
@@ -1312,6 +1318,17 @@ mod desktop_contract_tests {
             assert!(Identity::host("host").may_publish(topic));
             assert!(!agent.may_publish(topic), "{topic}");
         }
+    }
+
+    #[test]
+    fn a_linked_machines_terminal_goes_no_further_than_this_hub() {
+        let topic = "pty.bytes.hub:studio/t1";
+        let owner = Identity::host("host");
+        let mut link = Identity::host("link");
+        link.federated = true;
+        assert!(owner.may_consume(topic));
+        assert!(!link.may_consume(topic));
+        assert!(link.may_consume("pty.bytes.t1"));
     }
 
     /// Every owner-only method is either the user's alone or one the hub's
