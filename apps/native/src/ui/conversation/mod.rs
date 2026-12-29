@@ -17,7 +17,6 @@ pub(super) mod transcript;
 pub(super) mod turn_rail;
 pub(super) mod work;
 use super::*;
-use crate::ui::sessions::attachments;
 use wks_native::kernel::turn::TurnOutcome;
 use wks_native::sessions::approval::Approval;
 use wks_native::sessions::message_queue::Op as QueueOp;
@@ -284,7 +283,8 @@ impl Workspace {
                 None => d.when(!self.follow, |d| d.child(self.render_jump_latest(cx))),
             })
             .children(self.render_link_status())
-            .child(self.render_dock(layout, selected.as_ref(), window, cx));
+            .child(self.render_dock(layout, selected.as_ref(), window, cx))
+            .child(self.render_file_drop(cx));
         div()
             .flex_1()
             .min_w_0()
@@ -1325,9 +1325,8 @@ impl Workspace {
         let can_send = enabled && !uploading;
         // Attachments upload to this machine; a linked machine's session
         // cannot read them.
-        let can_attach = can_send && !self.selected_remote();
+        let can_attach = enabled && self.can_attach();
         let selected = self.selected_session();
-        let draft_cwd = selected.map(|s| s.cwd.clone()).unwrap_or_default();
         // The title capsule carries the context gauge; only where it is too
         // narrow does the composer keep its meter.
         let meter = selected
@@ -1449,7 +1448,7 @@ impl Workspace {
         let attach_label = if uploading {
             "Attaching file…"
         } else {
-            "Attach a file (or paste an image)"
+            "Attach files (or drop them here, or paste an image)"
         };
         // Elsewhere Tab moves the focus, so the hint waits for the composer's.
         let suggested = self.offered_suggestion(cx).is_some()
@@ -1515,16 +1514,11 @@ impl Workspace {
             .when(!draft_refs.is_empty(), |d| {
                 d.child(self.render_draft_refs(draft_refs, cx))
             })
-            .when(!draft_files.is_empty() || uploading, |d| {
-                d.child(
-                    div()
-                        .id("composer-attachments-scroll")
-                        .debug_selector(|| "composer-attachments-scroll".into())
-                        .max_h((viewport * attachments_share).min(px(80.)))
-                        .overflow_y_scroll()
-                        .child(self.render_draft_attachments(draft_files, draft_cwd.as_str(), cx)),
-                )
-            })
+            .children(self.render_draft_attachments(
+                draft_files,
+                (viewport * attachments_share).min(px(80.)),
+                cx,
+            ))
             .children(slash_menu)
             .child(
                 // Only an action holding the app stops typing. A send still
@@ -1630,28 +1624,6 @@ impl Workspace {
             // over its own children, so only a sibling can open it.
             .child(div().relative().child(composer).children(notch))
             .child(self.render_activity_line(layout, steering, activity))
-    }
-
-    /// Draft attachments with their thumbnails (images only; PDFs keep the
-    /// file chip). Loading and failure fall back to the name.
-    fn draft_files(&mut self, cx: &mut Context<Self>) -> Vec<attachments::DraftFile> {
-        self.view
-            .sessions
-            .selected
-            .as_ref()
-            .and_then(|id| self.extras.attachments.get(id.as_str()))
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, path)| {
-                let preview = if name.to_lowercase().ends_with(".pdf") {
-                    Some(None)
-                } else {
-                    self.attachment_preview(&path, cx)
-                };
-                (name, path, preview)
-            })
-            .collect()
     }
 
     /// What the session is doing, beside how to send.

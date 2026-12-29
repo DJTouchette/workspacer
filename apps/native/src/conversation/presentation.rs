@@ -383,7 +383,8 @@ pub struct Attachment {
 impl Attachment {
     /// The file's name, without its folder.
     pub fn name(&self) -> &str {
-        self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
+        let stored = self.path.rsplit(['/', '\\']).next();
+        workspacer_kernel::attachment::shown_name(stored.unwrap_or(&self.path))
     }
 }
 /// Your message without its attachment markers, and the files they name.
@@ -1499,6 +1500,8 @@ mod tests {
         let named: Vec<_> = files.iter().map(|f| (f.image, f.name())).collect();
         assert_eq!(named, [(true, "shot.png"), (false, "plan.pdf")]);
         assert_eq!(attachments(" as typed ").0, " as typed ");
+        let (_, log) = attachments("[File: /up/f-17-0123abcd-build.log]");
+        assert_eq!(log[0].name(), "build.log");
     }
     #[test]
     fn a_closed_fence_in_your_message_is_code_and_the_rest_stays_as_typed() {
