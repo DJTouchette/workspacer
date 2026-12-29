@@ -526,6 +526,9 @@ pub(super) fn fuzzy_match(needle: &str, haystack: &str) -> bool {
 
 pub(super) const TOAST_TTL: Duration = Duration::from_millis(2500);
 
+/// How long an alert stays: past a toast that was over it.
+pub(super) const ALERT_TTL: Duration = Duration::from_secs(8);
+
 /// Progress through a pending multi-question / multi-select set (desktop
 /// `/answer` parity): one question renders at a time, digits answer or toggle,
 /// and the collected raw answers post as `{answers: [...]}` after the last.

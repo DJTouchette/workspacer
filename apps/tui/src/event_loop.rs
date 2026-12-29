@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 use workspacer_kernel::events::PTY_BYTES_PREFIX;
 
+use crate::alerts::Ring;
 use crate::app::{App, AppMsg};
 use crate::bus::BusEvent;
 use crate::claudemon::{ConvDelta, DaemonEvent, PtyChunk, StatusLineMsg};
@@ -187,6 +188,7 @@ pub async fn run<B: Backend>(
     app: &mut App,
     mut keys: impl Stream<Item = io::Result<Event>> + Unpin,
     mut queues: Queues,
+    mut ring: impl FnMut(Ring),
 ) -> Result<()> {
     // A steady tick so toasts expire and the "working…" indicator stays live
     // even when no events arrive.
@@ -196,6 +198,7 @@ pub async fn run<B: Backend>(
 
     loop {
         frames.draw(terminal, app)?;
+        app.rings.drain(..).for_each(&mut ring);
         if app.should_quit {
             break;
         }
@@ -205,8 +208,16 @@ pub async fn run<B: Backend>(
             biased;
             ev = keys.next() => {
                 match ev {
-                    Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),
-                    Some(Ok(Event::Paste(text))) => app.handle_paste(&text),
+                    Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
+                        app.presence.typed();
+                        app.handle_key(key);
+                    }
+                    Some(Ok(Event::Paste(text))) => {
+                        app.presence.typed();
+                        app.handle_paste(&text);
+                    }
+                    Some(Ok(Event::FocusGained)) => app.presence.focus(true),
+                    Some(Ok(Event::FocusLost)) => app.presence.focus(false),
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => break,
                 }
@@ -300,6 +311,7 @@ mod tests {
         pty: UnboundedSender<PtyChunk>,
         _rest: Box<dyn std::any::Any>,
         draws: Rc<RefCell<Vec<(Instant, String)>>>,
+        rings: Rc<RefCell<Vec<Ring>>>,
         ended: tokio::task::JoinHandle<Result<()>>,
     }
 
@@ -324,6 +336,8 @@ mod tests {
                 draws: Rc::default(),
             };
             let draws = screen.draws.clone();
+            let rings: Rc<RefCell<Vec<Ring>>> = Rc::default();
+            let heard = rings.clone();
             let queues = Queues {
                 daemon,
                 msgs,
@@ -337,7 +351,10 @@ mod tests {
                 let keys = futures_util::stream::unfold(keys_rx, |mut rx| async move {
                     rx.recv().await.map(|ev| (ev, rx))
                 });
-                run(&mut terminal, &mut app, Box::pin(keys), queues).await
+                run(&mut terminal, &mut app, Box::pin(keys), queues, |rung| {
+                    heard.borrow_mut().push(rung)
+                })
+                .await
             });
             Running {
                 keys,
@@ -346,6 +363,7 @@ mod tests {
                 pty: pty_tx,
                 _rest: Box::new((status_tx, conv_tx)),
                 draws,
+                rings,
                 ended,
             }
         }
@@ -412,6 +430,48 @@ mod tests {
             let settled = app.draws();
             ms(400).await;
             assert!(app.draws() <= settled + 1, "only the tick draws now");
+        });
+    }
+
+    #[test]
+    fn a_session_that_asks_rings_unless_the_user_is_there() {
+        on_a_paused_clock(async {
+            let app = Running::start();
+            let list = |modes: [&str; 2]| {
+                let row =
+                    |id, mode| serde_json::json!({"session_id": id, "cwd": "/w/api", "mode": mode});
+                let rows = serde_json::json!([row("a", modes[0]), row("b", modes[1])]);
+                let list = serde_json::from_value(rows).unwrap();
+                app.msgs.send(AppMsg::Agents(list)).unwrap();
+            };
+            let rang = || {
+                let rings = app.rings.borrow_mut().drain(..).collect::<Vec<_>>();
+                rings.into_iter().map(|r| r.notify).collect::<Vec<_>>()
+            };
+            app.keys.send(Ok(Event::FocusLost)).unwrap();
+            // What it was like already is not news.
+            list(["approval", "responding"]);
+            ms(100).await;
+            assert_eq!(rang(), []);
+            // Two at once, before anything is drawn: neither is lost.
+            list(["responding", "approval"]);
+            list(["input", "approval"]);
+            ms(100).await;
+            assert_eq!(
+                rang(),
+                [
+                    Some("Approval needed: /w/api".into()),
+                    Some("Work completed: /w/api".into())
+                ]
+            );
+            assert!(app.shown().contains("Work completed: /w/api"));
+
+            // The user is back, but not at that session: no desktop notice.
+            app.keys.send(Ok(Event::FocusGained)).unwrap();
+            list(["responding", "approval"]);
+            list(["approval", "approval"]);
+            ms(100).await;
+            assert_eq!(rang(), [None]);
         });
     }
 

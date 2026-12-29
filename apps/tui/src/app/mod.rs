@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::{events, methods, CodexAccess};
 
+use crate::alerts::{alert, plain, Alerts, Presence, Ring};
 use crate::claudemon::{Claudemon, PtyChunk};
 use crate::composer::Composer;
 use crate::config::Config;
@@ -30,7 +31,7 @@ use tasks::{fetch_projects, fetch_transcript};
 
 mod state;
 pub use state::*;
-use state::{fuzzy_match, TOAST_TTL};
+use state::{fuzzy_match, ALERT_TTL, TOAST_TTL};
 
 /// Items a transcript read asks for until the user scrolls up for more. A
 /// chat opens on its tail, so this bounds what is fetched, folded and wrapped
@@ -83,6 +84,14 @@ pub struct App {
     /// Transport for Claude sessions we spawn. Never consulted for a session
     /// that already exists — `transport_for` reads that off the wire.
     pub transport: crate::config::Transport,
+    /// How the user hears that a session needs them, failed or finished.
+    pub alerts: Alerts,
+    pub presence: Presence,
+    /// The last alert, in the header wherever a toast is not over it, and the
+    /// session it waits for the user to answer.
+    pub(super) alerted: Option<(String, Instant, Option<SessionId>)>,
+    /// What the terminal is still to be asked for. The event loop takes it.
+    pub rings: Vec<Ring>,
     pub theme: Theme,
     /// Resolved keybindings; `input.rs` dispatches every key through this.
     pub keymap: Keymap,
@@ -382,6 +391,10 @@ impl App {
             theme: config.theme,
             keymap: config.keymap,
             transport: config.transport,
+            alerts: config.alerts,
+            presence: Presence::default(),
+            alerted: None,
+            rings: Vec::new(),
             help: false,
             spawn_form: None,
             palette: None,
@@ -641,10 +654,16 @@ impl App {
     // ── live toast ──────────────────────────────────────────────────────────
 
     pub fn toast(&self) -> Option<&str> {
-        match &self.toast {
-            Some((msg, at)) if at.elapsed() < TOAST_TTL => Some(msg),
-            _ => None,
-        }
+        let toast = self.toast.as_ref().map(|(text, at)| (text, at, TOAST_TTL));
+        let alert = self
+            .alerted
+            .as_ref()
+            .map(|(text, at, _)| (text, at, ALERT_TTL));
+        [toast, alert]
+            .into_iter()
+            .flatten()
+            .find(|(_, at, ttl)| at.elapsed() < *ttl)
+            .map(|(text, _, _)| text.as_str())
     }
 
     pub(super) fn set_toast(&mut self, msg: impl Into<String>) {
