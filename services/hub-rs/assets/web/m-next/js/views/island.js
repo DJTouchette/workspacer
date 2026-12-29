@@ -254,6 +254,15 @@ function diffSheet(path, texts, { cut = false, empty = 'No uncommitted changes i
     bind(el, close) { if (back) el.querySelector('[data-return]').onclick = () => { close(); back(); }; } });
 }
 
+/** What became of the code a turn pulled, or that commits came or went. */
+function pulledNote(r) {
+  if (!r) return '';
+  if (r.pulledUnknown) return ', with any code it pulled';
+  if (r.mixedFiles) return r.pulledFiles ? ', with some of the code it pulled' : ', with the code it pulled';
+  if (r.pulledFiles) return ', without the code it pulled';
+  return r.headMoved ? ', a commit or another checkout included' : '';
+}
+
 /** A turn's files and their diffs, as the engine recorded them
  *  (`sessions.turnDiff`): committed or not, by a tool or a command. */
 export async function openTurn(s, turn) {
@@ -264,7 +273,7 @@ export async function openTurn(s, turn) {
   if (!up()) return;
   const files = (r && Array.isArray(r.files) && r.files.filter((f) => f && f.path)) || [];
   const show = () => filesSheet({
-    source: 'What this turn changed' + (r && r.headMoved ? ', a commit or another checkout included' : ''),
+    source: 'What this turn changed' + pulledNote(r),
     rows: files.map((f) => ({ path: f.path, status: f.status === 'modified' ? '' : f.status === 'typechange' ? 'type changed' : f.oldPath ? `${f.status} from ${f.oldPath}` : f.status || '',
       ...(f.binary ? { status: 'binary' } : { added: f.insertions || 0, removed: f.deletions || 0 }) })),
     open(row, i) {
