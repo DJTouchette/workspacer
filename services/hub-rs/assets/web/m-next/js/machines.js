@@ -94,6 +94,8 @@ function connection(rec) {
     stopped: rec.stopped === true,
     lastSeen: rec.lastSeen || 0,
     call, dial, drop, wake, tick, retry, record: () => rec, remember,
+    /** Another page of this browser may have switched its notifications. */
+    async reread() { const kept = await stored('readonly', (s) => s.get(rec.id)).catch(() => null); if (kept && kept.device === rec.device) rec = { ...rec, push: kept.push }; },
   };
   const changed = () => emit('other', m);
   function remember(more) { if (over) return; rec = { ...rec, ...more }; return amend(rec, more).catch(() => { /* this visit only */ }); }

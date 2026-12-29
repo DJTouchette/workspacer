@@ -279,9 +279,11 @@ export function mount(root, ctx) {
         { value: 'here', label: `Only ${homeName()}`, detail: `The others stay paired and still notify you. Their sessions show here again once you pair with ${homeName()}.` },
         { value: 'all', label: 'All machines' }]);
       if (all && await ask({ title: machines.size ? `Sign out of ${all === 'here' ? homeName() : 'all machines'}?` : 'Sign out on this phone?', body: 'It loses access and stops getting notifications, and unsent messages on it are deleted. To use it again, open a new pairing link from your computer.', confirm: 'Sign out', danger: true })) {
-        const err = await signOutHere(all === 'all');
-        if (err) notice('Still signed in: ' + err, 'error');
-        else { location.replace(location.pathname); return; }
+        const { error, left } = await signOutHere(all === 'all');
+        if (error) notice('Still signed in: ' + error, 'error');
+        else {
+          if (left.length) alert(left.join('\n\n'));
+          location.replace(location.pathname); return; }
       }
     }
     update();

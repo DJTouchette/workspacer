@@ -15,6 +15,7 @@
 // its own, the same file with the scope ./machine/<id>/, which no page is in.
 import { bus, call, can, on as onBus, machines, machineKey } from './bus.js';
 import { known, homeName } from './machines.js';
+import { sessionHub, upToDate } from './store.js';
 import { errText } from './util.js';
 
 export const pushOk = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
@@ -163,37 +164,64 @@ export async function ensurePush(silent) {
 export const wantsFrom = (m) => m.record().push !== false;
 export async function setWantsFrom(m, on) {
   await m.remember({ push: on, subscribed: false });
-  if (on) await subscribe(m, true); else await dropFor(m);
-  if (pushOk && Notification.permission === 'granted') subscribe(null, true);
+  if (!on) await dropFor(m);
+  const why = on ? await subscribe(m) : '';
+  retell(m.key);
+  return why;
 }
-/** The names under which `m` (null: this page's own hub) knows machines that
- *  send this phone their own news: it need not tell theirs as well. */
+const allowed = () => pushOk && Notification.permission === 'granted';
+/** What `key` sends itself has changed: say so to each hub linked to it. */
+function retell(key, among = links) {
+  if (!allowed()) return;
+  for (const hub of new Set([...among].filter(([, near]) => near === key).map(([name]) => machineKey(name)))) {
+    const by = machines.get(hub);
+    if (by ? by.connected : !hub && bus.connected) subscribe(by || null, true);
+  }
+}
+/** The names under which `m` (null: this page's own hub) knows machines whose
+ *  news it need not tell: they send it themselves, or are switched off here. */
 const links = new Map();   // "<key>:<name>", or a name here -> the machine's key, '' for this page's
 function skippedBy(m) {
   const names = [], key = m ? m.key : '';
   for (const [name, near] of links) {
     const teller = near && machines.get(near);
-    if (machineKey(name) === key && (!near || (teller && wantsFrom(teller) && teller.record().subscribed))) names.push(key ? name.slice(key.length + 1) : name);
+    if (machineKey(name) === key && (!near || (teller && (!wantsFrom(teller) || (teller.record().subscribed && !teller.unpaired))))) names.push(key ? name.slice(key.length + 1) : name);
   }
   return names;
 }
 /** store.js found out that these are the same machine. Kept, so that a page
  *  that opens does not ask for the news twice until it finds out again. */
 export function sameMachines(found) {
+  // A link of that name leads to another machine now: its sessions come
+  // through it alone, though the one it was answers.
+  for (const [name, near] of links) if (!found.has(name) && machines.has(near) && upToDate(near) && [...sessionHub.values()].includes(name)) {
+    links.delete(name);
+    keepLinks(machines.get(near));
+    const by = machines.get(machineKey(name)) || null;
+    if (allowed() && (by || !machineKey(name))) subscribe(by, true);
+  }
   for (const [name, near] of found) {
     if (links.get(name) === near) continue;
     links.set(name, near);
     const m = machines.get(near) || machines.get(machineKey(name));
     if (!m) continue;
-    m.remember({ links: [...links].filter(([n, k]) => k === m.key || machineKey(n) === m.key) });
+    keepLinks(m);
     const by = machines.get(machineKey(name)) || null;
-    if (pushOk && Notification.permission === 'granted' && (by || !machineKey(name))) subscribe(by, true);
+    if (allowed() && (by || !machineKey(name))) subscribe(by, true);
   }
 }
+const keepLinks = (m) => m.remember({ links: [...links].filter(([n, k]) => k === m.key || machineKey(n) === m.key) });
+/** A worker just registered is not there yet, and cannot be subscribed. */
+const awake = (reg) => (reg.active || !reg.installing && !reg.waiting ? reg : new Promise((resolve) => {
+  const worker = reg.installing || reg.waiting, done = () => { clearTimeout(timer); resolve(reg); }, timer = setTimeout(done, 10000);
+  worker.addEventListener('statechange', () => { if (reg.active) done(); });
+}));
 async function subscribe(m, silent) {
   await known();
+  if (m) await m.reread();
   for (const o of machines.values()) for (const [name, near] of o.record().links || []) if (!links.has(name)) links.set(name, near);
-  if (m && (!m.connected || !wantsFrom(m) || !can('push.subscribe', m.key))) return '';
+  if (m && !m.connected) return silent ? '' : `${m.name} is not answering. It is asked once it does.`;
+  if (m && (!wantsFrom(m) || !can('push.subscribe', m.key))) return '';
   const ask = m ? m.call : call;
   const reg = await registerFor(m);
   if (!reg) return silent ? '' : 'The service worker did not register';
@@ -206,7 +234,7 @@ async function subscribe(m, silent) {
       try { await sub.unsubscribe(); } catch { /* replaced below either way */ }
       sub = null;
     }
-    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
+    if (!sub) sub = await (await awake(reg)).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
     // Prefs ride on push.subscribe: no extra bus surface; an older hub ignores them.
     await ask('push.subscribe', Object.assign(sub.toJSON(), {
       client: clientLabel(navigator.userAgent, '/m-next'),
@@ -228,10 +256,14 @@ async function subscribe(m, silent) {
     }));
     if (m && !m.record().subscribed) {
       await m.remember({ subscribed: true });
-      if ([...links.values()].includes(m.key)) subscribe(null, true);
+      retell(m.key);
     }
     return silent ? '' : 'Notifications on';
-  } catch (e) { return silent ? '' : "Couldn't enable: " + errText(e); }
+  } catch (e) {
+    // Refused, by its hub or this browser: a link has to tell its news.
+    if (m && m.record().subscribed && !/^(offline|timeout)$/.test(errText(e))) { await m.remember({ subscribed: false }); retell(m.key); }
+    return silent ? '' : "Couldn't enable: " + errText(e);
+  }
 }
 
 /** No more notifications from `m`. */
@@ -300,11 +332,17 @@ export function onOpenTicket(fn) {
 onBus('open', () => { if (pushOk && Notification.permission === 'granted') subscribe(null, true); });
 onBus('other-open', (m) => { if (pushOk && Notification.permission === 'granted') subscribe(m, true); });
 onBus('other', (m) => {
-  if (!pushOk || machines.has(m.key)) return;
+  if (!pushOk) return;
+  if (machines.has(m.key)) {
+    // It dropped this phone, so its news comes over a link again.
+    if (m.unpaired && m.record().subscribed) { m.remember({ subscribed: false }); retell(m.key); }
+    return;
+  }
   // Removed: its worker and subscription go, and a link tells of it again.
   dropFor(m);
+  const were = new Map(links);
   for (const [name, near] of links) if (near === m.key || machineKey(name) === m.key) links.delete(name);
-  if (bus.connected && Notification.permission === 'granted') subscribe(null, true);
+  retell(m.key, were);
 });
 
 // ── settled notices ───────────────────────────────────────────────────────

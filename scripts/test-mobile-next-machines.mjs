@@ -58,8 +58,10 @@ async function proven(h, purpose, { id, challenge, proof }) {
   const text = ['workspacer-device-v1', purpose, 'https://' + home.host, h.host, id, challenge].join('\n');
   return subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, h.devices.get(id), bytes(proof), new TextEncoder().encode(text));
 }
+let homeSays = 200;
 globalThis.fetch = async (address, init = {}) => {
   const url = new URL(address, 'https://' + home.host), h = hubs.get(url.host);
+  if (h === home && init.method === 'DELETE') return homeSays === 200 ? Response.json({}) : new Response('', { status: homeSays });
   if (h === home) return Response.json({ paired: true });
   if (!h || !h.up) throw new TypeError('Failed to fetch');
   h.asked.push({ path: url.pathname, ...init });
@@ -356,6 +358,28 @@ home.view = 'triage'; home.triage = { pinned: { h1: { at: 1 } } }; home.version 
 event(home, 'sidebar.changed', { version: 9, base: 8 });
 await pass(500);
 assert.deepEqual(list(), [['pinned', ['h1']], ['needsYou', ['w2']], ['working', ['h2']], ['idle', ['w1']]]);
+
+// ── what was written goes with its machine, and only that ────────────────
+{
+  const { leave, signOutHere } = await load('leave.js');
+  if (![...bus.machines.values()].some((m) => m.url.includes('den.'))) { await others.add(link(den)); await pass(3000); }
+  const D = key(den), about = () => [...st.drafts.keys()].sort().join();
+  for (const id of ['h1', 'd1', `commit:${D}:/w/d1`, 'commit:workpc:/w', 'pr:https://x/1', 'unknown']) st.drafts.set(id, 'words');
+  assert.deepEqual(JSON.parse(localStorage.getItem('wks-drafts')).find(([id]) => id === 'd1'), ['d1', 'words', D], 'kept with its machine');
+  off(den); den.up = false;
+  st.sessions.delete('d1'); st.sessionHub.delete('d1');
+  homeSays = 503;
+  assert.ok((await signOutHere(true)).error);
+  assert.ok(bus.machines.has(D) && st.drafts.has('d1'), 'nothing is let go of when this one cannot be');
+  const said = await leave(bus.machines.get(D));
+  assert.match(said, /could not be told/);
+  assert.equal(about(), 'commit:workpc:/w,h1,pr:https://x/1,unknown');
+  homeSays = 200;
+  const out = await signOutHere(false);
+  assert.equal(out.error, '');
+  assert.ok(bus.machines.size > 0);
+  assert.equal(about(), 'unknown');
+}
 
 // ── signed out here: the others are let go ────────────────────────────────
 others.stop();
