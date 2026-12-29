@@ -116,6 +116,7 @@ had is listed under [What is not here](#what-is-not-here).
 |---|---|---|
 | Agent commands | `workspacer run`, `ps`, `logs`, `send`, `wait`, `approve`, `deny`, `answer`, `stop`, with `--json` and fixed exit codes. See [background-agents-cli.md](background-agents-cli.md) | Working |
 | Background hub | `run` starts one when none runs. `serve --detach` and `shutdown` control it, and `link-app` shows its agents in the app | Working |
+| The app's hub as a service | `workspacer service install` keeps the app's own hub running with the app closed, from login on. systemd or launchd, not Windows. See [hub-service.md](hub-service.md) | Working |
 | Server | `workspacer serve` runs the whole backend in one process. It listens on this machine by default and refuses plain HTTP beyond it and the tailnet, unless `--allow-insecure-remote`. `--tls-cert` and `--tls-key` serve HTTPS | Working |
 | Sleep when idle | `--server-mode` goes quiet when nothing runs, so a host such as Railway can sleep. See [the recipe](../deploy/railway/README.md) | Working |
 | Terminal client | `wks-tui`: list, chat, approvals, starting agents, live terminals and splits. In every download, with the `workspacer` command. See [its README](../apps/tui/README.md) | Working |

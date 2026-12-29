@@ -11,6 +11,7 @@ mod launcher_paths;
 mod parent;
 mod presentation;
 mod serve;
+pub mod service;
 mod target;
 mod token_store;
 mod transcript;
@@ -113,6 +114,11 @@ pub enum Command {
     },
     /// Show the background hub's agents in the desktop app
     LinkApp,
+    /// Keep the desktop app's hub running when the app is closed
+    Service {
+        #[command(subcommand)]
+        command: service::ServiceCommand,
+    },
     /// Reclaim generated artifacts from stopped agent worktrees (dry run
     /// unless --apply); prints a JSON report.
     CleanupAgents(cleanup::CleanupArgs),
@@ -490,6 +496,23 @@ impl CommandLine {
         )
     }
 }
+/// What must happen before any thread runs.
+pub fn before_start(args: &CommandLine) {
+    #[cfg(unix)]
+    if let Command::Service {
+        command: service::ServiceCommand::Run { .. },
+    } = &args.command
+        && let Some(path) = claudemon::search_path::login_shell()
+    {
+        // A service manager's PATH lacks what the user's shell profile adds,
+        // and with it `claude`, `codex` and `node`.
+        // SAFETY: the caller has started no thread yet; the ones that read
+        // the shell's answer do not touch the environment.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+    #[cfg(not(unix))]
+    let _ = args;
+}
 pub async fn run(args: CommandLine) -> Result<i32> {
     match execute(&args, &mut std::io::stdout(), &mut std::io::stderr()).await {
         // `workspacer logs … | head`: the reader has what it wanted.
@@ -562,6 +585,13 @@ pub async fn execute(args: &CommandLine, out: &mut dyn Write, err: &mut dyn Writ
         Command::LinkApp => {
             let result = match refuse_in_session(args) {
                 Ok(()) => background::link_app(args, out).await,
+                Err(error) => Err(error),
+            };
+            settle(result, err)
+        }
+        Command::Service { command } => {
+            let result = match refuse_in_session(args) {
+                Ok(()) => service::command(args, command, out, err).await,
                 Err(error) => Err(error),
             };
             settle(result, err)
