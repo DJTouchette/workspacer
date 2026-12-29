@@ -32,6 +32,9 @@ use workspacer_kernel::{hub_blocks, search_text::Words};
 const MAX_SESSIONS: usize = 300;
 const DEFAULT_RESULTS: usize = 30;
 const MAX_RESULTS: usize = 100;
+/// Sessions looked at for words as typed once matches with the words apart
+/// already fill the list: common words are in most transcripts there are.
+const ENOUGH_SESSIONS: usize = 100;
 /// Matches kept per session, so one long session cannot fill the list.
 const PER_SESSION: usize = 3;
 /// Longest text kept from one tool input, result or command output.
@@ -118,7 +121,7 @@ async fn find(
     let (mut results, mut apart) = (Vec::new(), Vec::new());
     let mut scanned = 0;
     for candidate in &candidates {
-        if results.len() >= limit {
+        if results.len() >= limit || (apart.len() >= limit && scanned >= ENOUGH_SESSIONS) {
             break;
         }
         scanned += 1;

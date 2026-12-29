@@ -383,7 +383,7 @@ pub(in crate::ui) fn floating_shadow(p: Palette) -> Vec<gpui::BoxShadow> {
 pub(in crate::ui) fn measure<T: 'static>(
     entity: gpui::WeakEntity<T>,
     measured: impl FnOnce(&mut T, gpui::Bounds<gpui::Pixels>, &mut Context<T>) -> bool + 'static,
-) -> gpui::Canvas<()> {
+) -> impl IntoElement {
     canvas(
         move |bounds, _, cx| {
             cx.defer(move |cx| {

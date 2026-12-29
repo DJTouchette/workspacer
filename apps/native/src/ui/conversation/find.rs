@@ -4,10 +4,11 @@
 use super::*;
 use gpui_component::input::InputEvent;
 use gpui_component::text::TextMarks;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use wks_native::conversation::find::{At, Found, Match};
+use wks_native::conversation::state::ReadBackEnd;
 use wks_native::conversation::transcript::Row;
 use wks_native::requests::ConversationRequest;
 use wks_native::sessions::search::SearchHit;
@@ -25,6 +26,93 @@ const MAX_AIMS: u8 = 8;
 struct Asked {
     query: String,
     seq: Option<u64>,
+    log: Option<u64>,
+}
+
+/// Top edges of the marks painted, while someone wants to know.
+type Painted = Rc<RefCell<Option<Vec<gpui::Pixels>>>>;
+
+/// The call whose output or input holds the match gone to: its details show
+/// the part with the words, and scroll to it.
+#[derive(Clone)]
+pub(in crate::ui) struct FoundTool {
+    call: String,
+    words: Words,
+    scroll: gpui::ScrollHandle,
+    painted: Painted,
+    /// Which of the marks painted are in the details.
+    marks: Rc<Cell<(usize, usize)>>,
+}
+
+impl gpui::Global for FoundTool {}
+
+impl FoundTool {
+    pub(in crate::ui) fn of(call: &str, cx: &App) -> Option<Self> {
+        let found = cx.try_global::<Self>()?;
+        (!call.is_empty() && found.call == call).then(|| found.clone())
+    }
+
+    pub(in crate::ui) fn scroll(&self) -> &gpui::ScrollHandle {
+        &self.scroll
+    }
+
+    /// Where the words are in `text`, if it has them all.
+    pub(in crate::ui) fn place(&self, text: &str) -> Option<usize> {
+        let lower = text.to_lowercase();
+        let at = self
+            .words
+            .all_in(&lower)
+            .then(|| self.words.best_place(&lower, 200));
+        at.flatten().filter(|at| *at <= text.len())
+    }
+
+    /// Goes first and last in the details, to tell their marks by.
+    pub(in crate::ui) fn edge(&self, last: bool) -> impl IntoElement + use<> {
+        let (painted, marks) = (self.painted.clone(), self.marks.clone());
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let count = painted.borrow().as_ref().map_or(0, Vec::len);
+                let first = if last { marks.get().0 } else { count };
+                marks.set((first, count));
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+}
+
+impl FoundTool {
+    /// Scroll the details so that `mark` is in view; false when it is.
+    fn bring(&self, mark: gpui::Pixels) -> bool {
+        let view = self.scroll.bounds();
+        if mark >= view.top() && mark <= view.bottom() - px(24.) {
+            return false;
+        }
+        let before = self.scroll.offset();
+        let y = before.y - (mark - view.top() - view.size.height / 4.);
+        let y = y.max(-self.scroll.max_offset().height).min(px(0.));
+        self.scroll.set_offset(gpui::point(before.x, y));
+        y != before.y
+    }
+}
+
+/// Where the most of `marks` are together, the first of equals: words apart
+/// may each be all over a text.
+fn densest(mut marks: Vec<gpui::Pixels>) -> Option<gpui::Pixels> {
+    const TOGETHER: f32 = 60.;
+    marks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut best = (0, None);
+    let mut end = 0;
+    for (ix, mark) in marks.iter().enumerate() {
+        while end < marks.len() && marks[end] <= *mark + px(TOGETHER) {
+            end += 1;
+        }
+        if end - ix > best.0 {
+            best = (end - ix, Some(*mark));
+        }
+    }
+    best.1
 }
 
 /// The row that shows the match gone to.
@@ -42,6 +130,10 @@ enum Missed {
     TooFar,
     /// In an earlier part, past what is shown of it here.
     InPart,
+    /// The way back to it could not be read.
+    Failed,
+    /// In output longer than its step shows.
+    Hidden,
 }
 
 pub(in crate::ui) struct FindUi {
@@ -68,11 +160,19 @@ pub(in crate::ui) struct FindUi {
     aims: u8,
     /// The read back to the match was asked for, after the one so numbered.
     asked_back: bool,
+    /// That read was seen under way.
+    back_seen: bool,
     back_before: u64,
     /// The row was drawn in the last frame, so its own place decides.
     drawn: bool,
     missed: Option<Missed>,
-    painted: Rc<RefCell<Option<Vec<gpui::Pixels>>>>,
+    /// The conversation's places changed since it was looked through (a
+    /// session that stopped, or started again): a step waits for new ones.
+    renumbered: bool,
+    queued: isize,
+    /// The palette's message is not among the matches.
+    lost_hit: bool,
+    painted: Painted,
     height: gpui::Pixels,
 }
 
@@ -111,6 +211,10 @@ impl FindUi {
             spot: None,
             aims: 0,
             asked_back: false,
+            back_seen: false,
+            renumbered: false,
+            queued: 0,
+            lost_hit: false,
             back_before: 0,
             drawn: false,
             missed: None,
@@ -126,6 +230,9 @@ impl FindUi {
         self.current = None;
         self.partly = false;
         self.missed = None;
+        self.renumbered = false;
+        self.queued = 0;
+        self.lost_hit = false;
         self.settle();
     }
 
@@ -215,14 +322,39 @@ impl Workspace {
         self.find.wanted = None;
         self.find.spot = None;
         self.find.forget();
-        if cx.has_global::<TextMarks>() {
-            cx.remove_global::<TextMarks>();
-        }
+        self.mark_words(Words::new(""), cx);
         cx.notify();
     }
 
+    /// What to look for: nothing yet at a lone letter, which is everywhere.
     fn find_words(&self, cx: &App) -> Words {
-        Words::new(&self.find.input.read(cx).value())
+        let text = self.find.input.read(cx).value();
+        let words = Words::new(&text);
+        if words.chars() == 1 && text.is_ascii() {
+            return Words::new("");
+        }
+        words
+    }
+
+    /// Which numbering of the conversation the rows' places are in.
+    fn find_log(&self) -> Option<u64> {
+        let rows = &self.view.conversation.transcript.rows;
+        rows.iter()
+            .find_map(|row| row.origin)
+            .map(|origin| origin.0)
+    }
+
+    /// The words are marked in the chat only, not on another screen.
+    pub(in crate::ui) fn sync_marks(&self, cx: &mut Context<Self>) {
+        let shown = self.find.open && self.find.asked.is_some() && self.can_find();
+        if shown != cx.has_global::<TextMarks>() {
+            let words = if shown {
+                self.find_words(cx)
+            } else {
+                Words::new("")
+            };
+            self.mark_words(words, cx);
+        }
     }
 
     fn find_soon(&mut self, cx: &mut Context<Self>) {
@@ -242,7 +374,7 @@ impl Workspace {
             return;
         }
         let query = self.find.input.read(cx).value().trim().to_owned();
-        let words = Words::new(&query);
+        let words = self.find_words(cx);
         if words.is_empty() {
             self.find.forget();
             self.find.spot = None;
@@ -262,6 +394,7 @@ impl Workspace {
         self.find.asked = Some(Asked {
             query: query.clone(),
             seq: self.view.conversation.transcript.seq,
+            log: self.find_log(),
         });
         let reach = self.view.sessions.child.is_none()
             && self.view.shell.connected
@@ -289,6 +422,9 @@ impl Workspace {
         if words.is_empty() {
             if cx.has_global::<TextMarks>() {
                 cx.remove_global::<TextMarks>();
+            }
+            if cx.has_global::<FoundTool>() {
+                cx.remove_global::<FoundTool>();
             }
             return;
         }
@@ -329,6 +465,7 @@ impl Workspace {
         if self.find.asked.is_none() && self.find.pending.is_none() {
             self.ask_find(cx);
         }
+        self.renumber(cx);
         let slot = &self.view.conversation.find;
         let ours = matches!(&slot.request, Some(ConversationRequest::Find { session, query, .. })
             if Some(session) == self.view.sessions.selected.as_ref()
@@ -350,23 +487,47 @@ impl Workspace {
         self.go_on(cx);
     }
 
+    /// Ask again once the rows are numbered anew.
+    fn renumber(&mut self, cx: &mut Context<Self>) {
+        let conversation = &self.view.conversation;
+        let settled = !conversation.loading
+            && !conversation.find.loading
+            && !conversation.transcript.rows.is_empty();
+        let log = self.find_log();
+        if settled && self.find.asked.as_ref().is_some_and(|a| a.log != log) {
+            self.find.renumbered = true;
+            self.ask_find(cx);
+        }
+    }
+
     fn take_found(&mut self, found: Rc<Found>, cx: &mut Context<Self>) {
         let before = self
             .find
             .found
             .as_ref()
             .zip(self.find.current)
-            .and_then(|(found, ix)| found.matches.get(ix).cloned());
+            .and_then(|(found, ix)| Some((found.matches.get(ix)?.clone(), found.number(ix))));
         let matches = &found.matches;
         let wanted = self.find.wanted.take();
         let (current, go) = match (&before, &wanted) {
             // Asked again as the conversation went on: the reader stays.
-            (Some(before), _) => {
-                let kept = matches.iter().rposition(|m| m.same(before));
+            (Some((before, number)), _) => {
+                // The one at that very place, else the nearest of those that
+                // say the same: "continue" may be said many times over.
+                let same = |(_, m): &(usize, &Match)| m.same(before);
+                let away = |ix: usize| {
+                    (
+                        matches[ix].at != before.at,
+                        found.number(ix).abs_diff(*number),
+                    )
+                };
+                let kept = matches.iter().enumerate().filter(same);
+                let kept = kept.map(|(ix, _)| ix).min_by_key(|ix| away(*ix));
                 (kept.or(matches.len().checked_sub(1)), kept.is_none())
             }
             (None, Some(hit)) => {
                 let hit = matches.iter().rposition(|m| m.is_hit(hit));
+                self.find.lost_hit = hit.is_none();
                 (hit.or(matches.len().checked_sub(1)), true)
             }
             (None, None) => (matches.len().checked_sub(1), true),
@@ -378,6 +539,11 @@ impl Workspace {
         } else if go {
             self.go_to_match(cx);
         }
+        self.find.renumbered = false;
+        let queued = std::mem::take(&mut self.find.queued);
+        if queued != 0 {
+            self.find_step(queued, cx);
+        }
         cx.notify();
     }
 
@@ -388,6 +554,12 @@ impl Workspace {
             self.ask_find(cx);
             return;
         }
+        self.renumber(cx);
+        if self.find.renumbered {
+            self.find.queued = step;
+            return;
+        }
+        self.find.lost_hit = false;
         let count = self.find.found.as_ref().map_or(0, |f| f.matches.len());
         if let Some(current) = self.find.current.filter(|_| count > 0) {
             let next = (current as isize + step).rem_euclid(count as isize);
@@ -407,6 +579,7 @@ impl Workspace {
         self.find.spot = None;
         self.find.missed = None;
         self.find.asked_back = false;
+        self.find.back_seen = false;
         self.find.back_before = self
             .view
             .conversation
@@ -465,10 +638,18 @@ impl Workspace {
             .read_back
             .as_ref()
             .filter(|back| back.place == place && back.number > self.find.back_before);
-        if answer.is_some_and(|back| back.done) {
-            self.miss(if own { Missed::TooFar } else { Missed::InPart }, cx);
-        } else if answer.is_none()
-            && !self.find.asked_back
+        if let Some(end) = answer.map(|back| back.end) {
+            self.find.back_seen = true;
+            match end {
+                None => {}
+                Some(_) if !own => self.miss(Missed::InPart, cx),
+                Some(ReadBackEnd::Failed) => self.miss(Missed::Failed, cx),
+                Some(_) => self.miss(Missed::TooFar, cx),
+            }
+        } else if self.find.back_seen {
+            // The connection was lost on the way, and the chat read anew.
+            self.miss(Missed::Failed, cx);
+        } else if !self.find.asked_back
             && let Some(session) = view.sessions.selected.clone()
         {
             self.find.asked_back = self.ask_quietly(Command::LoadBack {
@@ -504,17 +685,34 @@ impl Workspace {
             // The last slot of a group draws the whole card.
             item = span.end - 1;
         }
-        if row.tool.is_some() {
-            self.tool_expansion.insert(tools::identity(row), true);
-        }
+        self.open_tool(row, cx);
         self.remeasure_chat();
         self.aim_at(Spot::Row(row.key));
         self.lines.leave_place();
         self.jump_to_row(item, cx);
     }
 
+    /// Open the call `row` shows, if it is one, at the words.
+    fn open_tool(&mut self, row: &Row, cx: &mut Context<Self>) {
+        let Some(tool) = &row.tool else {
+            if cx.has_global::<FoundTool>() {
+                cx.remove_global::<FoundTool>();
+            }
+            return;
+        };
+        self.tool_expansion.insert(tools::identity(row), true);
+        cx.set_global(FoundTool {
+            call: tool.id.clone(),
+            words: self.find_words(cx),
+            scroll: Default::default(),
+            painted: self.find.painted.clone(),
+            marks: Default::default(),
+        });
+    }
+
     fn show_earlier(&mut self, aim: &Match, cx: &mut Context<Self>) {
-        let earlier = &self.view.conversation.earlier;
+        let view = self.view.clone();
+        let earlier = &view.conversation.earlier;
         let shown = |parts: &&Arc<_>| {
             let parts: &wks_native::conversation::state::EarlierParts = parts;
             self.view.selected_id() == Some(parts.session.as_str())
@@ -537,14 +735,15 @@ impl Workspace {
                     .filter(|(_, row)| !transcript::hidden_takeover(part_ix, row))
                     .filter_map(|(ix, row)| Some((row.place.filter(|at| *at <= place)?, ix)))
                     .max()
-                    .map(|(_, ix)| first + ix);
+                    .map(|(_, ix)| (first + ix, &part.rows[ix]));
             }
             first += part.rows.len();
         }
-        let Some(spot) = spot else {
+        let Some((spot, row)) = spot else {
             self.miss(Missed::InPart, cx);
             return;
         };
+        self.open_tool(row, cx);
         self.aim_at(Spot::Earlier(spot));
         self.lines.leave_place();
         self.jump_to_row(0, cx);
@@ -595,11 +794,25 @@ impl Workspace {
             return false;
         }
         let marks = self.find.painted.replace(Some(Vec::new()));
-        let mark = marks
-            .into_iter()
-            .flatten()
-            .filter(|y| *y >= bounds.top() && *y < bounds.bottom())
-            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut marks = marks.unwrap_or_default();
+        let mut mark = None;
+        if let Some(tool) = cx.try_global::<FoundTool>().cloned() {
+            let (first, end) = tool.marks.get();
+            let inside = marks.get(first..end).unwrap_or_default().to_vec();
+            marks.truncate(first);
+            mark = densest(inside);
+            if let Some(mark) = mark
+                && tool.bring(mark)
+            {
+                self.find.aims -= 1;
+                return true;
+            }
+        }
+        let hidden = mark.is_none() && self.find.aim.as_ref().is_some_and(|a| a.kind == "result");
+        let mark = mark.or_else(|| {
+            marks.retain(|y| *y >= bounds.top() && *y < bounds.bottom());
+            densest(marks)
+        });
         let (top, bottom) = self.reading_band();
         // Words in a part of a long message that is not built yet: about as
         // far down it as they are through its text.
@@ -620,6 +833,12 @@ impl Workspace {
             self.find.aims -= 1;
         } else {
             self.find.settle();
+        }
+        if hidden && self.find.aims == 0 {
+            self.find.missed = Some(Missed::Hidden);
+        }
+        if self.find.aims == 0 {
+            self.find.painted.replace(None);
         }
         true
     }
@@ -649,6 +868,7 @@ impl Workspace {
             return false;
         }
         self.find.aims -= 1;
+        self.find.painted.replace(Some(Vec::new()));
         let (top, bottom) = self.reading_band();
         let row = column.top() + self.extras.earlier_heights.1.above(ix);
         self.bring_to(row, top, bottom);
@@ -702,6 +922,11 @@ impl Workspace {
         let note = match self.find.missed {
             Some(Missed::TooFar) => Some("This message is too far back to show here."),
             Some(Missed::InPart) => Some("This message is in an earlier part of the chat."),
+            Some(Missed::Failed) => Some("This message could not be loaded."),
+            Some(Missed::Hidden) => Some("The words are in output that is not shown here."),
+            None if self.find.lost_hit && many => {
+                Some("That message was not found here. This is the newest match.")
+            }
             None if self.find.partly => Some("Only the messages loaded here were searched."),
             None if found
                 .as_ref()

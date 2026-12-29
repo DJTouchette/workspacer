@@ -3,7 +3,7 @@
 use super::long_chat::switched;
 use super::*;
 use serde_json::json;
-use wks_native::conversation::state::ReadBack;
+use wks_native::conversation::state::{ReadBack, ReadBackEnd};
 use wks_native::requests::ConversationRequest;
 use wks_native::sessions::search::SearchHit;
 
@@ -166,7 +166,7 @@ fn reads_back_to_what_is_not_loaded(cx: &mut TestAppContext) {
     assert!(effects(&mut commands).iter().any(|c| matches!(c,
         Command::LoadBack { place: 12, from_end: 529, session } if session.as_str() == "a")));
 
-    let answered = |mut view: View, number, done| {
+    let answered = |mut view: View, number, end| {
         view.put_request(wks_native::requests::RequestState {
             request: find("needle"),
             number: 9,
@@ -174,11 +174,13 @@ fn reads_back_to_what_is_not_loaded(cx: &mut TestAppContext) {
             error: None,
             value: Arc::new(reply.clone()),
         });
-        view.conversation.read_back = Some(ReadBack::new(number, 12, 529, done));
+        let mut back = ReadBack::new(number, 12, 529);
+        back.end = Some(end);
+        view.conversation.read_back = Some(back);
         view
     };
     // It came to an end without the message.
-    let short = answered(conversation(turns(20), 501), 1, true);
+    let short = answered(conversation(turns(20), 501), 1, ReadBackEnd::Failed);
     show(&workspace, &mut visual, short);
     redraw(&workspace, &mut visual);
     assert!(visual.debug_bounds("find-note").is_some());
@@ -193,7 +195,7 @@ fn reads_back_to_what_is_not_loaded(cx: &mut TestAppContext) {
     );
     let mut items = turns(260);
     items[11].text = "Here is a needle".into();
-    let whole = answered(conversation(items, 1), 2, true);
+    let whole = answered(conversation(items, 1), 2, ReadBackEnd::Reached);
     show(&workspace, &mut visual, whole);
     workspace.read_with(&visual, |this, _| {
         assert!(this.found_row(&this.view.conversation.transcript.rows[11]));
@@ -238,6 +240,160 @@ fn opens_the_work_a_match_is_folded_into(cx: &mut TestAppContext) {
         assert_eq!(this.tool_expansion.get("call:t1"), Some(&true));
     });
     found_in_view(&workspace, &mut visual);
+}
+
+/// Words far down a long output, past where its preview is cut, are scrolled
+/// to inside the step.
+#[gpui::test]
+fn goes_to_words_far_down_an_output(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    for at in [100, 700] {
+        let mut lines: Vec<String> = (0..800).map(|n| format!("line {n} of the log")).collect();
+        lines[at] = "here is a needle".into();
+        let mut items = turns(2);
+        items.push(Item {
+            kind: "tool_use".into(),
+            id: format!("log{at}"),
+            name: "Bash".into(),
+            input: json!({"command": "make"}),
+            ..Default::default()
+        });
+        items.push(Item {
+            kind: "tool_result".into(),
+            tool_use_id: format!("log{at}"),
+            content: lines.join("\n").into(),
+            ..Default::default()
+        });
+        show(&workspace, &mut visual, state("b"));
+        show(&workspace, &mut visual, conversation(items, 1));
+        visual.simulate_keystrokes("ctrl-f");
+        visual.run_until_parked();
+        type_words(&mut visual, "needle");
+        let mut reply = answer("a", &[(5, 2, "here is a needle")]);
+        reply["found"][0]["matches"][0]["kind"] = json!("result");
+        request_state(
+            &workspace,
+            &mut visual,
+            find("needle"),
+            9 + at as u64,
+            reply,
+        );
+        redraw(&workspace, &mut visual);
+        let details = visual.debug_bounds("tool-details").unwrap();
+        let mark = std::rc::Rc::new(std::cell::RefCell::new(Some(Vec::new())));
+        visual.update(|_, cx| {
+            let marks = cx.global::<gpui_component::text::TextMarks>().clone();
+            cx.set_global(gpui_component::text::TextMarks {
+                painted: mark.clone(),
+                ..marks
+            });
+        });
+        redraw(&workspace, &mut visual);
+        let mark = mark.borrow_mut().take().unwrap();
+        let shown = |y: &gpui::Pixels| *y >= details.top() && *y < details.bottom();
+        assert!(
+            !mark.is_empty() && mark.iter().all(shown),
+            "{at}: {mark:?} {details:?}"
+        );
+        assert!(visual.debug_bounds("find-note").is_none());
+        visual.simulate_keystrokes("escape");
+    }
+}
+
+/// The same words said again and again are gone through one by one, though
+/// the list is read anew at each step.
+#[gpui::test]
+fn steps_through_matches_that_read_the_same(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut items = turns(10);
+    for ix in [0, 2, 4] {
+        items[ix].text = "continue".into();
+    }
+    show(&workspace, &mut visual, conversation(items, 1));
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    type_words(&mut visual, "continue");
+    let reply = answer(
+        "a",
+        &[
+            (1, 20, "continue"),
+            (3, 18, "continue"),
+            (5, 16, "continue"),
+        ],
+    );
+    let found = |visual: &mut VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            let rows = &this.view.conversation.transcript.rows;
+            rows.iter().position(|row| this.found_row(row))
+        })
+    };
+    for (step, row) in [(9, 4), (10, 2), (11, 0)] {
+        request_state(
+            &workspace,
+            &mut visual,
+            find("continue"),
+            step,
+            reply.clone(),
+        );
+        if step > 9 {
+            visual.simulate_keystrokes("enter");
+            visual.run_until_parked();
+        }
+        request_state(
+            &workspace,
+            &mut visual,
+            find("continue"),
+            step + 10,
+            reply.clone(),
+        );
+        assert_eq!(found(&mut visual), Some(row));
+    }
+}
+
+/// A session that started again numbers its items anew: a step waits for the
+/// matches' new places instead of going to the old ones.
+#[gpui::test]
+fn asks_again_when_the_places_change(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut items = turns(10);
+    items[2].text = "An old needle".into();
+    items[6].text = "A new needle".into();
+    show(&workspace, &mut visual, conversation(items.clone(), 5_001));
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    type_words(&mut visual, "needle");
+    let old = answer("a", &[(5_003, 18, "old"), (5_007, 14, "new")]);
+    request_state(&workspace, &mut visual, find("needle"), 9, old.clone());
+    effects(&mut commands);
+
+    placed(&mut items, 1);
+    for (n, item) in items.iter_mut().enumerate() {
+        item.origin = Some((7, n as u64 + 1));
+    }
+    let mut view = conversation(items.clone(), 1);
+    for (n, item) in items.iter().enumerate() {
+        assert_eq!(item.place, Some(n as u64 + 1));
+    }
+    view.conversation.find =
+        workspace.read_with(&visual, |this, _| this.view.conversation.find.clone());
+    show(&workspace, &mut visual, view);
+    let asked = effects(&mut commands).into_iter().any(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Conversation(
+                ConversationRequest::Find { .. }
+            ))
+        )
+    });
+    assert!(asked);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    let new = answer("a", &[(3, 18, "old"), (7, 14, "new")]);
+    request_state(&workspace, &mut visual, find("needle"), 10, new);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.found_row(&this.view.conversation.transcript.rows[2]));
+    });
 }
 
 /// A match in the part from before a provider switch.

@@ -730,7 +730,7 @@ impl ControllerLoop {
             } => {
                 if self.view.sessions.selected.as_ref() == Some(&session) {
                     self.reads_back += 1;
-                    let back = ReadBack::new(self.reads_back, place, from_end, false);
+                    let back = ReadBack::new(self.reads_back, place, from_end);
                     self.view.conversation.read_back = Some(back);
                     self.read_back();
                 }

@@ -505,7 +505,7 @@ pub struct Transcript {
     /// The daemon retains older items than this window; page back for them.
     pub has_older: bool,
     /// The client's row/byte budget dropped rows from the front.
-    trimmed: bool,
+    pub(crate) trimmed: bool,
     /// The items the rows were folded from, and the daemon's sequence for the
     /// first of them: held only while older pages can still be fetched, so one
     /// lands by folding it together with these (see [`Self::prepend_page`]).

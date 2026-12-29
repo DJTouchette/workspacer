@@ -77,11 +77,24 @@ impl Found {
                 row: *id,
                 from_end: self.read,
                 kind,
-                snippet: snippet(&text, &lower, words),
+                snippet: palette_snippet(&text, &lower, words),
                 timestamp: timestamp.clone(),
             });
         }
     }
+}
+
+/// Cut as `/search` cuts it, which holds only the start of a long text: a
+/// client goes from its hit to this match by it.
+fn palette_snippet(text: &str, lower: &str, words: &Words) -> String {
+    if let Some((end, _)) = text.char_indices().nth(MAX_ENTRY_CHARS) {
+        let start = &text[..end];
+        let start_lower = start.to_lowercase();
+        if words.all_in(&start_lower) {
+            return snippet(start, &start_lower, words);
+        }
+    }
+    snippet(text, lower, words)
 }
 
 pub(in crate::daemon::api) async fn get_find(
@@ -101,6 +114,8 @@ pub(in crate::daemon::api) async fn get_find(
     if !words.is_empty() {
         let log = retained_conversation(&store, &conv, &db, &id).await;
         let mut before = None;
+        // An earlier part that cannot be read ends the pages early.
+        let mut whole = false;
         while let Some(window) = log.snapshot_window(&id, None, before, Some(PAGE)).await {
             let (first, oldest) = (window.window_first_seq, window.first_seq);
             let words = words.clone();
@@ -117,11 +132,16 @@ pub(in crate::daemon::api) async fn get_find(
             }
             // None: nothing came before the last page.
             if first.is_none_or(|first| first <= oldest) {
+                whole = true;
                 break;
             }
             before = first;
         }
-        older_omitted = log.omits_older() || log.truncated(&id);
+        older_omitted = match &log {
+            Retained::Live(_) => log.truncated(&id),
+            // What it does not hold in memory was read from the file above.
+            Retained::Replayed(_) => log.omits_older() || (before.is_some() && !whole),
+        };
     }
     let mut reply = json!({
         "session_id": id,
@@ -230,6 +250,49 @@ mod tests {
         );
         assert_eq!(find(&state, "/sessions/s/find?q=secret").await["total"], 0);
         assert_eq!(find(&state, "/sessions/s/find?q=plan").await["total"], 1);
+    }
+
+    /// The palette holds the start of a long text; both cut the same piece.
+    #[test]
+    fn a_long_text_is_cut_as_the_palette_cuts_it() {
+        let apart = format!("retry {} webhook ", "x ".repeat(200));
+        let text = format!("{apart}{} retry webhook at last", "y ".repeat(4_000));
+        let item = said(&text);
+        let words = Words::new("retry webhook");
+        let entries = extract(std::slice::from_ref(&item));
+        let hit = snippet(&entries[0].text, &entries[0].lower, &words);
+        let mut found = Found::default();
+        found.add(&[item], &[1], &words);
+        assert_eq!(found.matches[0].snippet, hit);
+        let late = Words::new("last");
+        let mut found = Found::default();
+        found.add(&[said(&text)], &[1], &late);
+        assert!(found.matches[0].snippet.contains("at last"));
+    }
+
+    /// One longer than what is held in memory is still looked through from
+    /// its start, and says so.
+    #[tokio::test]
+    async fn finds_at_the_start_of_a_long_stopped_transcript() {
+        let state = test_state();
+        let mut rows = crate::session::conversation::tests::two_turn_rows();
+        let filler = "filler ".repeat(16 * 1024);
+        rows.extend((0..90).map(|n| {
+            json!({"type":"assistant","message":{"id":format!("f{n}"),"role":"assistant","model":"claude-sonnet-4-6",
+                "content":[{"type":"text","text":filler}]},"timestamp":"2026-10-07T10:01:00Z"})
+        }));
+        let (scratch, path) = crate::session::conversation::tests::transcript_fixture(&rows);
+        assert!(std::fs::metadata(&path).unwrap().len() > 8 * 1024 * 1024);
+        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let mut session = SessionState::new("found-long".into(), Some("/work".into()));
+        session.provider = Provider::from("claude");
+        session.transport = Transport::Stream;
+        session.transcript_path = Some(path);
+        let facts = crate::store::history::HistoryFacts::from_state(&session);
+        state.db.record_history(&[(facts, true)]).unwrap();
+        let v = find(&state, "/sessions/found-long/find?q=off%20left").await;
+        assert_eq!(v["total"], 1);
+        assert!(v.get("older_omitted").is_none(), "{v}");
     }
 
     /// A stopped session's transcript is read whole, not stored.

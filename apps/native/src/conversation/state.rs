@@ -41,19 +41,36 @@ pub struct ReadBack {
     /// Counts up with each one asked for, so that a new try is told from the
     /// end of the last.
     pub number: u64,
-    /// It ended, whether or not the item is among the rows now.
-    pub done: bool,
-    pub(crate) tries: u32,
+    pub end: Option<ReadBackEnd>,
+    /// Where the last page was read from: each one starts further back.
+    pub(crate) from: Option<u64>,
+    /// Pages in a row that brought nothing.
+    pub(crate) stalls: u32,
+    /// The newest page was read again, to page back from.
+    pub(crate) restarted: bool,
+}
+
+/// How a read back came to an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadBackEnd {
+    /// The rows held go back to the item.
+    Reached,
+    /// It is further back than a transcript can hold.
+    TooFar,
+    /// A read failed.
+    Failed,
 }
 
 impl ReadBack {
-    pub fn new(number: u64, place: u64, from_end: usize, done: bool) -> Self {
+    pub fn new(number: u64, place: u64, from_end: usize) -> Self {
         Self {
             place,
             from_end,
             number,
-            done,
-            tries: 0,
+            end: None,
+            from: None,
+            stalls: 0,
+            restarted: false,
         }
     }
 }

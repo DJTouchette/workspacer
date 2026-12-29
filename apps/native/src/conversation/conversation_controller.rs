@@ -7,8 +7,9 @@ use tokio::time::Instant;
 
 use crate::controller::*;
 use crate::conversation::reactions::ReactionList;
+use crate::conversation::state::ReadBackEnd;
 use crate::conversation::transcript::{
-    ConversationSnapshot, Delta, Fold, MAX_TRANSCRIPT_BYTES, Transcript,
+    ConversationSnapshot, Delta, Fold, MAX_ROWS, MAX_TRANSCRIPT_BYTES, Transcript,
 };
 use crate::kernel::methods;
 use crate::sessions::state::ChildTarget;
@@ -295,49 +296,67 @@ impl ControllerLoop {
         }));
     }
 
-    /// Read back to the item `back` names, a step at a time: called again as
-    /// each read lands, until the rows reach it or nothing more helps.
+    /// Read back to the item asked for, a page at a time: called again as
+    /// each read lands, until the rows reach it or nothing more helps. Never
+    /// in one read, which a linked window's connection could not carry.
     pub(crate) fn read_back(&mut self) {
+        const STEP: usize = 400;
         /// Items read before the one asked for, so it is not at the very top
         /// and what it was folded into is there.
         const MARGIN: usize = 40;
-        const MAX_TRIES: u32 = 4;
+        const MAX_STALLS: u32 = 3;
         let conversation = &mut self.view.conversation;
-        let Some(back) = conversation.read_back.as_mut().filter(|back| !back.done) else {
+        let Some(back) = conversation.read_back.as_mut().filter(|b| b.end.is_none()) else {
             return;
         };
-        if conversation.loading || self.conversation_pending {
-            return;
-        }
-        if self.older_read == Some((self.epoch, self.selection)) {
-            return;
-        }
-        if conversation.transcript.reaches(back.place)
-            || back.tries == MAX_TRIES
-            || self.view.sessions.child.is_some()
-            || !self.view.shell.connected
+        if conversation.loading
+            || self.conversation_pending
+            || self.older_read == Some((self.epoch, self.selection))
         {
-            back.done = true;
-            self.dirty = true;
+            return;
+        }
+        let transcript = &mut conversation.transcript;
+        let cursor = transcript.page_cursor();
+        if cursor.is_some() && back.from == cursor {
+            back.stalls += 1;
+        } else {
+            back.stalls = 0;
+        }
+        let end = if transcript.reaches(back.place) {
+            Some(ReadBackEnd::Reached)
+        } else if self.view.sessions.child.is_some()
+            || !self.view.shell.connected
+            || !self.cursor_paging
+            || back.stalls >= MAX_STALLS
+        {
+            Some(ReadBackEnd::Failed)
+        } else if cursor.is_none() && (back.from.is_some() || back.restarted) {
+            Some(ReadBackEnd::TooFar)
+        } else {
+            None
+        };
+        self.dirty = true;
+        if end.is_some() {
+            back.end = end;
             self.urgent = true;
             return;
         }
-        back.tries += 1;
-        let back = back.clone();
-        conversation.transcript.widen();
+        back.from = cursor;
+        back.restarted |= cursor.is_none();
+        transcript.widen();
         conversation.loading_older = true;
-        let cursor = conversation.transcript.page_cursor();
-        self.dirty = true;
-        match cursor.filter(|_| self.cursor_paging) {
-            // Every item takes at least one place, so this many cover it.
+        match cursor {
             Some(before) => {
+                // Every item takes at least one place, so this many cover it.
                 let items = usize::try_from(before.saturating_sub(back.place));
                 let items = items.unwrap_or(usize::MAX).min(back.from_end);
-                self.fetch_older(before, items.saturating_add(MARGIN).max(CONVERSATION_PAGE));
+                let limit = items.saturating_add(MARGIN).clamp(CONVERSATION_PAGE, STEP);
+                self.fetch_older(before, limit);
             }
             None => {
-                let limit = back.from_end.saturating_add(MARGIN * back.tries as usize);
-                self.conversation_limit = self.conversation_limit.max(limit);
+                // Rows were dropped at the top as the chat went on, so there
+                // is nowhere to page from: start over at the end.
+                self.conversation_limit = CONVERSATION_PAGE;
                 self.remote_resync = true;
                 self.fetch_conversation();
             }
@@ -727,8 +746,10 @@ impl ControllerLoop {
                 window_first_seq,
                 streaming,
             ) {
-                // Reconciling reads re-read the window by size.
-                self.conversation_limit += self.older_limit;
+                // Reconciling reads re-read the window by size, in one reply:
+                // no more of it than a transcript usually holds.
+                let limit = self.conversation_limit + self.older_limit;
+                self.conversation_limit = limit.min(MAX_ROWS);
             }
         }
         true

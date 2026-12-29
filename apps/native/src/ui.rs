@@ -3198,6 +3198,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
+        self.sync_marks(cx);
         let terminal = self.render_terminal_overlay(window, cx);
         let browser = self.render_browser_overlay(cx);
         let main = gpui::AnyView::from(self.main.clone());
