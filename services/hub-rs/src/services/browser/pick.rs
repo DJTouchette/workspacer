@@ -413,7 +413,10 @@ impl Browsers {
                 .and_then(|browser| browser.active())
                 .map(|tab| tab.shown_url())
                 .unwrap_or_default();
-            picked["url"] = json!(cut(&address(&url, &typed()), ADDRESS));
+            // The address of the user's own list of boards is their key to it.
+            let mut hidden = typed();
+            hidden.extend(self.boards.get().and_then(|boards| boards.key_in(&url)));
+            picked["url"] = json!(cut(&address(&url, &hidden), ADDRESS));
         }
         Ok(picked)
     }

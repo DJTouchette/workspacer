@@ -94,6 +94,8 @@ struct Shot {
 pub struct Browsers {
     pub(super) host: Host,
     pub(super) sites: sites::Store,
+    /// The boards this hub shows, set once it has opened them.
+    pub(super) boards: std::sync::OnceLock<Arc<crate::services::boards::Boards>>,
     world: Mutex<World>,
     /// What no page may reach, as Chromium was last started with.
     own: Mutex<Option<Arc<Own>>>,
@@ -133,6 +135,7 @@ impl Browsers {
             .map(|directory| directory.join("browser-sites.json"));
         Arc::new(Self {
             sites: sites::Store::open(path),
+            boards: Default::default(),
             host,
             world: Mutex::new(World::default()),
             own: Mutex::new(None),

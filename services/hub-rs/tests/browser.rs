@@ -123,7 +123,7 @@ customElements.define('x-shut', class extends HTMLElement { connectedCallback() 
   root.firstChild.oninput = (e) => { e.target.setAttribute('value', e.target.value); e.target.type = 'text'; }; } });
 customElements.define('x-echo', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}); } });
 dotted.oninput = () => dotted.setAttribute('value', dotted.value);
-size.onchange = () => { document.title = 'Size ' + size.value; };
+size.onchange = () => { size.dataset.is = size.value; };
 // What another frame's field holds, in this one's words and address.
 window.repeat = (field) => {
   far.textContent = 'You wrote ' + field.value;
@@ -1411,7 +1411,7 @@ async fn the_user_picks_an_element() {
     let error = pick(1.0, 1.0, false).await.unwrap_err();
     assert!(error.contains("No page is open"), "{error}");
     let watch = json!({"sessionId": "_you", "width": 1000, "height": 600, "scale": 2.0});
-    world.own("watch", watch.clone()).await.unwrap();
+    world.own("watch", watch).await.unwrap();
     let url = format!("http://localhost:{}/picks", world.port);
     world
         .own("navigate", json!({"sessionId": "_you", "url": url}))
@@ -1524,11 +1524,13 @@ async fn the_user_picks_an_element() {
             .map(|kind| json!({"type": "mouse", "kind": kind, "x": x, "y": y, "button": "left"}))
     };
     write(json!(click(300, 568))).await.unwrap();
-    // Titles are read while someone watches.
-    world.own("watch", watch).await.unwrap();
-    let large = |s: &Value| s["tabs"][0]["title"] == "Size Large";
-    world.when("_you", large).await;
-    let size = pick(395.0, 580.0, true).await.unwrap();
+    let mut size = pick(395.0, 580.0, true).await.unwrap();
+    let from = Instant::now();
+    while !size["html"].as_str().unwrap().contains("Large\"") {
+        assert!(from.elapsed() < Duration::from_secs(10), "{size}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        size = pick(395.0, 580.0, true).await.unwrap();
+    }
     assert_eq!(size["label"], "select#size");
     assert!(size["picture"].is_object(), "{size}");
 

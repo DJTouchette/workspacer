@@ -73,6 +73,9 @@ pub(crate) fn open(
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.enter(Context::Browser);
     if let Some(browsers) = &services.browsers {
+        if let Some(boards) = &services.boards {
+            let _ = browsers.boards.set(boards.clone());
+        }
         browsers.start();
         handlers::install(registrar, browsers);
         if let Some(store) = browsers.recordings() {
