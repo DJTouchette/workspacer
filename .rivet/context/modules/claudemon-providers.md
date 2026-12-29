@@ -871,7 +871,7 @@ managed stream launch of the source's provider; the coordinator then sets
 
 **Conversations from outside Workspacer.** `sessions.outside {query?, cursor?,
 limit?}` lists what plain `claude`/`codex` left in the transcript folders of
-every account the hub knows (`services/sessions/outside.rs`: heads only, cached
+every account the hub knows (hub `src/services/sessions/outside.rs`: heads only, cached
 by mtime+len, 5,000 newest). It leaves out print/exec/SDK runs, subagents, and
 every id Workspacer has: launch records, `POST /history/known` (rows, live
 sessions, Codex threads behind them). `launch.continueOutside {provider, id}`
