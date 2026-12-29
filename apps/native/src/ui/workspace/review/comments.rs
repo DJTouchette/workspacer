@@ -225,7 +225,7 @@ impl Workspace {
     pub(super) fn open_comments(&mut self, cwd: &str) {
         self.review.comments.opened = self
             .selected_session()
-            .filter(|s| s.cwd.as_str() == cwd)
+            .filter(|s| s.folder() == cwd)
             .map(|s| s.id.clone());
         self.review.comments.reveal = None;
         self.review.comments.looked_at = None;
@@ -235,9 +235,8 @@ impl Workspace {
     /// The session whose work is on screen in Changes.
     fn commented_session(&self) -> Option<&Session> {
         let (cwd, _) = self.review_paths()?;
-        self.selected_session().filter(|s| {
-            s.cwd.as_str() == cwd || self.review.comments.opened.as_ref() == Some(&s.id)
-        })
+        self.selected_session()
+            .filter(|s| s.folder() == cwd || self.review.comments.opened.as_ref() == Some(&s.id))
     }
 
     /// Where comments made in Changes now belong: the session, or the folder

@@ -626,7 +626,8 @@ pub fn list(
     // Sessions outside worktrees first: their folders name repositories the
     // checkouts can then be counted under.
     let (trees, direct): (Vec<usize>, Vec<usize>) = (0..sessions.len())
-        .filter(|&at| !sessions[at].cwd.is_empty())
+        // A linked machine's folder is no project of this one.
+        .filter(|&at| sessions[at].folder_here().is_some())
         .partition(|&at| worktree_repo(sessions[at].cwd.as_str(), worktree_root).is_some());
     for at in direct.into_iter().chain(trees) {
         let session = &sessions[at];

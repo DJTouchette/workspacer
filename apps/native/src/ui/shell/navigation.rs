@@ -678,7 +678,7 @@ impl Workspace {
             .sessions
             .roster
             .iter()
-            .find(|s| wks_native::workspace::projects::same_dir(s.cwd.as_str(), &path))
+            .find(|s| wks_native::workspace::projects::same_dir(&s.folder(), &path))
         {
             let id = session.id.clone();
             self.show_screen(Screen::Conversation, window, cx);
@@ -1131,10 +1131,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if self.refuse_remote(cx) {
-            return;
-        }
-        self.open_editor(session.id.as_str(), session.cwd.as_str(), window, cx);
+        self.open_editor(session.id.as_str(), &session.folder(), window, cx);
     }
 
     pub(in crate::ui) fn render_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {
