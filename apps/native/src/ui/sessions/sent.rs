@@ -171,12 +171,10 @@ impl Workspace {
         }
         // What the message was about stays on the session.
         for choice in &sent.refs {
-            if draft_contains_ref(&sent.draft, &choice.insert) {
-                self.attach_reference(
-                    session,
-                    crate::ui::sessions::session_refs::attach_choice(choice),
-                    cx,
-                );
+            if draft_contains_ref(&sent.draft, &choice.insert)
+                && let Some(attach) = crate::ui::sessions::session_refs::attach_choice(choice)
+            {
+                self.attach_reference(session, attach, cx);
             }
         }
     }

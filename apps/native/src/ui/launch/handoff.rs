@@ -7,6 +7,7 @@
 use super::*;
 use crate::ui::workspace::projects;
 use gpui::AnyElement;
+use wks_native::workspace::{references::ChoiceKind, session_mentions};
 use wks_native::{
     kernel::Provider,
     launch::handoff::{self, Brief, Stage},
@@ -195,7 +196,7 @@ impl Workspace {
         sent.is_ok()
     }
 
-    /// A provider switch took: what was typed, quoted and attached for the earlier
+    /// A provider switch took: what was typed, quoted, picked and attached for the earlier
     /// session, and not sent, is the new one's.
     pub(in crate::ui) fn carry_draft(
         &mut self,
@@ -251,6 +252,16 @@ impl Workspace {
             kept.retain(|quote| !quotes.contains(quote));
             quotes.append(kept);
             *kept = quotes;
+        }
+        if let Some(mut picked) = self.refs.picked.remove(from) {
+            // A session is only named to an agent that could read it.
+            let reads = view.sessions.roster.iter().find(|s| s.id == *to);
+            if reads.is_some_and(|s| !session_mentions::has_hub_tools(s)) {
+                picked.retain(|c| !matches!(c.kind, ChoiceKind::Session { .. }));
+            }
+            let kept = self.refs.picked.entry(to.to_string()).or_default();
+            kept.retain(|item| !picked.iter().any(|p| p.id() == item.id()));
+            kept.extend(picked);
         }
         self.carry_comments(from, to.as_str());
         self.keep_drafts_soon(cx);
