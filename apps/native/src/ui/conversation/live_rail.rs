@@ -4,6 +4,7 @@
 //! title keeps the tools and those figures.
 use super::*;
 use crate::ui::sessions::background_tasks::background_count;
+use crate::ui::sessions::project_commands;
 use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::plan as task_plan;
 
@@ -146,9 +147,15 @@ impl Workspace {
         let listed = steps
             .clone()
             .filter(|steps| self.plan_open(session.id.as_str(), steps, covers));
+        let commands = self
+            .session_commands(session.id.as_str())
+            .filter(|commands| !commands.list.is_empty());
+        let picking = commands.clone().filter(|_| self.terminal.menu);
+        let listed = listed.filter(|_| picking.is_none());
         // Context stays out: the title's gauge has it.
         let figures = steps.is_some()
             || tasks.is_some()
+            || commands.is_some()
             || session.pull_request.is_some()
             || self.rail_changes(session).is_some();
         let rail = div()
@@ -224,6 +231,25 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_tasks(window, cx))),
                 )
             })
+            .when(commands.is_some(), |d| {
+                d.child(
+                    cell("rail-live-commands", "Run a project command".into())
+                        .relative()
+                        .when(picking.is_some(), |d| d.bg(rgb(p.selected)))
+                        .child(icon(project_commands::play(), p.muted))
+                        .child(chrome::measure(
+                            cx.entity().downgrade(),
+                            |this: &mut Self, bounds, _| {
+                                this.terminal.menu_button = Some(bounds);
+                                false
+                            },
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal.menu = !this.terminal.menu;
+                            cx.notify();
+                        })),
+                )
+            })
             .when(figures, |d| {
                 d.child(div().w(px(20.)).h(px(1.)).bg(rgb(p.border)))
             })
@@ -263,6 +289,13 @@ impl Workspace {
                             .gap(px(5.))
                             .children(steps.iter().map(|step| plan::step_row(step, p, true))),
                     )
+            }))
+            .children(picking.map(|commands| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(px(LIVE_WIDTH + BESIDE))
+                    .child(self.render_commands_menu(&commands, cx))
             }))
             .child(rail)
     }

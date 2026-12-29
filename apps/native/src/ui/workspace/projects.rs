@@ -3,7 +3,6 @@
 //! summary of the chosen project and a hub-side folder browser.
 use super::*;
 use gpui_component::input::{MoveDown, MoveUp};
-use wks_native::kernel::methods;
 use wks_native::requests::WorkspaceRequest;
 use wks_native::sessions::terminal::SavedRun;
 use wks_native::workspace::project_commands::{self, ProjectCommand};
@@ -220,8 +219,13 @@ impl Workspace {
     /// The project folder of the open conversation. None for the
     /// assistant's: it works in a folder of its own that is no project.
     pub(in crate::ui) fn selected_project(&self) -> Option<String> {
+        self.project_of_session(self.session_on_screen()?)
+    }
+
+    /// The project folder of the session `selected`, as
+    /// [`Self::selected_project`] has it for the open one.
+    pub(in crate::ui) fn project_of_session(&self, selected: &str) -> Option<String> {
         let sessions = &self.view.sessions;
-        let selected = self.session_on_screen()?;
         if self
             .lookout_session()
             .is_some_and(|s| s.id.as_str() == selected)
@@ -2016,11 +2020,6 @@ impl Workspace {
             .child(note(
                 "Commands you run often, such as a dev server or the tests. Each runs in this folder on the hub's machine, in a terminal of its own that keeps running when its window closes. Never read from the repository; only the hub's owner can change them.",
             ))
-    }
-
-    /// Whether this hub runs saved commands for this client.
-    pub(in crate::ui) fn can_run_commands(&self) -> bool {
-        !self.demo && self.view.shell.connected && self.view.may_call(methods::TERMINALS_RUN)
     }
 
     /// The commands the hub runs in the project's new worktrees.

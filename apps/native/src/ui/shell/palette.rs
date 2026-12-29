@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use wks_native::{
     kernel::{Provider, SessionId, methods},
     requests::{SessionsRequest, WorkspaceRequest},
+    sessions::terminal::SavedRun,
     workspace::tickets::Summary as TicketSummary,
 };
 
@@ -31,6 +32,7 @@ const FILTERED_CAP: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OmniSection {
     Actions,
+    Commands,
     Sessions,
     Files,
     Messages,
@@ -42,8 +44,9 @@ enum OmniSection {
 }
 
 impl OmniSection {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Actions,
+        Self::Commands,
         Self::Sessions,
         Self::Messages,
         Self::Tickets,
@@ -58,6 +61,7 @@ impl OmniSection {
     fn heading(self) -> &'static str {
         match self {
             Self::Actions => "ACTIONS",
+            Self::Commands => "PROJECT COMMANDS",
             Self::Sessions => "SESSIONS",
             Self::Files => "FILES",
             Self::Messages => "MESSAGES",
@@ -75,6 +79,7 @@ enum OmniIcon {
     Name(IconName),
     Ticket,
     PullRequest,
+    Play,
     Provider(Provider),
 }
 
@@ -97,6 +102,10 @@ enum OmniAction {
     NewTicket,
     OpenUrl(String),
     ToggleTerminal,
+    /// A saved command, in the folder of the session on screen.
+    RunCommand(SavedRun),
+    /// The settings of a project, where its commands are.
+    EditCommands(String),
     ToggleSidebar,
     /// One setting, found by name.
     OpenSetting(SettingsSection, &'static str),
@@ -930,6 +939,8 @@ impl Workspace {
             items.extend(hits.into_iter().take(FILTERED_CAP));
         }
 
+        items.extend(self.omni_project_commands(query));
+
         // Sort into canonical section order while preserving intra-section ranking.
         items.sort_by_key(|item| {
             OmniSection::ALL
@@ -938,6 +949,57 @@ impl Workspace {
                 .unwrap_or(usize::MAX)
         });
         items
+    }
+
+    /// The saved commands of the project the session on screen works in, and
+    /// where they are edited once that is searched for.
+    fn omni_project_commands(&self, query: &str) -> Vec<OmniItem> {
+        let Some(commands) = { self.session_on_screen() }.and_then(|id| self.session_commands(id))
+        else {
+            return Vec::new();
+        };
+        let item = |id, title: String, subtitle, icon, action, rank| OmniItem {
+            id,
+            section: OmniSection::Commands,
+            title,
+            subtitle,
+            badge: String::new(),
+            key_prefix: String::new(),
+            icon,
+            action,
+            rank,
+        };
+        let mut hits = Vec::new();
+        for (ix, (run, command)) in commands.list.into_iter().enumerate() {
+            let words = [&command.name, &command.command, "run project command"];
+            if let Some(rank) = match_rank(query, &command.name, &words) {
+                hits.push(item(
+                    format!("command-{ix}"),
+                    command.name,
+                    command.command,
+                    OmniIcon::Play,
+                    OmniAction::RunCommand(run),
+                    rank,
+                ));
+            }
+        }
+        hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
+        hits.truncate(FILTERED_CAP);
+        const EDIT: &str = "Edit project commands";
+        let words = [EDIT, "save add change a command run dev server script"];
+        if !query.is_empty()
+            && let Some(rank) = match_rank(query, EDIT, &words)
+        {
+            hits.push(item(
+                "command-edit".into(),
+                EDIT.into(),
+                self.project_name(&commands.project),
+                OmniIcon::Name(IconName::Settings),
+                OmniAction::EditCommands(commands.project),
+                rank,
+            ));
+        }
+        hits
     }
 
     fn omni_sessions(&self, query: &str, cap: usize) -> Vec<OmniItem> {
@@ -1340,6 +1402,10 @@ impl Workspace {
             OmniAction::ToggleTerminal => self.with_chat_in_use(window, cx, |chat, window, cx| {
                 chat.toggle_terminal(window, cx)
             }),
+            OmniAction::RunCommand(run) => self.with_chat_in_use(window, cx, |chat, window, cx| {
+                chat.run_in_chat(&run, window, cx)
+            }),
+            OmniAction::EditCommands(project) => self.edit_project_commands(project, window, cx),
             OmniAction::InChat(command) => self.with_chat_in_use(window, cx, |chat, window, cx| {
                 window.focus(&chat.focus);
                 command(chat, window, cx)
@@ -1410,6 +1476,11 @@ impl Workspace {
                     .flex_shrink_0()
                     .into_any_element(),
                 OmniIcon::PullRequest => crate::ui::workspace::pull_request::icon()
+                    .size(px(icon_size::MD))
+                    .text_color(rgb(if selected { p.accent } else { p.muted }))
+                    .flex_shrink_0()
+                    .into_any_element(),
+                OmniIcon::Play => crate::ui::sessions::project_commands::play()
                     .size(px(icon_size::MD))
                     .text_color(rgb(if selected { p.accent } else { p.muted }))
                     .flex_shrink_0()
