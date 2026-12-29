@@ -258,7 +258,7 @@ These are the ones you are likely to need first:
 - `sessions.signal`: `{ sessionId, signal }`. `SIGINT` stops the turn, `SIGTERM` ends the session.
 - `launch.spawn`: start an agent, `{ provider, cwd, message, label }`. Returns its `sessionId`.
 - `notifications.post`: `{ title, body, sessionId }`. The native app shows a notice in its window, and a system notification when the window is in the background; clicking it opens that session. `silent: true` keeps it in the window. The text also goes to the hub's log.
-- `fs.read`, `fs.write`, `fs.watch`, `search.project`: files and search on the hub's machine.
+- `fs.read`, `fs.write`, `fs.watch`, `search.files`, `search.project`: files and search on the hub's machine.
 
 A plugin can call almost everything. The hub keeps a few methods for the person who owns it, such as submitting a pull request review or changing a ticket, and it refuses `hub:<machine>/…` calls to linked machines.
 

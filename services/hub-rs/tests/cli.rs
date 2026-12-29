@@ -398,6 +398,19 @@ async fn jobs_approval_uses_host_authority_and_does_not_enable_proposals_implici
     drop(saved);
     hub.shutdown().unwrap();
 }
+/// A port below the range systems hand out for port 0 and outgoing connections
+/// (Linux 32768 up, macOS and Windows 49152 up). The smoke test binds its ports
+/// again at the end, and a test beside it could have been given one of those.
+fn listen_outside_ephemeral_range() -> std::net::TcpListener {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // Its own stretch for each call, as two tests can share this process.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id() + CALLS.fetch_add(1, Ordering::Relaxed) * 3_000;
+    (0..12_000)
+        .map(|step| 20_000 + ((start + step) % 12_000) as u16)
+        .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
+        .expect("a free port")
+}
 fn standalone_smoke(parent_pipe: bool) {
     use std::{
         io::{BufRead, BufReader},
@@ -439,8 +452,8 @@ fn standalone_smoke(parent_pipe: bool) {
     .unwrap();
     std::fs::write(historical.join("jobs.json"),json!({"jobs":[{"id":"retained-job","name":"Retained job","enabled":false,"trigger":{"kind":"manual"},"action":{"kind":"call","call":{"method":"config.get"}}}]}).to_string()).unwrap();
     let db = root.path().join("engine.sqlite");
-    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let hook = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = listen_outside_ephemeral_range();
+    let hook = listen_outside_ephemeral_range();
     let api_port = api.local_addr().unwrap().port();
     let hook_port = hook.local_addr().unwrap().port();
     drop(api);

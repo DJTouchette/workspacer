@@ -424,6 +424,26 @@ mod tests {
         assert_eq!(cache.last_request_at, ms("2026-10-07T10:00:00.000Z"));
     }
 
+    /// Read from the transcript alone, as after a restart.
+    #[test]
+    fn a_compaction_forgets_the_request_before_it() {
+        let mut summary = row("u1", "2026-10-07T12:00:00.000Z", 0, 0, 0, 0);
+        summary.role = "user".into();
+        summary.raw = json!({
+            "type": "user", "isCompactSummary": true, "isSidechain": false,
+            "timestamp": "2026-10-07T12:00:00.000Z",
+            "message": {"role": "user", "content": "This session is being continued"}
+        });
+        let before = row("m1", "2026-10-07T10:00:00.000Z", 3, 0, 600_000, 0);
+        let mut rows = vec![before, summary];
+        assert!(derive(&claude_state(), &fold(rows.clone())).is_none());
+
+        rows.push(row("m2", "2026-10-07T12:01:00.000Z", 3, 0, 20_000, 0));
+        let cache = derive(&claude_state(), &fold(rows)).unwrap();
+        assert_eq!(cache.last_request_at, ms("2026-10-07T12:01:00.000Z"));
+        assert_eq!(cache.context_tokens, 20_003);
+    }
+
     #[test]
     fn untagged_writes_are_an_estimated_five_minutes() {
         let mut untagged = row("m1", "2026-10-07T10:00:00.000Z", 3, 0, 0, 0);

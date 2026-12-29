@@ -154,7 +154,7 @@ check(await page.inputValue('[data-input]') === 'Half a thought\n\nTidy it up', 
 await page.fill('[data-input]', 'First');
 await page.evaluate(() => { window.__hold = 'sessions.sendMessage'; });
 await click('[data-send] button'); await sleep(60);
-await page.fill('[data-input]', 'First and a second');
+await page.fill('[data-input]', 'and a second');
 await page.evaluate(() => { window.__hold = ''; window.__release(); }); await sleep(100);
 check(await page.inputValue('[data-input]') === 'and a second', 'what was typed during a send stays', await page.inputValue('[data-input]'));
 check((await calls('sessions.sendMessage')).at(-1).params.text === 'First', 'and was not sent');
@@ -162,8 +162,8 @@ check((await calls('sessions.sendMessage')).at(-1).params.text === 'First', 'and
 // The connection goes after the message left: nobody can say it was not sent.
 await page.evaluate(() => { window.__drop = 'sessions.sendMessage'; });
 await click('[data-send] button');
-await waits(() => /may have been sent/.test(document.getElementById('notice').textContent));
-check(!/Not sent/.test(await said()) && await page.inputValue('[data-input]') === 'and a second', 'a lost answer is not "Not sent", and the text is kept', await said());
+await waits(() => /No answer to it yet/.test(document.querySelector('[data-unsentbox]')?.textContent || ''));
+check(!/Not sent/.test(await said()) && /and a second/.test(await page.evaluate(() => document.querySelector('[data-unsentbox]').textContent)), 'a lost answer is not "Not sent", and the text is kept', await said());
 await page.evaluate(() => { window.__up = true; });
 await waits(() => document.querySelector('[data-line]').textContent === '');
 

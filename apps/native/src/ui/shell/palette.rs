@@ -1,6 +1,8 @@
 //! Omni search / command palette (`Ctrl+K` / `Cmd+K`): jump to any session,
 //! start a new agent (globally or in a project), open any screen, or search
-//! tickets and pull requests from one keyboard-first modal.
+//! files, tickets and pull requests from one keyboard-first modal.
+mod files;
+
 use super::*;
 use crate::ui::shell::settings::{SettingsSection, settings_match};
 use gpui::{AnyElement, Task};
@@ -27,6 +29,7 @@ const FILTERED_CAP: usize = 8;
 enum OmniSection {
     Actions,
     Sessions,
+    Files,
     Messages,
     Tickets,
     PullRequests,
@@ -36,7 +39,7 @@ enum OmniSection {
 }
 
 impl OmniSection {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Actions,
         Self::Sessions,
         Self::Messages,
@@ -45,12 +48,15 @@ impl OmniSection {
         Self::Projects,
         Self::GoTo,
         Self::Settings,
+        // Last: found late, so they never move a command under the cursor.
+        Self::Files,
     ];
 
     fn heading(self) -> &'static str {
         match self {
             Self::Actions => "ACTIONS",
             Self::Sessions => "SESSIONS",
+            Self::Files => "FILES",
             Self::Messages => "MESSAGES",
             Self::Tickets => "TICKETS",
             Self::PullRequests => "PULL REQUESTS",
@@ -77,6 +83,8 @@ enum OmniAction {
     /// A Messages hit: its session, from the roster or (history only) as
     /// the hub named it.
     OpenSearchHit(wks_native::sessions::search::SearchHit),
+    /// A file of the project, by its absolute path.
+    OpenFile(String),
     OpenScreen(Screen),
     OpenSettings(SettingsSection),
     OpenTicket(String),
@@ -122,7 +130,7 @@ impl OmniUi {
     pub(in crate::ui) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let query = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search sessions, messages, tickets, PRs, projects, commands…")
+                .placeholder("Search sessions, files, messages, tickets, PRs, projects, commands…")
         });
         let _watch = cx.subscribe_in(
             &query,
@@ -284,11 +292,16 @@ impl Workspace {
         }
         let cwd = self.omni_pr_cwd();
         let tickets = self.omni_tickets_ready();
-        if cwd.is_none() && !tickets && !self.omni_messages_ready(&raw) {
+        if cwd.is_none()
+            && !tickets
+            && !self.omni_messages_ready(&raw)
+            && !self.omni_files_ready(&raw)
+        {
             self.omni.pending = None;
             return;
         }
-        let key = (cwd.clone().unwrap_or_default(), search_q.clone());
+        // As typed: files and messages are searched for `12`, not for `#12`.
+        let key = (cwd.clone().unwrap_or_default(), raw.clone());
         if self.omni.searched.as_ref() == Some(&key) {
             return;
         }
@@ -313,8 +326,9 @@ impl Workspace {
                 }
                 let cwd = this.omni_pr_cwd();
                 let tickets = this.omni_tickets_ready();
-                this.omni.searched = Some((cwd.clone().unwrap_or_default(), current.clone()));
                 let said = this.omni.query.read(cx).value().trim().to_owned();
+                this.omni.searched = Some((cwd.clone().unwrap_or_default(), said.clone()));
+                this.search_omni_files(&said, cx);
                 if this.omni_messages_ready(&said) {
                     this.request(SessionsRequest::Search { query: said }, cx);
                 }
@@ -547,6 +561,11 @@ impl Workspace {
         }
         session_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
         items.extend(session_hits.into_iter().take(session_cap));
+
+        // 2a. Files of the project (`search.files`)
+        if searching {
+            items.extend(self.omni_files(query));
+        }
 
         // 2b. Messages: what was said in any session (`sessions.search`).
         if searching
@@ -1196,6 +1215,7 @@ impl Workspace {
                 let query = found.map_or_else(String::new, |found| found.query.clone());
                 self.open_search_hit(hit, &query, window, cx)
             }
+            OmniAction::OpenFile(path) => self.open_omni_file(path, window, cx),
             OmniAction::OpenScreen(screen) => match screen {
                 Screen::Projects | Screen::Settings | Screen::DesignSystem => {
                     self.show_screen(screen, window, cx)
@@ -1250,7 +1270,8 @@ impl Workspace {
         let remote_loading = !query.is_empty()
             && (self.omni.pending.is_some()
                 || self.view.workspace.ticket_search.is_loading()
-                || self.view.workspace.pr_search.is_loading());
+                || self.view.workspace.pr_search.is_loading()
+                || self.view.workspace.file_search.is_loading());
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_section: Option<OmniSection> = None;
         for (ix, item) in items.into_iter().enumerate() {
@@ -1373,7 +1394,7 @@ impl Workspace {
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
                 .child(if remote_loading {
-                    "Searching tickets and pull requests…".to_owned()
+                    "Searching…".to_owned()
                 } else {
                     format!("Nothing matches “{query}”.")
                 })
@@ -1452,11 +1473,7 @@ impl Workspace {
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.muted))
                     .child("↑↓ navigate · Enter open · Esc close")
-                    .child(if self.omni_tickets_ready() {
-                        "Sessions · Tickets · PRs · Projects · Commands"
-                    } else {
-                        "Sessions · PRs · Projects · Commands"
-                    }),
+                    .child(self.omni_scopes()),
             );
         // Sit the search field around eye level (~22% down) rather than hugging
         // the title bar. The card stays top-anchored so it doesn't jump as the
