@@ -115,7 +115,7 @@ pub struct KnownProject {
     /// worktrees, in order.
     pub setup: Vec<String>,
     /// The commands saved to run with a button.
-    pub commands: Vec<ProjectCommand>,
+    pub commands: project_commands::Saved,
 }
 
 /// What a project mark draws, for a project or a project group: the
@@ -298,7 +298,7 @@ pub struct Registry {
     /// Directories with scripts or widgets configured.
     pub configured: Vec<String>,
     /// The saved commands of each directory that has some.
-    pub commands: Vec<(String, Vec<ProjectCommand>)>,
+    pub commands: Vec<(String, project_commands::Saved)>,
     /// `agents.worktreeRoot`, trimmed; empty for the default.
     pub worktree_root: String,
 }
@@ -545,7 +545,7 @@ fn upsert(rows: &mut Vec<KnownProject>, path: &str, source: Source) -> usize {
         configured: false,
         git: GitSettings::default(),
         setup: Vec::new(),
-        commands: Vec::new(),
+        commands: Default::default(),
     });
     rows.len() - 1
 }
@@ -616,9 +616,7 @@ pub fn list(
         }
         for (path, commands) in &registry.commands {
             let ix = upsert(&mut rows, path, Source::Hub);
-            if rows[ix].commands.is_empty() {
-                rows[ix].commands = commands.clone();
-            }
+            rows[ix].commands.join(commands.clone());
         }
     }
     for path in device.iter().filter(|p| !p.trim().is_empty()) {
@@ -930,8 +928,9 @@ pub fn patch(config: &Value, dir: &str, change: &Patch) -> Result<Value> {
                 "The setup commands were changed on the hub since this page read them. Refresh the Projects page, then open this project's settings again."
             );
             if let Some((was, commands)) = change.commands() {
+                let held = project_commands::of(config, dir);
                 ensure!(
-                    project_commands::of(config, dir) == was,
+                    !held.odd && held.commands == was,
                     "The project's commands were changed on the hub since this page read them. Refresh the Projects page, then open this project's settings again."
                 );
                 partial[project_commands::SECTION] = project_commands::patch(config, dir, commands);
@@ -982,7 +981,7 @@ pub fn verify(saved: &Value, dir: &str, change: &Patch) -> Result<()> {
     if held && let Some((_, commands)) = change.commands() {
         let whole = matches!(change, Patch::Commands { .. });
         ensure!(
-            project_commands::of(saved, dir) == commands,
+            project_commands::of(saved, dir).commands == commands,
             "The hub {}. Only its owner can change a project's commands, or its config may be locked by another writer; try again.",
             if whole {
                 "did not save this change"
@@ -1628,9 +1627,12 @@ mod tests {
         let read = crate::wire::dto::workspace::registry(&read);
         let rows = list(Some(&read), &[], &[]);
         let row = |path: &str| rows.iter().find(|r| r.path.as_str() == path);
-        assert_eq!(row("/a").unwrap().commands, [command("dev", "npm run dev")]);
-        assert_eq!(row("/only").unwrap().commands.len(), 1);
-        assert!(row("/b").unwrap().commands.is_empty() && row("/gone").is_none());
+        assert_eq!(
+            row("/a").unwrap().commands.commands,
+            [command("dev", "npm run dev")]
+        );
+        assert_eq!(row("/only").unwrap().commands.commands.len(), 1);
+        assert!(row("/b").unwrap().commands == Default::default() && row("/gone").is_none());
 
         let change = Patch::Commands {
             was: vec![command("dev", "npm run dev")],

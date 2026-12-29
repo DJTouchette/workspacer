@@ -90,7 +90,7 @@ pub fn registry(snapshot: &Value) -> Registry {
             .into_iter()
             .flatten()
             .map(|(dir, entry)| (dir.clone(), project_commands::parse(entry)))
-            .filter(|(_, commands)| !commands.is_empty())
+            .filter(|(_, saved)| *saved != Default::default())
             .collect(),
         worktree_root: snapshot["worktreeRoot"].as_str().unwrap_or("").to_owned(),
     }

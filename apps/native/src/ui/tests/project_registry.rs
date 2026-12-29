@@ -713,11 +713,27 @@ fn project_commands_are_edited_and_run_from_the_folders_settings(cx: &mut TestAp
         ))
     );
 
+    // Two old ones of one name: they are kept, and block no other change.
+    show(
+        serde_json::json!([{"name": "x", "command": "a"}, {"name": "x", "command": "b"}]),
+        2,
+        &mut visual,
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let field = this.projects.editor.as_ref().unwrap().name.clone();
+            field.update(cx, |i, cx| i.set_value("Shop", window, cx));
+        })
+    });
+    click(&mut visual, "project-identity-save");
+    let (_, change) = sent(effects(&mut commands)).expect("the name is saved");
+    assert!(matches!(change, Patch::Identity(_)), "{change:?}");
+
     // A command of several lines is left to the config file.
     visual.update(|window, _| window.clear_debug_bounds());
     show(
         serde_json::json!([{"name": "all", "command": "make\nmake test"}]),
-        2,
+        3,
         &mut visual,
     );
     assert!(visual.debug_bounds("project-commands").is_some());

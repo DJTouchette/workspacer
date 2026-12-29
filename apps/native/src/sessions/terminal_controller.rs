@@ -852,22 +852,13 @@ impl ControllerLoop {
         for (agent, exists) in agents {
             if exists {
                 self.attach_shell(&agent).await;
-            } else if crate::sessions::terminal::SavedRun::of(&agent).is_some() {
-                self.set_terminal(&agent, |t| {
-                    if t.status == crate::sessions::terminal::Status::Attaching {
-                        t.status = crate::sessions::terminal::Status::Failed;
-                        t.error = Some(
-                            "The connection was lost while this command started. Run it again."
-                                .into(),
-                        );
-                    }
-                });
-            } else if self
-                .view
-                .sessions
-                .terminals
-                .get(agent.as_str())
-                .is_none_or(|t| t.status != crate::sessions::terminal::Status::Exited)
+            } else if crate::sessions::terminal::SavedRun::of(&agent).is_none()
+                && self
+                    .view
+                    .sessions
+                    .terminals
+                    .get(agent.as_str())
+                    .is_none_or(|t| t.status != crate::sessions::terminal::Status::Exited)
             {
                 self.create_shell(&agent);
             }
@@ -877,14 +868,29 @@ impl ControllerLoop {
     pub(crate) fn terminals_disconnected(&mut self) {
         use crate::sessions::terminal::Status;
         let mut changed = Vec::new();
+        let mut unanswered = Vec::new();
         for (agent, shell) in &mut self.shells {
             shell.attached = false;
             shell.input.clear();
             shell.input_busy = false;
             shell.resize_busy = false;
-            if shell.wanted {
+            if shell.id.is_none() && crate::sessions::terminal::SavedRun::of(agent).is_some() {
+                unanswered.push(agent.clone());
+            } else if shell.wanted {
                 changed.push(agent.clone());
             }
+        }
+        // Nothing runs a command by itself, so one whose answer is lost is
+        // left for the user to ask for again, on screen or not.
+        for agent in unanswered {
+            self.set_terminal(&agent, |t| {
+                if t.status == Status::Starting {
+                    t.status = Status::Failed;
+                    t.error = Some(
+                        "The connection was lost while this command started. Run it again.".into(),
+                    );
+                }
+            });
         }
         for agent in changed {
             self.set_terminal(&agent, |t| {

@@ -96,8 +96,8 @@ pub(in crate::ui) struct IdentityEditor {
     /// the hub has one of several lines, which such a field would break up.
     pub setup: Option<Entity<InputState>>,
     pub setup_base: Vec<String>,
-    /// The commands run with a button; `None` when the hub has one of
-    /// several lines, which these fields would join.
+    /// The commands run with a button; `None` when the hub holds some these
+    /// fields cannot show whole ([`project_commands::Saved::odd`]).
     pub commands: Option<Vec<CommandRow>>,
     pub commands_base: Vec<ProjectCommand>,
 }
@@ -846,19 +846,19 @@ impl Workspace {
                     .default_value(setup_base.join("\n"))
             })
         });
-        let commands_base = self
+        let project_commands::Saved {
+            commands: commands_base,
+            odd,
+        } = self
             .known_project(&path)
             .map(|p| p.commands)
             .unwrap_or_default();
-        let commands = commands_base
-            .iter()
-            .all(|saved| !saved.command.contains('\n'))
-            .then(|| {
-                commands_base
-                    .iter()
-                    .map(|saved| CommandRow::new(saved, window, cx))
-                    .collect()
-            });
+        let commands = (!odd).then(|| {
+            commands_base
+                .iter()
+                .map(|saved| CommandRow::new(saved, window, cx))
+                .collect()
+        });
         // What the hub sees in the folder, and whether its CLIs are signed in.
         if self.view.shell.connected && !self.demo {
             self.request(WorkspaceRequest::PrDetect { cwd: path.clone() }, cx);
@@ -954,8 +954,10 @@ impl Workspace {
             });
         }
         if !reset && let Some(rows) = &editor.commands {
-            let typed = rows.iter().map(|row| row.typed(cx)).collect();
-            match project_commands::normalized(typed) {
+            let typed: Vec<_> = rows.iter().map(|row| row.typed(cx)).collect();
+            match project_commands::normalized(typed.clone()) {
+                // Untouched ones never stand in the way of another change.
+                _ if typed == editor.commands_base => {}
                 Ok(commands) if commands == editor.commands_base => {}
                 Ok(commands) => changes.push(Patch::Commands {
                     was: editor.commands_base.clone(),
@@ -1012,7 +1014,7 @@ impl Workspace {
             configured: false,
             git: Default::default(),
             setup: Vec::new(),
-            commands: Vec::new(),
+            commands: Default::default(),
         });
         let name = editor.name.read(cx).value().trim().to_owned();
         let icon = editor.icon.read(cx).value().trim().to_owned();
@@ -1914,7 +1916,7 @@ impl Workspace {
             .child(section_label("Commands", p));
         let Some(rows) = &editor.commands else {
             return section.child(note(
-                "One of this project's commands has several lines. Edit scripts in config.yaml on the hub's machine to change it.",
+                "This project has saved commands that do not fit here, such as one of several lines. Edit scripts in config.yaml on the hub's machine to change them.",
             ));
         };
         let can_run = self.can_run_commands();

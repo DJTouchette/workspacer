@@ -3867,8 +3867,20 @@ mod federation_tests {
         ctl.terminal(show()).await;
         assert_eq!(ctl.shells[&key].generation, 0, "looking runs nothing");
         ctl.terminal(ask()).await;
+        // The connection goes before the answer, with its window closed:
+        // it starts no command by itself, and can be asked again.
+        ctl.terminal(T::Hide { agent: key.clone() }).await;
+        ctl.view.shell.connected = false;
+        ctl.terminals_disconnected();
+        ctl.view.shell.connected = true;
+        let lost = ctl.shells[&key].generation;
+        ctl.reopen_terminals().await;
+        assert_eq!(ctl.shells[&key].generation, lost);
+        let state = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(state.status, Status::Failed);
+        ctl.terminal(ask()).await;
         let first = ctl.shells[&key].generation;
-        assert_ne!(first, 0);
+        assert_ne!(first, lost);
         ctl.terminal(ask()).await;
         assert_eq!(ctl.shells[&key].generation, first, "it is starting");
         let done = |id: &str, state: &str| Ok(json!({"sessionId": id, "state": state}));

@@ -10,10 +10,11 @@
 use super::*;
 
 /// A command typed this recently counts as running: the shell may still be
-/// starting, and looks to be at its prompt until it reads the command.
+/// starting, and looks to be at its prompt until it reads the command. (So
+/// does one that takes longer to start, or a command run with `exec`.)
 const SETTLING: Duration = Duration::from_secs(3);
 /// How long to wait for a new shell to draw something before typing. Typing
-/// early loses nothing, it only shows twice.
+/// early mostly just shows it twice, unless a startup file reads the input.
 const FIRST_PROMPT: Duration = Duration::from_secs(1);
 
 /// `terminals.run { project, name, cwd?, shell?, cols?, rows?, restart? }`:
@@ -52,6 +53,7 @@ fn folder(path: &str) -> String {
 
 struct Run {
     session: String,
+    shell: String,
     typed: Instant,
 }
 
@@ -60,8 +62,18 @@ struct Run {
 #[derive(Default)]
 pub(super) struct Runs(Mutex<BTreeMap<Key, Run>>);
 
-/// The keys that clear what is typed at a prompt.
-const CLEAR: &str = if cfg!(windows) { "\x1b" } else { "\x15" };
+/// The key that clears what is typed at `shell`'s prompt. Escape is only for
+/// Windows' own shells; to a readline shell there it starts a chord.
+fn clear_key(shell: &str) -> &'static str {
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
+    let name = name.to_ascii_lowercase();
+    match name.trim_end_matches(".exe") {
+        "cmd" | "powershell" | "pwsh" if cfg!(windows) => "\x1b",
+        _ => "\x15",
+    }
+}
+/// Escape and a letter that arrive together read as Alt and that letter.
+const AFTER_CLEAR: Duration = Duration::from_millis(100);
 
 /// The text of the project's saved command `name`.
 fn saved(config: &Value, project: &str, name: &str) -> Result<String> {
@@ -147,12 +159,15 @@ impl Terminals {
             } else if run.typed.elapsed() < SETTLING || !at_prompt(&session).await {
                 return Ok(json!({"sessionId":session,"state":"running"}));
             } else {
-                self.type_line(&session, &format!("{CLEAR}{command}"))
-                    .await?;
+                let shell = run.shell.clone();
+                self.type_text(&session, clear_key(&shell)).await?;
+                tokio::time::sleep(AFTER_CLEAR).await;
+                self.type_text(&session, &format!("{command}\r")).await?;
                 runs.insert(
                     key,
                     Run {
                         session: session.clone(),
+                        shell,
                         typed: Instant::now(),
                     },
                 );
@@ -165,17 +180,18 @@ impl Terminals {
             ("WORKTREE".to_owned(), cwd.clone()),
         ]);
         let session = self
-            .spawn(vec![shell], env, &cwd, (cols, rows), false)
+            .spawn(vec![shell.clone()], env, &cwd, (cols, rows), false)
             .await?;
         runs.insert(
             key,
             Run {
                 session: session.clone(),
+                shell,
                 typed: Instant::now(),
             },
         );
         self.first_output(&session).await;
-        if let Err(error) = self.type_line(&session, &command).await {
+        if let Err(error) = self.type_text(&session, &format!("{command}\r")).await {
             // An empty shell nobody asked for.
             self.end(&session).await;
             return Err(error);
@@ -214,12 +230,12 @@ impl Terminals {
         }
     }
 
-    async fn type_line(&self, session: &str, line: &str) -> Result<()> {
+    async fn type_text(&self, session: &str, text: &str) -> Result<()> {
         self.engine
             .request(Command::Request {
                 method: "POST".into(),
                 path: format!("/sessions/{session}/input"),
-                payload: Some(json!({"text":format!("{line}\r"),"newline":false})),
+                payload: Some(json!({"text":text,"newline":false})),
             })
             .await
             .map(|_| ())
@@ -257,6 +273,17 @@ mod tests {
         }
         let error = saved(&config, "/work/app", "lines").unwrap_err();
         assert!(error.to_string().contains("several lines"), "{error}");
+    }
+
+    #[test]
+    fn a_prompt_is_cleared_with_the_key_its_shell_knows() {
+        for shell in ["/bin/zsh", "bash", r"C:\Program Files\Git\bin\bash.exe"] {
+            assert_eq!(clear_key(shell), "\x15", "{shell}");
+        }
+        let own = if cfg!(windows) { "\x1b" } else { "\x15" };
+        for shell in ["cmd.exe", r"C:\Windows\System32\PowerShell.exe", "pwsh"] {
+            assert_eq!(clear_key(shell), own, "{shell}");
+        }
     }
 
     #[test]

@@ -29,8 +29,43 @@ impl ProjectCommand {
     }
 }
 
-/// The commands of one `scripts` entry; anything else there is skipped.
-pub fn parse(entry: &Value) -> Vec<ProjectCommand> {
+/// What the hub holds for one project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    pub commands: Vec<ProjectCommand>,
+    /// It also holds something `commands` cannot say, which saving them
+    /// would lose: such a project's commands are only edited in the file.
+    pub odd: bool,
+}
+
+impl Saved {
+    /// What another spelling of the same folder holds.
+    pub(crate) fn join(&mut self, other: Saved) {
+        self.odd |= other.odd
+            || (!self.commands.is_empty()
+                && !other.commands.is_empty()
+                && self.commands != other.commands);
+        if self.commands.is_empty() {
+            self.commands = other.commands;
+        }
+    }
+}
+
+/// One `scripts` entry.
+pub fn parse(entry: &Value) -> Saved {
+    let commands = rows(entry);
+    let held = match entry {
+        Value::Null => 0,
+        Value::Array(rows) => rows.len(),
+        Value::Object(map) => map.len(),
+        _ => 1,
+    };
+    let odd = commands.len() != held
+        || (commands.iter()).any(|command| command.command.contains(['\n', '\r']));
+    Saved { commands, odd }
+}
+
+fn rows(entry: &Value) -> Vec<ProjectCommand> {
     entry
         .as_array()
         .into_iter()
@@ -81,15 +116,15 @@ pub fn normalized(commands: Vec<ProjectCommand>) -> Result<Vec<ProjectCommand>> 
 }
 
 /// The commands `config` holds for `dir`.
-pub(crate) fn of(config: &Value, dir: &str) -> Vec<ProjectCommand> {
-    config[SECTION]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(key, _)| same_dir(key, dir))
-        .map(|(_, entry)| parse(entry))
-        .find(|commands| !commands.is_empty())
-        .unwrap_or_default()
+pub(crate) fn of(config: &Value, dir: &str) -> Saved {
+    let mut saved = Saved::default();
+    let map = config[SECTION].as_object();
+    for (key, entry) in map.into_iter().flatten() {
+        if same_dir(key, dir) {
+            saved.join(parse(entry));
+        }
+    }
+    saved
 }
 
 /// The `scripts` part of a save that gives `dir` these commands: its own
@@ -173,8 +208,8 @@ mod tests {
             "/work/app": [{"name": "dev", "command": "old", "icon": "play"}, {"name": "gone", "command": "x"}],
             "/work/other": [{"name": "deploy", "command": "make deploy"}],
         }});
-        assert_eq!(of(&config, "/work/app/").len(), 2);
-        assert_eq!(of(&config, "/work"), []);
+        assert_eq!(of(&config, "/work/app/").commands.len(), 2);
+        assert_eq!(of(&config, "/work"), Saved::default());
         let commands = [
             ProjectCommand::new("dev", "npm run dev"),
             ProjectCommand::new("test", "make"),
@@ -188,5 +223,28 @@ mod tests {
         );
         assert_eq!(patch(&config, "/work/app", &[]), json!({"/work/app": []}));
         assert_eq!(patch(&json!({}), "/new", &[]), json!({"/new": []}));
+    }
+
+    #[test]
+    fn an_entry_saving_would_cut_short_is_odd() {
+        let dev = json!([{"name": "dev", "command": "npm run dev"}]);
+        for (scripts, odd) in [
+            (json!({"/a": dev}), false),
+            (json!({"/a": []}), false),
+            (json!({"/a": {}}), false),
+            (json!({"/a": dev, "/a/": []}), false),
+            (json!({"/a": dev, "/a/": dev}), false),
+            (json!({"/a": dev, "/b": {"build": "make"}}), false),
+            (json!({"/a": {"build": "make"}}), true),
+            (json!({"/a": "make"}), true),
+            (json!({"/a": [{"name": "dev"}]}), true),
+            (json!({"/a": [{"name": "dev", "command": "a\nb"}]}), true),
+            (
+                json!({"/a": dev, "/a/": [{"name": "x", "command": "y"}]}),
+                true,
+            ),
+        ] {
+            assert_eq!(of(&json!({"scripts": scripts}), "/a").odd, odd, "{scripts}");
+        }
     }
 }
