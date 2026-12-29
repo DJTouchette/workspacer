@@ -292,6 +292,9 @@ fn a_side_chat_has_its_own_find_bar(cx: &mut TestAppContext) {
     });
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
+    visual.update(|window, _| window.clear_debug_bounds());
+    side.chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
     assert!(visual.debug_bounds("find-bar").is_none());
     visual.update(|_, cx| {
         let marks = cx.global::<TextMarks>();
