@@ -14,6 +14,8 @@ import { chatLines, dayOf, reaches, reading as startReading } from '../lines.js'
 import { markRead, readUpTo } from '../readmark.js';
 import { mountTurnNav } from './turnnav.js';
 import { mountMatch } from './match.js';
+import { unsentHtml, unsentClick, backToDraft } from './unsent.js';
+import { submit as post, leaving, onSent, pendingSends, saidTimes } from '../outbox.js';
 import { simpleChat } from '../simple.js';
 import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
@@ -30,7 +32,6 @@ import * as sites from '../sites.js';
 import { approvalBody, planOf } from './approval.js';
 import { cardHtml, lineHtml, whereHtml, cardClick, settler, markCut } from './tickets.js';
 
-const pendingSends = new Map();   // sessionId -> [{text, at, steers, had}]
 const CARD_SETTLE_MS = 700;       // as the ticket cards' (tickets.js)
 const dismissedCold = new Set();  // sessionId@expiresAt
 const qstate = new Map();         // sessionId -> {sig, page, picks: Map<qi, Set<oi>>, text: Map<qi, string>}
@@ -151,6 +152,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       return;
     }
     if (t.dataset.path && s) { openFile(sessionId, t.dataset.path); return; }
+    if (t.dataset.unsent) { unsentClick(t, (text) => setDraft(backToDraft(sessionId, text))); return; }
     if (t.dataset.queue && s) { queueClick(t, s); return; }
     if (t.dataset.stuckDo || t.dataset.stuckX) { stuckClick(t, sessionId); return; }
     if (t.hasAttribute('data-plan')) { openPlan(sessionId); return; }
@@ -304,10 +306,15 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const prefix = went.map((a) => `[Image: ${a.path}]`).join(' ');
     const text = prefix ? prefix + (typed ? ' ' + typed : '') : typed;
     if (!text) return;
+    // What cannot be sent now is kept, and sent when the hub answers.
+    if (!later && !(!isLive(s) && !isPaused(s) && canResume(s))) {
+      if (!post(sessionId, text)) return;
+      clearSent(raw, went);
+      ownSend();
+      render();
+      return;
+    }
     sending = true; renderDock();
-    // How often the transcript already says this: only one more is this one.
-    const had = saidTimes(turnsOf(s), text) + (pendingSends.get(sessionId) || []).filter((p) => p.text === text).length;
-    const steers = isWorking(s);
     let ok;
     if (later) {
       ok = await enqueue(sessionId, text);
@@ -316,33 +323,36 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       render();
       return;
     }
-    if (!isLive(s) && !isPaused(s) && canResume(s)) {
-      ok = await act.resumeWith(sessionId, text);
-      if (ok && ok !== sessionId) { clearSent(raw, went, ok); sending = false; if (!gone) ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
-    } else {
-      ok = await act.send(sessionId, text);
-      // The hub started the assistant afresh: follow the message there.
-      if (typeof ok === 'string' && ok !== sessionId) {
-        const list = pendingSends.get(ok) || [];
-        list.push({ text, at: Date.now(), steers: false, had: 0 });
-        pendingSends.set(ok, list);
-        clearSent(raw, went, ok); sending = false; if (!gone) ctx.go('#/s/' + encodeURIComponent(ok), true); return;
-      }
+    const had = saidTimes(turnsOf(s), text);
+    const said = {};
+    ok = await act.resumeWith(sessionId, text, said);
+    // Resumed without it: it stays in the composer (the notice says why).
+    if (ok && (said.refused || said.unknown)) {
+      sending = false;
+      if (ok !== sessionId) { drafts.delete(sessionId); drafts.set(ok, input.value); if (!gone) ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
+      render();
+      return;
     }
+    if (ok && ok !== sessionId) { clearSent(raw, went, ok); sending = false; if (!gone) ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
     sending = false;
     if (ok) {
       const list = pendingSends.get(sessionId) || [];
-      list.push({ text, at: Date.now(), steers, had });
+      list.push({ text, at: Date.now(), steers: false, had });
       pendingSends.set(sessionId, list);
       clearSent(raw, went);
-      justSent = true;
-      nav.letGo();
-      match.stop();
-      pin.pin();
+      ownSend();
     }
     render();
   }
-  const saidTimes = (turns, text) => turns.filter((t) => t.role === 'user' && String(t.content || '').trim() === text).length;
+  /** You wrote: the end of the chat is where to look. */
+  function ownSend() { justSent = true; nav.letGo(); match.stop(); pin.pin(); }
+  // The hub started the assistant afresh: follow the message there.
+  const unhear = onSent(({ session, to }) => {
+    if (session !== sessionId || to === session || gone) return;
+    // What was written since goes along.
+    if (input.value.trim()) { drafts.set(to, input.value); drafts.delete(sessionId); input.value = ''; }
+    ctx.go('#/s/' + encodeURIComponent(to), true);
+  });
   /** Take what was sent out of the composer and leave what was written or
    *  attached since. `to`: the session the chat moves on to, if another. */
   function clearSent(raw, went, to = sessionId) {
@@ -475,6 +485,10 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     for (const p of pend) {
       asks.push({ block: blocks.length, text: askText({ content: p.text }), answer: '' });
       blocks.push(sentHtml(p.text, p.steers ? 'Sent · the agent reads it at its next step' : 'Sent', true));
+    }
+    for (const e of leaving(sessionId)) {
+      asks.push({ block: blocks.length, text: askText({ content: e.text }), answer: '' });
+      blocks.push(sentHtml(e.text, 'Sending…', true));
     }
     if (!blocks.length) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
@@ -805,7 +819,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const s = sessions.get(sessionId);
     if (!s) return;
     const asked = turnsOf(s).findLast((t) => t.role === 'user' && t.timestamp);
-    const cards = awayHtml() + cardsHtml(s) + queueHtml(s) + (isBlocked(s) ? '' : planLine(planFor(s), asked ? asked.timestamp : 0));
+    const cards = awayHtml() + cardsHtml(s) + unsentHtml(s) + queueHtml(s) + (isBlocked(s) ? '' : planLine(planFor(s), asked ? asked.timestamp : 0));
     refreshPlan(s);
     // Its own box: its times move, and a queue being scrolled must not.
     const stuck = stuckHtml(s);
@@ -850,7 +864,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     } else if (s.pendingApproval) line = '<span>Waiting for approval…</span>';
     else if (s.pendingQuestions && s.pendingQuestions.length) line = '<span>Waiting for your answer…</span>';
     else if (resumable && refused) line = paused ? '<span class="t-accent">Paused</span>' : '<span>Ended</span>';
-    else if (resumable && sending) line = `${spinner()}<span>Picking up where it left off…</span>`;
+    else if (resumable && (sending || leaving(sessionId).length)) line = `${spinner()}<span>Picking up where it left off…</span>`;
     else if (resumable) line = paused ? '<span class="t-accent">Paused</span><span>· sending resumes this session</span>' : '<span>Ended · sending resumes this session</span>';
     else if (!live) line = '<span>Ended</span>';
     if (!working) workingSince.delete(sessionId);
@@ -885,7 +899,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { gone = true; clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
+    destroy() { gone = true; unhear(); clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

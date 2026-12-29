@@ -18,6 +18,42 @@ mod republish_tests {
         }
     }
 
+    /// Usage and installed CLIs are polled once per app: a chat beside the
+    /// window's copies them, and an older report never replaces a newer one.
+    #[tokio::test]
+    async fn a_chat_beside_the_window_copies_what_it_polls() {
+        let report = |at: i64| {
+            Some(crate::wire::dto::usage::usage_report(
+                &json!({"evaluated_at":at,"providers":[]}),
+            ))
+        };
+        let window = controller_loop();
+        let mut view = window.view.clone();
+        view.usage.settle(report(20), None);
+        view.launch.installed.insert("claude".into(), true);
+        let (updates, views) = tokio::sync::watch::channel(Arc::new(view.clone()));
+        let mut ctl = controller_loop();
+        ctl.beside = Some(beside::Beside::following(window.window.subscribe(), views));
+        ctl.copy_window_reads();
+        assert_eq!(ctl.view.usage.evaluated_at(), Some(20));
+        assert_eq!(ctl.view.launch.installed.get("claude"), Some(&true));
+        assert!(std::mem::take(&mut ctl.dirty));
+        ctl.view.usage.settle(report(30), None);
+        view.launch.installed.clear();
+        updates.send_replace(Arc::new(view));
+        ctl.copy_window_reads();
+        assert_eq!(ctl.view.usage.evaluated_at(), Some(30));
+        assert!(ctl.view.launch.installed.is_empty());
+        // Nothing new.
+        ctl.dirty = false;
+        ctl.copy_window_reads();
+        assert!(!ctl.dirty);
+        // The window's connection is gone.
+        assert!(ctl.follow_window());
+        drop(window);
+        assert!(!ctl.follow_window());
+    }
+
     /// Only a change republishes: a repeated snapshot and terminal bytes
     /// (which wake the window through the feed) leave the view alone.
     #[tokio::test]
